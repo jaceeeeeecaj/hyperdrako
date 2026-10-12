@@ -118,11 +118,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg hyperfps-on
-.\ko1 cfg debounce-default
+.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg lock-on
 .\ko1 cfg show
 ```
@@ -154,11 +153,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg hyperfps-on
-.\ko1 cfg debounce-default
+.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
 
@@ -189,11 +187,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg hyperfps-on
-.\ko1 cfg debounce-default
+.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 .\ko1 cfg stats-on; .\ko1 cfg stats-reset
 .\ko1 cfg stats --once      # after some play
@@ -224,7 +221,6 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg lock-status
@@ -257,7 +253,6 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg lock-status       # on, lead 80 us
@@ -291,7 +286,6 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg show
@@ -324,7 +318,6 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg show
 ```
@@ -345,24 +338,23 @@ reported as `OK` or `MISMATCH`.
 >
 > | Setting | Value | Command |
 > |---|---|---|
-> | Hyper | **off** | `.\ko1 cfg set hyper off` |
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
 > | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
 > | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
-> | Click debounce | **TBD**: still being tuned. Until then keep the defaults: `pre 0`, `post` = your panel debounce value. | `.\ko1 cfg debounce-default` |
+> | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10` |
 >
-> Everything here is saved on the mouse, so you only set it once.
+> Everything here is saved on the mouse, so you only set it once. (On 1000 Hz polling you can try
+> `.\ko1 cfg set hyper on`; at 2000 Hz and above the mouse uses Hyper's sensor setup anyway.)
 
 The same, in one paste:
 
 ```powershell
-.\ko1 cfg set hyper on
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg hyperfps-on
 .\ko1 cfg lock-on
-.\ko1 cfg debounce-default
+.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
 
@@ -394,8 +386,6 @@ hyperdrako
 ```text
 PS> .\ko1 cfg set polling 2000
 polling: 1000 -> 2000  OK
-PS> .\ko1 cfg set hyper on
-hyper: off -> on  OK
 PS> .\ko1 cfg dpi-set 1600
 stage 2: 800 -> 1600  OK
 PS> .\ko1 cfg set lod-mm 1.5
@@ -415,6 +405,18 @@ pre       0 ms  default    5 ms  press debounce (before the click)
 post      5 ms  set        2 ms  release debounce (after the click)
 plock    20 ms  default   20 ms  lockout after a press
 relock   20 ms  default   20 ms  lockout after a release
+(saved on the mouse: kept after power-off; factory reset in the panel clears it)
+```
+
+All four at once (here pre 0, post 2, plock 0, relock 10):
+
+```text
+PS> .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+           now  source    stock  meaning
+pre       0 ms  set        5 ms  press debounce (before the click)
+post      2 ms  set        2 ms  release debounce (after the click)
+plock     0 ms  set       20 ms  lockout after a press
+relock   10 ms  set       20 ms  lockout after a release
 (saved on the mouse: kept after power-off; factory reset in the panel clears it)
 ```
 
@@ -590,7 +592,7 @@ draw a slow 45° line: it must keep its angle at slow and fast speeds.
 
 ## Credits
 
-* ADMIXUES for being a giant human repository of knowledge
+* **ADMIXUES** for being a giant repository of knowledge.
 * **Downshift research and register findings, including the frame-rate register `0x0653`:**
   [XBAB Tech](https://xbabtech.com/blog/downshift/).
 * **Firmware architecture analysis:**
