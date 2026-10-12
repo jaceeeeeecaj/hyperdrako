@@ -66,7 +66,43 @@ HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # (B/
 HF_SITES = {"B": (0x0E0839D4, 0x0E0839F4, 0x0E0839FC),                     # "movs r1, #v; movs r0, #reg"
             "copy2": (0x0E0846DE, 0x0E0846FE, 0x0E084706)}                 # right before bl sensor_write_reg
 WRITE_REG, READ_REG = 0x0E06BDB8, 0x0E06BE28
-REPLY_LEN = 13
+REPLY_LEN = 13                        # ABLODSTATSDB (hyper-fps on/off); the frame-rate builds reply 14 bytes
+# ---- frame-rate presets (DB builds without stats; ABLODSTATSDB keeps the on/off hyper-fps above, no code room).
+# Sensor frame time: 06:53 = longest frame (lowest fps), 06:62 = shortest (highest fps), both counted in units
+# of 07:42 x 1.25 us (firmware-developer note; matches PixArt's mode recipes). 06:6D/6E change with them in
+# PixArt's recipes (meaning undocumented): C's pair only for a fixed 50 us frame, Hyper's pair otherwise.
+# A preset overrides these five registers in every mode script (B, C, D, copy2). Stored on the mouse as
+# flags = F_HF | index << 2 (index 0 = 20k = the old "hyper-fps on"). The list is append-only: indexes are saved.
+FPS_FIELDS = ((6, 0x53), (6, 0x62), (6, 0x6D), (6, 0x6E), (7, 0x42))      # record layout
+FPS_SITES = {"B": (0x0E0839D4, 0x0E0839DC, 0x0E0839F4, 0x0E0839FC, 0x0E083A14),   # "movs r1, #v; movs r0, #reg"
+             "C": (0x0E083CD2, 0x0E083CDA, 0x0E083CF2, 0x0E083CFA, 0x0E083D12),   # in FPS_FIELDS order
+             "D": (0x0E083FF8, 0x0E084000, 0x0E084018, 0x0E084020, 0x0E084038),
+             "copy2": (0x0E0846DE, 0x0E0846E6, 0x0E0846FE, 0x0E084706, 0x0E08471E)}
+FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
+             "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
+FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units)
+    ("20k", 20, 2, 2), ("19k", 21, 2, 2), ("18k", 22, 2, 2), ("17k", 24, 2, 2), ("16k", 25, 2, 2),
+    ("15k", 27, 2, 2), ("14k", 29, 2, 2), ("13k", 31, 2, 2), ("12k", 33, 2, 2), ("11k", 36, 2, 2),
+    ("10k", 20, 4, 4), ("9k", 22, 4, 4), ("8k", 20, 5, 5), ("7k", 38, 3, 3), ("6k", 33, 4, 4),
+    ("5k", 20, 8, 8), ("4k", 20, 10, 10),
+    ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2))
+FPS_REPLY_LEN = 14                    # + [19] = number of presets
+
+
+def fps_values(i):
+    """{(page, reg): value} for preset index i."""
+    _, k, slow, fast = FPS_PRESETS[i]
+    pair = (0x98, 0x80) if slow * k == 40 else (0x8F, 0x70)
+    return dict(zip(FPS_FIELDS, (slow, fast, pair[0], pair[1], k)))
+
+
+def fps_rate(k, frames):
+    """frames per second for a frame of `frames` units of 07:42 = k."""
+    return 1e6 / (frames * k * 1.25)
+
+
+FPS_TABLE = bytes(fps_values(i)[f] for i in range(len(FPS_PRESETS)) for f in FPS_FIELDS)
+FPS_STUBS = sorted({(f[1], FPS_STOCK[s][j]) for s in FPS_SITES for j, f in enumerate(FPS_FIELDS)})
 
 
 def _sp():
@@ -117,23 +153,29 @@ def save_lines():
     return ["movs r0, #8", "movs r1, #0", f"bl #{SAVE:#x}"]
 
 
-def wget_db_lines(dbget):
+def wget_db_lines(dbget, fps=False):
     """GET 0x96 request length 3 (r4 = packet, inside WGET's push {r4, r5, r6, lr}; r5 = IMG_DB from here on).
     Sets write the saved image and call the firmware's own save scheduler. Branches to `stock` for anything it does
     not handle; returns with the reply length in r3."""
     sp = _sp()
     return (["dbcmd:", "ldrb r0, [r4, #7]"] + sp._addr("r5", IMG_DB) + [f"cmp r0, #{ACT_QUERY}", "beq dbrep",
-             f"cmp r0, #{ACT_HF}", "bne dbset", "ldrb r2, [r4, #8]", "and r2, r2, #1",
-             f"ldrb r0, [r5, #{P_FLAGS}]", f"bic r0, r0, #{F_HF}", "orrs r0, r2", f"strb r0, [r5, #{P_FLAGS}]",
-             "b dbsave", "dbset:",
+             f"cmp r0, #{ACT_HF}", "bne dbset", "ldrb r2, [r4, #8]"]
+            + (["cbz r2, hfst", "subs r2, #1", "lsls r2, r2, #2", "adds r2, #1", "hfst:",      # v: 0 off, else index+1
+                f"ldrb r0, [r5, #{P_FLAGS}]", f"and r0, r0, #{F_LOCK_OFF}"] if fps else
+               ["and r2, r2, #1", f"ldrb r0, [r5, #{P_FLAGS}]", f"bic r0, r0, #{F_HF}"])
+            + ["orrs r0, r2", f"strb r0, [r5, #{P_FLAGS}]", "b dbsave", "dbset:",
              f"cmp r0, #{ACT_SET}", "blo stock", f"cmp r0, #{ACT_SET + 3}", "bhi stock",
              f"subs r0, #{ACT_SET}", "ldrb r2, [r4, #8]", "strb r2, [r5, r0]",
              "dbsave:"] + save_lines() + ["dbrep:"]
             + [x for k in range(4) for x in (f"ldrb r0, [r5, #{k}]", f"strb r0, [r4, #{6 + k}]")]
             + ["movs r6, #0", "dbq:", "mov r0, r6", f"bl #{dbget:#x}", "adds r1, r4, r6", "strb r0, [r1, #10]"]
             + sp._addr("r2", AA96) + ["adds r2, r2, r6", "ldrb r0, [r2, #1]", "strb r0, [r1, #14]",
-               "adds r6, #1", "cmp r6, #4", "bne dbq", f"ldrb r0, [r5, #{P_FLAGS}]", f"and r0, r0, #{F_HF}",
-               "strb r0, [r4, #18]", f"movs r3, #{REPLY_LEN}", "pop {r4, r5, r6, pc}"])
+               "adds r6, #1", "cmp r6, #4", "bne dbq", f"ldrb r0, [r5, #{P_FLAGS}]"]
+            + (["lsrs r2, r0, #1", "bcs hfon", "movs r0, #0", "b hfout", "hfon:", "lsrs r0, r0, #2", "adds r0, #1",
+                "hfout:", "strb r0, [r4, #18]", f"movs r0, #{len(FPS_PRESETS)}", "strb r0, [r4, #19]",
+                f"movs r3, #{FPS_REPLY_LEN}"] if fps else
+               [f"and r0, r0, #{F_HF}", "strb r0, [r4, #18]", f"movs r3, #{REPLY_LEN}"])
+            + ["pop {r4, r5, r6, pc}"])
 
 
 def hf_lines():
@@ -152,6 +194,33 @@ def hf_lines():
     return L
 
 
+def fps_lines(tab):
+    """WFPS: one 8-byte entry stub per (register, stock value) the mode scripts write, each returning r0 = register,
+    r1 = value: the stub's stock value, or the active preset's. Called in place of 'movs r1, #v; movs r0, #reg'
+    right before bl sensor_write_reg; changes r0-r3 only (the scripts never use r2/r3). `tab` = FPS_TABLE."""
+    sp = _sp()
+    L = []
+    for i, (reg, stock) in enumerate(FPS_STUBS):
+        L += [f"fs{i}:", f"movs r1, #{stock:#x}", f"movs r0, #{reg:#x}", "b.w fpsel"]
+    L += ["fpsel:"] + sp._addr("r3", IMG_DB + P_FLAGS) + ["ldrb r3, [r3]", "lsrs r2, r3, #1", "bcc fpr",
+          "lsrs r3, r3, #2", f"cmp r3, #{len(FPS_PRESETS)}", "bhs fpr"]
+    for j, (_, reg) in enumerate(FPS_FIELDS[:-1]):
+        L += [f"movs r2, #{j}", f"cmp r0, #{reg:#x}", "beq fpf"]
+    L += [f"movs r2, #{len(FPS_FIELDS) - 1}", "fpf:", "add r2, r3", "lsls r3, r3, #2", "add r2, r3"]
+    L += sp._addr("r3", tab) + ["ldrb r1, [r3, r2]", "fpr:", "bx lr"]
+    return L
+
+
+def fps_site_edits(wfps):
+    sp = _sp()
+    e = []
+    for script, sites in FPS_SITES.items():
+        for j, site in enumerate(sites):
+            stub = FPS_STUBS.index((FPS_FIELDS[j][1], FPS_STOCK[script][j]))
+            e.append(("fps_site", site, sp.assemble([f"bl #{wfps + 8 * stub:#x}"], site)))
+    return e
+
+
 def hf_site_edits(whf):
     sp = _sp()
     e = []
@@ -164,7 +233,8 @@ def hf_site_edits(whf):
 def site_edits(addrs):
     sp = _sp()
     return ([("debounce_getter", g, sp.assemble([f"movs r0, #{k}", f"b.w #{addrs['DBGET']:#x}"], g))
-             for k, g in enumerate(GETTERS)] + hf_site_edits(addrs["WHF"]))
+             for k, g in enumerate(GETTERS)]
+            + (fps_site_edits(addrs["WFPS"]) if "WFPS" in addrs else hf_site_edits(addrs["WHF"])))
 
 
 # ------------------------------------------------------------------ reference model
@@ -336,6 +406,11 @@ def effective(raw, aa96, panel, lifted, defaults=None):
 
 
 # ------------------------------------------------------------------ checks
+def fps_present(stock, pat):
+    o = FPS_SITES["C"][0] - _sp().IMAGE_BASE
+    return pat[o:o + 4] != stock[o:o + 4]
+
+
 def present(stock, pat):
     sp = _sp()
     g = GETTERS[0] - sp.IMAGE_BASE
@@ -429,30 +504,63 @@ def db_checks(stock, pat, F, out=print):
             out_.append((page, r, v))
         return out_
     scripts = {"B": sp.SCRIPT["B"], "C": sp.SCRIPT["C"], "D": sp.SCRIPT["D"], "copy2": sp.SCRIPT["copy2"]}
-    base = bytearray(pat)                   # the same image with only the six hyper-fps sites back to stock bytes
-    for sites in HF_SITES.values():
+    fps = fps_present(stock, pat)
+    hooked = FPS_SITES if fps else HF_SITES
+    base = bytearray(pat)                   # the same image with only the frame-rate sites back to stock bytes
+    for sites in hooked.values():
         for site in sites:
             o = site - sp.IMAGE_BASE
             base[o:o + 4] = stock[o:o + 4]
     base = bytes(base)
-    for name, entry in scripts.items():
-        ref = script_log(base, entry, 0)
-        for hf in (0, 1, 2, 3, 0xFE):
-            got = script_log(pat, entry, hf)
-            n += 1
-            want = ref
-            if hf & F_HF and name in HF_SITES:
-                want = [(pg, r, HF_VALUES[r][1] if (pg == 6 and r in HF_REGS) else v) for pg, r, v in ref]
-                if sum(1 for pg, r, v in ref if pg == 6 and r in HF_REGS) != 3:
-                    F(f"hyper-fps: script {name} does not write the three page-6 registers once each")
-            if got != want:
-                diff = [(a, b_) for a, b_ in zip(got, want) if a != b_][:4]
-                F(f"hyper-fps {name} hf={hf}: write log differs ({len(got)} vs {len(want)} writes) {diff}")
-        if name == "C":
-            c_vals = {(pg, r): v for pg, r, v in ref if pg == 6 and r in HF_REGS}
-            if any(c_vals.get((6, r)) != HF_VALUES[r][1] for r in HF_REGS):
-                F(f"hyper-fps: script C's page-6 values are {c_vals}, not the assumed 20k set")
-    out("  hyper-fps: scripts B and copy2 match stock when off and use script C's 06:53/6D/6E when on; C and D unchanged")
+    if fps:
+        # the sites hold exactly the stock "movs r1, #v; movs r0, #reg" the stubs reproduce
+        for script, sites in FPS_SITES.items():
+            for j, site in enumerate(sites):
+                o = site - sp.IMAGE_BASE
+                if stock[o:o + 4] != bytes([FPS_STOCK[script][j], 0x21, FPS_FIELDS[j][1], 0x20]):
+                    F(f"frame-rate site {site:#x} ({script}) is not movs r1, #{FPS_STOCK[script][j]:#x}; "
+                      f"movs r0, #{FPS_FIELDS[j][1]:#x}")
+        for i, (name_, k_, slow, fast) in enumerate(FPS_PRESETS):
+            if not (2 <= fast <= slow and slow * k_ >= 40 and 10 <= k_ <= 40):
+                F(f"preset {name_}: frame times out of the allowed range")
+        settings = [(0, None), (F_LOCK_OFF, None), (0xFC, None), (F_HF | len(FPS_PRESETS) << 2, None),
+                    (F_HF | 63 << 2, None)]
+        settings += [(F_HF | i << 2 | lo, i) for i in range(len(FPS_PRESETS)) for lo in ((0, F_LOCK_OFF) if i < 2 else (0,))]
+        for name, entry in scripts.items():
+            ref = script_log(base, entry, 0)
+            where = [n_ for n_, (pg, r, v) in enumerate(ref) if (pg, r) in FPS_FIELDS]
+            if sorted((ref[n_][0], ref[n_][1]) for n_ in where) != sorted(FPS_FIELDS) \
+                    or [ref[n_][2] for n_ in where] != [FPS_STOCK[name][FPS_FIELDS.index(ref[n_][:2])] for n_ in where]:
+                F(f"frame rate: script {name} does not write the five registers once each with the assumed values")
+            for flags, idx in settings:
+                got = script_log(pat, entry, flags)
+                n += 1
+                want = ref if idx is None else [(pg, r, fps_values(idx)[(pg, r)] if (pg, r) in FPS_FIELDS else v)
+                                                for pg, r, v in ref]
+                if got != want:
+                    diff = [(a_, b_) for a_, b_ in zip(got, want) if a_ != b_][:4]
+                    F(f"frame rate {name} flags={flags:#x}: write log differs ({len(got)} vs {len(want)}) {diff}")
+        out(f"  frame rate: B, C, D and copy2 write exactly stock when off or the index is invalid, and each of the "
+            f"{len(FPS_PRESETS)} presets' five values otherwise")
+    else:
+        for name, entry in scripts.items():
+            ref = script_log(base, entry, 0)
+            for hf in (0, 1, 2, 3, 0xFE):
+                got = script_log(pat, entry, hf)
+                n += 1
+                want = ref
+                if hf & F_HF and name in HF_SITES:
+                    want = [(pg, r, HF_VALUES[r][1] if (pg == 6 and r in HF_REGS) else v) for pg, r, v in ref]
+                    if sum(1 for pg, r, v in ref if pg == 6 and r in HF_REGS) != 3:
+                        F(f"hyper-fps: script {name} does not write the three page-6 registers once each")
+                if got != want:
+                    diff = [(a_, b_) for a_, b_ in zip(got, want) if a_ != b_][:4]
+                    F(f"hyper-fps {name} hf={hf}: write log differs ({len(got)} vs {len(want)} writes) {diff}")
+            if name == "C":
+                c_vals = {(pg, r): v for pg, r, v in ref if pg == 6 and r in HF_REGS}
+                if any(c_vals.get((6, r)) != HF_VALUES[r][1] for r in HF_REGS):
+                    F(f"hyper-fps: script C's page-6 values are {c_vals}, not the assumed 20k set")
+        out("  hyper-fps: scripts B and copy2 match stock when off and use script C's 06:53/6D/6E when on; C and D unchanged")
     # 3c. persistence: the firmware's own save routine writes the 6 tail bytes to flash and its boot loader brings
     #     them back (only the flash driver is stubbed); a bad CRC falls back to the factory image (tail = 0)
     SAVE_FN, LOAD_FN, FLASH_RD, FLASH_WR = 0x0E071008, 0x0E071220, 0x0E070F6C, 0x0E070F88

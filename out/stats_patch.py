@@ -231,7 +231,11 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_lines(DB_DEFAULTS)
-        f["WHF"] = dp.hf_lines()
+        if _PERSIST:                     # frame-rate presets (STATSDB: no room, keeps the on/off hyper-fps)
+            f["WFPS"] = dp.fps_lines(addrs.get("FPTAB", CAVE))
+            f["FPTAB"] = dp.FPS_TABLE
+        else:
+            f["WHF"] = dp.hf_lines()
     return f
 
 
@@ -273,7 +277,7 @@ def _wget(features, dbget):
         L += ["b stock"]
     if db:
         import debounce_patch as dp
-        L += dp.wget_db_lines(dbget)
+        L += dp.wget_db_lines(dbget, fps=_PERSIST)
         # wide encodings for every branch to a label, so Keystone never relaxes one (see assemble())
         import re
         L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(stock|dbcmd|dbrep|dbset)$", r"\1.w \2", x)
@@ -423,7 +427,7 @@ def _place(features, known):
         a = (base + len(out) + 3) & ~3
         out += b"\x00\xbf" * ((a - base - len(out)) // 2)
         addrs[name] = a
-        out += assemble(lines, a)
+        out += lines if isinstance(lines, (bytes, bytearray)) else assemble(lines, a)
     return blobs, addrs
 
 
@@ -1147,6 +1151,10 @@ def cmd_check(a):
     nd = 0
     if db:
         nd = dp.db_checks(stock, pat, F)
+        fps = dp.fps_present(stock, pat)
+        if fps == stats:
+            F(f"frame-rate presets {'present' if fps else 'missing'} in a {'stats' if stats else 'non-stats'} DB build")
+        RL = dp.FPS_REPLY_LEN if fps else dp.REPLY_LEN
 
         def get3(img, act, val, raw=(0, 0, 0, 0), blob=None, flags=0):
             e = Emu(img, 1); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
@@ -1169,21 +1177,25 @@ def cmd_check(a):
                 eff = dp.effective(want_raw, (0, 6, 0, 9, 11, 0, 0), 6, 0, DB_DEFAULTS)
                 nd += 1
                 if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes(want_raw) + bytes([3, 0x17]) \
-                        or r3 != dp.REPLY_LEN or list(rep[6:10]) != want_raw or list(rep[10:14]) != eff \
+                        or r3 != RL or list(rep[6:10]) != want_raw or list(rep[10:14]) != eff \
                         or list(rep[14:18]) != [6, 0, 9, 11] or rep[18] != 1 \
                         or [c[0] for c in e.calls] != [dp.SAVE, REPLY_DONE] or e.calls[0][1:] != (8, 0):
                     F(f"debounce set {dp.NAMES[k]}={v}: reply {rep[6:19].hex()} len {r3} calls {e.calls}")
         e, rep, r3 = get3(pat, dp.ACT_QUERY, 0x55, (1, 2, 3, 4), blob, flags=0x02)
         if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([1, 2, 3, 4, 2, 0x17]) \
-                or r3 != dp.REPLY_LEN or list(rep[6:10]) != [1, 2, 3, 4] or rep[18] != 0 \
+                or r3 != RL or list(rep[6:10]) != [1, 2, 3, 4] or rep[18] != 0 \
                 or [c[0] for c in e.calls] != [REPLY_DONE]:
             F(f"debounce query changed RAM, saved, or replied {rep[6:19].hex()}")
-        for flags0 in (0, 2):
-            for v, want in ((1, 1), (0, 0), (0xFF, 1), (2, 0)):
+        hf_cases = ([(v, v, (v - 1) << 2 | 1 if v else 0) for v in (1, 0, 2, 5, len(dp.FPS_PRESETS), 64)] if fps else
+                    [(v, want, want) for v, want in ((1, 1), (0, 0), (0xFF, 1), (2, 0))])
+        for flags0 in (0, 2, 0xFE):
+            for v, want, fl in hf_cases:
                 e, rep, r3 = get3(pat, dp.ACT_HF, v, (0, 0, 0, 0), blob, flags=flags0)
                 nd += 1
-                if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([0, 0, 0, 0, flags0 | want, 0x17]) \
-                        or r3 != dp.REPLY_LEN or rep[18] != want or [c[0] for c in e.calls] != [dp.SAVE, REPLY_DONE]:
+                keep = flags0 & (dp.F_LOCK_OFF if fps else ~dp.F_HF & 0xFF)
+                if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([0, 0, 0, 0, keep | fl, 0x17]) \
+                        or r3 != RL or rep[18] != want or (fps and rep[19] != len(dp.FPS_PRESETS)) \
+                        or [c[0] for c in e.calls] != [dp.SAVE, REPLY_DONE]:
                     F(f"hyper-fps set {v} (flags {flags0}): tail {e.ram(dp.IMG_DB, 6).hex()} reply {rep[18]} "
                       f"len {r3} calls {e.calls}")
         for act in (0x00, 0x7F, 0xBF, 0xC5, 0xC7, 0xC9, 0xFF):
@@ -1209,7 +1221,8 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS} | {x for v in dp.HF_SITES.values() for x in v} if db else set())
+                  if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS}
+                     | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
     for x in range(IMAGE_BASE, IMAGE_BASE + len(pat) - 4, 2):
         if in_cave(x):
             continue

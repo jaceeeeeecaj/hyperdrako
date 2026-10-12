@@ -325,10 +325,14 @@ class Mouse:
     def _db_req(self, action, value=0, tries=3):
         for _ in range(tries):
             n = self.l.xfer(pkt(self.t, 3, 1, 0x96, self.profile, action, value))
-            if n[3] in (12, 13):
+            if n[3] in (12, 13, 14):
                 raw, eff, stock = list(n[6:10]), list(n[10:14]), list(n[14:18])
                 d = {k: {"raw": raw[i], "ms": eff[i], "stock_ms": stock[i]} for i, k in enumerate(DB_NAMES)}
                 d["hyperfps"] = bool(n[18]) if n[3] >= 13 else None
+                # frame-rate presets: None = this build has only hyper-fps on/off (ABLODSTATSDB, older builds);
+                # otherwise "stock" or the preset index
+                d["fps_presets"] = n[19] if n[3] >= 14 else None
+                d["fps"] = (None if n[3] < 14 else "stock" if n[18] == 0 or n[18] > n[19] else n[18] - 1)
                 return d
             time.sleep(0.05)
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
@@ -349,6 +353,40 @@ class Mouse:
         if st is None:
             raise CfgError("this firmware has the debounce command but not hyper-fps: rebuild the DB build")
         return st
+
+    def fps_set(self, idx):
+        """Frame-rate preset (index) or None = stock, saved on the mouse. Returns the click_debounce() dict."""
+        d = self.click_debounce()
+        if d["hyperfps"] is None:
+            raise CfgError("this firmware has the debounce command but no frame-rate control: rebuild the DB build")
+        if d["fps_presets"] is None:
+            if idx not in (None, 0):
+                raise CfgError("this build (ABLODSTATSDB or an older DB build) only has hyper-fps on/off: "
+                               "use 'stock' or '20k', or flash ABLODDB / ABLODLOCKDB for the other presets")
+            return self._db_req(0xC4, 0 if idx is None else 1)
+        if idx is not None and idx >= d["fps_presets"]:
+            raise CfgError(f"preset {FPS_PRESETS[idx][0]} is not in this build (it has {d['fps_presets']} presets)")
+        return self._db_req(0xC4, 0 if idx is None else idx + 1)
+
+    def active_script(self):
+        """Best guess at the sensor script running now: (name, note)."""
+        if self.flag("competition"):
+            return "D", ""
+        poll = self.polling() or 0
+        if poll > 1000:
+            return ("C" if max(self.current_dpi()[1]) > 6999 else "B"), ""
+        if self.flag("hyper"):
+            return "B", " (at 1000 Hz and below this depends on the last mode change; a polling change picks Hyper off)"
+        return "copy2", ""
+
+    def fps_apply(self, idx):
+        """Write the five frame-rate registers now for preset idx (None = the active script's own values).
+        The firmware writes the same values itself at the next mode, DPI or polling change and at power-up."""
+        script, note = self.active_script()
+        vals = fps_values(idx) if idx is not None else dict(zip(FPS_FIELDS, FPS_STOCK[script]))
+        for (page, reg) in ((7, 0x42), (6, 0x53), (6, 0x62), (6, 0x6D), (6, 0x6E)):
+            self.poke(page, reg, vals[(page, reg)])
+        return f"applied now to the active mode ({SCRIPT_TEXT[script]}){note}"
 
     def hyperfps_apply(self, on):
         """Write the three page-6 frame-rate registers now, if the active sensor script is one hyper-fps
@@ -487,6 +525,46 @@ def script_pokes(name, pages=None):
 STATS_PAGE = 16
 DB_NAMES = ("pre", "post", "plock", "relock")
 HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # page 6: (Hyper stock, 20k)
+# Sensor frame-rate presets (ABLODDB / ABLODLOCKDB). Mirrors out/debounce_patch.FPS_PRESETS (a test checks it):
+# name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units). The index is saved on the mouse.
+FPS_FIELDS = ((6, 0x53), (6, 0x62), (6, 0x6D), (6, 0x6E), (7, 0x42))
+FPS_PRESETS = (
+    ("20k", 20, 2, 2), ("19k", 21, 2, 2), ("18k", 22, 2, 2), ("17k", 24, 2, 2), ("16k", 25, 2, 2),
+    ("15k", 27, 2, 2), ("14k", 29, 2, 2), ("13k", 31, 2, 2), ("12k", 33, 2, 2), ("11k", 36, 2, 2),
+    ("10k", 20, 4, 4), ("9k", 22, 4, 4), ("8k", 20, 5, 5), ("7k", 38, 3, 3), ("6k", 33, 4, 4),
+    ("5k", 20, 8, 8), ("4k", 20, 10, 10),
+    ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2))
+FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
+             "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
+SCRIPT_TEXT = {"B": "Hyper", "C": "Hyper above 6999 DPI", "D": "CE", "copy2": "Hyper off"}
+
+
+def fps_values(i):
+    """{(page, reg): value} for preset index i (same rule as the firmware table)."""
+    _, k, slow, fast = FPS_PRESETS[i]
+    pair = (0x98, 0x80) if slow * k == 40 else (0x8F, 0x70)
+    return dict(zip(FPS_FIELDS, (slow, fast, pair[0], pair[1], k)))
+
+
+def fps_range(unit, slow, fast):
+    """Text for a frame-time setting: 'fixed 16.0k fps' or '13.3k-20.0k fps (variable)'."""
+    lo, hi = 1e3 / (slow * unit * 1.25), 1e3 / (fast * unit * 1.25)
+    if slow == fast:
+        return f"fixed {hi:.1f}k fps (frame {fast * unit * 1.25:g} us)"
+    return f"{lo:.1f}k-{hi:.1f}k fps, variable (frames {fast * unit * 1.25:g}-{slow * unit * 1.25:g} us)"
+
+
+def fps_text(i):
+    _, k, slow, fast = FPS_PRESETS[i]
+    return fps_range(k, slow, fast)
+
+
+def fps_index(name):
+    names = [p[0] for p in FPS_PRESETS]
+    v = str(name).strip().lower().replace("fps", "")
+    if v in names:
+        return names.index(v)
+    raise CfgError(f"unknown frame-rate preset {name!r}: use 'stock' or one of {', '.join(names)} (fps-list)")
 DB_TEXT = {"pre": "press debounce (before the click)", "post": "release debounce (after the click)",
            "plock": "lockout after a press", "relock": "lockout after a release"}
 
@@ -674,7 +752,11 @@ def show_hyperdrako(m):
         tag = lambda k: {255: " (stock)", 0: " (default)"}.get(d[k]["raw"], "")
         print(f"  {'click timing':<13s} : pre {d['pre']['ms']} ms{tag('pre')}, post {d['post']['ms']} ms{tag('post')}, "
               f"plock {d['plock']['ms']} ms{tag('plock')}, relock {d['relock']['ms']} ms{tag('relock')}")
-        if d.get("hyperfps") is not None:
+        if d.get("fps") is not None:
+            f = d["fps"]
+            print(f"  {'frame rate':<13s} : " + ("stock (each mode's own)" if f == "stock"
+                                               else f"{FPS_PRESETS[f][0]}: {fps_text(f)}"))
+        elif d.get("hyperfps") is not None:
             print(f"  {'hyper-fps':<13s} : {'on' if d['hyperfps'] else 'off'}")
     if lock is not None:
         print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
@@ -1110,11 +1192,17 @@ def build_parser():
     sub.add_parser("debounce-stock", help="all four debounce values back to the firmware's own (stock behaviour)")
     sub.add_parser("debounce-default", help="all four debounce values back to the build defaults "
                                             "(eager press, post = the panel's debounce)")
-    sub.add_parser("hyperfps-status", help="hyper-fps on/off (DB builds): Hyper's own tuning at CE's 20k frame "
-                                           "rate")
+    sub.add_parser("fps-list", help="the sensor frame-rate presets (ABLODDB / ABLODLOCKDB)")
+    sub.add_parser("fps-status", help="the frame-rate setting saved on the mouse")
+    fs = sub.add_parser("fps-set", help="sensor frame rate, saved on the mouse: 'stock' or a preset from fps-list "
+                                        "(e.g. 16k, 10k, 10-20k); also writes the registers now")
+    fs.add_argument("preset")
+    fs.add_argument("--no-apply", action="store_true", help="only save; takes effect at the next mode, DPI or "
+                                                            "polling change, or power-up")
+    sub.add_parser("hyperfps-status", help="same as fps-status (hyper-fps on = the 20k preset)")
     for x in ("on", "off"):
-        hp = sub.add_parser("hyperfps-" + x, help=f"hyper-fps {x} (saved on the mouse); also writes the "
-                                                    "frame-rate registers now when the active script is Hyper's")
+        hp = sub.add_parser("hyperfps-" + x, help=f"hyper-fps {x}: fps-set {'20k' if x == 'on' else 'stock'} "
+                                                    "(saved on the mouse; also writes the registers now)")
         hp.add_argument("--no-apply", action="store_true", help="only set the switch; takes effect at the next "
                                                                 "mode change, sensor re-init or replug")
     sub.add_parser("stats-on", help="start counting (ABLODSTATS build; counting is off after power-up)")
@@ -1266,15 +1354,39 @@ def main(argv=None):
             for line in db_lines(d):
                 print(line)
             print("(saved on the mouse: kept after power-off; factory reset in the panel clears it)")
-        elif a.cmd == "hyperfps-status":
-            st = m.click_debounce()["hyperfps"]
-            print("hyper-fps: " + ("not in this build" if st is None else "on" if st else "off"))
-        elif a.cmd in ("hyperfps-on", "hyperfps-off"):
-            on = a.cmd == "hyperfps-on"
-            st = m.hyperfps_set(on)
-            print(f"hyper-fps {'on' if st else 'off'} (saved on the mouse: kept after power-off)")
-            if not a.no_apply:
-                print(m.hyperfps_apply(on))
+        elif a.cmd == "fps-list":
+            for i, (name, k, slow, fast) in enumerate(FPS_PRESETS):
+                print(f"  {name:8s} {fps_range(k, slow, fast)}")
+            print("  stock    each mode's own: Hyper 13.3k-20k, CE and Hyper above 6999 DPI fixed 20k, "
+                  "Hyper off 6.7k-20k")
+            print("Rates are computed from the registers (unit 07:42 x 1.25 us); the sensor's oscillator drifts "
+                  "with temperature, so they are approximate.")
+        elif a.cmd in ("fps-status", "hyperfps-status"):
+            d = m.click_debounce()
+            if d["hyperfps"] is None:
+                print("frame rate: not in this build")
+            elif d["fps"] is None:
+                print("hyper-fps: " + ("on (20k)" if d["hyperfps"] else "off (stock)") +
+                      "  (this build has only hyper-fps on/off)")
+            else:
+                f = d["fps"]
+                print("frame rate: " + ("stock (each mode's own)" if f == "stock"
+                                        else f"{FPS_PRESETS[f][0]}: {fps_text(f)}"))
+        elif a.cmd in ("fps-set", "hyperfps-on", "hyperfps-off"):
+            want = a.preset if a.cmd == "fps-set" else "20k" if a.cmd == "hyperfps-on" else "stock"
+            idx = None if want.strip().lower() == "stock" else fps_index(want)
+            d = m.fps_set(idx)
+            if d["fps"] is None:                       # on/off-only build
+                print(f"hyper-fps {'on (20k)' if d['hyperfps'] else 'off (stock)'} (saved on the mouse)")
+                if not a.no_apply:
+                    print(m.hyperfps_apply(d["hyperfps"]))
+            else:
+                f = d["fps"]
+                print("frame rate: " + ("stock (each mode's own)" if f == "stock"
+                                        else f"{FPS_PRESETS[f][0]}: {fps_text(f)}") +
+                      " (saved on the mouse: kept after power-off)")
+                if not a.no_apply:
+                    print(m.fps_apply(None if f == "stock" else f))
         elif a.cmd in ("stats-on", "stats-off"):
             st = m.stats_switch(a.cmd == "stats-on")
             print(f"telemetry counting {'on' if st else 'off'} (resets to off at power-up)")

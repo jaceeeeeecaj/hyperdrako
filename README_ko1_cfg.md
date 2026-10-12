@@ -52,7 +52,7 @@ ko1 cfg get dpi-now       # e.g. "800 DPI (stage 2)"
 | `stats-on` / `stats-off` | Switch counting on/off. Off after every power-up (`ABLODSTATS` firmware). |
 | `lock-status` / `lock-on [--lead US]` / `lock-off` / `lock-lead US` | Sensor-read phase lock at 1/2/4 kHz: show, switch, set the lead. On after power-up, lead 80 µs (`ABLODLOCK` / `ABLODSTATS` firmware). See [README_latency.md](README_latency.md). |
 | `debounce-status` / `debounce-set [--pre] [--post] [--plock] [--relock]` / `debounce-stock` / `debounce-default` | Click debounce: show the values in effect, set them (ms 0..100, `stock` or `default`), or go back to stock or the build defaults. Saved on the mouse (`ABLODDB` / `ABLODLOCKDB` / `ABLODSTATSDB` firmware). See [README_debounce.md](README_debounce.md). |
-| `hyperfps-status` / `hyperfps-on` / `hyperfps-off [--no-apply]` | Hyper's tuning at CE's 20k frame rate (sensor page 6 `53/6D/6E`), saved on the mouse (DB builds). See [README_debounce.md](README_debounce.md). |
+| `fps-list` / `fps-status` / `fps-set PRESET\|stock [--no-apply]` | Sensor frame rate: fixed 4k–20k fps or variable ranges, in every mode, saved on the mouse (ABLODDB / ABLODLOCKDB; ABLODSTATSDB only `stock`/`20k`). `hyperfps-on`/`-off`/`-status` are kept as aliases. See [README_debounce.md](README_debounce.md#frame-rate-abloddb--ablodlockdb). |
 | `peek REG` | Read one page-0 sensor register (`LOD`/`ABLOD` firmware). |
 | `watch [REG ...] [--interval S] [--count N]` | Live view of sensor registers; press 1–9 to tag steps. SQUAL alone also works on stock firmware. |
 | `setdown [--seconds S]` | Windows: per landing, the time from the sensor's "landed" flag to the first cursor movement (`LOD`/`ABLOD` firmware). |

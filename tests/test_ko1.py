@@ -259,6 +259,31 @@ def test_cfg_debounce():
     sim.regs[(1, 0x93)] = 1; sim.pokes = []                               # CE on: nothing poked
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-off"])
     assert code == 0 and sim.db_hf == 0 and "CE is on" in out and sim.pokes == [], (out, sim.pokes)
+    # frame-rate presets (ABLODDB / ABLODLOCKDB): 14-byte reply, value 0 = stock, else index + 1
+    sim.fps_presets = len(ko1_cfg.FPS_PRESETS); sim.regs[(1, 0x93)] = 0; sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
+    i16 = [p[0] for p in ko1_cfg.FPS_PRESETS].index("16k")
+    assert code == 0 and sim.db_hf == i16 + 1 and "16k: fixed 16.0k fps" in out and "applied now" in out \
+        and sorted(sim.pokes) == sorted([(7, 0x42, 25), (6, 0x53, 2), (6, 0x62, 2), (6, 0x6D, 0x8F), (6, 0x6E, 0x70)]), \
+        (out, sim.pokes)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
+    assert code == 0 and "frame rate    : 16k: fixed 16.0k fps" in out, out
+    sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-on"])
+    assert code == 0 and sim.db_hf == 1 and "20k: fixed 20.0k fps" in out \
+        and (6, 0x6D, 0x98) in sim.pokes and (7, 0x42, 0x14) in sim.pokes, (out, sim.pokes)
+    sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "stock"])
+    assert code == 0 and sim.db_hf == 0 and "stock" in out and (6, 0x62, 2) in sim.pokes, (out, sim.pokes)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "10-20k", "--no-apply"])
+    assert code == 0 and "10.0k-20.0k fps, variable" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "33k"])
+    assert code != 0 and "fps-list" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-list"])
+    assert code == 0 and "4k" in out and "fixed 4.0k fps" in out, out
+    sim.fps_presets = None                                                # on/off-only build: presets refused
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
+    assert code != 0 and "only has hyper-fps on/off" in out, out
 
 
 def test_debounce_builds_reproducible_and_checked():
@@ -278,6 +303,10 @@ def test_debounce_builds_reproducible_and_checked():
     import importlib.util
     spec = importlib.util.spec_from_file_location("debounce_patch", os.path.join(out, "debounce_patch.py"))
     dp = importlib.util.module_from_spec(spec); spec.loader.exec_module(dp)
+    # the configurator's preset table is the firmware's
+    assert ko1_cfg.FPS_PRESETS == dp.FPS_PRESETS and ko1_cfg.FPS_FIELDS == dp.FPS_FIELDS \
+        and ko1_cfg.FPS_STOCK == dp.FPS_STOCK
+    assert all(ko1_cfg.fps_values(i) == dp.fps_values(i) for i in range(len(dp.FPS_PRESETS)))
     # the model: eager press, chatter and release bounce filtered by post, double clicks kept
     for name, (edges, clicks) in dp.traces().items():
         ev = dp.model(edges, 0, 5, 10, 10)

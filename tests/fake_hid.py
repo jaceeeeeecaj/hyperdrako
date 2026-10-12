@@ -111,8 +111,9 @@ class SimMouse:
             self.peek_sel = p[7]
         elif (group, cmd) == (1, 0x96) and p[3] == 3 and getattr(self, "db", None) is not None \
                 and (0xC0 <= p[7] <= 0xC4 or p[7] == 0xC8):
+            nf = getattr(self, "fps_presets", None)      # None: on/off-only firmware (13-byte reply)
             if p[7] == 0xC4:
-                self.db_hf = p[8] & 1
+                self.db_hf = p[8] if nf else p[8] & 1
             elif p[7] != 0xC8:
                 self.db[p[7] - 0xC0] = p[8]
             stock = self.db_stock                       # firmware's own: press defer, release defer, locks
@@ -120,6 +121,8 @@ class SimMouse:
             eff = [stock[i] if b == 255 else dflt[i] if b == 0 else b - 1 for i, b in enumerate(self.db)]
             n[3] = 13; n[6:10] = bytes(self.db); n[10:14] = bytes(eff); n[14:18] = bytes(stock)
             n[18] = getattr(self, "db_hf", 0)
+            if nf:
+                n[3] = 14; n[19] = nf
         elif (group, cmd) == (1, 0x96) and p[3] == 2 and getattr(self, "stats", None) is not None:
             if p[7] == 0xFF:
                 self.stats[:124] = bytes(124); self.stats[128:176] = bytes(48); self.stats[180:188] = bytes(8); self.stats[190] = 0; n[3] = 1; n[6] = self.stats[124]

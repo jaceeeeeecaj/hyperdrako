@@ -1,4 +1,4 @@
-# Click debounce and hyper-fps (ABLODDB builds)
+# Click debounce and frame rate (DB builds)
 
 **Status:** built and checked in emulation. **Not yet run on a mouse.**
 
@@ -42,38 +42,81 @@ runs that code and requires its output to match the model.
 `post + plock` merge into one. With the defaults that is about 4–10 ms, far below a human double click
 (40 ms or more).
 
-## Hyper-fps (also in the DB builds)
+## Frame rate (ABLODDB / ABLODLOCKDB)
 
-CE does two things at once: it runs the sensor at a 20k frame rate, and it changes the sensor's processing.
-Hyper-fps gives you only the first, with Hyper's own processing. When it is on, Hyper's scripts (`B`, and `copy2`
-on the ≤1 kHz / Hyper-off path) write CE's frame-rate registers instead of their own:
+### How the sensor's frame rate works
 
-| Register (page 6) | Hyper stock (12k) | Hyper-fps / CE (20k) |
-|---|---|---|
-| `0x53` frame rate | `03` | `02` |
-| `0x6D` | `8F` | `98` |
-| `0x6E` | `70` | `80` |
+The sensor takes one picture per frame. Three registers set how long a frame may take:
 
-* **Defaults:** off until you switch it on; the setting is saved. Nothing else in pages 05/09 (CE's processing)
-  changes.
-* **Not affected:** script C (Hyper above 6999 DPI) and CE are already 20k.
+| Register | Meaning |
+|---|---|
+| `07:42` | time unit, value × 1.25 µs |
+| `06:53` | longest frame, in units: the **lowest** frame rate |
+| `06:62` | shortest frame, in units: the **highest** frame rate |
+
+With both limits equal the rate is fixed; otherwise the sensor picks a frame length inside the range itself
+(the datasheet's "self-adjusting variable frame rate"; what drives the choice is not documented). The formula
+comes from a firmware developer and matches PixArt's mode recipes, which the firmware's scripts copy exactly:
+
+| Mode | Script | PixArt recipe | Unit | Frames | Frame rate |
+|---|---|---|---|---|---|
+| Hyper | B | Corded, < 7000 cpi | 25 µs | 75–50 µs | ~13.3k–20k, variable |
+| Hyper > 6999 DPI | C | Corded, ≥ 7000 cpi | 25 µs | 50 µs | 20k, fixed |
+| CE | D | Corded, ≥ 7000 cpi + extras | 25 µs | 50 µs | 20k, fixed |
+| Hyper off | `copy2` | Low Power | 50 µs | 150–50 µs | ~6.7k–20k, variable |
+
+`06:6D`/`06:6E` change together with these in PixArt's recipes; their meaning is undocumented. The presets use
+C's pair (`98`/`80`) only for a fixed 50 µs frame (as C and CE do) and Hyper's pair (`8F`/`70`) otherwise (as
+stock Hyper does, whose frames already range from 50 to 75 µs).
+
+### Presets
+
+A preset sets all five registers in every mode script (B, C, D and `copy2`), so it means the same thing in
+every mode. `stock` leaves each mode its own values.
+
+| Preset | Setting | | Preset | Setting |
+|---|---|---|---|---|
+| `20k` | fixed 20.0k (unit 25 µs × 2) | | `10k` | fixed 10.0k (25 µs × 4) |
+| `19k` | fixed 19.0k (26.25 µs × 2) | | `9k` | fixed 9.1k (27.5 µs × 4) |
+| `18k` | fixed 18.2k (27.5 µs × 2) | | `8k` | fixed 8.0k (25 µs × 5) |
+| `17k` | fixed 16.7k (30 µs × 2) | | `7k` | fixed 7.0k (47.5 µs × 3) |
+| `16k` | fixed 16.0k (31.25 µs × 2) | | `6k` | fixed 6.1k (41.25 µs × 4) |
+| `15k` | fixed 14.8k (33.75 µs × 2) | | `5k` | fixed 5.0k (25 µs × 8) |
+| `14k` | fixed 13.8k (36.25 µs × 2) | | `4k` | fixed 4.0k (25 µs × 10) |
+| `13k` | fixed 12.9k (38.75 µs × 2) | | `13-20k` | 13.3k–20k (= stock Hyper) |
+| `12k` | fixed 12.1k (41.25 µs × 2) | | `10-20k` | 10k–20k |
+| `11k` | fixed 11.1k (45 µs × 2) | | `8-20k` | 8k–20k |
+| | | | `6.7-20k` | 6.7k–20k |
+| | | | `5-20k` | 5k–20k |
+
+* **Limits:** no preset is faster than 20k (50 µs, the fastest any PixArt recipe uses), and the unit stays
+  between 25 and 50 µs, the two values PixArt uses. Whether `07:42` also changes other internal timings is
+  unknown; presets at a 25 µs unit (20k, 10k, 8k, 5k, 4k and all ranges) change only the frame limits.
+* **Accuracy:** computed, not measured; the internal oscillator drifts with temperature.
+* **Saved:** the preset is stored on the mouse (flags byte of the saved settings: bit 0 = override on, bits 2–7
+  = preset index). `hyperfps-on` from earlier builds is preset `20k`, so a saved "on" carries over.
+* **ABLODSTATSDB** has no code room for the presets and keeps the earlier hyper-fps: `stock` or `20k`, Hyper's
+  scripts only (`06:53/6D/6E`).
 
 ```
-.\ko1 cfg hyperfps-on        # switch on and, if Hyper's script is active, write the three registers now
-.\ko1 cfg hyperfps-off       # back to 12k
-.\ko1 cfg hyperfps-status
+.\ko1 cfg fps-list               # all presets with their frame times
+.\ko1 cfg fps-set 16k            # save and write the registers now
+.\ko1 cfg fps-set 10-20k --no-apply
+.\ko1 cfg fps-set stock
+.\ko1 cfg fps-status
 ```
 
-Once it is on, it stays on across sensor re-inits, mode changes, DPI and polling changes, and power-off (saved).
+`fps-set` also writes the registers at once for the mode it believes is active (at 1000 Hz and below that is a
+guess between Hyper and Hyper off); the firmware writes them itself at every mode, DPI or polling change and at
+power-up.
 
-**Checked in emulation:**
-* scripts B and `copy2` write exactly the stock sequence when it is off
-* with it on, the same sequence except those three values
-* C and D are unchanged
-* the command and the stats-reset change are tested
-
-The 20k effect itself is the public finding for `0x0653` (`02` = 20k, `03` = 12k); it was not measured on this
-mouse.
+**Checked in emulation** (`debounce_patch.py check`, run by `ko1 patch`):
+* each of B, C, D and `copy2` writes exactly its stock sequence when the override is off, the index is out of
+  range, or only the lock bit is set
+* with each of the 22 presets, the same sequence with only the five registers changed to the preset's values
+* every hook site holds the stock instruction pair the stubs reproduce
+* the command: set, query, the stored flags byte (the lock bit kept), the reply and the preset count
+* a corrupted table byte is caught (tested by corrupting the built image)
 
 ## Build and flash
 
@@ -102,7 +145,7 @@ The published hexes in `out/` are listed in `out/SHA256SUMS`.
 .\ko1 cfg debounce-default                      # back to the build defaults
 ```
 
-**Saved settings:** debounce, hyper-fps and (in ABLODDB / ABLODLOCKDB) the phase lock's on/off and lead are
+**Saved settings:** debounce, the frame rate and (in ABLODDB / ABLODLOCKDB) the phase lock's on/off and lead are
 stored in 6 free bytes of the mouse's saved settings image, and the firmware's own save routine writes them to
 flash. They survive power-off and reflashing any of these builds. They are global, not per profile.
 

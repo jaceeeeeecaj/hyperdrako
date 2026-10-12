@@ -26,7 +26,7 @@ void your warranty. You do this at your own risk. The receiver (dongle) firmware
   - [See what is set](#see-what-is-set)
   - [Panel settings](#panel-settings)
   - [Click debounce](#click-debounce-db-builds-saved)
-  - [Hyper-fps](#hyper-fps-db-builds-saved)
+  - [Frame rate](#frame-rate-db-builds-saved)
   - [Phase lock](#phase-lock-lock-builds)
   - [Measuring](#measuring)
 - [Saved settings](#saved-settings)
@@ -47,8 +47,8 @@ void your warranty. You do this at your own risk. The receiver (dongle) firmware
 | **Any lift-off distance** (LOD) | Any raw LOD code, saved per profile; the panel's 1 mm / 2 mm presets can be rebuilt; sensor register poke/peek for research. | [README_lod.md](README_lod.md) |
 | **Phase lock** (LOCK) | Times each sensor read to land just before the radio frame that sends it, instead of drifting against the receiver's clock. On your mouse at 2 and 4 kHz, the reading a frame carries is about 86 µs old on average (lead 80 µs); with a 64 µs lead it was 117 µs at 2 kHz. | [README_latency.md](README_latency.md) |
 | **Click debounce** (DB) | The stock "debounce" delays every click. hyperdrako reports the click at first contact and debounces **after** it, so chatter and accidental double clicks are filtered without input delay. Four timings, adjustable. | [README_debounce.md](README_debounce.md) |
-| **Hyper-fps** (DB) | Hyper mode at CE's 20k frame rate, without CE's extra sensor processing. Switch on/off. | [README_debounce.md](README_debounce.md#hyper-fps-also-in-the-db-builds) |
-| **Saved settings** (DB) | Debounce, hyper-fps and the lock's on/off and lead are saved on the mouse like panel settings. | [Saved settings](#saved-settings) |
+| **Frame rate** (DB) | Stock Hyper lets the sensor's frame rate float between about 13.3k and 20k fps. Pick a fixed rate from 4k to 20k fps, or a variable range, for every mode. Saved. ABLODSTATSDB has only 20k on/off. | [README_debounce.md](README_debounce.md#frame-rate-abloddb--ablodlockdb) |
+| **Saved settings** (DB) | Debounce, frame rate and the lock's on/off and lead are saved on the mouse like panel settings. | [Saved settings](#saved-settings) |
 | **On-mouse telemetry** (STATS) | Counters for sensor reads, health checks, re-inits, radio ACKs/retries/hops, link drops and read-to-radio timing, read live. | [README_stats.md](README_stats.md) |
 
 Tools: `ko1 fw` (dump, verify, flash), `ko1 cfg` (all settings, plus the commands above), `ko1 cfg link`
@@ -63,8 +63,8 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, hyper-fps, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `7875a911…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `61035bc2…` |
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `db994c9b…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `7747d6d6…` |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
 | ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
@@ -120,7 +120,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg hyperfps-on
+.\ko1 cfg fps-set 20k
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg lock-on
 .\ko1 cfg show
@@ -155,12 +155,12 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg hyperfps-on
+.\ko1 cfg fps-set 20k
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
 
-Debounce and hyper-fps are saved on the mouse. Tuning: [click debounce](#click-debounce-db-builds-saved).
+Debounce and the frame rate are saved on the mouse. Tuning: [click debounce](#click-debounce-db-builds-saved).
 
 
 #### ABLODSTATSDB quick start
@@ -189,14 +189,14 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg hyperfps-on
+.\ko1 cfg fps-set 20k
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 .\ko1 cfg stats-on; .\ko1 cfg stats-reset
 .\ko1 cfg stats --once      # after some play
 ```
 
-Debounce and hyper-fps are saved. The lock starts on with lead 80 µs at every power-up; `lock-lead` / `lock-off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
+Debounce and the frame rate (this build: `stock` or `20k` only) are saved. The lock starts on with lead 80 µs at every power-up; `lock-lead` / `lock-off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
 
 
 #### ABLODSTATS quick start
@@ -228,7 +228,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg stats --once      # after some play
 ```
 
-Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
+Lock settings are live only (on, 80 µs at every power-up). No debounce or frame-rate control in this build.
 
 
 #### ABLODLOCK quick start
@@ -259,7 +259,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg show
 ```
 
-Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
+Lock settings are live only (on, 80 µs at every power-up). No debounce or frame-rate control in this build.
 
 
 #### ABLOD quick start
@@ -339,7 +339,7 @@ reported as `OK` or `MISMATCH`.
 > | Setting | Value | Command |
 > |---|---|---|
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
-> | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
+> | Frame rate | **fixed 20k** | `.\ko1 cfg fps-set 20k` |
 > | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
 > | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10` |
@@ -352,7 +352,7 @@ The same, in one paste:
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg hyperfps-on
+.\ko1 cfg fps-set 20k
 .\ko1 cfg lock-on
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
@@ -373,7 +373,7 @@ profile 1 of 3
   debounce      : 5 ms (panel setting)
 hyperdrako
   click timing  : pre 0 ms (default), post 5 ms (default), plock 20 ms (default), relock 20 ms (default)
-  hyper-fps     : on
+  frame rate    : 20k: fixed 20.0k fps (frame 50 us)
   phase lock    : on, lead 80 us
 ```
 
@@ -431,17 +431,26 @@ relock   10 ms  set       20 ms  lockout after a release
 
   Full explanation: [README_debounce.md](README_debounce.md).
 
-### Hyper-fps (DB builds, saved)
+### Frame rate (DB builds, saved)
 
 ```text
-PS> .\ko1 cfg hyperfps-on
-hyper-fps on (saved on the mouse: kept after power-off)
-applied now (06:53/6D/6E written)
+PS> .\ko1 cfg fps-set 16k
+frame rate: 16k: fixed 16.0k fps (frame 62.5 us) (saved on the mouse: kept after power-off)
+applied now to the active mode (Hyper)
 ```
 
-* **What it does:** Hyper's own sensor tuning at CE's 20k frame rate.
-* **Commands:** `hyperfps-off` and `hyperfps-status`.
-* **No effect:** with CE on, or with Hyper above 6999 DPI. Those modes already run at 20k.
+* **What it is:** the sensor takes one picture per frame and may vary the frame length between two limits. Stock
+  Hyper allows 50–75 µs (about 13.3k–20k fps); CE and Hyper above 6999 DPI are fixed at 20k; Hyper off
+  allows about 6.7k–20k.
+* **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step), and variable ranges `13-20k`,
+  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
+  mode its own.
+* **Trade-off:** faster frames give fresher data and more headroom at speed, with less light per picture (and a
+  little more battery). Slower frames give more light per picture, but each frame adds to the delay.
+* **Other commands:** `fps-status`; `hyperfps-on` / `hyperfps-off` are kept as `fps-set 20k` / `fps-set stock`.
+* **ABLODSTATSDB:** only `stock` and `20k` (no code room for the rest).
+* **Accuracy:** rates are computed from the registers; the sensor's oscillator drifts with temperature.
+  Exact presets: 20k, 16k, 10k, 8k, 5k, 4k; the others are within 2 %.
 
 ### Phase lock (LOCK builds)
 
@@ -475,7 +484,7 @@ some readings miss their frame and wait a whole radio slot. Measured on a KO-ONE
 
 ## Saved settings
 
-In the DB builds, debounce, hyper-fps and (ABLODLOCKDB) the lock's on/off and lead are stored in 6 free
+In the DB builds, debounce, the frame rate and (ABLODLOCKDB) the lock's on/off and lead are stored in 6 free
 bytes of the mouse's own saved settings, and the firmware's own save routine writes them to flash. They survive
 power-off and reflashing any DB build.
 
@@ -493,7 +502,7 @@ Builds without DB keep their lock settings live only (back to on / 80 µs at eve
 | Pointer dead after an aborted flash or dump | The mouse is still in its bootloader: `.\ko1 fw exit-bl`, or unplug and replug. A dump never writes flash. |
 | A flash stopped halfway | Do **not** unplug. Run the same `flash` command again; it detects the bootloader and carries on. |
 | Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#ablod-quick-start)), or the official image, then report it. |
-| Settings behave strangely after flashing | `.\ko1 cfg debounce-default`, `.\ko1 cfg hyperfps-off`, `.\ko1 cfg lock-on`, or the panel's factory reset. |
+| Settings behave strangely after flashing | `.\ko1 cfg debounce-default`, `.\ko1 cfg fps-set stock`, `.\ko1 cfg lock-on`, or the panel's factory reset. |
 | `could not open` | Close the CRDRAKO panel and other mouse software; they hold the device. |
 | `could not pick a unique config interface` | Add `--node "<path from .\ko1 fw list>"`. |
 | `.\ko1` not found | You are in the wrong folder: `dir -Recurse -Filter ko1.cmd`, then `cd` there. |
@@ -509,7 +518,7 @@ Don't press **Update** in the CRDRAKO web panel: it puts the stock firmware back
 | ABLOD: raw LOD, poke/peek/watch, setdown/gaps | used on a KO-ONE, also through the 8K receiver |
 | ABLODSTATS: telemetry, phase lock (current version), lead 64/80/96 at 2 and 4 kHz | used on a KO-ONE: numbers above |
 | Downshift fix (A/B) | offline checks only; add your results |
-| **DB builds**: click debounce, hyper-fps, saved settings | **emulation only so far.** The receiver-reset bug of an earlier lock build was found on a mouse and fixed; the checker now guards against that class of bug. |
+| **DB builds**: click debounce, frame rate, saved settings | **emulation only so far.** The receiver-reset bug of an earlier lock build was found on a mouse and fixed; the checker now guards against that class of bug. |
 
 ## Requirements and other platforms
 
@@ -578,7 +587,7 @@ draw a slow 45° line: it must keep its angle at slow and fast speeds.
 
 | Document | What it covers |
 |---|---|
-| [README_debounce.md](README_debounce.md) | Click debounce and hyper-fps: stock behaviour, the new algorithm, commands, test plan. |
+| [README_debounce.md](README_debounce.md) | Click debounce and frame rate: stock behaviour, the new algorithm, commands, test plan. |
 | [README_latency.md](README_latency.md) | End-to-end latency from sensor to USB, the phase lock and how to measure it. |
 | [README_stats.md](README_stats.md) | The telemetry builds and every counter. |
 | [README_lod.md](README_lod.md) | Lift-off distance: the LOD builds, landing behaviour, research tools. |
