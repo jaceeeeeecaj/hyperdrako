@@ -42,10 +42,7 @@ PROFILES, PROFILE_SIZE = 0x230064F0, 0xD6   # [4] = active profile index; profil
 LIFTED = 0x230083C0                   # atomic: 1 while the mouse is lifted (liftoff thread)
 GETTERS = (0x0E06A89C, 0x0E06A8B4, 0x0E06A8C0, 0x0E06A8CC)   # return AA96[1], [2], [3], [4]
 NAMES = ("pre", "post", "plock", "relock")
-# setting bytes inside the stats/lock RAM block (0x2300B7A8 + offset); all four are unused by every other build:
-#   125..127 = the upper bytes of the stats on/off word (only byte 124 is ever accessed), 177 = byte 1 of the lock
-#   word (0 lock switch, 2..3 lead). Reset (0xFF) zeroes neither.
-DB_OFF = (125, 126, 127, 177)
+DB_OFF = (0, 1, 2, 3)                 # offsets from IMG_DB
 STOCK, PANEL = 0xFF, 0xFE             # default codes
 DEFAULTS = {"pre": 0, "post": PANEL, "plock": STOCK, "relock": STOCK}
 A977, BTN_SIZE = 0x2300A977, 12
@@ -53,6 +50,23 @@ EDGE_FN, TIMER_FN = 0x23000E10, 0x23000F3C        # run addresses (RAM code)
 DISPATCH, START_TIMER = 0x230016AC, 0x23000C60
 RAMCODE, RAMCODE_END, RAMCODE_SRC = 0x23000C58, 0x23003820, 0x0E086AB4
 ACT_SET, ACT_QUERY = 0xC0, 0xC8
+# hyper-fps: Hyper's own scripts (B; copy2 on the <=1 kHz / Hyper-off path) at script C's frame-rate setting
+ACT_HF = 0xC4                         # [8] = 1 on / 0 off; reply [18] = state
+# ---- persistent settings: the 6 bytes after the CRC of the saved settings image (RAM copy 0x230064F0, 656 bytes,
+# saved whole to flash 0x1A7000 by 0x0E071008, loaded whole at boot, zero in the factory default image). No stock
+# code addresses them (analysis/settings_store.md). All zero = build defaults.
+IMG = 0x230064F0
+IMG_DB = IMG + 0x28A                  # [0..3] pre/post/plock/relock, [4] flags, [5] lock lead / 4 us
+P_FLAGS, P_LEAD = 4, 5
+F_HF, F_LOCK_OFF = 1, 2               # flag bits: hyper-fps on; phase lock OFF (0 = on, the default)
+SAVE = 0x0E0711A4                     # the panel setters' "config changed" call: (8, 0) schedules the flash save
+DB_MAX_MS = 100                       # read-time clamp: the tail is outside the CRC, so a bad byte stays harmless
+HF_REGS = (0x53, 0x6D, 0x6E)          # sensor page 0x06
+HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # (B/copy2 stock, script C = 20k)
+HF_SITES = {"B": (0x0E0839D4, 0x0E0839F4, 0x0E0839FC),                     # "movs r1, #v; movs r0, #reg"
+            "copy2": (0x0E0846DE, 0x0E0846FE, 0x0E084706)}                 # right before bl sensor_write_reg
+WRITE_REG, READ_REG = 0x0E06BDB8, 0x0E06BE28
+REPLY_LEN = 13
 
 
 def _sp():
@@ -74,51 +88,83 @@ def raw_code(ms):
 
 # ------------------------------------------------------------------ code
 def dbget_lines(defaults=None):
-    """DBGET: r0 = value index 0..3 -> r0 = ms. Changes only r0 and r3 (like the stock getter)."""
+    """DBGET: r0 = value index 0..3 -> r0 = ms. Changes only r0 and r3 (like the stock getter).
+    All RAM it reads is in 0x2300xxxx: r2 holds 0x23000000 and each access is movw + register offset."""
     sp = _sp()
     d = dict(DEFAULTS, **(defaults or {}))
-    L = (["push {r1, r2, r4, lr}"] + sp._addr("r3", AA96) + ["adds r3, r3, r0", "ldrb r4, [r3, #1]",
-         "cmp r0, #0", "bne dbnl"] + sp._addr("r3", LIFTED) + ["ldr r3, [r3]", "cmp r3, #1", "beq dbst",
-         "dbnl:"] + sp._stats("r3") + ["cmp r0, #3", "ite eq", f"moveq r1, #{DB_OFF[3]}", f"addne r1, r0, #{DB_OFF[0]}",
-         "ldrb r1, [r3, r1]", "cmp r1, #0xff", "beq dbst", "cbz r1, dbdf", "subs r0, r1, #1",
-         "pop {r1, r2, r4, pc}", "dbdf:"])
-    for k in range(4):
+    lo = lambda a: a & 0xFFFF
+    L = (["push {r1, r2, r4, lr}", "mov.w r2, #0x23000000",
+          f"movw r3, #{lo(AA96 + 1):#x}", "add r3, r0", "ldrb r4, [r2, r3]",           # r4 = stock value
+          "cmp r0, #0", "bne dbnl", f"movw r3, #{lo(LIFTED):#x}", "ldr r3, [r2, r3]", "cmp r3, #1", "beq dbst",
+          "dbnl:", f"movw r1, #{lo(IMG_DB):#x}", "add r1, r0", "ldrb r1, [r2, r1]",
+          "cmp r1, #0xff", "beq dbst", "cbz r1, dbdf", "subs r0, r1, #1", f"cmp r0, #{DB_MAX_MS}", "it hi",
+          f"movhi r0, #{DB_MAX_MS}", "pop {r1, r2, r4, pc}", "dbdf:"])
+    special = [(k, d[n]) for k, n in enumerate(NAMES) if d[n] != STOCK]
+    for k, v in special:
         L += [f"cmp r0, #{k}", f"beq dbd{k}"]
     L += ["b dbst"]
-    for k, n in enumerate(NAMES):
-        v = d[n]
-        L += [f"dbd{k}:"]
-        if v == STOCK:
-            L += ["b dbst"]
-        elif v == PANEL:
-            L += ["b dbpn"]
-        else:
-            L += [f"movs r0, #{int(v)}", "pop {r1, r2, r4, pc}"]
-    L += (["dbpn:"] + sp._addr("r3", PROFILES) + ["ldrb r2, [r3, #4]", f"movs r1, #{PROFILE_SIZE}",
-          "mla r3, r1, r2, r3", "ldrb r0, [r3, #7]", "pop {r1, r2, r4, pc}",
-          "dbst:", "mov r0, r4", "pop {r1, r2, r4, pc}"])
+    for k, v in special:
+        L += [f"dbd{k}:"] + (["b dbpn"] if v == PANEL else [f"movs r0, #{int(v)}", "pop {r1, r2, r4, pc}"])
+    if any(v == PANEL for _, v in special):
+        L += ["dbpn:", f"movw r3, #{lo(PROFILES + 4):#x}", "ldrb r1, [r2, r3]", f"movs r0, #{PROFILE_SIZE}",
+              "muls r1, r0", f"movw r3, #{lo(PROFILES + 7):#x}", "add r3, r1", "ldrb r0, [r2, r3]",
+              "pop {r1, r2, r4, pc}"]
+    L += ["dbst:", "mov r0, r4", "pop {r1, r2, r4, pc}"]
     return L
 
 
+def save_lines():
+    return ["movs r0, #8", "movs r1, #0", f"bl #{SAVE:#x}"]
+
+
 def wget_db_lines(dbget):
-    """GET 0x96 request length 3 (r4 = packet, inside WGET's push {r4, r5, r6, lr}; r5 = STATS from here on).
-    Branches to `stock` for anything it does not handle; returns with the reply length in r3."""
+    """GET 0x96 request length 3 (r4 = packet, inside WGET's push {r4, r5, r6, lr}; r5 = IMG_DB from here on).
+    Sets write the saved image and call the firmware's own save scheduler. Branches to `stock` for anything it does
+    not handle; returns with the reply length in r3."""
     sp = _sp()
-    return (["dbcmd:", "ldrb r0, [r4, #7]"] + sp._stats("r5") + [f"cmp r0, #{ACT_QUERY}", "beq dbrep",
+    return (["dbcmd:", "ldrb r0, [r4, #7]"] + sp._addr("r5", IMG_DB) + [f"cmp r0, #{ACT_QUERY}", "beq dbrep",
+             f"cmp r0, #{ACT_HF}", "bne dbset", "ldrb r2, [r4, #8]", "and r2, r2, #1",
+             f"ldrb r0, [r5, #{P_FLAGS}]", f"bic r0, r0, #{F_HF}", "orrs r0, r2", f"strb r0, [r5, #{P_FLAGS}]",
+             "b dbsave", "dbset:",
              f"cmp r0, #{ACT_SET}", "blo stock", f"cmp r0, #{ACT_SET + 3}", "bhi stock",
-             f"subs r0, #{ACT_SET}", "cmp r0, #3", "ite eq", f"moveq r1, #{DB_OFF[3]}", f"addne r1, r0, #{DB_OFF[0]}",
-             "ldrb r2, [r4, #8]", "strb r2, [r5, r1]",
-             "dbrep:"]
-            + [x for k, o in enumerate(DB_OFF) for x in (f"ldrb r0, [r5, #{o}]", f"strb r0, [r4, #{6 + k}]")]
+             f"subs r0, #{ACT_SET}", "ldrb r2, [r4, #8]", "strb r2, [r5, r0]",
+             "dbsave:"] + save_lines() + ["dbrep:"]
+            + [x for k in range(4) for x in (f"ldrb r0, [r5, #{k}]", f"strb r0, [r4, #{6 + k}]")]
             + ["movs r6, #0", "dbq:", "mov r0, r6", f"bl #{dbget:#x}", "adds r1, r4, r6", "strb r0, [r1, #10]"]
             + sp._addr("r2", AA96) + ["adds r2, r2, r6", "ldrb r0, [r2, #1]", "strb r0, [r1, #14]",
-               "adds r6, #1", "cmp r6, #4", "bne dbq", "movs r3, #12", "pop {r4, r5, r6, pc}"])
+               "adds r6, #1", "cmp r6, #4", "bne dbq", f"ldrb r0, [r5, #{P_FLAGS}]", f"and r0, r0, #{F_HF}",
+               "strb r0, [r4, #18]", f"movs r3, #{REPLY_LEN}", "pop {r4, r5, r6, pc}"])
+
+
+def hf_lines():
+    """WHF: three entry stubs (8 bytes apart) returning r0 = register, r1 = value for the active setting.
+    Called in place of 'movs r1, #v; movs r0, #reg' right before bl sensor_write_reg; changes r0-r3 only
+    (the scripts never use r2/r3)."""
+    sp = _sp()
+    L = []
+    for k, reg in enumerate(HF_REGS):
+        stock, fast = HF_VALUES[reg]
+        L += [f"hf{k}:", f"movs r2, #{fast:#x}", f"movs r1, #{stock:#x}", f"movs r0, #{reg:#x}"]
+        if k < 2:
+            L += ["b hfsel"]
+    L += (["hfsel:"] + sp._addr("r3", IMG_DB + P_FLAGS) + ["ldrb r3, [r3]", "lsls r3, r3, #31", "beq hfr",
+          "mov r1, r2", "hfr:", "bx lr"])
+    return L
+
+
+def hf_site_edits(whf):
+    sp = _sp()
+    e = []
+    for script, sites in HF_SITES.items():
+        for k, site in enumerate(sites):
+            e.append(("hyperfps_site", site, sp.assemble([f"bl #{whf + 8 * k:#x}"], site)))
+    return e
 
 
 def site_edits(addrs):
     sp = _sp()
-    return [("debounce_getter", g, sp.assemble([f"movs r0, #{k}", f"b.w #{addrs['DBGET']:#x}"], g))
-            for k, g in enumerate(GETTERS)]
+    return ([("debounce_getter", g, sp.assemble([f"movs r0, #{k}", f"b.w #{addrs['DBGET']:#x}"], g))
+             for k, g in enumerate(GETTERS)] + hf_site_edits(addrs["WHF"]))
 
 
 # ------------------------------------------------------------------ reference model
@@ -230,7 +276,7 @@ class ButtonSim:
         e.uc.mem_write(LIFTED, struct.pack("<I", lifted))
         e.uc.mem_write(A977, bytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]))
         for k, v in enumerate(settings or ()):
-            e.uc.mem_write(sp.STATS + DB_OFF[k], bytes([v]))
+            e.uc.mem_write(IMG_DB + k, bytes([v]))
         self.e, self.now, self.timer, self.out = e, 0.0, None, []
         from unicorn.arm_const import UC_ARM_REG_R1
 
@@ -285,7 +331,7 @@ def effective(raw, aa96, panel, lifted, defaults=None):
             v = d[n]
             out.append(stock if v == STOCK else panel if v == PANEL else v)
         else:
-            out.append(b - 1)
+            out.append(min(b - 1, DB_MAX_MS))
     return out
 
 
@@ -318,8 +364,7 @@ def db_checks(stock, pat, F, out=print):
                     e.uc.mem_write(PROFILES + 7, b"\x63")                # another profile: must not be used
                     e.uc.mem_write(LIFTED, struct.pack("<I", lifted))
                     raw = [0, 0, 0, 0]; raw[k] = b
-                    for j, o in enumerate(DB_OFF):
-                        e.uc.mem_write(sp.STATS + o, bytes([raw[j]]))
+                    e.uc.mem_write(IMG_DB, bytes(raw))
                     regs = {f"r{x}": 0x1000 + x for x in (1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12)}
                     e.run(g, regs=regs)
                     n += 1
@@ -367,6 +412,88 @@ def db_checks(stock, pat, F, out=print):
                     F(f"default settings: '{name}' gave {len(downs)} clicks, want {clicks}")
                 if downs and downs[0] != sorted(edges)[0][0]:
                     F(f"default settings: '{name}' press latency {downs[0] - sorted(edges)[0][0]} ms, want 0")
+    # 3b. hyper-fps: scripts B and copy2 write C's frame-rate values when on, exactly stock when off; C unchanged
+    from unicorn.arm_const import UC_ARM_REG_R1
+
+    def script_log(img, entry, hf):
+        e = sp.Emu(img, 0)
+        e.uc.mem_write(IMG_DB + P_FLAGS, bytes([hf]))
+        log = []
+        e.stub(WRITE_REG); e.stub(READ_REG)
+        e.effect[WRITE_REG] = lambda uc: log.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+        e.run(entry)
+        page, out_ = 0, []
+        for r, v in log:
+            if r == 0x7F:
+                page = v
+            out_.append((page, r, v))
+        return out_
+    scripts = {"B": sp.SCRIPT["B"], "C": sp.SCRIPT["C"], "D": sp.SCRIPT["D"], "copy2": sp.SCRIPT["copy2"]}
+    base = bytearray(pat)                   # the same image with only the six hyper-fps sites back to stock bytes
+    for sites in HF_SITES.values():
+        for site in sites:
+            o = site - sp.IMAGE_BASE
+            base[o:o + 4] = stock[o:o + 4]
+    base = bytes(base)
+    for name, entry in scripts.items():
+        ref = script_log(base, entry, 0)
+        for hf in (0, 1, 2, 3, 0xFE):
+            got = script_log(pat, entry, hf)
+            n += 1
+            want = ref
+            if hf & F_HF and name in HF_SITES:
+                want = [(pg, r, HF_VALUES[r][1] if (pg == 6 and r in HF_REGS) else v) for pg, r, v in ref]
+                if sum(1 for pg, r, v in ref if pg == 6 and r in HF_REGS) != 3:
+                    F(f"hyper-fps: script {name} does not write the three page-6 registers once each")
+            if got != want:
+                diff = [(a, b_) for a, b_ in zip(got, want) if a != b_][:4]
+                F(f"hyper-fps {name} hf={hf}: write log differs ({len(got)} vs {len(want)} writes) {diff}")
+        if name == "C":
+            c_vals = {(pg, r): v for pg, r, v in ref if pg == 6 and r in HF_REGS}
+            if any(c_vals.get((6, r)) != HF_VALUES[r][1] for r in HF_REGS):
+                F(f"hyper-fps: script C's page-6 values are {c_vals}, not the assumed 20k set")
+    out("  hyper-fps: scripts B and copy2 match stock when off and use script C's 06:53/6D/6E when on; C and D unchanged")
+    # 3c. persistence: the firmware's own save routine writes the 6 tail bytes to flash and its boot loader brings
+    #     them back (only the flash driver is stubbed); a bad CRC falls back to the factory image (tail = 0)
+    SAVE_FN, LOAD_FN, FLASH_RD, FLASH_WR = 0x0E071008, 0x0E071220, 0x0E070F6C, 0x0E070F88
+    default = stock[0x0E085890 - sp.IMAGE_BASE:0x0E085890 - sp.IMAGE_BASE + 0x290]
+    tail = bytes([7, 9, 3, 255, F_HF | F_LOCK_OFF, 24])
+    img0 = bytearray(default); img0[0x28A:0x290] = tail; img0[0x06 + 7] = 4      # a changed profile byte too
+    e = sp.Emu(pat, 0)
+    e.uc.mem_write(IMG, bytes(img0))
+    flash = {}
+
+    def fwrite(uc):
+        a, src, ln = (uc.reg_read(getattr(C, f"UC_ARM_REG_R{x}")) for x in (0, 1, 2))
+        flash[a] = bytes(uc.mem_read(src, ln))
+    e.stub(FLASH_WR); e.effect[FLASH_WR] = fwrite
+    e.stub(0x0E070F34)                                    # system reset (factory-reset flag only)
+    e.run(SAVE_FN, count=200000)
+    saved = flash.get(0x1A7000, b"")
+    n += 1
+    if len(saved) != 0x290 or saved[0x28A:0x290] != tail or saved[:0x288] != bytes(img0[:0x288]):
+        F(f"save: flash image {len(saved)} bytes, tail {saved[0x28A:0x290].hex() if saved else None}")
+    for corrupt in (False, True):
+        e = sp.Emu(pat, 0)
+        stored = bytearray(saved)
+        if corrupt:
+            stored[0x20] ^= 0xFF                          # inside the CRC range
+        fl = {0x1A7000: bytes(stored), 0x1A6000: bytes(0x50), 0x1A8000: bytes(0x570)}
+
+        def fread(uc, fl=fl):
+            a, dst, ln = (uc.reg_read(getattr(C, f"UC_ARM_REG_R{x}")) for x in (0, 1, 2))
+            uc.mem_write(dst, fl.get(a, bytes(ln))[:ln])
+        e.stub(FLASH_RD); e.effect[FLASH_RD] = fread
+        for x in (0x0E071168, 0x0E06D2CC, 0x0E06EBF0, 0x0E06E428):
+            e.stub(x)
+        e.run(LOAD_FN, count=400000)
+        got = e.ram(IMG + 0x28A, 6)
+        n += 1
+        want = bytes(6) if corrupt else tail
+        if got != want or (not corrupt and e.ram(IMG, 0x288) != bytes(img0[:0x288])):
+            F(f"boot load (corrupt={corrupt}): tail {got.hex()} want {want.hex()}")
+    out("  persistence: real save writes the tail to flash 0x1A728A; real boot load restores it; a bad CRC gives "
+        "the factory image (tail 0 = build defaults)")
     # 4. the defaults with the panel value: post follows the panel setting
     for panel in (0, 3, 10):
         eff = effective((0, 0, 0, 0), (0, panel, 0, 10, 10, 0, 0), panel, 0)

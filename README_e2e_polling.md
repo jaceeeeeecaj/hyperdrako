@@ -116,6 +116,9 @@ the queue drains faster than the mouse fills it, so delays come from the radio s
 * The CHAOS 8K firmware (PAW3395) analysis attributes its "25,000 fps" overclock to page `0x06` `62=02`,
   `7A=03`, `6B=27` plus page `0x07` `41=10`, `42=32`. The KO-ONE gaming scripts already write `06:62=02` and
   `06:7A=03`, but keep `06:6B=20` and never write `07:41`.
+* Public finding (xbabtech downshift article): `0x0653` = `02` gives 20k fps, `03` 12k, `04`/`05` lower. CE (C/D)
+  writes `02`, Hyper (B/`copy2`) `03`. The DB builds add a **hyper-fps** switch that gives Hyper's scripts CE's
+  `06:53/6D/6E` values ([README_debounce.md](README_debounce.md)).
 * So only the discrete sets the scripts use are known; there is no documented formula for an arbitrary frame
   rate. Other values can be poked (`poke 6 0x6B 0x27` and so on), but their effect is unverified and can stop
   tracking until a replug.

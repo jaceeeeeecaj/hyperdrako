@@ -244,8 +244,18 @@ def test_cfg_debounce():
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-default"])
     assert code == 0 and sim.db == [0] * 4, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--pre", "300"])
-    assert code != 0 and "0..253" in out, out
+    assert code != 0 and "0..100" in out, out
     assert ko1_cfg.db_code("stock") == 255 and ko1_cfg.db_code("default") == 0 and ko1_cfg.db_code("5") == 6
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-status"])
+    assert code == 0 and "hyper-fps: off" in out, out
+    sim.regs[(1, 0x93)] = 0; sim.regs[(1, 0x8B)] = 1                     # CE off, Hyper on
+    sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-on"])
+    assert code == 0 and sim.db_hf == 1 and "applied now" in out \
+        and sim.pokes == [(6, 0x53, 0x02), (6, 0x6D, 0x98), (6, 0x6E, 0x80)], (out, sim.pokes)
+    sim.regs[(1, 0x93)] = 1; sim.pokes = []                               # CE on: nothing poked
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-off"])
+    assert code == 0 and sim.db_hf == 0 and "CE is on" in out and sim.pokes == [], (out, sim.pokes)
 
 
 def test_debounce_builds_reproducible_and_checked():

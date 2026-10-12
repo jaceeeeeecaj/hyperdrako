@@ -1,4 +1,4 @@
-# Click debounce: instant press, debounce after the click (ABLODDB builds)
+# Click debounce and hyper-fps (ABLODDB builds)
 
 **Status:** built and checked in emulation. **Not yet run on a mouse.**
 
@@ -42,6 +42,39 @@ runs that code and requires its output to match the model.
 `post + plock` merge into one. With the defaults that is about 4–10 ms, far below a human double click
 (40 ms or more).
 
+## Hyper-fps (also in the DB builds)
+
+CE does two things at once: it runs the sensor at a 20k frame rate, and it changes the sensor's processing.
+Hyper-fps gives you only the first, with Hyper's own processing. When it is on, Hyper's scripts (`B`, and `copy2`
+on the ≤1 kHz / Hyper-off path) write CE's frame-rate registers instead of their own:
+
+| Register (page 6) | Hyper stock (12k) | Hyper-fps / CE (20k) |
+|---|---|---|
+| `0x53` frame rate | `03` | `02` |
+| `0x6D` | `8F` | `98` |
+| `0x6E` | `70` | `80` |
+
+* **Defaults:** off until you switch it on; the setting is saved. Nothing else in pages 05/09 (CE's processing)
+  changes.
+* **Not affected:** script C (Hyper above 6999 DPI) and CE are already 20k.
+
+```
+.\ko1 cfg hyperfps-on        # switch on and, if Hyper's script is active, write the three registers now
+.\ko1 cfg hyperfps-off       # back to 12k
+.\ko1 cfg hyperfps-status
+```
+
+Once it is on, it stays on across sensor re-inits, mode changes, DPI and polling changes, and power-off (saved).
+
+**Checked in emulation:**
+* scripts B and `copy2` write exactly the stock sequence when it is off
+* with it on, the same sequence except those three values
+* C and D are unchanged
+* the command and the stats-reset change are tested
+
+The 20k effect itself is the public finding for `0x0653` (`02` = 20k, `03` = 12k); it was not measured on this
+mouse.
+
 ## Build and flash
 
 Pick the build that matches what you run now:
@@ -59,15 +92,23 @@ Pick the build that matches what you run now:
 
 The published hexes in `out/` are listed in `out/SHA256SUMS`.
 
-## Use (live, not saved; build defaults at every power-up)
+## Use (saved on the mouse, like a panel setting)
 
 ```
 .\ko1 cfg debounce-status                       # values in effect, where each comes from, and the stock values
 .\ko1 cfg debounce-set --post 6                 # change one or more: --pre --post --plock --relock
-.\ko1 cfg debounce-set --pre 2 --relock stock   # ms (0..253), 'stock' or 'default'
+.\ko1 cfg debounce-set --pre 2 --relock stock   # ms (0..100), 'stock' or 'default'
 .\ko1 cfg debounce-stock                        # exact stock behaviour (A/B test)
 .\ko1 cfg debounce-default                      # back to the build defaults
 ```
+
+**Saved settings:** debounce, hyper-fps and (in ABLODDB / ABLODLOCKDB) the phase lock's on/off and lead are
+stored in 6 free bytes of the mouse's saved settings image, and the firmware's own save routine writes them to
+flash. They survive power-off and reflashing any of these builds. They are global, not per profile.
+
+* **Reset:** the panel's factory reset clears them back to the build defaults.
+* **ABLODSTATSDB:** the lock settings stay live only (no code room).
+* **Details:** [out/analysis/settings_store.md](out/analysis/settings_store.md).
 
 Changing the panel's debounce slider still works: it now sets `post` instead of `pre` (as long as `post` is on
 its default).
@@ -96,10 +137,12 @@ Each `--db-*` option takes ms, `stock` or `panel`.
   button path changes.
 * **DBGET:** returns the override for value k. It changes only `r0`/`r3`, like the stock getter; every other
   register is checked preserved.
-* **Settings RAM:** offsets 125/126/127/177 of the stats/lock block, which are unused by every build. Each byte:
-  * `0` = build default (zero at power-up)
-  * `1..254` = ms + 1
+* **Settings storage:** saved settings image bytes `0x28A..0x28F` (RAM `0x2300677A`). Each debounce byte:
+  * `0` = build default (also after a factory reset)
+  * `1..254` = ms + 1, clamped to 100 ms when read
   * `255` = stock
+
+  Sets call the firmware's own save scheduler `0x0E0711A4(8, 0)`.
 * **Command:** GET group 1 `0x96` with request length 3 (the panel only sends length 1):
   * `[7] = 0xC0..0xC3`: set pre/post/plock/relock to `[8]`
   * `[7] = 0xC8`: query

@@ -296,6 +296,18 @@ class Mouse:
         """Sensor-read phase lock on/off (on after every power-up). Returns the new state."""
         return bool(self._stats_req(0xFC if on else 0xFB)[6])
 
+    def lock_persistence(self):
+        """How long lock settings last on this build: DB builds without stats save them."""
+        try:
+            self._db_req(0xC8, tries=1)
+        except CfgError:
+            return "back to on / 80 us after power-up"
+        try:
+            self._stats_req(0, tries=1)
+        except CfgError:
+            return "saved on the mouse"
+        return "back to on / 80 us after power-up: the stats build keeps the lock live only"
+
     def lock_status(self):
         """(on, lead_us) from the ABLODLOCK / ABLODSTATS firmware."""
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
@@ -313,9 +325,11 @@ class Mouse:
     def _db_req(self, action, value=0, tries=3):
         for _ in range(tries):
             n = self.l.xfer(pkt(self.t, 3, 1, 0x96, self.profile, action, value))
-            if n[3] == 12:
+            if n[3] in (12, 13):
                 raw, eff, stock = list(n[6:10]), list(n[10:14]), list(n[14:18])
-                return {k: {"raw": raw[i], "ms": eff[i], "stock_ms": stock[i]} for i, k in enumerate(DB_NAMES)}
+                d = {k: {"raw": raw[i], "ms": eff[i], "stock_ms": stock[i]} for i, k in enumerate(DB_NAMES)}
+                d["hyperfps"] = bool(n[18]) if n[3] >= 13 else None
+                return d
             time.sleep(0.05)
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
                        "(flash out/patched_ABLODDB.hex, ABLODLOCKDB or ABLODSTATSDB).")
@@ -327,6 +341,27 @@ class Mouse:
     def debounce_set(self, name, code):
         """Set one value. code: 0 = build default, 255 = stock, else ms + 1 (see db_code())."""
         return self._db_req(0xC0 + DB_NAMES.index(name), code)
+
+    def hyperfps_set(self, on):
+        """Hyper-fps on/off (off after every power-up). Returns the new state."""
+        st = self._db_req(0xC4, 1 if on else 0)["hyperfps"]
+        if st is None:
+            raise CfgError("this firmware has the debounce command but not hyper-fps: rebuild the DB build")
+        return st
+
+    def hyperfps_apply(self, on):
+        """Write the three page-6 frame-rate registers now, if the active sensor script is one hyper-fps
+        changes (B or copy2). Returns a note for the user."""
+        if self.flag("competition"):
+            return "CE is on: its own script already runs the sensor at 20k; nothing to apply now"
+        dpi = max(self.current_dpi()[1])
+        poll = self.polling() or 0
+        if self.flag("hyper") and poll > 1000 and dpi > 6999:
+            return ("Hyper above 6999 DPI uses script C, already 20k; hyper-fps applies when the DPI "
+                    "goes back to 6999 or below")
+        for reg, (stock, fast) in HF_VALUES.items():
+            self.poke(6, reg, fast if on else stock)
+        return "applied now (06:53/6D/6E written)"
 
     def stats_switch(self, on):
         """Counting on/off (off after every power-up). Returns the new state."""
@@ -450,6 +485,7 @@ def script_pokes(name, pages=None):
 
 STATS_PAGE = 16
 DB_NAMES = ("pre", "post", "plock", "relock")
+HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # page 6: (Hyper stock, 20k)
 DB_TEXT = {"pre": "press debounce (before the click)", "post": "release debounce (after the click)",
            "plock": "lockout after a press", "relock": "lockout after a release"}
 
@@ -464,9 +500,9 @@ def db_code(v):
     try:
         ms = int(v)
     except ValueError:
-        raise CfgError(f"debounce value {v!r}: use ms (0..253), 'stock' or 'default'") from None
-    if not 0 <= ms <= 253:
-        raise CfgError("debounce values are 0..253 ms")
+        raise CfgError(f"debounce value {v!r}: use ms (0..100), 'stock' or 'default'") from None
+    if not 0 <= ms <= 100:
+        raise CfgError("debounce values are 0..100 ms")
     return ms + 1
 
 
@@ -1041,13 +1077,20 @@ def build_parser():
     ll.add_argument("us", type=int)
     sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
                                            "ABLODLOCKDB, ABLODSTATSDB)")
-    dbs = sub.add_parser("debounce-set", help="set click debounce live (not saved): --pre/--post/--plock/--relock "
-                                              "MS | stock | default")
+    dbs = sub.add_parser("debounce-set", help="set click debounce (saved on the mouse): --pre/--post/--plock/--relock "
+                                              "MS (0..100) | stock | default")
     for k in DB_NAMES:
-        dbs.add_argument("--" + k, help=DB_TEXT[k] + ": ms, 'stock' or 'default'")
+        dbs.add_argument("--" + k, help=DB_TEXT[k] + ": ms (0..100), 'stock' or 'default'")
     sub.add_parser("debounce-stock", help="all four debounce values back to the firmware's own (stock behaviour)")
     sub.add_parser("debounce-default", help="all four debounce values back to the build defaults "
                                             "(eager press, post = the panel's debounce)")
+    sub.add_parser("hyperfps-status", help="hyper-fps on/off (DB builds): Hyper's own tuning at CE's 20k frame "
+                                           "rate")
+    for x in ("on", "off"):
+        hp = sub.add_parser("hyperfps-" + x, help=f"hyper-fps {x} (saved on the mouse); also writes the "
+                                                    "frame-rate registers now when the active script is Hyper's")
+        hp.add_argument("--no-apply", action="store_true", help="only set the switch; takes effect at the next "
+                                                                "mode change, sensor re-init or replug")
     sub.add_parser("stats-on", help="start counting (ABLODSTATS build; counting is off after power-up)")
     sub.add_parser("stats-off", help="stop counting; hooks then only pass through (ABLODSTATS build)")
     lp = sub.add_parser("lod-poke", help="write ANY value 0..255 straight to the LOD register 0x18:0x7A "
@@ -1175,12 +1218,12 @@ def main(argv=None):
                 print(f"lead {m.lock_lead(a.lead)} us")
             print(f"phase lock {'on' if m.lock_switch(True) else 'off'}")
         elif a.cmd == "lock-off":
-            print(f"phase lock {'on' if m.lock_switch(False) else 'off'} (back on after power-up)")
+            print(f"phase lock {'on' if m.lock_switch(False) else 'off'} ({m.lock_persistence()})")
         elif a.cmd == "lock-status":
             on, lead = m.lock_status()
             print(f"phase lock {'on' if on else 'off'}, lead {lead} us")
         elif a.cmd == "lock-lead":
-            print(f"lead {m.lock_lead(a.us)} us")
+            print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
         elif a.cmd == "debounce-status":
             for line in db_lines(m.debounce()):
                 print(line)
@@ -1196,7 +1239,16 @@ def main(argv=None):
                 d = m.debounce_set(k, c)
             for line in db_lines(d):
                 print(line)
-            print("(live only: back to the build defaults at power-up)")
+            print("(saved on the mouse: kept after power-off; factory reset in the panel clears it)")
+        elif a.cmd == "hyperfps-status":
+            st = m.debounce()["hyperfps"]
+            print("hyper-fps: " + ("not in this build" if st is None else "on" if st else "off"))
+        elif a.cmd in ("hyperfps-on", "hyperfps-off"):
+            on = a.cmd == "hyperfps-on"
+            st = m.hyperfps_set(on)
+            print(f"hyper-fps {'on' if st else 'off'} (saved on the mouse: kept after power-off)")
+            if not a.no_apply:
+                print(m.hyperfps_apply(on))
         elif a.cmd in ("stats-on", "stats-off"):
             st = m.stats_switch(a.cmd == "stats-on")
             print(f"telemetry counting {'on' if st else 'off'} (resets to off at power-up)")

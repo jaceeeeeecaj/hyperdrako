@@ -65,7 +65,8 @@ Build it as a patch profile like the others:
 .\ko1 fw flash patched_ABLODLOCK.hex
 ```
 
-The lock is **on after every power-up**, with an 80 µs lead. Live controls (no reflash, not saved):
+The lock is **on by default**, with an 80 µs lead. Controls (no reflash; saved on the mouse in ABLODDB /
+ABLODLOCKDB, live only in ABLODLOCK / ABLODSTATS / ABLODSTATSDB):
 
 ```
 .\ko1 cfg lock-status          # on/off and lead

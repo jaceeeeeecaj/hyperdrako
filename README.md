@@ -51,7 +51,7 @@ touched. The receiver (dongle) firmware is not modified.
 | **ABLOD** | AB + LOD | 86 | 167 |
 | **ABLODLOCK** | ABLOD + sensor-read phase lock, **on by default** (see [README_latency.md](README_latency.md)); emulation-checked | 236 | 572 |
 | **ABLODSTATS** | ABLODLOCK + on-mouse telemetry, sensor and radio, switchable (research; see [README_stats.md](README_stats.md)) | 557 | 1385 |
-| **ABLODDB** / **ABLODLOCKDB** / **ABLODSTATSDB** | ABLOD / ABLODLOCK / ABLODSTATS + click debounce: instant press, debounce after the click, live-settable (see [README_debounce.md](README_debounce.md)); emulation-checked | 189 / 368 / 696 | 439 / 936 / 1789 |
+| **ABLODDB** / **ABLODLOCKDB** / **ABLODSTATSDB** | ABLOD / ABLODLOCK / ABLODSTATS + click debounce (instant press, debounce after the click) and the hyper-fps switch (Hyper at 20k), both live-settable (see [README_debounce.md](README_debounce.md)); emulation-checked | 215 / 391 / 721 | 500 / 982 / 1820 |
 
 * **B** is the smallest change but its effect rests on the article's observation, and side effects are unknown.
 * **A** is the article's documented fix. Expected side effect: possible 1-count cursor jitter at rest above

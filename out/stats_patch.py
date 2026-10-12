@@ -114,6 +114,31 @@ def _capture(p, fail, tries=8):
                f"{p}ok:", "subs r0, #1"])
 
 
+_PERSIST = False                     # set by cave_functions: DB builds keep lock settings in the saved image
+
+
+def _img():
+    import debounce_patch as dp
+    return dp
+
+
+def _lock_is_off(reg, nxt):
+    """Branch to `nxt` when the lock is off. Uses `reg` only."""
+    if not _PERSIST:
+        return [f"ldrb {reg}, [r4, #{LOCK}]", f"cmp {reg}, #0", f"bne {nxt}"]
+    dp = _img()
+    return _addr(reg, dp.IMG_DB + dp.P_FLAGS) + [f"ldrb {reg}, [{reg}]", f"tst {reg}, #{dp.F_LOCK_OFF}", f"bne {nxt}"]
+
+
+def _lead_r3():
+    """r3 = lead in us (default if 0)."""
+    if not _PERSIST:
+        return [f"ldrh r3, [r4, #{LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
+    dp = _img()
+    return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
+                                                  f"moveq r3, #{LEAD_DEFAULT}"]
+
+
 def _lock_block(nxt):
     """Phase lock, run after the original radio ISR on every slot end. Needs r4 = STATS, r5 = RSTATE,
     r6 = pre-call flags. Falls through / branches to `nxt` when done.
@@ -128,7 +153,7 @@ def _lock_block(nxt):
       * retime: a motion frame was just built after a completed exchange (state 8 -> 4, motion queued):
         CC0 = c + R - lead, so the next read lands `lead` us before the frame build one report period
         later. CC0 - c = R - lead > R/2 because lead < R/2 is enforced."""
-    return ([f"ldrb r0, [r4, #{LOCK}]", "cmp r0, #0", f"bne {nxt}", "tst r6, #0x100", f"beq {nxt}",
+    return (_lock_is_off("r0", nxt) + ["tst r6, #0x100", f"beq {nxt}",
              "tst r6, #0x200", f"beq {nxt}",                                     # connected before the slot,
              "ldrb r0, [r5, #1]", "cmp r0, #0", f"beq {nxt}",                    # still connected after it,
              "ldrb r0, [r5, #2]", "cmp r0, #0", f"beq {nxt}"]                    # radio active: else hands off
@@ -142,8 +167,7 @@ def _lock_block(nxt):
                "str r2, [r1, #-0xc]",                                                # ticked: period R again
                "lcand:", "tst r6, #0x400", f"beq {nxt}", "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
                "ldrb r3, [r5, #0x186]", "cmp r3, #4", f"bne {nxt}",
-               f"ldrh r3, [r4, #{LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}",
-               "cmp.w r3, r2, lsr #1", "bhs lskip",
+               ] + _lead_r3() + ["cmp.w r3, r2, lsr #1", "bhs lskip",
                "subs r3, r2, r3", "add r0, r3", "str r0, [r1, #-0xc]"]               # CC0 = c + R - lead
             + _inc(LOCK_ADJ, "r4", "r3") + [f"b {nxt}",
                "lrescue:", "str r2, [r1, #-0xc]"] + _addr("r3", REPORT_TIMER + 0x00C)
@@ -162,6 +186,29 @@ def _snapshot():
 
 
 def _lock_cmds(base):
+    if _PERSIST:
+        return _lock_cmds_persist()
+    return _lock_cmds_ram(base)
+
+
+def _lock_cmds_persist():
+    """Same commands and replies as _lock_cmds_ram, stored in the saved image, then the firmware's save call.
+    Uses r5 (image tail) and r6 (reply value); both are pushed by WGET."""
+    dp = _img()
+    return (_addr("r5", dp.IMG_DB) + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa",
+             "beq lq3", "cmp r0, #0x80", "blo lnot", "cmp r0, #0xbf", "bhi lnot",
+             "subs r6, r0, #0x80", f"strb r6, [r5, #{dp.P_LEAD}]", "b lsave",
+             "lon:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"bic r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #1", "b lsetf",
+             "loff:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"orr r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #0",
+             "lsetf:", f"strb r0, [r5, #{dp.P_FLAGS}]",
+             "lsave:"] + dp.save_lines() + ["mov r0, r6", "b rep",
+             "lq3:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", "ubfx r0, r0, #1, #1", "eor r0, r0, #1",
+             f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsls r2, r2, #2", "cmp r2, #0", "it eq",
+             f"moveq r2, #{LEAD_DEFAULT}", "b rep3",
+             "lnot:"])
+
+
+def _lock_cmds_ram(base):
     """GET 0x96 lock commands (r0 = [7], `base` = STATS register). Branches to `rep` (reply byte r0, length 1)
     or `rep3` (r0 = on, r2 = lead, length 3). Falls through for anything else."""
     return ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa", "beq lq3",
@@ -176,12 +223,15 @@ def _lock_cmds(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
+    global _PERSIST
+    _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     addrs = addrs or {}
     f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2))
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_lines(DB_DEFAULTS)
+        f["WHF"] = dp.hf_lines()
     return f
 
 
@@ -204,8 +254,10 @@ def _wget(features, dbget):
                   f"movs r3, #{PAGE}", "pop {r4, r5, r6, pc}",
                   "on:", "movs r0, #1", f"strb r0, [r1, #{CTRL}]", "b state",
                   "off:", "movs r0, #0", f"strb r0, [r1, #{CTRL}]", "b state",
-                  "reset:", "movs r0, #0", f"movs r3, #{RESET_WORDS}", "zero:", "str r0, [r1], #4", "subs r3, #1",
-                  "bne zero", "adds r1, #4", f"movs r3, #{(LOCK - PH) // 4}", "zero2:", "str r0, [r1], #4",
+                  "reset:", "movs r0, #0", f"movs r3, #{RESET_WORDS}", "zero:",
+                  "str r0, [r1], #4", "subs r3, #1", "bne zero"]
+            L += ["adds r1, #4"]
+            L += [f"movs r3, #{(LOCK - PH) // 4}", "zero2:", "str r0, [r1], #4",
                   "subs r3, #1", "bne zero2", "adds r1, #4", "str r0, [r1], #4", "str r0, [r1]",
                   f"strb r0, [r1, #{LOCK_RESCUE - 184}]"] + _stats("r1") + [
                   "state:", f"ldrb r0, [r1, #{CTRL}]",
@@ -224,7 +276,8 @@ def _wget(features, dbget):
         L += dp.wget_db_lines(dbget)
         # wide encodings for every branch to a label, so Keystone never relaxes one (see assemble())
         import re
-        L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+([a-z]\w*)$", r"\1.w \2", x) for x in L]
+        L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(stock|dbcmd|dbrep|dbset)$", r"\1.w \2", x)
+             for x in L]
     L += ["stock:", f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + [
           "ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]
     return L
@@ -232,11 +285,20 @@ def _wget(features, dbget):
 
 def _lock_only_functions():
     f = {}
-    f["WRAD"] = (["push {r4, r5, r6, lr}"] + _stats("r4") + [f"ldrb r0, [r4, #{LOCK}]", "cmp r0, #0", "bne passthru"]
+    f["WRAD"] = (["push {r4, r5, r6, lr}"] + _stats("r4") + _lock_is_off("r0", "passthru")
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
                  + _lock_block("done") + ["done:", "pop {r4, r5, r6, pc}",
                     "passthru:", "pop.w {r4, r5, r6, lr}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"])
     return f
+
+
+def _lock_on_sets_r0():
+    """r0 = 1 if the lock is on (r0 otherwise unchanged). Uses r1."""
+    if not _PERSIST:
+        return [f"ldrb r1, [r4, #{LOCK}]", "cmp r1, #0", "it eq", "moveq r0, #1"]
+    dp = _img()
+    return _addr("r1", dp.IMG_DB + dp.P_FLAGS) + ["ldrb r1, [r1]", f"tst r1, #{dp.F_LOCK_OFF}", "it eq",
+                                                   "moveq r0, #1"]
 
 
 def _stats_functions():
@@ -274,8 +336,8 @@ def _stats_functions():
         f["WS_" + s] = _stats("r2") + _on("r2", "r3", "go") + _inc(OFF["script_" + s]) + ["go:", f"b.w #{a:#x}"]
     # WRAD: radio timer ISR. Snapshot slot state before, run the original, classify after.
     f["WRAD"] = (["push {r4, r5, r6, lr}"] + _stats("r4")
-                 + ["ldrb r0, [r4, #%d]" % CTRL, f"ldrb r1, [r4, #{LOCK}]", "cmp r1, #0", "it eq", "moveq r0, #1",
-                    "cmp r0, #0", "beq passthru"]
+                 + ["ldrb r0, [r4, #%d]" % CTRL] + _lock_on_sets_r0()
+                 + ["cmp r0, #0", "beq passthru"]
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
                  + _lock_block("count")
                  + ["count:", "ldrb r0, [r4, #%d]" % CTRL, "cmp r0, #0", "beq done",
@@ -338,7 +400,7 @@ def assemble(lines, addr):
     return code
 
 
-CAVE2_FUNCS = ("WRAD", "DBGET")     # placed in the copy3 body, the rest in the copy1 body
+CAVE2_FUNCS = ("WRAD", "DBGET", "WHF")   # placed in the copy3 body, the rest in the copy1 body
 DB_DEFAULTS = {}                    # debounce build defaults (set by `spec --db-*`), see debounce_patch.DEFAULTS
 
 
@@ -480,10 +542,15 @@ def cmd_spec(a):
                         "commands": "GET group 1 cmd 0x96 length 2: [7]=0xFC on, 0xFB off, 0xFA query "
                                     "(reply [6]=on [7..8]=lead), 0x80+lead/4 set lead"}
     if "db" in features:
+        if "lock" in features:
+            spec["lock"]["storage"] = ("saved settings image (persistent)" if "stats" not in features
+                                       else "RAM (live only; no cave room in the stats build)")
         d = dict(dp.DEFAULTS, **DB_DEFAULTS)
         spec["debounce"] = {"defaults": {n: ("stock" if v == dp.STOCK else "panel" if v == dp.PANEL else v)
                                          for n, v in d.items()},
-                            "ram": {n: "0x%08X" % (STATS + o) for n, o in zip(dp.NAMES, dp.DB_OFF)},
+                            "storage": "saved settings image tail 0x%08X..0x%08X (flash 0x1A728A..): pre, post, "
+                                       "plock, relock, flags (bit0 hyper-fps, bit1 lock off), lock lead/4; persisted "
+                                       "by the firmware's own save (0x%08X with 8)" % (dp.IMG_DB, dp.IMG_DB + 5, dp.SAVE),
                             "getters": ["0x%08X" % g for g in dp.GETTERS],
                             "commands": "GET group 1 cmd 0x96 length 3: [7]=0xC0..0xC3 set pre/post/plock/relock to "
                                         "[8] (0 default, 1..254 = ms+1, 255 stock), 0xC8 query; reply 12 bytes: raw[4] "
@@ -515,6 +582,23 @@ def cmd_spec(a):
 
 # ------------------------------------------------------------------ emulation checker
 STRAY = []                          # (pc, address, size) of cave writes outside the allowed RAM
+IMG_TAIL = 0x2300677A               # debounce_patch.IMG_DB: the 6 free bytes after the settings image CRC
+
+
+def set_lock(e, on, lead_us):
+    """Put lock on/off and lead into both stores (RAM block for LOCK/STATS builds, saved image for DB builds)."""
+    e.uc.mem_write(STATS + LOCK, bytes([0 if on else 1]))
+    e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead_us))
+    flags = e.uc.mem_read(IMG_TAIL + 4, 1)[0]
+    e.uc.mem_write(IMG_TAIL + 4, bytes([(flags & ~2) | (0 if on else 2)]))
+    e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // 4]))
+
+
+def get_lock(e, persist):
+    """(off byte 0/1, lead us as stored, 0 = default)."""
+    if persist:
+        return (e.uc.mem_read(IMG_TAIL + 4, 1)[0] >> 1) & 1, e.uc.mem_read(IMG_TAIL + 5, 1)[0] * 4
+    return e.uc.mem_read(STATS + LOCK, 1)[0], struct.unpack("<H", bytes(e.uc.mem_read(STATS + LEAD, 2)))[0]
 
 
 class Emu:
@@ -529,7 +613,7 @@ class Emu:
         self.uc.mem_map(0x53000000, 0x100000)            # radio-domain peripherals (event registers)
         self.uc.mem_map(0x5F900000, 0x100000)            # global peripherals (report timer)
         self.uc.mem_write(STATS + CTRL, bytes([1 if enabled else 0]))
-        self.uc.mem_write(STATS + LOCK, b"\x01")             # lock off unless a test turns it on
+        set_lock(self, False, 0)                              # lock off unless a test turns it on
         self.effect = {}
         self.calls = []
         self.ret = {}
@@ -545,6 +629,7 @@ class Emu:
             if not in_cave(pc):
                 return
             ok = (STATS <= addr and addr + size <= STATS_END) or 0x23020000 <= addr < 0x23040000 \
+                or (IMG_TAIL <= addr and addr + size <= IMG_TAIL + 6) \
                 or 0x23009CE4 <= addr < 0x23009CE4 + 64
             if not ok:
                 STRAY.append((pc, addr, size))
@@ -597,7 +682,7 @@ class Emu:
             uc.reg_write(UC_ARM_REG_R0, self.ret[address])
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
-    def run(self, entry, regs=None, ram=None):
+    def run(self, entry, regs=None, ram=None, count=20000):
         from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_R0
         import unicorn.arm_const as C
         for a, b in (ram or {}).items():
@@ -606,7 +691,7 @@ class Emu:
             self.uc.reg_write(getattr(C, "UC_ARM_REG_" + r.upper()), v)
         self.uc.reg_write(UC_ARM_REG_SP, 0x23030000)
         self.uc.reg_write(UC_ARM_REG_LR, 0x23038001)
-        self.uc.emu_start(entry | 1, 0x23038000, count=20000)
+        self.uc.emu_start(entry | 1, 0x23038000, count=count)
         return self.uc.reg_read(UC_ARM_REG_R0)
 
     def ram(self, a=0x23000000, n=0x10000):
@@ -634,8 +719,7 @@ def lock_sim(pat, F, counting=0, out=print, slots=6000):
         locking = lock and L < R // 2
         rng = random.Random(aacb * 7919 + lead * 31 + ppm)
         e = Emu(pat, counting)
-        e.uc.mem_write(STATS + LOCK, bytes([0 if lock else 1]))
-        e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead))
+        set_lock(e, lock, lead)
         e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
         e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
         e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
@@ -727,6 +811,7 @@ def cmd_check(a):
     lock = rd(pat, RADIO_LIT) != rd(stock, RADIO_LIT)
     import debounce_patch as dp
     db = dp.present(stock, pat)
+    persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
 
     def stats_checks():
         # 1. per-tick op: every combination of the gating state, both images, counting on and off
@@ -908,7 +993,7 @@ def cmd_check(a):
             for aacb in (1, 2, 4):
                 e = Emu(pat, 0)
                 e.timer(100, None)                                   # a capture that never lands would cost most
-                e.uc.mem_write(STATS + LOCK, b"\x00")
+                set_lock(e, True, 0)
                 e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
                 e.uc.mem_write(RSTATE + 1, bytes([conn_pre, active]))
                 e.uc.mem_write(RSTATE + 0x186, b"\x08")
@@ -941,8 +1026,7 @@ def cmd_check(a):
                                 for delay in ((0, 3, None) if (aacb, div) == (1, 1) else (1,)):
                                     e = Emu(pat, counting)
                                     e.timer(c, delay)
-                                    e.uc.mem_write(STATS + LOCK, bytes([0 if lock else 1]))
-                                    e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead))
+                                    set_lock(e, lock, lead)
                                     e.uc.mem_write(STATS + LOCK_LAST, struct.pack("<H", last0))
                                     e.uc.mem_write(TIMER020_CC6, struct.pack("<I", pending))
                                     e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
@@ -995,15 +1079,22 @@ def cmd_check(a):
     # 5. GET 0x96: stock reply for length 1; pages, on/off and reset for length 2
     PKT = 0x23009CE4
 
-    def get(img, length, page=0, blob=None, en=1):
-        e = Emu(img, en); e.stub(SQUAL_POST); e.end(REPLY_DONE)
+    def get(img, length, page=0, blob=None, en=1, lock_state=None):
+        e = Emu(img, en); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
         e.uc.mem_write(SQUAL_BYTE, b"\x5a")
         if blob is not None:
             e.uc.mem_write(STATS, blob)
+        if lock_state is not None:
+            set_lock(e, *lock_state)
         e.uc.mem_write(PKT, bytes([0, 0, 2, length, 1, 0x96, 1, page]))
+        tail0 = e.ram(IMG_TAIL, 6)
         e.run(0x0E06F66C, regs={"r4": PKT})
         from unicorn.arm_const import UC_ARM_REG_R3
+        e.tail0 = tail0
         return e, e.ram(PKT, 32), e.uc.reg_read(UC_ARM_REG_R3)
+
+    def saves(e):
+        return [c for c in e.calls if c[0] == dp.SAVE]
     for img in (stock, pat):
         e, rep, r3 = get(img, 1)
         if rep[6] != 0x5A or [c[0] for c in e.calls] != [SQUAL_POST, REPLY_DONE] or r3 != 1:
@@ -1017,44 +1108,52 @@ def cmd_check(a):
                 F(f"GET 0x96 page {page}: {rep.hex()} calls={e.calls}")
         e, rep, r3 = get(pat, 2, 0xFF, blob)
         after = e.ram(STATS, STATS_LEN)
-        if after[:4 * RESET_WORDS] != bytes(4 * RESET_WORDS) or after[4 * RESET_WORDS:PH] != blob[4 * RESET_WORDS:PH] \
+        kept = 4 * RESET_WORDS
+        if after[:kept] != bytes(kept) or after[kept:PH] != blob[kept:PH] \
                 or after[PH:LOCK] != bytes(LOCK - PH) or after[LOCK:LOCK_ADJ] != blob[LOCK:LOCK_ADJ] \
                 or after[LOCK_ADJ:LOCK_LAST] != bytes(LOCK_LAST - LOCK_ADJ) \
                 or after[LOCK_LAST:LOCK_RESCUE] != blob[LOCK_LAST:LOCK_RESCUE] or after[LOCK_RESCUE] != 0 \
-                or after[USABLE:STATS_LEN] != blob[USABLE:STATS_LEN] or e.ram(STATS + STATS_LEN, 64) != bytes(64) or r3 != 1:
+                or after[USABLE:STATS_LEN] != blob[USABLE:STATS_LEN] or e.ram(STATS + STATS_LEN, 64) != bytes(64) \
+                or r3 != 1 or saves(e) or e.ram(IMG_TAIL, 6) != e.tail0:
             F("reset must zero the counters, keep the on/off switch, and touch nothing else")
         for page, want in ((0xFE, 1), (0xFD, 0)):
             e, rep, r3 = get(pat, 2, page, bytes(STATS_LEN), en=1 - want)
             if e.ram(STATS + CTRL, 1)[0] != want or rep[6] != want or r3 != 1 \
-                    or e.ram(STATS, CTRL) != bytes(CTRL):
+                    or e.ram(STATS, CTRL) != bytes(CTRL) or saves(e):
                 F(f"switch command {page:#x}: ctrl={e.ram(STATS + CTRL, 1)[0]} reply={rep[6]}")
     if lock:
         for page, off0, lead0, want_off, want_lead, want_rep, want_len in (
                 (0xFC, 1, 0, 0, 0, 1, 1), (0xFC, 1, 100, 0, 100, 1, 1), (0xFB, 0, 64, 1, 64, 0, 1),
                 (0x80 + 20, 0, 64, 0, 80, 20, 1), (0x80, 1, 64, 1, 0, 0, 1), (0xBF, 0, 0, 0, 252, 0x3F, 1),
                 (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, 100, 1, 100, 0, 3)):
-            b = bytearray(STATS_LEN); b[LOCK] = off0; struct.pack_into("<H", b, LEAD, lead0)
-            e, rep, r3 = get(pat, 2, page, bytes(b))
-            got = e.ram(STATS, STATS_LEN)
-            lead_now = struct.unpack_from("<H", got, LEAD)[0]
-            ok = got[LOCK] == want_off and lead_now == want_lead and rep[6] == want_rep and r3 == want_len \
-                and got[:LOCK] == bytes(LOCK)
+            e, rep, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(not off0, lead0))
+            stats_before = bytearray(STATS_LEN)               # set_lock fills both stores before the request
+            stats_before[LOCK] = off0; struct.pack_into("<H", stats_before, LEAD, lead0)
+            off_now, lead_now = get_lock(e, persist)
+            other = e.ram(STATS, STATS_LEN) if persist else e.ram(STATS, LOCK)
+            ok = off_now == want_off and lead_now == want_lead and rep[6] == want_rep and r3 == want_len \
+                and other == (bytes(stats_before) if persist else bytes(LOCK))
+            if persist:                             # stored in the saved image: one save per set, none per query
+                ok = ok and len(saves(e)) == (0 if page == 0xFA else 1) and all(c[1] == 8 for c in saves(e)) \
+                    and e.ram(IMG_TAIL, 4) == e.tail0[:4]
+            else:
+                ok = ok and not saves(e)
             if page == 0xFA:
                 ok = ok and struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT)
             if not ok:
-                F(f"lock command {page:#x}: off={got[LOCK]} lead={lead_now} rep={rep[6:9].hex()} len={r3}")
+                F(f"lock command {page:#x}: off={off_now} lead={lead_now} rep={rep[6:9].hex()} len={r3} "
+                  f"saves={saves(e)}")
     # 5b. debounce settings: GET 0x96 request length 3
     nd = 0
     if db:
         nd = dp.db_checks(stock, pat, F)
 
-        def get3(img, act, val, raw=(0, 0, 0, 0), blob=None):
-            e = Emu(img, 1); e.stub(SQUAL_POST); e.end(REPLY_DONE)
+        def get3(img, act, val, raw=(0, 0, 0, 0), blob=None, flags=0):
+            e = Emu(img, 1); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
             e.uc.mem_write(SQUAL_BYTE, b"\x5a")
             if blob is not None:
                 e.uc.mem_write(STATS, blob)
-            for k, o in enumerate(dp.DB_OFF):
-                e.uc.mem_write(STATS + o, bytes([raw[k]]))
+            e.uc.mem_write(dp.IMG_DB, bytes(raw) + bytes([flags, 0x17]))
             e.uc.mem_write(dp.AA96, bytes([0, 6, 0, 9, 11, 0, 0]))
             e.uc.mem_write(dp.PROFILES + 4, b"\x00"); e.uc.mem_write(dp.PROFILES + 7, b"\x06")
             e.uc.mem_write(PKT, bytes([0, 0, 2, 3, 1, 0x96, 1, act, val]))
@@ -1063,28 +1162,35 @@ def cmd_check(a):
             return e, e.ram(PKT, 32), e.uc.reg_read(UC_ARM_REG_R3)
         blob = bytes(range(1, STATS_LEN + 1))
         for k in range(4):
-            for v in (0, 1, 6, 254, 255):
+            for v in (0, 1, 6, 101, 102, 254, 255):
                 raw0 = (9, 9, 9, 9)
-                e, rep, r3 = get3(pat, dp.ACT_SET + k, v, raw0, blob)
-                after = e.ram(STATS, STATS_LEN)
+                e, rep, r3 = get3(pat, dp.ACT_SET + k, v, raw0, blob, flags=0x03)
                 want_raw = list(raw0); want_raw[k] = v
-                want_blob = bytearray(blob)
-                for j, o in enumerate(dp.DB_OFF):
-                    want_blob[o] = want_raw[j]
                 eff = dp.effective(want_raw, (0, 6, 0, 9, 11, 0, 0), 6, 0, DB_DEFAULTS)
                 nd += 1
-                if after != bytes(want_blob) or e.ram(STATS + STATS_LEN, 64) != bytes(64) or r3 != 12 \
-                        or list(rep[6:10]) != want_raw or list(rep[10:14]) != eff or list(rep[14:18]) != [6, 0, 9, 11] \
-                        or [c[0] for c in e.calls] != [REPLY_DONE]:
-                    F(f"debounce set {dp.NAMES[k]}={v}: reply {rep[6:18].hex()} len {r3} calls {e.calls}")
-        e, rep, r3 = get3(pat, dp.ACT_QUERY, 0x55, (1, 2, 3, 4), blob)
-        if e.ram(STATS, STATS_LEN)[:125] != blob[:125] or r3 != 12 or list(rep[6:10]) != [1, 2, 3, 4]:
-            F(f"debounce query changed RAM or replied {rep[6:18].hex()}")
-        for act in (0x00, 0x7F, 0xBF, dp.ACT_SET + 4, 0xC7, 0xC9, 0xFF):
+                if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes(want_raw) + bytes([3, 0x17]) \
+                        or r3 != dp.REPLY_LEN or list(rep[6:10]) != want_raw or list(rep[10:14]) != eff \
+                        or list(rep[14:18]) != [6, 0, 9, 11] or rep[18] != 1 \
+                        or [c[0] for c in e.calls] != [dp.SAVE, REPLY_DONE] or e.calls[0][1:] != (8, 0):
+                    F(f"debounce set {dp.NAMES[k]}={v}: reply {rep[6:19].hex()} len {r3} calls {e.calls}")
+        e, rep, r3 = get3(pat, dp.ACT_QUERY, 0x55, (1, 2, 3, 4), blob, flags=0x02)
+        if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([1, 2, 3, 4, 2, 0x17]) \
+                or r3 != dp.REPLY_LEN or list(rep[6:10]) != [1, 2, 3, 4] or rep[18] != 0 \
+                or [c[0] for c in e.calls] != [REPLY_DONE]:
+            F(f"debounce query changed RAM, saved, or replied {rep[6:19].hex()}")
+        for flags0 in (0, 2):
+            for v, want in ((1, 1), (0, 0), (0xFF, 1), (2, 0)):
+                e, rep, r3 = get3(pat, dp.ACT_HF, v, (0, 0, 0, 0), blob, flags=flags0)
+                nd += 1
+                if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([0, 0, 0, 0, flags0 | want, 0x17]) \
+                        or r3 != dp.REPLY_LEN or rep[18] != want or [c[0] for c in e.calls] != [dp.SAVE, REPLY_DONE]:
+                    F(f"hyper-fps set {v} (flags {flags0}): tail {e.ram(dp.IMG_DB, 6).hex()} reply {rep[18]} "
+                      f"len {r3} calls {e.calls}")
+        for act in (0x00, 0x7F, 0xBF, 0xC5, 0xC7, 0xC9, 0xFF):
             e, rep, r3 = get3(pat, act, 7, (0, 0, 0, 0), blob)
             nd += 1
             if rep[6] != 0x5A or r3 != 1 or [c[0] for c in e.calls] != [SQUAL_POST, REPLY_DONE] \
-                    or e.ram(STATS, STATS_LEN)[:125] != blob[:125]:
+                    or e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes([0, 0, 0, 0, 0, 0x17]):
                 F(f"length-3 request with action {act:#x} must get the stock reply")
     else:
         e, rep, r3 = get(pat, 3)
@@ -1103,7 +1209,7 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS} if db else set())
+                  if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS} | {x for v in dp.HF_SITES.values() for x in v} if db else set())
     for x in range(IMAGE_BASE, IMAGE_BASE + len(pat) - 4, 2):
         if in_cave(x):
             continue

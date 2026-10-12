@@ -75,3 +75,13 @@ These are listed in `button_path.md`:
 * **reschedule vs schedule:** affects only a bounce at the exact expiry instant.
 
 **Not tested: on a mouse.**
+
+## Addendum: persistent settings and hyper-fps
+
+* **Storage:** debounce, hyper-fps and (ABLODDB / ABLODLOCKDB) the phase lock's on/off and lead now live in the 6
+  free bytes after the CRC of the saved settings image (`out/analysis/settings_store.md`).
+* **Saving:** sets call the firmware's own save scheduler.
+* **Round trip, checked in emulation of the stock code:** the save routine writes the bytes to flash and the boot
+  loader restores them. A bad CRC falls back to the factory image, so the tail is 0 (build defaults).
+* **Hyper-fps:** scripts B and `copy2` write script C's `06:53/6D/6E` when it is on and exactly their stock sequence
+  when it is off.
