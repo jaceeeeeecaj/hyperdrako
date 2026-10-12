@@ -12,7 +12,8 @@ void your warranty. You do this at your own risk. The receiver (dongle) firmware
 
 - [What hyperdrako changes](#what-hyperdrako-changes)
 - [Pick a build](#pick-a-build)
-- [Quick start (Windows)](#quick-start-windows)
+  - [Before you start](#before-you-start)
+  - [Quick start per build](#quick-start-per-build)
 - [Quick configure](#quick-configure) (recommended config, command previews)
 - [Saved settings](#saved-settings)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -40,52 +41,310 @@ Tools: `ko1 fw` (dump, verify, flash), `ko1 cfg` (all settings, plus the command
 
 ## Pick a build
 
-All builds are in `out\`. Each one includes everything in the rows above it.
+The hex files are not distributed: you build the one you pick yourself, from the official image, with
+`ko1 patch`. It applies the patches, runs every emulation check, and produces a file that must be byte-identical
+to the maintainer's build (compare the hash). Pick a build, do the [one-time preparation](#before-you-start),
+then open that build's quick start below: build, flash and configure, nothing else.
 
-| Build | Contents | SHA-256 (start) |
-|---|---|---|
-| `patched_AB.hex` | downshift fix only | `412601a8…` |
-| `patched_ABLOD.hex` | + LOD and sensor research tools | `4bfe6664…` |
-| `patched_ABLODLOCK.hex` | + phase lock (live settings) | `d7df8776…` |
-| **`patched_ABLODLOCKDB.hex`** | + click debounce, hyper-fps, everything saved on the mouse. **Recommended** (see [Recommended config](#recommended-config)). | `7875a911…` |
-| `patched_ABLODDB.hex` | ABLOD + debounce + hyper-fps, no phase lock | `61035bc2…` |
-| `patched_ABLODSTATS.hex` | ABLODLOCK + telemetry | `b586de31…` |
-| `patched_ABLODSTATSDB.hex` | ABLODLOCKDB + telemetry, for measuring. The lock settings here are live only (no code room to save them). | `a97f349e…` |
+| Build | Contents | Quick start | Expected SHA-256 (start) |
+|---|---|---|---|
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, hyper-fps, everything saved on the mouse | [ABLODLOCKDB](#qs-ablodlockdb) | `7875a911…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#qs-abloddb) | `61035bc2…` |
+| ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#qs-ablodstatsdb) | `a97f349e…` |
+| ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#qs-ablodstats) | `b586de31…` |
+| ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#qs-ablodlock) | `d7df8776…` |
+| ABLOD | AB + any LOD and sensor research tools. The safe fallback build | [ABLOD](#qs-ablod) | `4bfe6664…` |
+| AB | Downshift fix only | [AB](#qs-ab) | `412601a8…` |
 
-* **Hashes:** the full values are in `out\SHA256SUMS`; `ko1 patch` rebuilds any build from the official image
-  and must reproduce them.
+* **Hashes:** the full values are in `out\SHA256SUMS`. If your build's hash differs, do not flash it.
 * **The downshift patch alone:** `B` is the smallest change, `A` the documented fix. `A`'s possible side effect
   is 1-count jitter at rest above about 7000 DPI.
 
-## Quick start (Windows)
+### Before you start
+
+Once, whatever build you pick (Windows; other systems: [Manual steps](#manual-steps-any-os)).
 
 Mouse on its **USB cable**, plugged straight into the PC. The CRDRAKO web panel and other mouse software
 **closed**. A keyboard within reach: the pointer is dead while the mouse is in its bootloader. Extract the
 project to a short path such as `C:\hyperdrako`, open PowerShell there, then:
 
 ```powershell
-.\ko1 diag                                      # first run sets up a private Python in .ko1-env\ (no admin, no PATH change)
-.\ko1 fw info                                   # firmware 1.9.2.5 = the connection works
+.\ko1 diag             # first run sets up a private Python in .ko1-env\ with the build tools (no admin, no PATH change)
+.\ko1 fw info          # firmware 1.9.2.5 = the connection works
 .\ko1 fw dump --like official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o backup.hex
-.\ko1 fw flash out\patched_ABLODLOCKDB.hex --dry-run
-.\ko1 fw flash out\patched_ABLODLOCKDB.hex      # answer y, then type YES; do not unplug while it runs
-.\ko1 fw verify out\patched_ABLODLOCKDB.hex     # byte-for-byte check of what is on the mouse
 ```
 
-* **Backup:** on a stock mouse, `backup.hex` is byte-identical to the official image. That proves the tool talks
-  to your mouse correctly. If they differ, do not flash.
-* **After flashing:** unplug the cable, use the mouse over the receiver for a few minutes, then continue with
-  [Quick configure](#quick-configure).
+On a stock mouse, `backup.hex` is byte-identical to the official image. That proves the tool talks to your mouse
+correctly. If they differ, do not flash. Switching builds later needs only that build's quick start.
+
+### Quick start per build
+
+<a id="qs-ablodlockdb"></a>
+
+<details open>
+<summary><b>ABLODLOCKDB (recommended)</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLODLOCKDB official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLODLOCKDB.hex   # every check must print PASS
+Get-FileHash patched_ABLODLOCKDB.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLODLOCKDB.hex --dry-run
+.\ko1 fw flash patched_ABLODLOCKDB.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLODLOCKDB.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg hyperfps-on
+.\ko1 cfg debounce-default
+.\ko1 cfg lock-on
+.\ko1 cfg show
+```
+
+This is the [maintainer's recommended config](#recommended-config). Everything is saved on the mouse, so you set it once. Tuning: [click debounce](#click-debounce-db-builds-saved), [phase lock lead](#phase-lock-lock-builds-saved-in-ablodlockdb--abloddb).
+
+</details>
+
+<a id="qs-abloddb"></a>
+
+<details>
+<summary><b>ABLODDB (no phase lock)</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLODDB official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLODDB.hex   # every check must print PASS
+Get-FileHash patched_ABLODDB.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLODDB.hex --dry-run
+.\ko1 fw flash patched_ABLODDB.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLODDB.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg hyperfps-on
+.\ko1 cfg debounce-default
+.\ko1 cfg show
+```
+
+Debounce and hyper-fps are saved on the mouse. Tuning: [click debounce](#click-debounce-db-builds-saved).
+
+</details>
+
+<a id="qs-ablodstatsdb"></a>
+
+<details>
+<summary><b>ABLODSTATSDB (measuring)</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLODSTATSDB official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLODSTATSDB.hex   # every check must print PASS
+Get-FileHash patched_ABLODSTATSDB.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLODSTATSDB.hex --dry-run
+.\ko1 fw flash patched_ABLODSTATSDB.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLODSTATSDB.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg hyperfps-on
+.\ko1 cfg debounce-default
+.\ko1 cfg show
+.\ko1 cfg stats-on; .\ko1 cfg stats-reset
+.\ko1 cfg stats --once      # after some play
+```
+
+Debounce and hyper-fps are saved. The lock starts on with lead 80 µs at every power-up; `lock-lead` / `lock-off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
+
+</details>
+
+<a id="qs-ablodstats"></a>
+
+<details>
+<summary><b>ABLODSTATS</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLODSTATS official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLODSTATS.hex   # every check must print PASS
+Get-FileHash patched_ABLODSTATS.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLODSTATS.hex --dry-run
+.\ko1 fw flash patched_ABLODSTATS.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLODSTATS.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg lock-status
+.\ko1 cfg stats-on; .\ko1 cfg stats-reset
+.\ko1 cfg stats --once      # after some play
+```
+
+Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
+
+</details>
+
+<a id="qs-ablodlock"></a>
+
+<details>
+<summary><b>ABLODLOCK</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLODLOCK official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLODLOCK.hex   # every check must print PASS
+Get-FileHash patched_ABLODLOCK.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLODLOCK.hex --dry-run
+.\ko1 fw flash patched_ABLODLOCK.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLODLOCK.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg lock-status       # on, lead 80 us
+.\ko1 cfg show
+```
+
+Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
+
+</details>
+
+<a id="qs-ablod"></a>
+
+<details>
+<summary><b>ABLOD (fallback)</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch ABLOD official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_ABLOD.hex   # every check must print PASS
+Get-FileHash patched_ABLOD.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_ABLOD.hex --dry-run
+.\ko1 fw flash patched_ABLOD.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_ABLOD.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
+.\ko1 cfg show
+```
+
+Also the build to go back to if a newer one misbehaves. LOD details and sensor tools: [README_lod.md](README_lod.md).
+
+</details>
+
+<a id="qs-ab"></a>
+
+<details>
+<summary><b>AB (downshift fix only)</b></summary>
+
+**1. Build** (from the official image shipped in `official-firmware\`):
+
+```powershell
+.\ko1 patch AB official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex -o patched_AB.hex   # every check must print PASS
+Get-FileHash patched_AB.hex   # must match the SHA-256 in the table above
+```
+
+**2. Flash** (cable):
+
+```powershell
+.\ko1 fw flash patched_AB.hex --dry-run
+.\ko1 fw flash patched_AB.hex      # answer y, then type YES; do not unplug while it runs
+.\ko1 fw verify patched_AB.hex
+```
+
+Unplug the cable and use the mouse over the receiver for a few minutes.
+
+**3. Configure** (receiver or cable):
+
+```powershell
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg show
+```
+
+No custom commands. To check the fix: set X/Y DPI to 2000 / 30000 and draw a slow 45° line; it must keep its angle at slow and fast speeds ([details](#the-downshift-patch)).
+
+</details>
 
 ## Quick configure
 
+Reference for every setting; the [per-build quick starts](#quick-start-per-build) already cover the essentials.
 `ko1 cfg` changes settings over the receiver or the cable, without the web panel. Every write is read back and
 reported as `OK` or `MISMATCH`.
 
 ### Recommended config
 
 > [!tip] Maintainer's recommendation
-> **Build:** `out\patched_ABLODLOCKDB.hex`
+> **Build:** ABLODLOCKDB ([quick start](#qs-ablodlockdb))
 >
 > | Setting | Value | Command |
 > |---|---|---|
@@ -232,7 +491,7 @@ Builds without DB keep their lock settings live only (back to on / 80 µs at eve
 |---|---|
 | Pointer dead after an aborted flash or dump | The mouse is still in its bootloader: `.\ko1 fw exit-bl`, or unplug and replug. A dump never writes flash. |
 | A flash stopped halfway | Do **not** unplug. Run the same `flash` command again; it detects the bootloader and carries on. |
-| Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Flash `out\patched_ABLOD.hex` (or the official image) with the cable, then report it. |
+| Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#qs-ablod)), or the official image, then report it. |
 | Settings behave strangely after flashing | `.\ko1 cfg debounce-default`, `.\ko1 cfg hyperfps-off`, `.\ko1 cfg lock-on`, or the panel's factory reset. |
 | `could not open` | Close the CRDRAKO panel and other mouse software; they hold the device. |
 | `could not pick a unique config interface` | Add `--node "<path from .\ko1 fw list>"`. |
