@@ -48,13 +48,13 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, hyper-fps, everything saved on the mouse | [ABLODLOCKDB](#qs-ablodlockdb) | `7875a911…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#qs-abloddb) | `61035bc2…` |
-| ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#qs-ablodstatsdb) | `a97f349e…` |
-| ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#qs-ablodstats) | `b586de31…` |
-| ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#qs-ablodlock) | `d7df8776…` |
-| ABLOD | AB + any LOD and sensor research tools. The safe fallback build | [ABLOD](#qs-ablod) | `4bfe6664…` |
-| AB | Downshift fix only | [AB](#qs-ab) | `412601a8…` |
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, hyper-fps, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `7875a911…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `61035bc2…` |
+| ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
+| ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
+| ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
+| ABLOD | AB + any LOD and sensor research tools. The safe fallback build | [ABLOD](#ablod-quick-start) | `4bfe6664…` |
+| AB | Downshift fix only | [AB](#ab-quick-start) | `412601a8…` |
 
 * **Hashes:** the full values are in `out\SHA256SUMS`. If your build's hash differs, do not flash it.
 * **The downshift patch alone:** `B` is the smallest change, `A` the documented fix. `A`'s possible side effect
@@ -79,10 +79,9 @@ correctly. If they differ, do not flash. Switching builds later needs only that 
 
 ### Quick start per build
 
-<a id="qs-ablodlockdb"></a>
+#### ABLODLOCKDB quick start
 
-<details open>
-<summary><b>ABLODLOCKDB (recommended)</b></summary>
+*Recommended.*
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -113,14 +112,12 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg show
 ```
 
-This is the [maintainer's recommended config](#recommended-config). Everything is saved on the mouse, so you set it once. Tuning: [click debounce](#click-debounce-db-builds-saved), [phase lock lead](#phase-lock-lock-builds-saved-in-ablodlockdb--abloddb).
+This is the [maintainer's recommended config](#recommended-config). Everything is saved on the mouse, so you set it once. Tuning: [click debounce](#click-debounce-db-builds-saved), [phase lock lead](#phase-lock-lock-builds).
 
-</details>
 
-<a id="qs-abloddb"></a>
+#### ABLODDB quick start
 
-<details>
-<summary><b>ABLODDB (no phase lock)</b></summary>
+*No phase lock.*
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -152,12 +149,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 Debounce and hyper-fps are saved on the mouse. Tuning: [click debounce](#click-debounce-db-builds-saved).
 
-</details>
 
-<a id="qs-ablodstatsdb"></a>
+#### ABLODSTATSDB quick start
 
-<details>
-<summary><b>ABLODSTATSDB (measuring)</b></summary>
+*Measuring.*
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -191,12 +186,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 Debounce and hyper-fps are saved. The lock starts on with lead 80 µs at every power-up; `lock-lead` / `lock-off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
 
-</details>
 
-<a id="qs-ablodstats"></a>
-
-<details>
-<summary><b>ABLODSTATS</b></summary>
+#### ABLODSTATS quick start
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -228,12 +219,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
 
-</details>
 
-<a id="qs-ablodlock"></a>
-
-<details>
-<summary><b>ABLODLOCK</b></summary>
+#### ABLODLOCK quick start
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -264,12 +251,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 Lock settings are live only (on, 80 µs at every power-up). No debounce or hyper-fps in this build.
 
-</details>
 
-<a id="qs-ablod"></a>
+#### ABLOD quick start
 
-<details>
-<summary><b>ABLOD (fallback)</b></summary>
+*Fallback.*
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -299,12 +284,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 Also the build to go back to if a newer one misbehaves. LOD details and sensor tools: [README_lod.md](README_lod.md).
 
-</details>
 
-<a id="qs-ab"></a>
+#### AB quick start
 
-<details>
-<summary><b>AB (downshift fix only)</b></summary>
+*Downshift fix only.*
 
 **1. Build** (from the official image shipped in `official-firmware\`):
 
@@ -333,7 +316,6 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 
 No custom commands. To check the fix: set X/Y DPI to 2000 / 30000 and draw a slow 45° line; it must keep its angle at slow and fast speeds ([details](#the-downshift-patch)).
 
-</details>
 
 ## Quick configure
 
@@ -344,7 +326,7 @@ reported as `OK` or `MISMATCH`.
 ### Recommended config
 
 > [!tip] Maintainer's recommendation
-> **Build:** ABLODLOCKDB ([quick start](#qs-ablodlockdb))
+> **Build:** ABLODLOCKDB ([quick start](#ablodlockdb-quick-start))
 >
 > | Setting | Value | Command |
 > |---|---|---|
@@ -444,7 +426,9 @@ applied now (06:53/6D/6E written)
 * **Commands:** `hyperfps-off` and `hyperfps-status`.
 * **No effect:** with CE on, or with Hyper above 6999 DPI. Those modes already run at 20k.
 
-### Phase lock (LOCK builds; saved in ABLODLOCKDB / ABLODDB)
+### Phase lock (LOCK builds)
+
+Saved on the mouse in ABLODLOCKDB; live only (back to on, 80 µs at power-up) in ABLODLOCK, ABLODSTATS and ABLODSTATSDB.
 
 ```text
 PS> .\ko1 cfg lock-status
@@ -474,7 +458,7 @@ some readings miss their frame and wait a whole radio slot. Measured on a KO-ONE
 
 ## Saved settings
 
-In the DB builds, debounce, hyper-fps and (ABLODLOCKDB / ABLODDB) the lock's on/off and lead are stored in 6 free
+In the DB builds, debounce, hyper-fps and (ABLODLOCKDB) the lock's on/off and lead are stored in 6 free
 bytes of the mouse's own saved settings, and the firmware's own save routine writes them to flash. They survive
 power-off and reflashing any DB build.
 
@@ -491,7 +475,7 @@ Builds without DB keep their lock settings live only (back to on / 80 µs at eve
 |---|---|
 | Pointer dead after an aborted flash or dump | The mouse is still in its bootloader: `.\ko1 fw exit-bl`, or unplug and replug. A dump never writes flash. |
 | A flash stopped halfway | Do **not** unplug. Run the same `flash` command again; it detects the bootloader and carries on. |
-| Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#qs-ablod)), or the official image, then report it. |
+| Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#ablod-quick-start)), or the official image, then report it. |
 | Settings behave strangely after flashing | `.\ko1 cfg debounce-default`, `.\ko1 cfg hyperfps-off`, `.\ko1 cfg lock-on`, or the panel's factory reset. |
 | `could not open` | Close the CRDRAKO panel and other mouse software; they hold the device. |
 | `could not pick a unique config interface` | Add `--node "<path from .\ko1 fw list>"`. |
