@@ -334,9 +334,10 @@ class Mouse:
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
                        "(flash out/patched_ABLODDB.hex, ABLODLOCKDB or ABLODSTATSDB).")
 
-    def debounce(self):
-        """{name: {raw, ms, stock_ms}} for pre, post, plock, relock (effective values, live)."""
-        return self._db_req(0xC8)
+    def click_debounce(self, tries=3):
+        """hyperdrako DB builds: {name: {raw, ms, stock_ms}} for pre, post, plock, relock (values in effect),
+        plus "hyperfps". Not to be confused with debounce(), the panel's own setting."""
+        return self._db_req(0xC8, tries=tries)
 
     def debounce_set(self, name, code):
         """Set one value. code: 0 = build default, 255 = stock, else ms + 1 (see db_code())."""
@@ -652,7 +653,31 @@ def show(m):
         row(name, lambda name=name: "on" if m.flag(name) else "off")
     row("angle-tune", m.angle_tune)
     row("sleep", lambda: fmt_sleep(m))
-    row("debounce", lambda: f"{m.debounce()} (raw)")
+    row("debounce", lambda: f"{m.debounce()} ms (panel setting)")
+    show_hyperdrako(m)
+
+
+def show_hyperdrako(m):
+    """The hyperdrako rows, only for the features the flashed build has (one quick query each)."""
+    try:
+        d = m.click_debounce(tries=1)
+    except CfgError:
+        d = None
+    try:
+        lock = m.lock_status()
+    except CfgError:
+        lock = None
+    if d is None and lock is None:
+        return
+    print("hyperdrako")
+    if d is not None:
+        tag = lambda k: {255: " (stock)", 0: " (default)"}.get(d[k]["raw"], "")
+        print(f"  {'click timing':<13s} : pre {d['pre']['ms']} ms{tag('pre')}, post {d['post']['ms']} ms{tag('post')}, "
+              f"plock {d['plock']['ms']} ms{tag('plock')}, relock {d['relock']['ms']} ms{tag('relock')}")
+        if d.get("hyperfps") is not None:
+            print(f"  {'hyper-fps':<13s} : {'on' if d['hyperfps'] else 'off'}")
+    if lock is not None:
+        print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
 
 
 def do_set(m, name, value):
@@ -1225,7 +1250,7 @@ def main(argv=None):
         elif a.cmd == "lock-lead":
             print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
         elif a.cmd == "debounce-status":
-            for line in db_lines(m.debounce()):
+            for line in db_lines(m.click_debounce()):
                 print(line)
         elif a.cmd in ("debounce-set", "debounce-stock", "debounce-default"):
             if a.cmd == "debounce-set":
@@ -1241,7 +1266,7 @@ def main(argv=None):
                 print(line)
             print("(saved on the mouse: kept after power-off; factory reset in the panel clears it)")
         elif a.cmd == "hyperfps-status":
-            st = m.debounce()["hyperfps"]
+            st = m.click_debounce()["hyperfps"]
             print("hyper-fps: " + ("not in this build" if st is None else "on" if st else "off"))
         elif a.cmd in ("hyperfps-on", "hyperfps-off"):
             on = a.cmd == "hyperfps-on"

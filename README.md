@@ -40,6 +40,19 @@ Tools: `ko1 fw` (dump, verify, flash), `ko1 cfg` (all settings, plus the command
 
 ## Pick a build
 
+> [!tip] Maintainer's recommendation
+> **Build:** `out\patched_ABLODLOCKDB.hex`
+>
+> | Setting | Value | Command |
+> |---|---|---|
+> | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
+> | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
+> | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
+> | Click debounce | **TBD**: still being tuned. Until then keep the defaults: `pre 0`, `post` = your panel debounce value. | `.\ko1 cfg debounce-default` |
+>
+> The hyperdrako settings are saved on the mouse, so you only set them once.
+> Check them with `.\ko1 cfg show`.
+
 All builds are in `out\`. Each one includes everything in the rows above it.
 
 | Build | Contents | SHA-256 (start) |

@@ -246,6 +246,9 @@ def test_cfg_debounce():
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--pre", "300"])
     assert code != 0 and "0..100" in out, out
     assert ko1_cfg.db_code("stock") == 255 and ko1_cfg.db_code("default") == 0 and ko1_cfg.db_code("5") == 6
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
+    assert code == 0 and "ms (panel setting)" in out and "hyperdrako" in out \
+        and "click timing  : pre 0 ms (default), post 6 ms (default)" in out and "{" not in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-status"])
     assert code == 0 and "hyper-fps: off" in out, out
     sim.regs[(1, 0x93)] = 0; sim.regs[(1, 0x8B)] = 1                     # CE off, Hyper on
