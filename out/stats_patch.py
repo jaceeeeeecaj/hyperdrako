@@ -474,14 +474,28 @@ def _dis(b, a):
     return [(i.address, i.size, f"{i.mnemonic} {i.op_str}".strip()) for i in cs.disasm(b, a)]
 
 
+def _dp():
+    import debounce_patch as dp
+    return dp
+
+
 def make_edits(stock, features=("stats", "lock")):
     """Edit dicts in the patch_spec format (old bytes from the stock image)."""
     blobs, addrs = build_cave(features)
-    regions = [("cave", a, code) for a, code in blobs] + [(r, a, b) for r, a, b in site_edits(addrs, features)]
+    regions = []
+    for a, code in blobs:
+        t = addrs.get("FPTAB")
+        if t is not None and a <= t < a + len(code):          # the frame-rate table is data, not code
+            if a + len(code) != t + len(_dp().FPS_TABLE):
+                sys.exit("the frame-rate table must end its cave")
+            regions += [("cave", a, code[:t - a]), ("fps_table", t, code[t - a:])]
+        else:
+            regions.append(("cave", a, code))
+    regions += [(r, a, b) for r, a, b in site_edits(addrs, features)]
     edits = []
     for region, a, nb in regions:
         ob = stock[a - IMAGE_BASE:a - IMAGE_BASE + len(nb)]
-        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit")
+        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table")
         if data:
             insns = [(a, len(nb), None)]
         else:

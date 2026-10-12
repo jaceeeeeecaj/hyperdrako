@@ -88,10 +88,13 @@ every mode. `stock` leaves each mode its own values.
 | `11k` | fixed 11.1k (45 µs × 2) | | `8-20k` | 8k–20k |
 | | | | `6.7-20k` | 6.7k–20k |
 | | | | `5-20k` | 5k–20k |
+| | | | `8-16k` | 8k–16k (31.25 µs × 2–4) |
+| | | | `8-13k` | 8k–13.3k (25 µs × 3–5) |
+| | | | `8-12k` | 8.1k–12.1k (41.25 µs × 2–3) |
 
 * **Limits:** no preset is faster than 20k (50 µs, the fastest any PixArt recipe uses), and the unit stays
   between 25 and 50 µs, the two values PixArt uses. Whether `07:42` also changes other internal timings is
-  unknown; presets at a 25 µs unit (20k, 10k, 8k, 5k, 4k and all ranges) change only the frame limits.
+  unknown; presets at a 25 µs unit (20k, 10k, 8k, 5k, 4k and every range except `8-16k` and `8-12k`) change only the frame limits.
 * **Accuracy:** computed, not measured; the internal oscillator drifts with temperature.
 * **Saved:** the preset is stored on the mouse (flags byte of the saved settings: bit 0 = override on, bits 2–7
   = preset index). `hyperfps-on` from earlier builds is preset `20k`, so a saved "on" carries over.
@@ -113,7 +116,7 @@ power-up.
 **Checked in emulation** (`debounce_patch.py check`, run by `ko1 patch`):
 * each of B, C, D and `copy2` writes exactly its stock sequence when the override is off, the index is out of
   range, or only the lock bit is set
-* with each of the 22 presets, the same sequence with only the five registers changed to the preset's values
+* with each of the 25 presets, the same sequence with only the five registers changed to the preset's values
 * every hook site holds the stock instruction pair the stubs reproduce
 * the command: set, query, the stored flags byte (the lock bit kept), the reply and the preset count
 * a corrupted table byte is caught (tested by corrupting the built image)

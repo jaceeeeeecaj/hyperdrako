@@ -63,8 +63,8 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `db994c9b…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `7747d6d6…` |
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `ea58f30c…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `415decda…` |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
 | ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
@@ -443,7 +443,7 @@ applied now to the active mode (Hyper)
   Hyper allows 50–75 µs (about 13.3k–20k fps); CE and Hyper above 6999 DPI are fixed at 20k; Hyper off
   allows about 6.7k–20k.
 * **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step), and variable ranges `13-20k`,
-  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
+  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
   mode its own.
 * **Trade-off:** faster frames give fresher data and more headroom at speed, with less light per picture (and a
   little more battery). Slower frames give more light per picture, but each frame adds to the delay.
