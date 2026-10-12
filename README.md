@@ -590,7 +590,7 @@ draw a slow 45° line: it must keep its angle at slow and fast speeds.
 
 ## Credits
 
-* ADMIXUES for being a giant repository of knowledge
+* ADMIXUES for being a giant human repository of knowledge
 * **Downshift research and register findings, including the frame-rate register `0x0653`:**
   [XBAB Tech](https://xbabtech.com/blog/downshift/).
 * **Firmware architecture analysis:**
