@@ -13,13 +13,28 @@ void your warranty. You do this at your own risk. The receiver (dongle) firmware
 - [What hyperdrako changes](#what-hyperdrako-changes)
 - [Pick a build](#pick-a-build)
   - [Before you start](#before-you-start)
-  - [Quick start per build](#quick-start-per-build)
-- [Quick configure](#quick-configure) (recommended config, command previews)
+  - [Quick start per build](#quick-start-per-build):
+    [ABLODLOCKDB](#ablodlockdb-quick-start) (recommended) ·
+    [ABLODDB](#abloddb-quick-start) ·
+    [ABLODSTATSDB](#ablodstatsdb-quick-start) ·
+    [ABLODSTATS](#ablodstats-quick-start) ·
+    [ABLODLOCK](#ablodlock-quick-start) ·
+    [ABLOD](#ablod-quick-start) ·
+    [AB](#ab-quick-start)
+- [Quick configure](#quick-configure)
+  - [Recommended config](#recommended-config)
+  - [See what is set](#see-what-is-set)
+  - [Panel settings](#panel-settings)
+  - [Click debounce](#click-debounce-db-builds-saved)
+  - [Hyper-fps](#hyper-fps-db-builds-saved)
+  - [Phase lock](#phase-lock-lock-builds)
+  - [Measuring](#measuring)
 - [Saved settings](#saved-settings)
 - [If something goes wrong](#if-something-goes-wrong)
 - [What has been tested on a mouse](#what-has-been-tested-on-a-mouse)
 - [Requirements and other platforms](#requirements-and-other-platforms)
 - [Manual steps (any OS)](#manual-steps-any-os)
+  - [The downshift patch](#the-downshift-patch)
 - [How it works and how it is checked](#how-it-works-and-how-it-is-checked)
 - [Documentation](#documentation)
 - [Credits](#credits)
