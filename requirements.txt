@@ -1,0 +1,1 @@
+hidapi>=0.14      # Windows/macOS HID backend (Linux uses /dev/hidraw and needs nothing)

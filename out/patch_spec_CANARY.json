@@ -1,0 +1,24 @@
+{
+ "profile": "CANARY",
+ "image_base": "0x0E067000",
+ "image_size": 150740,
+ "stock_sha256": "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6",
+ "edit_count": 1,
+ "byte_count": 1,
+ "expected_write_log_differences": 0,
+ "edits": [
+  {
+   "profile": "CANARY",
+   "fn": "(none - inter-function alignment padding)",
+   "address": "0x0E06806F",
+   "offset": 4207,
+   "expected_old_bytes": "00",
+   "new_bytes": "46",
+   "encoding": "PAD",
+   "instruction_before": "(padding; halfword 0x0000)",
+   "instruction_after": "(padding; halfword 0x4600)",
+   "sensor_effect": "none",
+   "reason": "G6 bootloader-acceptance canary. 0x0E06806C-0x0E06806F is alignment padding between a function ending in an unconditional branch at 0x0E06806A and the next function prologue at 0x0E068070 (called from 0x0E06B5EE/0x0E06B5FA/0x0E06B60A). Proven: no pc-relative literal load covers it, no branch/call target lands in it, no data word in the image points into it, no tbb/tbh table covers it, and it is not reachable by fall-through."
+  }
+ ]
+}

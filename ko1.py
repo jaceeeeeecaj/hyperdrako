@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
+
+  ko1 fetch                         download the official firmware (SHA-256 checked)
+  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB (or a spec .json), then check it
+  ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
+  ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
+  ko1 fw     <command> ...          flasher: list | info | flash | verify | dump | enter-bl | exit-bl
+  ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
+  ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
+  ko1 diag                          print what the HID layer sees (attach this to bug reports)
+  ko1 build-exe                     build dist/ko1.exe from source (needs the build layer: ko1_setup.py --with-build)
+
+Run `ko1 fw --help` / `ko1 cfg --help` for the options of each tool.
+Flashing firmware can brick a device. Read README.md first.
+"""
+import os
+import sys
+
+STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
+STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
+STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
+PROFILES = ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB")
+
+
+def base_dir():
+    """Folder holding out/ and official-firmware/ (inside the exe when frozen)."""
+    return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+
+
+def _import_out(name):
+    """apply_patch / verify_patch / emulate live in out/ and are used unmodified."""
+    out = os.path.join(base_dir(), "out")
+    if out not in sys.path:
+        sys.path.insert(0, out)
+    return __import__(name)
+
+
+def _call_script(main, name, args):
+    """Run an out/*.py script's main(), which reads sys.argv and may sys.exit()."""
+    old = sys.argv
+    sys.argv = [name] + list(args)
+    try:
+        main()
+        return 0
+    except SystemExit as e:
+        if e.code is None or isinstance(e.code, int):
+            return e.code or 0
+        print(e.code, file=sys.stderr)
+        return 1
+    finally:
+        sys.argv = old
+
+
+def spec_path(profile):
+    if profile.upper() in PROFILES:
+        p = os.path.join(base_dir(), "out", f"patch_spec_{profile.upper()}.json")
+        if not os.path.exists(p):
+            sys.exit(f"bundled spec not found: {p}")
+        return p
+    if os.path.exists(profile):
+        return profile
+    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB or a path to a patch_spec .json")
+
+
+def cmd_patch(argv):
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="ko1 patch",
+        description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
+    ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
+                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB or a path to a patch_spec .json (default AB); "
+                         "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
+    ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
+    ap.add_argument("--no-check", action="store_true", help="skip the independent verification step")
+    a = ap.parse_args(argv)
+    if len(a.items) == 1:
+        profile, stock = "AB", a.items[0]
+    elif len(a.items) == 2:
+        profile, stock = a.items
+    else:
+        ap.error("expected: [PROFILE] STOCK.hex")
+    spec = spec_path(profile)
+    out = a.output or f"patched_{profile.upper() if profile.upper() in PROFILES else 'custom'}.hex"
+    ap_mod = _import_out("apply_patch")
+    rc = _call_script(ap_mod.main, "apply_patch", [stock, spec, out])
+    if rc or a.no_check:
+        return rc
+    print("\nVerifying the result independently (needs the unicorn + capstone packages)...")
+    try:
+        vp = _import_out("verify_patch")
+    except ImportError as e:
+        print(f"skipped: {e}. Install with `pip install unicorn capstone`, or run `ko1 check` later.")
+        return 0
+    rc = _call_script(vp.main, "verify_patch", [stock, out, spec])
+    if rc == 0 and json_lod(spec):
+        print("\nChecking the LOD handler on all 256 codes (Unicorn)...")
+        lp = _import_out("lod_patch")
+        lod = json_lod(spec)
+        rc = _call_script(lp.main, "lod_patch", ["check", stock, out,
+                                                 "--lod1", lod["preset_1mm"], "--lod2", lod["preset_2mm"]])
+    if rc == 0 and (json_key(spec, "stats") or json_key(spec, "lock") or json_key(spec, "debounce")):
+        print("\nChecking the telemetry / phase-lock / debounce hooks against stock behaviour (Unicorn)...")
+        sp = _import_out("stats_patch")
+        rc = _call_script(lambda: sys.exit(sp.main(["check", stock, out])), "stats_patch", [])
+    if rc == 0:
+        print(f"\nOK. Next: ko1 fw flash {out} --dry-run")
+    return rc
+
+
+def json_key(spec, key):
+    import json
+    try:
+        return json.load(open(spec)).get(key)
+    except (OSError, ValueError):
+        return None
+
+
+def json_lod(spec):
+    import json
+    try:
+        return json.load(open(spec)).get("lod")
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_lod(argv):
+    lp = _import_out("lod_patch")
+    return _call_script(lp.main, "lod_patch", argv)
+
+
+def cmd_check(argv):
+    vp = _import_out("verify_patch")
+    return _call_script(vp.main, "verify_patch", argv)
+
+
+def cmd_emulate(argv):
+    em = _import_out("emulate")
+    return _call_script(em.main, "emulate", argv)
+
+
+def cmd_fetch(argv):
+    import argparse
+    import hashlib
+    import urllib.request
+    ap = argparse.ArgumentParser(prog="ko1 fetch", description="Download the official firmware image.")
+    ap.add_argument("-o", "--output", default=os.path.join("official-firmware", STOCK_NAME))
+    a = ap.parse_args(argv)
+    os.makedirs(os.path.dirname(a.output) or ".", exist_ok=True)
+    print("downloading", STOCK_URL)
+    try:
+        with urllib.request.urlopen(STOCK_URL, timeout=60) as r:
+            blob = r.read()
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"download failed ({e}). Download it in a browser from the URL above and put it at {a.output}")
+    got = hashlib.sha256(blob).hexdigest()
+    if got != STOCK_SHA256:
+        sys.exit(f"SHA-256 mismatch, file NOT saved.\n  expected {STOCK_SHA256}\n  got      {got}\n"
+                 "The patch was made for a different file; stop here.")
+    with open(a.output, "wb") as f:
+        f.write(blob)
+    print(f"saved {a.output} ({len(blob)} bytes), SHA-256 OK")
+    return 0
+
+
+def cmd_diag(argv):
+    import platform
+    import ko1_hid
+    print(f"ko1 diag | python {platform.python_version()} | {platform.platform()} | frozen={getattr(sys, 'frozen', False)}")
+    for name in ("hidraw", "hidapi"):
+        b = ko1_hid._BACKENDS[name]
+        print(f"backend {name:7s}: {'available' if b.available() else 'not available'}")
+    try:
+        b = ko1_hid.backend()
+    except ko1_hid.HidOpenError as e:
+        print("error:", e)
+        return 1
+    print(f"using backend: {b.name}")
+    seen = 0
+    for label, pid in (("wired mouse", 0x006A), ("8K receiver", 0x006B), ("bootloader", 0xB06A)):
+        for n in ko1_hid.find_nodes(0x373E, pid):
+            seen += 1
+            print(f"[{label}] {n.describe()}")
+    if not seen:
+        print("no CRDRAKO device (373E:006A / 006B / B06A) found")
+    return 0
+
+
+def cmd_build_exe(argv):
+    if getattr(sys, "frozen", False):
+        sys.exit("build-exe only works from the source tree, not from the built exe")
+    layer = os.path.join(base_dir(), ".ko1-env", "buildlib")
+    if not os.path.isdir(os.path.join(layer, "PyInstaller")):
+        sys.exit("PyInstaller is not available. Run once (any OS with Python, or the Windows Python under Wine):\n"
+                 "    python3 ko1_setup.py --with-build\n"
+                 "or `pip install pyinstaller hidapi unicorn capstone` and run build.py yourself.")
+    sys.path.insert(0, layer)
+    os.environ["PYTHONPATH"] = layer + os.pathsep + os.environ.get("PYTHONPATH", "")
+    sys.path.insert(0, base_dir())
+    import build
+    try:
+        build.main()
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    return 0
+
+
+def usage():
+    print(__doc__)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        usage()
+        if not argv and getattr(sys, "frozen", False) and sys.platform.startswith("win"):
+            input("\nPress Enter to close...")      # double-clicked the exe
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "fw":
+        import ko1_flash
+        ko1_flash.main(rest)
+        return 0
+    if cmd == "cfg":
+        import ko1_cfg
+        ko1_cfg.main(rest)
+        return 0
+    table = {"patch": cmd_patch, "check": cmd_check, "emulate": cmd_emulate,
+             "fetch": cmd_fetch, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
+    if cmd in table:
+        return table[cmd](rest)
+    print(f"unknown command {cmd!r}\n", file=sys.stderr)
+    usage()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
