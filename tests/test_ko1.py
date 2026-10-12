@@ -235,12 +235,12 @@ def test_cfg_debounce():
     assert code != 0 and "debounce build" in out, out                     # stock-like firmware: clean error
     sim.db, sim.db_stock, sim.db_panel = [0, 0, 0, 0], [6, 0, 10, 10], 6  # power-up: build defaults
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-status"])
-    assert code == 0 and "pre       0 ms  (build default; stock 6 ms)" in out \
-        and "post      6 ms  (build default; stock 0 ms)" in out, out
+    assert code == 0 and "pre       0 ms  default    6 ms" in out \
+        and "post      6 ms  default    0 ms" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--post", "8", "--relock", "stock"])
-    assert code == 0 and sim.db == [0, 9, 0, 255] and "post      8 ms  (set" in out, out
+    assert code == 0 and sim.db == [0, 9, 0, 255] and "post      8 ms  set" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-stock"])
-    assert code == 0 and sim.db == [255] * 4 and "pre       6 ms  (stock" in out, out
+    assert code == 0 and sim.db == [255] * 4 and "pre       6 ms  stock" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-default"])
     assert code == 0 and sim.db == [0] * 4, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--pre", "300"])

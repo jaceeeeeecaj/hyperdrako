@@ -13,7 +13,7 @@ void your warranty. You do this at your own risk. The receiver (dongle) firmware
 - [What hyperdrako changes](#what-hyperdrako-changes)
 - [Pick a build](#pick-a-build)
 - [Quick start (Windows)](#quick-start-windows)
-- [Everyday commands](#everyday-commands)
+- [Quick configure](#quick-configure) (recommended config, command previews)
 - [Saved settings](#saved-settings)
 - [If something goes wrong](#if-something-goes-wrong)
 - [What has been tested on a mouse](#what-has-been-tested-on-a-mouse)
@@ -40,19 +40,6 @@ Tools: `ko1 fw` (dump, verify, flash), `ko1 cfg` (all settings, plus the command
 
 ## Pick a build
 
-> [!tip] Maintainer's recommendation
-> **Build:** `out\patched_ABLODLOCKDB.hex`
->
-> | Setting | Value | Command |
-> |---|---|---|
-> | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
-> | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
-> | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
-> | Click debounce | **TBD**: still being tuned. Until then keep the defaults: `pre 0`, `post` = your panel debounce value. | `.\ko1 cfg debounce-default` |
->
-> The hyperdrako settings are saved on the mouse, so you only set them once.
-> Check them with `.\ko1 cfg show`.
-
 All builds are in `out\`. Each one includes everything in the rows above it.
 
 | Build | Contents | SHA-256 (start) |
@@ -60,7 +47,7 @@ All builds are in `out\`. Each one includes everything in the rows above it.
 | `patched_AB.hex` | downshift fix only | `412601a8…` |
 | `patched_ABLOD.hex` | + LOD and sensor research tools | `4bfe6664…` |
 | `patched_ABLODLOCK.hex` | + phase lock (live settings) | `d7df8776…` |
-| **`patched_ABLODLOCKDB.hex`** | + click debounce, hyper-fps, everything saved on the mouse. **The recommended daily build.** | `7875a911…` |
+| **`patched_ABLODLOCKDB.hex`** | + click debounce, hyper-fps, everything saved on the mouse. **Recommended** (see [Recommended config](#recommended-config)). | `7875a911…` |
 | `patched_ABLODDB.hex` | ABLOD + debounce + hyper-fps, no phase lock | `61035bc2…` |
 | `patched_ABLODSTATS.hex` | ABLODLOCK + telemetry | `b586de31…` |
 | `patched_ABLODSTATSDB.hex` | ABLODLOCKDB + telemetry, for measuring. The lock settings here are live only (no code room to save them). | `a97f349e…` |
@@ -87,49 +74,128 @@ project to a short path such as `C:\hyperdrako`, open PowerShell there, then:
 
 * **Backup:** on a stock mouse, `backup.hex` is byte-identical to the official image. That proves the tool talks
   to your mouse correctly. If they differ, do not flash.
-* **After flashing:** unplug the cable, use the mouse over the receiver for a few minutes, then check that every
-  feature answers:
+* **After flashing:** unplug the cable, use the mouse over the receiver for a few minutes, then continue with
+  [Quick configure](#quick-configure).
+
+## Quick configure
+
+`ko1 cfg` changes settings over the receiver or the cable, without the web panel. Every write is read back and
+reported as `OK` or `MISMATCH`.
+
+### Recommended config
+
+> [!tip] Maintainer's recommendation
+> **Build:** `out\patched_ABLODLOCKDB.hex`
+>
+> | Setting | Value | Command |
+> |---|---|---|
+> | Hyper | **on** | `.\ko1 cfg set hyper on` |
+> | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
+> | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
+> | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
+> | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
+> | Click debounce | **TBD**: still being tuned. Until then keep the defaults: `pre 0`, `post` = your panel debounce value. | `.\ko1 cfg debounce-default` |
+>
+> Everything here is saved on the mouse, so you only set it once.
+
+The same, in one paste:
 
 ```powershell
-.\ko1 cfg lock-status        # phase lock on, lead 80 us
-.\ko1 cfg debounce-status    # pre 0 ms, post = your panel debounce value
-.\ko1 cfg hyperfps-status    # off until you switch it on
-```
-
-## Everyday commands
-
-`ko1 cfg` works over the receiver or the cable. Every write is read back.
-
-```powershell
-# click debounce (DB builds; saved): ms 0..100, 'stock' or 'default'
-.\ko1 cfg debounce-set --pre 0 --post 5          # instant click, 5 ms after-click debounce
-.\ko1 cfg debounce-set --plock 10 --relock 5     # lockouts after press / release
-.\ko1 cfg debounce-stock                         # exact stock behaviour, for A/B tests
-.\ko1 cfg debounce-default
-
-# hyper-fps (DB builds; saved)
+.\ko1 cfg set hyper on
+.\ko1 cfg set competition off
+.\ko1 cfg set lod-mm 1.5
 .\ko1 cfg hyperfps-on
-.\ko1 cfg hyperfps-off
-
-# phase lock (LOCK builds; saved in ABLODLOCKDB / ABLODDB)
-.\ko1 cfg lock-status
-.\ko1 cfg lock-lead 80                           # 80 us is the measured sweet spot; see below
-.\ko1 cfg lock-off / lock-on
-
-# panel settings without the panel
+.\ko1 cfg lock-on
+.\ko1 cfg debounce-default
 .\ko1 cfg show
-.\ko1 cfg set polling 2000
-.\ko1 cfg set competition off                    # CE
-.\ko1 cfg dpi-set 1600
-.\ko1 cfg set lod 1
-
-# measuring
-.\ko1 cfg stats-on; .\ko1 cfg stats-reset; .\ko1 cfg stats --once       # STATS builds
-.\ko1 cfg link --seconds 10                      # report timing at the host (keep its window focused)
 ```
 
-**Lock lead and latency:** the lead is how long before each radio frame the sensor is read, so it sets how old
-the data is. Too short and some readings miss their frame and wait a whole radio slot. Measured on a KO-ONE:
+### See what is set
+
+```text
+PS> .\ko1 cfg show
+profile 1 of 3
+  current dpi   : 800 DPI (stage 2)
+  polling       : 2000 Hz
+  dpi stages    : 400  [800]  1600  3200  6400   ([ ] = active)
+  lod           : raw 0x8a (~1.5 mm, estimate; ...)
+  hyper         : on
+  competition   : off
+  ...
+  debounce      : 5 ms (panel setting)
+hyperdrako
+  click timing  : pre 0 ms (default), post 5 ms (default), plock 20 ms (default), relock 20 ms (default)
+  hyper-fps     : on
+  phase lock    : on, lead 80 us
+```
+
+* **`hyperdrako` section:** lists only the features your build has.
+* **`(default)` / `(stock)`:** values you have not set yourself.
+* **The panel's debounce value:** in DB builds it becomes the `post` default.
+
+### Panel settings
+
+```text
+PS> .\ko1 cfg set polling 2000
+polling: 1000 -> 2000  OK
+PS> .\ko1 cfg set hyper on
+hyper: off -> on  OK
+PS> .\ko1 cfg dpi-set 1600
+stage 2: 800 -> 1600  OK
+PS> .\ko1 cfg set lod-mm 1.5
+lod-mm 1.5: saved raw 0x8a (estimate ~1.5 mm from the two-point fit mm = 0.5 + 0.1*t; not measured)
+lod-mm: 0x85 -> 0x8a  OK
+```
+
+More: `set motion-sync off`, `set angle-snap off`, `set sleep 5`, `dpi 400 800 1600 3200`, `profile 2`, `get <name>`
+([README_ko1_cfg.md](README_ko1_cfg.md)).
+
+### Click debounce (DB builds, saved)
+
+```text
+PS> .\ko1 cfg debounce-set --post 5
+           now  source    stock  meaning
+pre       0 ms  default    5 ms  press debounce (before the click)
+post      5 ms  set        2 ms  release debounce (after the click)
+plock    20 ms  default   20 ms  lockout after a press
+relock   20 ms  default   20 ms  lockout after a release
+(saved on the mouse: kept after power-off; factory reset in the panel clears it)
+```
+
+* **Values:** ms 0..100, `stock` or `default`, for `--pre`, `--post`, `--plock` and `--relock`.
+* **Other commands:** `debounce-status`; `debounce-stock` (exact stock behaviour, for A/B tests);
+  `debounce-default`.
+* **What the four values mean:**
+  * **`pre`:** wait before a press is reported. Keep it at 0.
+  * **`post`:** a release only counts once the switch has stayed open this long. This filters chatter and
+    accidental double clicks.
+  * **`plock` / `relock`:** blind periods right after a reported press or release.
+
+  Full explanation: [README_debounce.md](README_debounce.md).
+
+### Hyper-fps (DB builds, saved)
+
+```text
+PS> .\ko1 cfg hyperfps-on
+hyper-fps on (saved on the mouse: kept after power-off)
+applied now (06:53/6D/6E written)
+```
+
+* **What it does:** Hyper's own sensor tuning at CE's 20k frame rate.
+* **Commands:** `hyperfps-off` and `hyperfps-status`.
+* **No effect:** with CE on, or with Hyper above 6999 DPI. Those modes already run at 20k.
+
+### Phase lock (LOCK builds; saved in ABLODLOCKDB / ABLODDB)
+
+```text
+PS> .\ko1 cfg lock-status
+phase lock on, lead 80 us
+PS> .\ko1 cfg lock-lead 80
+lead 80 us (saved on the mouse)
+```
+
+The lead is how long before each radio frame the sensor is read, so it sets how old the data is. Too short and
+some readings miss their frame and wait a whole radio slot. Measured on a KO-ONE:
 
 | Lead | 2 kHz average read→frame | 2 kHz frames one slot late | 4 kHz average read→frame | 4 kHz frames one slot late |
 |---|---|---|---|---|
@@ -137,12 +203,15 @@ the data is. Too short and some readings miss their frame and wait a whole radio
 | **80 µs** (default) | **86 µs** | 0.9 % | **85 µs** | 2.2 % |
 | 96 µs | 101 µs | 0.5 % | – | – |
 
-**Debounce terms:**
-* **`pre`:** wait before a press is reported. Keep it at 0.
-* **`post`:** a release only counts once the switch has stayed open this long. This is what filters chatter.
-* **`plock` / `relock`:** blind periods right after a reported press or release.
+`lock-off` turns the lock off and `lock-on` turns it back on.
 
-Full explanation: [README_debounce.md](README_debounce.md).
+### Measuring
+
+```powershell
+.\ko1 cfg stats-on; .\ko1 cfg stats-reset; .\ko1 cfg stats --once     # STATS builds: on-mouse counters
+.\ko1 cfg link --seconds 10                                         # report timing at the host (keep its window focused)
+.\ko1 cfg watch 0x0B 0x0C 0x07                                      # sensor shutter and SQUAL, live
+```
 
 ## Saved settings
 

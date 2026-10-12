@@ -508,11 +508,11 @@ def db_code(v):
 
 
 def db_lines(d):
-    out = []
+    out = [f"{'':7s} {'now':>6s}  {'source':8s} {'stock':>6s}  meaning"]
     for k in DB_NAMES:
         x = d[k]
-        src = "stock" if x["raw"] == 255 else "build default" if x["raw"] == 0 else "set"
-        out.append(f"{k:7s} {x['ms']:3d} ms  ({src}; stock {x['stock_ms']} ms)  {DB_TEXT[k]}")
+        src = "stock" if x["raw"] == 255 else "default" if x["raw"] == 0 else "set"
+        out.append(f"{k:7s} {str(x['ms']) + ' ms':>6s}  {src:8s} {str(x['stock_ms']) + ' ms':>6s}  {DB_TEXT[k]}")
     return out
 LOCK_LEAD_DEFAULT = 80               # mirrors out/stats_patch.LEAD_DEFAULT
 STATS_FIELDS = ["ticks", "not_ready", "health_skip", "health_trip", "last_bad_status",
@@ -726,8 +726,9 @@ def do_set(m, name, value):
     else:
         raise CfgError(f"unknown setting {name!r}; choose from polling lod lod-raw lod-mm angle-tune sleep "
                        + " ".join(BOOLS))
-    status = "OK" if new == want else f"MISMATCH (asked {want})"
-    print(f"{name}: {old} -> {new}  {status}")
+    fmt = lambda v: ("on" if v else "off") if isinstance(v, bool) else v
+    status = "OK" if new == want else f"MISMATCH (asked {fmt(want)})"
+    print(f"{name}: {fmt(old)} -> {fmt(new)}  {status}")
     if new != want:
         sys.exit(2)
 
