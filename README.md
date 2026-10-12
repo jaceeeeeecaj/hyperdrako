@@ -345,7 +345,7 @@ reported as `OK` or `MISMATCH`.
 >
 > | Setting | Value | Command |
 > |---|---|---|
-> | Hyper | **on** | `.\ko1 cfg set hyper on` |
+> | Hyper | **off** | `.\ko1 cfg set hyper off` |
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
 > | Hyper-fps | **on** | `.\ko1 cfg hyperfps-on` |
 > | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
