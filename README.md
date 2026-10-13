@@ -118,7 +118,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set polling 4000
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
 .\ko1 cfg set lock on
@@ -154,7 +155,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set polling 4000
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
 .\ko1 cfg set debounce 0 2 0 10
@@ -188,7 +190,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg set fps 20k
 .\ko1 cfg set debounce 0 2 0 10
@@ -222,7 +224,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg get lock
 .\ko1 cfg set stats on; .\ko1 cfg stats-reset
@@ -254,7 +256,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg get lock          # on, lead 80 us
 .\ko1 cfg show
@@ -287,7 +289,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg show
 ```
@@ -319,7 +321,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 **3. Configure** (receiver or cable):
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set ce off
 .\ko1 cfg show
 ```
 
@@ -339,7 +341,8 @@ reported as `OK` or `MISMATCH`.
 >
 > | Setting | Value | Command |
 > |---|---|---|
-> | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
+> | Polling rate | **4000 Hz** | `.\ko1 cfg set polling 4000` |
+> | CE (Competition) | **off** | `.\ko1 cfg set ce off` (`ce` = `competition`) |
 > | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg set fps 8-16k` or `.\ko1 cfg set fps 20k` |
 > | Phase lock | **on, lead 96 µs** | `.\ko1 cfg set lock on` then `.\ko1 cfg set lock-lead 96` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
@@ -351,7 +354,8 @@ reported as `OK` or `MISMATCH`.
 The same, in one paste:
 
 ```powershell
-.\ko1 cfg set competition off
+.\ko1 cfg set polling 4000
+.\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
 .\ko1 cfg set lock on

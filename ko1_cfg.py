@@ -848,7 +848,11 @@ def hd_get(m, name):
     return None
 
 
+SET_ALIASES = {"ce": "competition"}       # short names accepted by set/get
+
+
 def do_set(m, name, value):
+    name = SET_ALIASES.get(name, name)
     if isinstance(value, (list, tuple)):
         if name in HD_SET:
             return do_set_hd(m, name, list(value))
@@ -1250,7 +1254,7 @@ def build_parser():
                                    "debounce-pre/-post/-plock/-relock, panel-debounce)")
     g.add_argument("name")
     s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
-                                   "hyperdrako ones: fps PRESET|stock, lock on|off, lock-lead US, "
+                                   "hyperdrako ones: (ce = competition) fps PRESET|stock, lock on|off, lock-lead US, "
                                    "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off")
     s.add_argument("name"); s.add_argument("value", nargs="+")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
@@ -1378,7 +1382,7 @@ def main(argv=None):
         elif a.cmd == "show":
             show(m)
         elif a.cmd == "get":
-            n = a.name
+            n = SET_ALIASES.get(a.name, a.name)
             hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce")) else None
             if hv is not None:
                 print(hv)

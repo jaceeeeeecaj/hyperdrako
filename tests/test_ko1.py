@@ -312,6 +312,12 @@ def test_cfg_debounce():
     assert code != 0 and "PRE POST PLOCK RELOCK" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "panel-debounce"])
     assert code == 0 and out.strip().isdigit(), out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "ce", "on"])
+    assert code == 0 and "competition:" in out and "-> on  OK" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "ce"])
+    assert code == 0 and out.strip() == "on", out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "ce", "off"])
+    assert code == 0 and "-> off  OK" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000", "2000"])
     assert code != 0 and "takes one value" in out, out
     sim.fps_presets = None                                                # on/off-only build: presets refused
