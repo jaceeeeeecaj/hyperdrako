@@ -320,9 +320,50 @@ def test_cfg_debounce():
     assert code == 0 and "-> off  OK" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000", "2000"])
     assert code != 0 and "takes one value" in out, out
+    # fine debounce (0.1 ms steps, frame-rate builds)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "0", "2.3", "0", "9.9"])
+    assert code == 0 and sim.db == [1, 122, 1, 191] and "post    2.3 ms  set" in out \
+        and "relock  9.9 ms  set" in out, (out, sim.db)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "1700us"])
+    assert code == 0 and sim.db[1] == 117 and "1.7 ms" in out, (out, sim.db)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
+    assert code == 0 and "click timing  : pre 0 ms, post 1.7 ms, plock 0 ms, relock 9.9 ms" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "debounce-relock"])
+    assert code == 0 and "9.9 ms (set" in out, out
+    assert ko1_cfg.db_code("17.4") == 18 and ko1_cfg.db_code("1.1") == 111 and ko1_cfg.db_code("16.9") == 254
+    assert ko1_cfg.db_code("0.1") == 2 and ko1_cfg.db_code("500us") == 2 and ko1_cfg.code_us(102) == 1000
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-pre", "0.1"])
+    assert code == 0 and sim.db[0] == 2 and "raised to 1 ms" in out, (out, sim.db)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-pre", "0"])
+    assert code == 0 and sim.db[0] == 1, out
+    sim.db_fine = False                                                   # whole-ms build: 0.1 ms refused
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "2.5"])
+    assert code != 0 and "whole ms only" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "3"])
+    assert code == 0 and sim.db[1] == 4, out
+    sim.db_fine = True
     sim.fps_presets = None                                                # on/off-only build: presets refused
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
     assert code != 0 and "only has hyper-fps on/off" in out, out
+
+
+def test_cfg_resets():
+    sim, *_ = fresh_sim()
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-settings", "--yes"])
+    assert code == 0 and "factory reset sent" in out and sim.resets == [bytes([2, 0, 0x00, 0xC0, 0x01])], (out, sim.resets)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-profile", "2", "--yes"])
+    assert code == 0 and sim.resets[-1] == bytes([1, 0, 0x0D, 2, 0]), (out, sim.resets)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-profile", "9", "--yes"])
+    assert code != 0 and "profile must be" in out, out
+    import builtins
+    real = builtins.input
+    builtins.input = lambda prompt="": "no"
+    try:
+        n0 = len(sim.resets)
+        code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-settings"])
+        assert code != 0 and "cancelled" in out and len(sim.resets) == n0, out
+    finally:
+        builtins.input = real
 
 
 def test_debounce_builds_reproducible_and_checked():
@@ -346,6 +387,9 @@ def test_debounce_builds_reproducible_and_checked():
     assert ko1_cfg.FPS_PRESETS == dp.FPS_PRESETS and ko1_cfg.FPS_FIELDS == dp.FPS_FIELDS \
         and ko1_cfg.FPS_STOCK == dp.FPS_STOCK
     assert all(ko1_cfg.fps_values(i) == dp.fps_values(i) for i in range(len(dp.FPS_PRESETS)))
+    # the configurator's fine-debounce codes are the firmware's
+    assert all(ko1_cfg.code_us(b) == dp.code_us(b) for b in range(256))
+    assert all(ko1_cfg.db_code(str(t / 10)) == dp.us_code(t * 100) for t in range(0, 1001))
     # the model: eager press, chatter and release bounce filtered by post, double clicks kept
     for name, (edges, clicks) in dp.traces().items():
         ev = dp.model(edges, 0, 5, 10, 10)

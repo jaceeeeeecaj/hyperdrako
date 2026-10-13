@@ -7,7 +7,8 @@ Python 3. Talks to `/dev/hidraw*` directly on Linux (no packages); on Windows/ma
 (`pip install hidapi`), via `ko1_hid.py`. The prebuilt `ko1` executable needs no Python (`ko1 cfg <command>` is this tool). It uses the same packets the
 CRDRAKO panel sends (reverse-engineered from the panel's JavaScript).
 
-It never sends firmware-update commands, factory reset or profile reset. For flashing firmware see
+It never sends firmware-update commands. Factory and profile resets are sent only by `reset-settings` /
+`reset-profile`, after you type YES. For flashing firmware see
 `README_ko1_flash.md`.
 
 ## Requirements
@@ -42,6 +43,8 @@ ko1 cfg get dpi-now       # e.g. "800 DPI (stage 2)"
 | `dpi-set VALUE [--stage N] [--activate]` | Change **one** stage (default: the active one) and leave the others alone. |
 | `dpi-active N` | Switch to DPI stage N. |
 | `profile [N]` | Show the active profile, or switch to profile N. |
+| `reset-settings [--yes]` | Factory reset, the same as the web panel's: every profile and setting back to default, including the hyperdrako settings (build defaults). The mouse saves and restarts. Asks for YES. |
+| `reset-profile N [--yes]` | One profile back to factory (DPI stages, polling, LOD, buttons …); other profiles and the global hyperdrako settings stay. Asks for YES. |
 | `lod-sweep [START] [STOP] [--step N]` | Interactively step through raw LOD values (`LOD`/`ABLOD` firmware). |
 | `lod-poke VALUE` | Write 0..255 straight to the LOD register, not saved (`LOD`/`ABLOD` firmware). |
 | `poke PAGE REG VALUE` | Write any sensor register, not saved; a replug undoes it (`LOD`/`ABLOD` firmware). |

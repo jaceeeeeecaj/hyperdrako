@@ -230,10 +230,11 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2))
     if "db" in features:
         import debounce_patch as dp
-        f["DBGET"] = dp.dbget_lines(DB_DEFAULTS)
+        f["DBGET"] = dp.dbget_fine_lines(DB_DEFAULTS) if _PERSIST else dp.dbget_lines(DB_DEFAULTS)
         if _PERSIST:                     # frame-rate presets (STATSDB: no room, keeps the on/off hyper-fps)
             f["WFPS"] = dp.fps_lines(addrs.get("FPTAB", CAVE))
-            f["FPTAB"] = dp.FPS_TABLE
+            f["WLIFT"] = dp.wlift_lines()
+            f["FPTAB"] = dp.FPS_TABLE        # data: last in its cave
         else:
             f["WHF"] = dp.hf_lines()
     return f
@@ -495,7 +496,7 @@ def make_edits(stock, features=("stats", "lock")):
     edits = []
     for region, a, nb in regions:
         ob = stock[a - IMAGE_BASE:a - IMAGE_BASE + len(nb)]
-        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table")
+        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table", "lift_lit")
         if data:
             insns = [(a, len(nb), None)]
         else:
@@ -1184,12 +1185,16 @@ def cmd_check(a):
             return e, e.ram(PKT, 32), e.uc.reg_read(UC_ARM_REG_R3)
         blob = bytes(range(1, STATS_LEN + 1))
         for k in range(4):
-            for v in (0, 1, 6, 101, 102, 254, 255):
+            for v in (0, 1, 6, 101, 102, 110, 254, 255):
                 raw0 = (9, 9, 9, 9)
                 e, rep, r3 = get3(pat, dp.ACT_SET + k, v, raw0, blob, flags=0x03)
                 want_raw = list(raw0); want_raw[k] = v
-                eff = dp.effective(want_raw, (0, 6, 0, 9, 11, 0, 0), 6, 0, DB_DEFAULTS)
+                effu = dp.effective(want_raw, (0, 6, 0, 9, 11, 0, 0), 6, 0, DB_DEFAULTS, fine=fps)
+                eff = [x // 1000 for x in effu] if fps else effu
                 nd += 1
+                if fps and list(struct.unpack_from("<4H", rep, 20)) != [x // 100 for x in effu]:
+                    F(f"debounce set {dp.NAMES[k]}={v}: values in effect {list(struct.unpack_from('<4H', rep, 20))} "
+                      f"want {[x // 100 for x in effu]} (100 us)")
                 if e.ram(STATS, STATS_LEN) != blob or e.ram(dp.IMG_DB, 6) != bytes(want_raw) + bytes([3, 0x17]) \
                         or r3 != RL or list(rep[6:10]) != want_raw or list(rep[10:14]) != eff \
                         or list(rep[14:18]) != [6, 0, 9, 11] or rep[18] != 1 \
@@ -1227,7 +1232,8 @@ def cmd_check(a):
     if list(tb) != [DISPATCH_EXIT_IDX, 0x27, DISPATCH_EXIT_IDX, 0x03, 0x10]:
         F(f"dispatch table {tb.hex()}")
     # 7. outside the caves, only the hook words point into the cave; no bl/b reaches the caves
-    allowed = ({0x0E086494, 0x0E086498, 0x0E070934, 0x0E070990} if stats else set()) | ({RADIO_LIT} if lock else set())
+    allowed = ({0x0E086494, 0x0E086498, 0x0E070934, 0x0E070990} if stats else set()) | ({RADIO_LIT} if lock else set()) \
+        | ({dp.LIFT_LIT} if db and not stats else set())
     for k in range(0, len(pat) - 3, 2):
         w = struct.unpack_from("<I", pat, k)[0] & ~1
         if in_cave(w) and not in_cave(IMAGE_BASE + k) and IMAGE_BASE + k not in allowed:

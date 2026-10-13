@@ -63,8 +63,8 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `ea58f30c…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `415decda…` |
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `92cdb5cc…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `318acdfa…` |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
 | ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
@@ -124,7 +124,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
 .\ko1 cfg set lock on
 .\ko1 cfg set lock-lead 96
-.\ko1 cfg set debounce 0 2 0 10
+.\ko1 cfg set debounce 0 1.5 0 10
 .\ko1 cfg show
 ```
 
@@ -159,7 +159,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
-.\ko1 cfg set debounce 0 2 0 10
+.\ko1 cfg set debounce 0 1.5 0 10
 .\ko1 cfg show
 ```
 
@@ -346,7 +346,7 @@ reported as `OK` or `MISMATCH`.
 > | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg set fps 8-16k` or `.\ko1 cfg set fps 20k` |
 > | Phase lock | **on, lead 96 µs** | `.\ko1 cfg set lock on` then `.\ko1 cfg set lock-lead 96` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
-> | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg set debounce 0 2 0 10` |
+> | Click debounce | **pre 0, post 1.5, plock 0, relock 10** (still being tuned) | `.\ko1 cfg set debounce 0 1.5 0 10` |
 >
 > Everything here is saved on the mouse, so you only set it once. (On 1000 Hz polling you can try
 > `.\ko1 cfg set hyper on`; at 2000 Hz and above the mouse uses Hyper's sensor setup anyway.)
@@ -360,7 +360,7 @@ The same, in one paste:
 .\ko1 cfg set fps 8-16k     # or: set fps 20k
 .\ko1 cfg set lock on
 .\ko1 cfg set lock-lead 96
-.\ko1 cfg set debounce 0 2 0 10
+.\ko1 cfg set debounce 0 1.5 0 10
 .\ko1 cfg show
 ```
 
@@ -428,6 +428,11 @@ relock   10 ms  set       20 ms  lockout after a release
 
 * **Values:** ms 0..100, `stock` or `default`. All four in order (`set debounce PRE POST PLOCK RELOCK`), or one with
   `set debounce-pre`, `-post`, `-plock` or `-relock`.
+* **Decimal ms** (ABLODDB / ABLODLOCKDB): 0.1 ms steps from 1 to 17 ms, as decimal ms or µs: `set debounce 0 2.3 0 10`,
+  `set debounce-post 1700us`. The button timer ticks every 32 µs, so 2.3 ms runs as 2.304 ms. ABLODSTATSDB takes
+  whole ms only.
+* **1 ms minimum:** any non-zero value below 1 ms is raised to 1 ms, by the configurator and by the firmware. On a
+  mouse, sub-ms timers made it hitch or drop its link for a moment. `0` still means no debounce.
 * **Other commands:** `get debounce`; `set debounce stock` (exact stock behaviour, for A/B tests);
   `set debounce default`.
 * **What the four values mean:**
@@ -450,7 +455,8 @@ applied now to the active mode (Hyper)
   Hyper allows 50–75 µs (about 13.3k–20k fps); CE and Hyper above 6999 DPI are fixed at 20k; Hyper off
   allows about 6.7k–20k.
 * **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step), and variable ranges `13-20k`,
-  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
+  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`; and on the `14k` preset's unit (frames n × 36.25 µs): fixed `9.2k`,
+  `6.9k`, `5.5k`, `4.6k` and ranges `9.2-13.8k`, `6.9-13.8k`, `5.5-13.8k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
   mode its own.
 * **Trade-off:** faster frames give fresher data and more headroom at speed, with less light per picture (and a
   little more battery). Slower frames give more light per picture, but each frame adds to the delay.
@@ -496,7 +502,8 @@ bytes of the mouse's own saved settings, and the firmware's own save routine wri
 power-off and reflashing any DB build.
 
 * **Scope:** global, not per profile.
-* **Reset:** the panel's **factory reset** puts them back to the defaults.
+* **Reset:** a **factory reset** puts them back to the defaults: `.\ko1 cfg reset-settings` or the panel's button.
+  `.\ko1 cfg reset-profile N` resets one profile and keeps these.
 * **Lead:** saved as a multiple of 4 µs, from 0 to 252.
 * **Details:** [out/analysis/settings_store.md](out/analysis/settings_store.md).
 
@@ -509,7 +516,7 @@ Builds without DB keep their lock settings live only (back to on / 80 µs at eve
 | Pointer dead after an aborted flash or dump | The mouse is still in its bootloader: `.\ko1 fw exit-bl`, or unplug and replug. A dump never writes flash. |
 | A flash stopped halfway | Do **not** unplug. Run the same `flash` command again; it detects the bootloader and carries on. |
 | Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#ablod-quick-start)), or the official image, then report it. |
-| Settings behave strangely after flashing | `.\ko1 cfg set debounce default`, `.\ko1 cfg set fps stock`, `.\ko1 cfg set lock on`, or the panel's factory reset. |
+| Settings behave strangely after flashing | `.\ko1 cfg set debounce default`, `.\ko1 cfg set fps stock`, `.\ko1 cfg set lock on`, or a full factory reset: `.\ko1 cfg reset-settings` (the same as the panel's). |
 | `could not open` | Close the CRDRAKO panel and other mouse software; they hold the device. |
 | `could not pick a unique config interface` | Add `--node "<path from .\ko1 fw list>"`. |
 | `.\ko1` not found | You are in the wrong folder: `dir -Recurse -Filter ko1.cmd`, then `cd` there. |

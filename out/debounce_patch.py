@@ -86,8 +86,42 @@ FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (
     ("10k", 20, 4, 4), ("9k", 22, 4, 4), ("8k", 20, 5, 5), ("7k", 38, 3, 3), ("6k", 33, 4, 4),
     ("5k", 20, 8, 8), ("4k", 20, 10, 10),
     ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2),
-    ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2))
-FPS_REPLY_LEN = 14                    # + [19] = number of presets
+    ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
+    ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
+    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2))
+FPS_REPLY_LEN = 28                    # + [19] = number of presets, [20..27] = values in effect, 100 us units
+# ---- fine debounce (same builds): the button timers count in us instead of ms. The kernel tick is 32 us; every
+# ms -> ticks conversion on the button path is ceil(v * 31250 / 1000), which becomes ceil(v * 1 / 32) for v in us
+# (identical ticks for whole ms). Nine copies: five in the RAM-code timer start 0x23000C60 (flash source shown),
+# four in the alternate per-slot timer functions. The lift-off thread starts the same timers with a fixed 28 ms
+# through a function pointer; that pointer goes through WLIFT (x 1000) instead.
+FINE_SITES = ((0x0E086B2C, "r0"), (0x0E086B62, "r0"), (0x0E086B98, "r0"), (0x0E086BCE, "r0"), (0x0E086C04, "r3"),
+              (0x0E06869A, "r3"), (0x0E0686D2, "r3"), (0x0E06870A, "r3"), (0x0E068742, "r3"))
+LIFT_LIT, START_FN = 0x0E068B38, 0x23000C60
+FINE_BASE, FINE_PER_MS, FINE_MS = 102, 9, 17      # codes 102..254: 0.1 ms steps below 17 ms (no whole ms)
+FINE_MIN_US = 1000      # sub-ms button timers made the mouse hitch / drop its link on hardware: floor at 1 ms
+
+
+def code_us(b):
+    """Saved byte -> us, or None for 0 (default) / 255 (stock)."""
+    if b in (0, 255):
+        return None
+    if b < FINE_BASE:
+        return (b - 1) * 1000
+    q, r = divmod(b - FINE_BASE, FINE_PER_MS)
+    return max(q * 1000 + (r + 1) * 100, FINE_MIN_US)
+
+
+def us_code(us):
+    """us (rounded to the nearest 0.1 ms; whole ms from 17 ms) -> saved byte."""
+    t = int(round(us / 100.0))
+    if t < 0 or t > 1000:
+        raise ValueError("debounce values are 0..100 ms")
+    if 0 < us and t < 10:
+        t = 10                                    # the 1 ms floor
+    if t % 10 == 0 or t >= FINE_MS * 10:
+        return min(int(round(t / 10.0)), DB_MAX_MS) + 1
+    return FINE_BASE + (t // 10) * FINE_PER_MS + (t % 10 - 1)
 
 
 def fps_values(i):
@@ -117,7 +151,9 @@ def raw_code(ms):
         return 255
     if ms == "default":
         return 0
-    ms = int(ms)
+    if float(ms) != int(float(ms)):
+        return us_code(float(ms) * 1000)
+    ms = int(float(ms))
     if not 0 <= ms <= 253:
         raise ValueError("debounce values are 0..253 ms")
     return ms + 1
@@ -150,6 +186,62 @@ def dbget_lines(defaults=None):
     return L
 
 
+def udiv(rd, rn, rm):
+    """UDIV (Keystone has no encoding for it in this mode): T1 0xFBB0|Rn, 0xF0F0|Rd<<8|Rm."""
+    rd, rn, rm = (int(x[1:]) for x in (rd, rn, rm))
+    h1, h2 = 0xFBB0 | rn, 0xF0F0 | rd << 8 | rm
+    return f".byte {h1 & 0xFF:#x}, {h1 >> 8:#x}, {h2 & 0xFF:#x}, {h2 >> 8:#x}"
+
+
+def dbget_fine_lines(defaults=None):
+    """DBGET for the fine builds: r0 = value index 0..3 -> r0 = us. Changes only r0 and r3."""
+    d = dict(DEFAULTS, **(defaults or {}))
+    lo = lambda a: a & 0xFFFF
+    k1000 = ["movw r3, #1000"]
+    L = (["push {r1, r2, r4, lr}", "mov.w r2, #0x23000000",
+          f"movw r3, #{lo(AA96 + 1):#x}", "add r3, r0", "ldrb r4, [r2, r3]"] + k1000 + ["muls r4, r3, r4",
+          "cmp r0, #0", "bne dbnl", f"movw r3, #{lo(LIFTED):#x}", "ldr r3, [r2, r3]", "cmp r3, #1", "beq dbst",
+          "dbnl:", f"movw r1, #{lo(IMG_DB):#x}", "add r1, r0", "ldrb r1, [r2, r1]",
+          "cmp r1, #0xff", "beq dbst", "cmp r1, #0", "beq dbdf", f"cmp r1, #{FINE_BASE}", "bhs dbfr",
+          "subs r0, r1, #1"] + k1000 + ["muls r0, r3, r0", "pop {r1, r2, r4, pc}",
+          # q = idx / 9 as (idx * 57) >> 9 (exact for idx 0..152), r = idx - 9q
+          "dbfr:", f"subs r1, #{FINE_BASE}", "movs r3, #57", "muls r3, r1, r3", "lsrs r3, r3, #9",
+          "add.w r0, r3, r3, lsl #3", "subs r1, r1, r0", "movw r0, #1000", "muls r0, r3, r0",
+          "adds r1, #1", "movs r3, #100", "muls r1, r3, r1", "adds r0, r0, r1",
+          f"cmp.w r0, #{FINE_MIN_US}", "it lo", f"movlo.w r0, #{FINE_MIN_US}",           # 1 ms floor
+          "pop {r1, r2, r4, pc}", "dbdf:"])
+    special = [(k, d[n]) for k, n in enumerate(NAMES) if d[n] != STOCK]
+    for k, v in special:
+        L += [f"cmp r0, #{k}", f"beq dbd{k}"]
+    L += ["b dbst"]
+    for k, v in special:
+        L += [f"dbd{k}:"] + (["b dbpn"] if v == PANEL else
+                             [f"movw r0, #{int(v)}"] + k1000 + ["muls r0, r3, r0", "pop {r1, r2, r4, pc}"])
+    if any(v == PANEL for _, v in special):
+        L += ["dbpn:", f"movw r3, #{lo(PROFILES + 4):#x}", "ldrb r1, [r2, r3]", f"movs r0, #{PROFILE_SIZE}",
+              "muls r1, r0", f"movw r3, #{lo(PROFILES + 7):#x}", "add r3, r1", "ldrb r0, [r2, r3]"] + k1000 + [
+              "muls r0, r3, r0", "pop {r1, r2, r4, pc}"]
+    L += ["dbst:", "mov r0, r4", "pop {r1, r2, r4, pc}"]
+    return L
+
+
+def wlift_lines():
+    """The lift-off thread's timer start: same timers, a fixed ms value -> us."""
+    return ["movw r3, #1000", "muls r1, r3, r1", f"movw r3, #{(START_FN | 1) & 0xFFFF:#x}",
+            f"movt r3, #{START_FN >> 16:#x}", "bx r3"]
+
+
+def fine_site_edits(wlift):
+    sp = _sp()
+    e = []
+    for a, reg in FINE_SITES:
+        e.append(("fine_conv", a, sp.assemble([f"movw {reg}, #1"], a)))
+        e.append(("fine_conv", a + 8, sp.assemble(["mov.w r2, #32"], a + 8)))
+        e.append(("fine_conv", a + 16, sp.assemble(["addw r0, r0, #31"], a + 16)))
+    e.append(("lift_lit", LIFT_LIT, struct.pack("<I", wlift | 1)))
+    return e
+
+
 def save_lines():
     return ["movs r0, #8", "movs r1, #0", f"bl #{SAVE:#x}"]
 
@@ -169,7 +261,12 @@ def wget_db_lines(dbget, fps=False):
              f"subs r0, #{ACT_SET}", "ldrb r2, [r4, #8]", "strb r2, [r5, r0]",
              "dbsave:"] + save_lines() + ["dbrep:"]
             + [x for k in range(4) for x in (f"ldrb r0, [r5, #{k}]", f"strb r0, [r4, #{6 + k}]")]
-            + ["movs r6, #0", "dbq:", "mov r0, r6", f"bl #{dbget:#x}", "adds r1, r4, r6", "strb r0, [r1, #10]"]
+            + ["movs r6, #0", "dbq:", "mov r0, r6", f"bl #{dbget:#x}", "adds r1, r4, r6"]
+            + (["movw r3, #0x851f", "movt r3, #0x51eb", "umull r2, r3, r0, r3", "lsrs r3, r3, #5",       # us / 100
+                "add.w r2, r4, r6, lsl #1", "strh r3, [r2, #20]",
+                "movw r3, #0x4dd3", "movt r3, #0x1062", "umull r2, r3, r0, r3", "lsrs r0, r3, #6"]   # us / 1000
+               if fps else [])
+            + ["strb r0, [r1, #10]"]
             + sp._addr("r2", AA96) + ["adds r2, r2, r6", "ldrb r0, [r2, #1]", "strb r0, [r1, #14]",
                "adds r6, #1", "cmp r6, #4", "bne dbq", f"ldrb r0, [r5, #{P_FLAGS}]"]
             + (["lsrs r2, r0, #1", "bcs hfon", "movs r0, #0", "b hfout", "hfon:", "lsrs r0, r0, #2", "adds r0, #1",
@@ -235,7 +332,8 @@ def site_edits(addrs):
     sp = _sp()
     return ([("debounce_getter", g, sp.assemble([f"movs r0, #{k}", f"b.w #{addrs['DBGET']:#x}"], g))
              for k, g in enumerate(GETTERS)]
-            + (fps_site_edits(addrs["WFPS"]) if "WFPS" in addrs else hf_site_edits(addrs["WHF"])))
+            + (fps_site_edits(addrs["WFPS"]) + fine_site_edits(addrs["WLIFT"]) if "WFPS" in addrs
+               else hf_site_edits(addrs["WHF"])))
 
 
 # ------------------------------------------------------------------ reference model
@@ -336,7 +434,7 @@ class ButtonSim:
     The timer is a Zephyr delayable work item (k_work_reschedule semantics, H: 0x0E07B788 aborts the old timeout
     first): a new start replaces a pending expiry."""
 
-    def __init__(self, img, settings=None, aa96=(0, 4, 0, 10, 10, 0, 0), panel=4, lifted=0):
+    def __init__(self, img, settings=None, aa96=(0, 4, 0, 10, 10, 0, 0), panel=4, lifted=0, scale=1):
         sp = _sp()
         self.sp = sp
         e = sp.Emu(img, 0)
@@ -355,8 +453,8 @@ class ButtonSim:
             self.out.append((round(self.now, 3), "down" if uc.reg_read(UC_ARM_REG_R1) else "up"))
 
         def start(uc):
-            ms = uc.reg_read(UC_ARM_REG_R1) & 0xFF
-            self.timer = self.now + ms
+            v = uc.reg_read(UC_ARM_REG_R1) if scale != 1 else uc.reg_read(UC_ARM_REG_R1) & 0xFF
+            self.timer = self.now + v / scale
         e.stub(DISPATCH); e.effect[DISPATCH] = disp
         e.stub(START_TIMER); e.effect[START_TIMER] = start
 
@@ -388,25 +486,34 @@ class ButtonSim:
         return self.out
 
 
-def effective(raw, aa96, panel, lifted, defaults=None):
+def effective(raw, aa96, panel, lifted, defaults=None, fine=False):
+    """Values the getters return: ms, or us in the fine builds."""
     d = dict(DEFAULTS, **(defaults or {}))
+    u = 1000 if fine else 1
     out = []
     for k, n in enumerate(NAMES):
         stock = aa96[k + 1]
         b = raw[k]
         if k == 0 and lifted == 1:
-            out.append(stock); continue
+            out.append(stock * u); continue
         if b == 255:
-            out.append(stock)
+            out.append(stock * u)
         elif b == 0:
             v = d[n]
-            out.append(stock if v == STOCK else panel if v == PANEL else v)
+            out.append((stock if v == STOCK else panel if v == PANEL else v) * u)
+        elif fine:
+            out.append(code_us(b))
         else:
             out.append(min(b - 1, DB_MAX_MS))
     return out
 
 
 # ------------------------------------------------------------------ checks
+def fine_present(stock, pat):
+    o = FINE_SITES[0][0] - _sp().IMAGE_BASE
+    return pat[o:o + 4] != stock[o:o + 4]
+
+
 def fps_present(stock, pat):
     o = FPS_SITES["C"][0] - _sp().IMAGE_BASE
     return pat[o:o + 4] != stock[o:o + 4]
@@ -416,6 +523,56 @@ def present(stock, pat):
     sp = _sp()
     g = GETTERS[0] - sp.IMAGE_BASE
     return stock[g:g + 4] != pat[g:g + 4]
+
+
+def fine_checks(stock, pat, F):
+    """The ms -> ticks conversions, run from the real image: RAM-code copies from the RAM image, the four
+    per-slot functions from flash. Each runs up to the moment it hands the tick count on."""
+    sp = _sp()
+    import math
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    n = 0
+
+    def ticks(img, site, reg, v):
+        e = sp.Emu(img, 0)
+        e.uc.mem_write(RAMCODE, img[RAMCODE_SRC - sp.IMAGE_BASE:RAMCODE_SRC - sp.IMAGE_BASE + RAMCODE_END - RAMCODE])
+        run = site - RAMCODE_SRC + RAMCODE if RAMCODE_SRC <= site < RAMCODE_SRC + (RAMCODE_END - RAMCODE) else site
+        # the value arrives in r1 (RAM copies) or r0 (per-slot functions); stop after the 64-bit divide returns
+        e.uc.reg_write(UC_ARM_REG_R1 if run >= 0x23000000 else UC_ARM_REG_R0, v)
+        from unicorn.arm_const import UC_ARM_REG_SP
+        e.uc.reg_write(UC_ARM_REG_SP, 0x23030000)
+        e.uc.emu_start(run | 1, run + 0x18, count=4000)
+        return e.uc.reg_read(UC_ARM_REG_R0) | e.uc.reg_read(UC_ARM_REG_R1) << 32
+    for a, reg in FINE_SITES:
+        want = ["movw", "umull", "mov.w", "movs", "movs", "addw", "bl"]
+        ins = list(cs.disasm(pat[a - sp.IMAGE_BASE:a - sp.IMAGE_BASE + 24], a))[:7]
+        if [i.mnemonic for i in ins] != want or ins[0].op_str != f"{reg}, #1" or ins[2].op_str != "r2, #0x20" \
+                or ins[5].op_str != "r0, r0, #0x1f":
+            F(f"fine conversion at {a:#x}: {[i.mnemonic + ' ' + i.op_str for i in ins]}")
+            continue
+        for ms in (0, 1, 2, 3, 5, 10, 20, 28, 99, 100, 124):
+            n += 1
+            st_, fi = ticks(stock, a, reg, ms), ticks(pat, a, reg, ms * 1000)
+            if st_ != fi or fi != math.ceil(ms * 31.25):
+                F(f"conversion {a:#x}: {ms} ms gives {fi} ticks, stock {st_}")
+        for us in (100, 200, 1700, 2300, 9900, 16900, 31, 32, 33):
+            n += 1
+            if ticks(pat, a, reg, us) != -(-us // 32):
+                F(f"conversion {a:#x}: {us} us gives {ticks(pat, a, reg, us)} ticks, want {-(-us // 32)}")
+    # the lift-off thread: its function pointer now leads through WLIFT, which hands C60 the 28 ms as us
+    w = struct.unpack_from("<I", pat, LIFT_LIT - sp.IMAGE_BASE)[0]
+    if struct.unpack_from("<I", stock, LIFT_LIT - sp.IMAGE_BASE)[0] != START_FN | 1:
+        F("stock lift-off literal is not the timer start")
+    e = sp.Emu(pat, 0)
+    got = []
+    e.stub(START_FN); e.effect[START_FN] = lambda uc: got.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+    e.run(w & ~1, regs={"r0": 0x83, "r1": 0x1C})
+    n += 1
+    if got != [(0x83, 28000)]:
+        F(f"lift-off timer start through WLIFT: {got}")
+    return n
 
 
 def db_checks(stock, pat, F, out=print):
@@ -428,9 +585,11 @@ def db_checks(stock, pat, F, out=print):
     for k, g in enumerate(GETTERS):
         if stock[g - sp.IMAGE_BASE:g - sp.IMAGE_BASE + 4] != bytes.fromhex("014b" + ("5878", "9878", "d878", "1879")[k]):
             F(f"stock getter {k} at 0x{g:08X} is not the expected ldr/ldrb")
+    fine = fine_present(stock, pat)
+    sc = 1000 if fine else 1
     aa = (0x11, 7, 9, 13, 21, 0x33, 0x44)
     for k, g in enumerate(GETTERS):
-        for b in (0, 1, 2, 6, 31, 254, 255):
+        for b in (0, 1, 2, 6, 31, 254, 255) + ((101, 102, 103, 110, 150, 253) if fine else ()):
             for lifted in (0, 1, 2):
                 for panel in (0, 5, 12):
                     e = sp.Emu(pat, 0)
@@ -445,7 +604,7 @@ def db_checks(stock, pat, F, out=print):
                     e.run(g, regs=regs)
                     n += 1
                     got = e.uc.reg_read(UC_ARM_REG_R0)
-                    want = effective(raw, aa, panel, lifted)[k]
+                    want = effective(raw, aa, panel, lifted, fine=fine)[k]
                     if got != want:
                         F(f"getter {NAMES[k]} raw={b} lifted={lifted} panel={panel}: {got} want {want}")
                     for x in (1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12):
@@ -458,7 +617,7 @@ def db_checks(stock, pat, F, out=print):
     for aa96 in ((0, 4, 0, 10, 10, 0, 0), (0, 0, 0, 0, 0, 0, 0), (0, 8, 3, 5, 20, 0, 0)):
         for name, (edges, _) in T.items():
             a = ButtonSim(stock, None, aa96).run(edges)
-            b_ = ButtonSim(pat, (255, 255, 255, 255), aa96).run(edges)
+            b_ = ButtonSim(pat, (255, 255, 255, 255), aa96, scale=sc).run(edges)
             n += 1
             if a != b_:
                 F(f"stock mode differs from stock on '{name}' with {aa96}: {a} vs {b_}")
@@ -469,25 +628,32 @@ def db_checks(stock, pat, F, out=print):
     # 3. new settings: the real code matches the model on every trace and setting combination
     combos = [(0, 5, None, None), (0, 2, None, None), (0, 8, None, None), (0, 0, None, None), (2, 5, None, None),
               (0, 5, 0, 0), (0, 5, 20, 3), (4, 0, None, None)]
+    if fine:
+        combos += [(0, 2.3, 0, 10), (0.5, 1.7, 3.2, 9.9), (0, 0.1, None, 16.9), (1.5, 4.5, 0, 0)]
     rows = []
     for pre, post, plock, relock in combos:
         raw = (raw_code(pre), raw_code(post), raw_code(plock) if plock is not None else 255,
                raw_code(relock) if relock is not None else 255)
         aa96 = (0, 4, 0, 10, 10, 0, 0)
-        eff = effective(raw, aa96, 4, 0)
+        eff = [x / sc for x in effective(raw, aa96, 4, 0, fine=fine)]
         for name, (edges, clicks) in T.items():
-            fw = ButtonSim(pat, raw, aa96).run(edges)
+            fw = ButtonSim(pat, raw, aa96, scale=sc).run(edges)
             m = model(edges, *eff)
             n += 1
             if fw != m:
                 F(f"firmware differs from the model on '{name}' pre/post/plock/relock={eff}: fw {fw} model {m}")
             downs = [t for t, s in fw if s == "down"]
-            if (pre, post, plock, relock) == (0, 5, None, None):
+            if (pre, post, plock, relock) == (0, 5, None, None) and not fine or \
+                    fine and (pre, post, plock, relock) == (0, 5, None, None):
                 rows.append((name, len(downs), clicks, (downs[0] - sorted(edges)[0][0]) if downs else None))
                 if len(downs) != clicks:
                     F(f"default settings: '{name}' gave {len(downs)} clicks, want {clicks}")
                 if downs and downs[0] != sorted(edges)[0][0]:
                     F(f"default settings: '{name}' press latency {downs[0] - sorted(edges)[0][0]} ms, want 0")
+    if fine:
+        n += fine_checks(stock, pat, F)
+        out("  fine debounce: getters return us; all nine timer conversions give ceil(us / 32) ticks and the stock "
+            "ticks for every whole ms; the lift-off thread's fixed 28 ms arrives as 28000 us")
     # 3b. hyper-fps: scripts B and copy2 write C's frame-rate values when on, exactly stock when off; C unchanged
     from unicorn.arm_const import UC_ARM_REG_R1
 

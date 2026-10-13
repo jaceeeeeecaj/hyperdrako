@@ -92,6 +92,15 @@ every mode. `stock` leaves each mode its own values.
 | | | | `8-13k` | 8k–13.3k (25 µs × 3–5) |
 | | | | `8-12k` | 8.1k–12.1k (41.25 µs × 2–3) |
 
+On the `14k` preset's unit (36.25 µs; `14k` is really 13.8k, and `13.8k` is accepted as its name):
+
+| Preset | Setting | | Preset | Setting |
+|---|---|---|---|---|
+| `9.2k` | fixed 9.2k (36.25 µs × 3) | | `9.2-13.8k` | 9.2k–13.8k (× 2–3) |
+| `6.9k` | fixed 6.9k (× 4) | | `6.9-13.8k` | 6.9k–13.8k (× 2–4) |
+| `5.5k` | fixed 5.5k (× 5) | | `5.5-13.8k` | 5.5k–13.8k (× 2–5) |
+| `4.6k` | fixed 4.6k (× 6) | | | |
+
 * **Limits:** no preset is faster than 20k (50 µs, the fastest any PixArt recipe uses), and the unit stays
   between 25 and 50 µs, the two values PixArt uses. Whether `07:42` also changes other internal timings is
   unknown; presets at a 25 µs unit (20k, 10k, 8k, 5k, 4k and every range except `8-16k` and `8-12k`) change only the frame limits.
@@ -115,7 +124,7 @@ power-up.
 **Checked in emulation** (`debounce_patch.py check`, run by `ko1 patch`):
 * each of B, C, D and `copy2` writes exactly its stock sequence when the override is off, the index is out of
   range, or only the lock bit is set
-* with each of the 25 presets, the same sequence with only the five registers changed to the preset's values
+* with each of the 32 presets, the same sequence with only the five registers changed to the preset's values
 * every hook site holds the stock instruction pair the stubs reproduce
 * the command: set, query, the stored flags byte (the lock bit kept), the reply and the preset count
 * a corrupted table byte is caught (tested by corrupting the built image)
@@ -143,6 +152,8 @@ The published hexes in `out/` are listed in `out/SHA256SUMS`.
 .\ko1 cfg get debounce                          # values in effect, where each comes from, and the stock values
 .\ko1 cfg set debounce-post 6                   # one value: debounce-pre/-post/-plock/-relock
 .\ko1 cfg set debounce 2 default default stock   # PRE POST PLOCK RELOCK: ms (0..100), 'stock' or 'default'
+.\ko1 cfg set debounce 0 2.3 0 9.9              # 0.1 ms steps from 1 to 17 ms (ABLODDB / ABLODLOCKDB)
+.\ko1 cfg set debounce-post 1700us              # the same in us
 .\ko1 cfg set debounce stock                    # exact stock behaviour (A/B test)
 .\ko1 cfg set debounce default                  # back to the build defaults
 ```
@@ -151,9 +162,31 @@ The published hexes in `out/` are listed in `out/SHA256SUMS`.
 stored in 6 free bytes of the mouse's saved settings image, and the firmware's own save routine writes them to
 flash. They survive power-off and reflashing any of these builds. They are global, not per profile.
 
-* **Reset:** the panel's factory reset clears them back to the build defaults.
+* **Reset:** a factory reset (`ko1 cfg reset-settings` or the panel's) clears them back to the build defaults;
+  `reset-profile N` leaves them alone.
 * **ABLODSTATSDB:** the lock settings stay live only (no code room).
 * **Details:** [out/analysis/settings_store.md](out/analysis/settings_store.md).
+
+### Finer than 1 ms (ABLODDB / ABLODLOCKDB)
+
+The button timers are kernel timers that tick every 32 µs; stock firmware hands them whole ms. In these builds
+the debounce path works in µs end to end:
+
+* **Timer conversion:** all nine button-timer conversions (five in the RAM-code timer start `0x23000C60`, four in
+  the per-slot timer functions) change from `ceil(ms × 31250 / 1000)` to `ceil(µs / 32)` ticks. For whole ms this
+  gives exactly the stock tick count.
+* **Lift-off lockout:** the lift-off thread starts the same timers with a fixed 28 ms; its call goes through a
+  small helper that passes 28000 µs.
+* **Getters:** return µs. Stock and panel values are × 1000.
+* **Saved values:** one byte each, so they sit on a grid: whole ms 0..100 as before, plus 0.1 ms steps below
+  17 ms (0.1 … 16.9). Values you saved before keep their meaning. The delay that actually runs is rounded up to
+  the next 32 µs tick: 2.3 ms runs as 2.304 ms.
+* **1 ms minimum:** non-zero values below 1 ms are raised to 1 ms, by the configurator and again by the firmware
+  (which also covers values saved earlier). On a mouse, every sub-ms timer tried (32 µs to 0.1 ms) made it hitch
+  or drop its link for a moment, while 1.5 ms was fine. The likely cause: during contact bounce a sub-ms timer
+  fires again and again, and the button work shares a kernel work thread with other jobs. The emulation runs the
+  button logic, not the kernel's timers and threads, so it could not show this. `0` still means no debounce.
+* **ABLODSTATSDB:** no code room; whole ms only, and the configurator refuses decimals there.
 
 Changing the panel's debounce slider still works: it now sets `post` instead of `pre` (as long as `post` is on
 its default).
@@ -184,7 +217,9 @@ Each `--db-*` option takes ms, `stock` or `panel`.
   register is checked preserved.
 * **Settings storage:** saved settings image bytes `0x28A..0x28F` (RAM `0x2300677A`). Each debounce byte:
   * `0` = build default (also after a factory reset)
-  * `1..254` = ms + 1, clamped to 100 ms when read
+  * `1..101` = ms + 1 (0..100 ms)
+  * `102..254` = 0.1 ms steps below 17 ms in the fine builds: `102 + 9 × whole ms + (tenths − 1)`; values below
+    1 ms (`102..110`) are read as 1 ms. ABLODSTATSDB reads every `1..254` as ms + 1, clamped to 100 ms.
   * `255` = stock
 
   Sets call the firmware's own save scheduler `0x0E0711A4(8, 0)`.
@@ -192,13 +227,16 @@ Each `--db-*` option takes ms, `stock` or `panel`.
   * `[7] = 0xC0..0xC3`: set pre/post/plock/relock to `[8]`
   * `[7] = 0xC8`: query
 
-  The reply is 12 bytes: raw[4], effective ms[4], stock ms[4]. Any other length-3 action gets the stock reply.
+  The reply is raw[4], effective ms[4], stock ms[4], frame rate [18..19], and in ABLODDB / ABLODLOCKDB the values
+  in effect in 100 µs units ([20..27], 16-bit). Any other length-3 action gets the stock reply.
 * **Checks** (`stats_patch.py check`, run by `ko1 patch`; also `debounce_patch.py check`):
   * every getter against a reference: 7 setting classes × lifted / not lifted × 3 panel values
   * **stock mode** (`set debounce stock`) runs the stock state machine with identical results on every trace and
     three stock timing sets
-  * the real edge and timer handlers match `model()` on every trace for 8 setting combinations, timestamps
-    included
+  * the real edge and timer handlers match `model()` on every trace for 8 setting combinations (12 in the fine
+    builds, with values such as 2.3, 1.7 and 9.9 ms), timestamps included
+  * fine builds: each of the nine timer conversions is run from the image; every whole ms gives the stock tick
+    count and µs values give `ceil(µs / 32)`. The lift-off path is run and hands the timer 28000 µs
   * the length-3 command: set, query, unknown actions get the stock reply, nothing else in RAM changes
   * the stray-write guard: no write outside the block, the stack or the reply packet; `0x2300B867` is never
     touched

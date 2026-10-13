@@ -17,7 +17,8 @@ Reply     : [0]=0xA1 ok, [4]/[5] echo group/cmd, data from [6]/[7]
 Read-only : list, info, show, get
 Writes    : set, dpi, dpi-set, dpi-active, profile, lod-sweep   (each is read back and verified)
 Research  : watch (SQUAL live view, stock too), poke / peek (LOD research build only)
-Never sent: bootloader/firmware-update commands, factory reset, profile reset.
+Resets    : reset-settings (the panel's factory reset), reset-profile N - both ask for YES first
+Never sent: bootloader/firmware-update commands (group 0 cmd 0x00 sub 0xB0 enters the bootloader).
 """
 import argparse
 import sys
@@ -148,6 +149,25 @@ class Mouse:
 
     def eid(self):
         return self.l.xfer(pkt(self.t, 1, 0, 0x82))[6]
+
+    # ---- resets (group 0). Traced in v01.09.02.05 at 0x0E06FD9C / 0x0E06FE8C and run in emulation:
+    #   cmd 0x00, [6]=0xC0, [7]=1: copy the factory settings image, schedule the save; the save then restarts
+    #     the mouse ([7]=0 restarts at once; [6]=0xB0 enters the bootloader - never sent)
+    #   cmd 0x0D, [6]=profile 1..3: that profile back to its factory record, saved; the rest untouched
+    def factory_reset(self):
+        """All settings back to factory (every profile, and the hyperdrako settings to their build defaults).
+        The mouse saves and restarts, so the reply may never come."""
+        try:
+            self.l.xfer(pkt(self.t, 2, 0, 0x00, 0xC0, 0x01), rounds=2)
+            return True
+        except CfgRejected:
+            raise
+        except CfgError:
+            return False                       # most likely already restarting
+
+    def reset_profile(self, n):
+        """One profile back to factory (DPI stages, polling, LOD, buttons, ...). Global settings stay."""
+        self.l.xfer(pkt(self.t, 1, 0, 0x0D, n))
 
     def profile_count(self):
         return self.l.xfer(pkt(self.t, 1, 0, 0x86))[6]
@@ -325,9 +345,13 @@ class Mouse:
     def _db_req(self, action, value=0, tries=3):
         for _ in range(tries):
             n = self.l.xfer(pkt(self.t, 3, 1, 0x96, self.profile, action, value))
-            if n[3] in (12, 13, 14):
+            if n[3] in (12, 13, 14, 28):
                 raw, eff, stock = list(n[6:10]), list(n[10:14]), list(n[14:18])
-                d = {k: {"raw": raw[i], "ms": eff[i], "stock_ms": stock[i]} for i, k in enumerate(DB_NAMES)}
+                fine = n[3] >= 28                      # fine builds: values in effect in 100 us units at [20..27]
+                us = [n[20 + 2 * i] | n[21 + 2 * i] << 8 for i in range(4)] if fine else None
+                d = {k: {"raw": raw[i], "ms": eff[i], "stock_ms": stock[i],
+                         "us": us[i] * 100 if fine else eff[i] * 1000} for i, k in enumerate(DB_NAMES)}
+                d["fine"] = fine
                 d["hyperfps"] = bool(n[18]) if n[3] >= 13 else None
                 # frame-rate presets: None = this build has only hyper-fps on/off (ABLODSTATSDB, older builds);
                 # otherwise "stock" or the preset index
@@ -343,8 +367,15 @@ class Mouse:
         plus "hyperfps". Not to be confused with debounce(), the panel's own setting."""
         return self._db_req(0xC8, tries=tries)
 
-    def debounce_set(self, name, code):
-        """Set one value. code: 0 = build default, 255 = stock, else ms + 1 (see db_code())."""
+    def debounce_set(self, name, code, fine=None):
+        """Set one value. code: 0 = build default, 255 = stock, else a db_code() byte. Codes for 0.1 ms steps
+        need a fine build (ABLODDB / ABLODLOCKDB): refused on others, which would read them as whole ms."""
+        if FINE_BASE <= code < 255:
+            if fine is None:
+                fine = self.click_debounce()["fine"]
+            if not fine:
+                raise CfgError("this build takes whole ms only (ABLODSTATSDB or an older DB build); "
+                               "flash ABLODDB / ABLODLOCKDB for 0.1 ms steps")
         return self._db_req(0xC0 + DB_NAMES.index(name), code)
 
     def hyperfps_set(self, on):
@@ -534,7 +565,9 @@ FPS_PRESETS = (
     ("10k", 20, 4, 4), ("9k", 22, 4, 4), ("8k", 20, 5, 5), ("7k", 38, 3, 3), ("6k", 33, 4, 4),
     ("5k", 20, 8, 8), ("4k", 20, 10, 10),
     ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2),
-    ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2))
+    ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
+    ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
+    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2))
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 SCRIPT_TEXT = {"B": "Hyper", "C": "Hyper above 6999 DPI", "D": "CE", "copy2": "Hyper off"}
@@ -563,6 +596,7 @@ def fps_text(i):
 def fps_index(name):
     names = [p[0] for p in FPS_PRESETS]
     v = str(name).strip().lower().replace("fps", "")
+    v = {"13.8k": "14k"}.get(v, v)                    # the 14k preset's real rate
     if v in names:
         return names.index(v)
     raise CfgError(f"unknown frame-rate preset {name!r}: use 'stock' or one of {', '.join(names)} (fps-list)")
@@ -570,20 +604,64 @@ DB_TEXT = {"pre": "press debounce (before the click)", "post": "release debounce
            "plock": "lockout after a press", "relock": "lockout after a release"}
 
 
+FINE_BASE, FINE_PER_MS, FINE_MS = 102, 9, 17   # mirrors out/debounce_patch (fine debounce codes)
+FINE_MIN_US = 1000    # sub-ms button timers made the mouse hitch / drop its link; the firmware also floors at 1 ms
+
+
 def db_code(v):
-    """Setting byte for 'stock', 'default' or a number of ms (0..253)."""
+    """Setting byte for 'stock', 'default' or a time: ms ('2', '2.3', '2.3ms') or us ('2300us').
+    Whole ms 0..100 are codes 1..101; 0.1 ms steps below 17 ms are codes 102..254 (fine builds only)."""
     v = str(v).strip().lower()
     if v == "stock":
         return 255
     if v in ("default", "def"):
         return 0
     try:
-        ms = int(v)
+        if v.endswith("us") or v.endswith("µs"):
+            us = float(v[:-2])
+        else:
+            us = float(v[:-2] if v.endswith("ms") else v) * 1000
     except ValueError:
-        raise CfgError(f"debounce value {v!r}: use ms (0..100), 'stock' or 'default'") from None
-    if not 0 <= ms <= 100:
+        raise CfgError(f"debounce value {v!r}: use ms (0..100, e.g. 2 or 2.3), us (e.g. 2300us), "
+                       "'stock' or 'default'") from None
+    t = int(round(us / 100.0))                 # 0.1 ms steps
+    if not 0 <= t <= 1000:
         raise CfgError("debounce values are 0..100 ms")
-    return ms + 1
+    if 0 < us and t < 10:
+        t = 10                                 # the 1 ms floor
+    if t % 10 == 0 or t >= FINE_MS * 10:
+        return int(round(t / 10.0)) + 1
+    return FINE_BASE + (t // 10) * FINE_PER_MS + (t % 10 - 1)
+
+
+def code_us(b):
+    """Saved byte -> us (None for default / stock)."""
+    if b in (0, 255):
+        return None
+    if b < FINE_BASE:
+        return (b - 1) * 1000
+    q, r = divmod(b - FINE_BASE, FINE_PER_MS)
+    return max(q * 1000 + (r + 1) * 100, FINE_MIN_US)
+
+
+def db_floor_note(values):
+    """A line for non-zero values below 1 ms (raised to 1 ms), else None."""
+    low = []
+    for v in values:
+        t = str(v).strip().lower()
+        try:
+            us = float(t[:-2]) if t.endswith(("us", "µs")) else float(t[:-2] if t.endswith("ms") else t) * 1000
+        except ValueError:
+            continue
+        if 0 < us < 950:
+            low.append(t)
+    return (f"note: {', '.join(low)} raised to 1 ms, the shortest non-zero debounce (shorter timers made the mouse "
+            "hitch or drop its link); use 0 for no debounce") if low else None
+
+
+def fmt_ms(us):
+    """'2 ms', '2.3 ms'."""
+    return f"{us / 1000:g} ms"
 
 
 def db_lines(d):
@@ -591,7 +669,7 @@ def db_lines(d):
     for k in DB_NAMES:
         x = d[k]
         src = "stock" if x["raw"] == 255 else "default" if x["raw"] == 0 else "set"
-        out.append(f"{k:7s} {str(x['ms']) + ' ms':>6s}  {src:8s} {str(x['stock_ms']) + ' ms':>6s}  {DB_TEXT[k]}")
+        out.append(f"{k:7s} {fmt_ms(x['us']):>6s}  {src:8s} {str(x['stock_ms']) + ' ms':>6s}  {DB_TEXT[k]}")
     return out
 LOCK_LEAD_DEFAULT = 80               # mirrors out/stats_patch.LEAD_DEFAULT
 STATS_FIELDS = ["ticks", "not_ready", "health_skip", "health_trip", "last_bad_status",
@@ -751,8 +829,7 @@ def show_hyperdrako(m):
     print("hyperdrako")
     if d is not None:
         tag = lambda k: {255: " (stock)", 0: " (default)"}.get(d[k]["raw"], "")
-        print(f"  {'click timing':<13s} : pre {d['pre']['ms']} ms{tag('pre')}, post {d['post']['ms']} ms{tag('post')}, "
-              f"plock {d['plock']['ms']} ms{tag('plock')}, relock {d['relock']['ms']} ms{tag('relock')}")
+        print(f"  {'click timing':<13s} : " + ", ".join(f"{k} {fmt_ms(d[k]['us'])}{tag(k)}" for k in DB_NAMES))
         if d.get("fps") is not None:
             f = d["fps"]
             print(f"  {'frame rate':<13s} : " + ("stock (each mode's own)" if f == "stock"
@@ -804,7 +881,11 @@ def do_set_hd(m, name, values, apply=True):
         new = m.lock_lead(us)
         print(f"lock-lead: {old} us -> {new} us  {'OK' if new == us - us % 4 else 'MISMATCH'}  "
               f"({m.lock_persistence()})")
-    elif name == "debounce":
+    elif name == "debounce" or name.startswith("debounce-"):
+        note = db_floor_note(values)
+        if note:
+            print(note)
+    if name == "debounce":
         if len(values) == 1 and values[0].lower() in ("stock", "default"):
             todo = [(k, db_code(values[0])) for k in DB_NAMES]
         elif len(values) == 4:
@@ -844,7 +925,7 @@ def hd_get(m, name):
     if name.startswith("debounce-") and name[len("debounce-"):] in DB_NAMES:
         x = m.click_debounce()[name[len("debounce-"):]]
         src = "stock" if x["raw"] == 255 else "default" if x["raw"] == 0 else "set"
-        return f"{x['ms']} ms ({src}; stock {x['stock_ms']} ms)"
+        return f"{fmt_ms(x['us'])} ({src}; stock {x['stock_ms']} ms)"
     return None
 
 
@@ -1263,6 +1344,11 @@ def build_parser():
     ds.add_argument("value"); ds.add_argument("--stage", type=int); ds.add_argument("--activate", action="store_true")
     a = sub.add_parser("dpi-active"); a.add_argument("stage", type=int)
     p = sub.add_parser("profile"); p.add_argument("number", type=int, nargs="?")
+    rs = sub.add_parser("reset-settings", help="factory reset, like the web panel: every profile and setting, "
+                                               "including hyperdrako's (back to build defaults); the mouse restarts")
+    rs.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    rp = sub.add_parser("reset-profile", help="one profile back to factory (DPI, polling, LOD, buttons, ...)")
+    rp.add_argument("number", type=int); rp.add_argument("--yes", action="store_true", help="do not ask")
     pk = sub.add_parser("poke", help="write one sensor register: poke PAGE REG VALUE (research build; "
                                       "not saved, unplug/replug to undo)")
     pk.add_argument("page"); pk.add_argument("reg"); pk.add_argument("value")
@@ -1519,6 +1605,24 @@ def main(argv=None):
             if step == 0:
                 raise CfgError("--step must not be 0")
             do_lod_sweep(m, st, sp_, step if st <= sp_ else -abs(step))
+        elif a.cmd == "reset-settings":
+            if not a.yes and input("Factory reset: every profile and setting (including debounce, frame rate and "
+                                   "lock) goes back to default, and the mouse restarts. Type YES: ") != "YES":
+                print("cancelled")
+                sys.exit(1)
+            ok = m.factory_reset()
+            print("factory reset sent: the mouse saves and restarts" + ("" if ok else
+                  " (no reply - expected if it restarted already; run `show` in a few seconds to check)"))
+        elif a.cmd == "reset-profile":
+            cnt = m.profile_count()
+            if not 1 <= a.number <= cnt:
+                raise CfgError(f"profile must be 1..{cnt}")
+            if not a.yes and input(f"Reset profile {a.number} to factory (DPI, polling, LOD, buttons ...)? "
+                                   "Type YES: ") != "YES":
+                print("cancelled")
+                sys.exit(1)
+            m.reset_profile(a.number)
+            print(f"profile {a.number} reset to factory and saved")
         elif a.cmd == "profile":
             if a.number is None:
                 print(m.active_profile())
