@@ -121,10 +121,11 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg set polling 4000
 .\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set fps 14k       # fixed 13.8k
 .\ko1 cfg set lock on
 .\ko1 cfg set lock-lead 96
 .\ko1 cfg set debounce 0 1.5 0 10
+.\ko1 cfg set speed-click on
 .\ko1 cfg show
 ```
 
@@ -158,8 +159,9 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg set polling 4000
 .\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set fps 14k       # fixed 13.8k
 .\ko1 cfg set debounce 0 1.5 0 10
+.\ko1 cfg set speed-click on
 .\ko1 cfg show
 ```
 
@@ -343,10 +345,11 @@ reported as `OK` or `MISMATCH`.
 > |---|---|---|
 > | Polling rate | **4000 Hz** | `.\ko1 cfg set polling 4000` |
 > | CE (Competition) | **off** | `.\ko1 cfg set ce off` (`ce` = `competition`) |
-> | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg set fps 8-16k` or `.\ko1 cfg set fps 20k` |
+> | Frame rate | **`14k`** (fixed, really 13.8k fps). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg set fps 14k` |
 > | Phase lock | **on, lead 96 µs** | `.\ko1 cfg set lock on` then `.\ko1 cfg set lock-lead 96` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
 > | Click debounce | **pre 0, post 1.5, plock 0, relock 10** (still being tuned) | `.\ko1 cfg set debounce 0 1.5 0 10` |
+> | Speed Click | **on** | `.\ko1 cfg set speed-click on` |
 >
 > Everything here is saved on the mouse, so you only set it once. (On 1000 Hz polling you can try
 > `.\ko1 cfg set hyper on`; at 2000 Hz and above the mouse uses Hyper's sensor setup anyway.)
@@ -357,10 +360,11 @@ The same, in one paste:
 .\ko1 cfg set polling 4000
 .\ko1 cfg set ce off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set fps 14k       # fixed 13.8k
 .\ko1 cfg set lock on
 .\ko1 cfg set lock-lead 96
 .\ko1 cfg set debounce 0 1.5 0 10
+.\ko1 cfg set speed-click on
 .\ko1 cfg show
 ```
 
