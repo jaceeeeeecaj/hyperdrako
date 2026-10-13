@@ -449,6 +449,15 @@ class Mouse:
     def set_angle_tune(self, v):
         self._set(2, 1, 20, v & 0xFF)
 
+    def speed_click(self):
+        """Speed Click flags (slot 1, slot 2) of the profile: group 0 cmd 0x9A, profile +0x12 / +0x13.
+        Each switches one button slot (most likely left / right) to the firmware's alternate button timers."""
+        n = self._g(1, 0, 0x9A)
+        return bool(n[7]), bool(n[8])
+
+    def set_speed_click(self, a, b):
+        self._set(3, 0, 0x1A, 1 if a else 0, 1 if b else 0)
+
     def set_sleep(self, seconds):
         self._set(3, 0, 7, (seconds >> 8) & 0xFF, seconds & 0xFF)
 
@@ -810,6 +819,8 @@ def show(m):
         row(name, lambda name=name: "on" if m.flag(name) else "off")
     row("angle-tune", m.angle_tune)
     row("sleep", lambda: fmt_sleep(m))
+    row("speed click", lambda: (lambda t: ("on" if t[0] else "off") if t[0] == t[1] else
+                                f"slot 1 {'on' if t[0] else 'off'}, slot 2 {'on' if t[1] else 'off'}")(m.speed_click()))
     row("debounce", lambda: f"{m.debounce()} ms (panel setting)")
     show_hyperdrako(m)
 
@@ -937,6 +948,8 @@ def do_set(m, name, value):
     if isinstance(value, (list, tuple)):
         if name in HD_SET:
             return do_set_hd(m, name, list(value))
+        if name == "speed-click":
+            value = [" ".join(value)]
         if len(value) != 1:
             raise CfgError(f"set {name} takes one value")
         value = value[0]
@@ -972,6 +985,21 @@ def do_set(m, name, value):
     elif name in BOOLS:
         on = parse_bool(value)
         want = on; old = m.flag(name); m.set_flag(name, on); new = settle(lambda: m.flag(name), want)
+    elif name == "speed-click":
+        parts = str(value).replace(",", " ").split()
+        if len(parts) == 1:
+            want = (parse_bool(parts[0]),) * 2
+        elif len(parts) == 2:
+            want = (parse_bool(parts[0]), parse_bool(parts[1]))
+        else:
+            raise CfgError("speed-click takes on|off (both buttons) or two values, e.g. 'on off'")
+        old = m.speed_click(); m.set_speed_click(*want); new = settle(m.speed_click, want)
+        f2 = lambda t: " ".join("on" if x else "off" for x in t) if t[0] != t[1] else ("on" if t[0] else "off")
+        status = "OK" if new == want else f"MISMATCH (asked {f2(want)})"
+        print(f"speed-click: {f2(old)} -> {f2(new)}  {status}")
+        if new != want:
+            sys.exit(2)
+        return
     elif name == "angle-tune":
         v = int(value)
         if not -30 <= v <= 30:
@@ -1479,7 +1507,8 @@ def main(argv=None):
                     "dpi-now": lambda: fmt_dpi_now(m),
                     "lod-raw": lambda: f"{m.lod_raw():#04x}",
                     "lod-mm": lambda: (lambda v: f"~{lod_code_to_mm(v):.1f} mm (raw {v:#04x}; estimate)")(m.lod_raw()),
-                    "profile": m.active_profile, "battery": lambda: m.battery()[1]}
+                    "profile": m.active_profile, "battery": lambda: m.battery()[1],
+                    "speed-click": lambda: " ".join("on" if x else "off" for x in m.speed_click())}
             vals.update({k: (lambda k=k: "on" if m.flag(k) else "off") for k in BOOLS})
             if n not in vals:
                 raise CfgError("unknown name; choose from " + " ".join(sorted(vals)))

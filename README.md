@@ -399,7 +399,7 @@ lod-mm 1.5: saved raw 0x8a (estimate ~1.5 mm from the two-point fit mm = 0.5 + 0
 lod-mm: 0x85 -> 0x8a  OK
 ```
 
-More: `set motion-sync off`, `set angle-snap off`, `set sleep 5`, `dpi 400 800 1600 3200`, `profile 2`, `get <name>`
+More: `set motion-sync off`, `set angle-snap off`, `set speed-click off`, `set sleep 5`, `dpi 400 800 1600 3200`, `profile 2`, `get <name>`
 ([README_ko1_cfg.md](README_ko1_cfg.md)).
 
 ### Click debounce (DB builds, saved)

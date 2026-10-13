@@ -347,6 +347,20 @@ def test_cfg_debounce():
     assert code != 0 and "only has hyper-fps on/off" in out, out
 
 
+def test_cfg_speed_click():
+    sim, *_ = fresh_sim()
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "speed-click", "on"])
+    assert code == 0 and sim.speed_click == (1, 1) and "speed-click: off -> on  OK" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "speed-click", "on", "off"])
+    assert code == 0 and sim.speed_click == (1, 0) and "-> on off  OK" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "speed-click"])
+    assert code == 0 and out.strip() == "on off", out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
+    assert code == 0 and "speed click   : slot 1 on, slot 2 off" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "speed-click", "off"])
+    assert code == 0 and sim.speed_click == (0, 0), out
+
+
 def test_cfg_resets():
     sim, *_ = fresh_sim()
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-settings", "--yes"])

@@ -66,6 +66,7 @@ ko1 cfg get dpi-now       # e.g. "800 DPI (stage 2)"
 |---|---|---|
 | `polling` | 125, 250, 500, 1000, 2000, 4000, 8000 | Hz |
 | `hyper` | on / off | The panel greys this out at 2000 Hz and above; this tool does not enforce that. |
+| `speed-click` | on / off, or two values (`on off`) | The panel's Speed Click: two per-profile flags (group 0 cmd `0x1A`, profile `+0x12`/`+0x13`), one per button slot, most likely left / right (unverified). Each moves that button onto the firmware's alternate button timers. hyperdrako's debounce settings apply either way. |
 | `competition` | on / off | |
 | `motion-sync`, `angle-snap`, `ripple` | on / off | |
 | `dpi-xy` | on / off | Independent X and Y DPI. Needed for `AxB` stages to take effect. |

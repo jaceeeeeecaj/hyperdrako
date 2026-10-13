@@ -188,6 +188,11 @@ the debounce path works in µs end to end:
   button logic, not the kernel's timers and threads, so it could not show this. `0` still means no debounce.
 * **ABLODSTATSDB:** no code room; whole ms only, and the configurator refuses decimals there.
 
+**Speed Click** (panel setting, `ko1 cfg set speed-click on|off`): it moves the left/right buttons onto the
+firmware's alternate button timers. The debounce values are the same either way, and both timer paths are
+converted, but the full click-by-click emulation covers the normal path only. If clicks behave oddly with Speed
+Click on, try it off first.
+
 Changing the panel's debounce slider still works: it now sets `post` instead of `pre` (as long as `post` is on
 its default).
 

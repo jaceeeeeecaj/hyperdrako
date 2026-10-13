@@ -161,10 +161,14 @@ class SimMouse:
             self.regs[(group, cmd | 0x80)] = p[7]
             if (group, cmd) == (0, 7):
                 self.regs[(0, 0x87)] = p[8]      # sleep: high byte at [7], low at [8]
+            if (group, cmd) == (0, 0x1A):
+                self.speed_click = (p[7], p[8])   # Speed Click: two flags
         else:
             n[7] = self.regs.get((group, cmd), 1)
             if (group, cmd) == (0, 0x87):
                 n[7], n[8] = 0, 120
+            if (group, cmd) == (0, 0x9A):
+                n[7], n[8] = getattr(self, "speed_click", (0, 0))
 
 
 class _Device:
