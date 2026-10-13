@@ -120,7 +120,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 16k
+.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg lock-on
 .\ko1 cfg show
@@ -155,7 +155,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 16k
+.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
@@ -339,7 +339,7 @@ reported as `OK` or `MISMATCH`.
 > | Setting | Value | Command |
 > |---|---|---|
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
-> | Frame rate | **fixed 16k** | `.\ko1 cfg fps-set 16k` |
+> | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg fps-set 8-16k` or `.\ko1 cfg fps-set 20k` |
 > | Phase lock | **on, lead 80 µs** (the default) | `.\ko1 cfg lock-on` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
 > | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10` |
@@ -352,7 +352,7 @@ The same, in one paste:
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 16k
+.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
 .\ko1 cfg lock-on
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
@@ -373,7 +373,7 @@ profile 1 of 3
   debounce      : 5 ms (panel setting)
 hyperdrako
   click timing  : pre 0 ms (default), post 5 ms (default), plock 20 ms (default), relock 20 ms (default)
-  frame rate    : 16k: fixed 16.0k fps (frame 62.5 us)
+  frame rate    : 8-16k: 8.0k-16.0k fps, variable (frames 62.5-125 us)
   phase lock    : on, lead 80 us
 ```
 
