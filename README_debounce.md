@@ -103,13 +103,12 @@ every mode. `stock` leaves each mode its own values.
 
 ```
 .\ko1 cfg fps-list               # all presets with their frame times
-.\ko1 cfg fps-set 16k            # save and write the registers now
-.\ko1 cfg fps-set 10-20k --no-apply
-.\ko1 cfg fps-set stock
-.\ko1 cfg fps-status
+.\ko1 cfg set fps 16k            # save and write the registers now
+.\ko1 .\ko1 cfg set fps stock
+.\ko1 cfg get fps
 ```
 
-`fps-set` also writes the registers at once for the mode it believes is active (at 1000 Hz and below that is a
+`set fps` also writes the registers at once for the mode it believes is active (at 1000 Hz and below that is a
 guess between Hyper and Hyper off); the firmware writes them itself at every mode, DPI or polling change and at
 power-up.
 
@@ -141,11 +140,11 @@ The published hexes in `out/` are listed in `out/SHA256SUMS`.
 ## Use (saved on the mouse, like a panel setting)
 
 ```
-.\ko1 cfg debounce-status                       # values in effect, where each comes from, and the stock values
-.\ko1 cfg debounce-set --post 6                 # change one or more: --pre --post --plock --relock
-.\ko1 cfg debounce-set --pre 2 --relock stock   # ms (0..100), 'stock' or 'default'
-.\ko1 cfg debounce-stock                        # exact stock behaviour (A/B test)
-.\ko1 cfg debounce-default                      # back to the build defaults
+.\ko1 cfg get debounce                          # values in effect, where each comes from, and the stock values
+.\ko1 cfg set debounce-post 6                   # one value: debounce-pre/-post/-plock/-relock
+.\ko1 cfg set debounce 2 default default stock   # PRE POST PLOCK RELOCK: ms (0..100), 'stock' or 'default'
+.\ko1 cfg set debounce stock                    # exact stock behaviour (A/B test)
+.\ko1 cfg set debounce default                  # back to the build defaults
 ```
 
 **Saved settings:** debounce, the frame rate and (in ABLODDB / ABLODLOCKDB) the phase lock's on/off and lead are
@@ -169,11 +168,11 @@ Each `--db-*` option takes ms, `stock` or `panel`.
 
 1. Flash with the cable, then use the mouse over the receiver for 5 minutes. **If the receiver resets or a
    button stops working, flash `patched_ABLOD.hex` at once.**
-2. `debounce-status`: note the stock values. The `stock` column shows the firmware's hidden release defer and
+2. `get debounce`: note the stock values. The `stock` column shows the firmware's hidden release defer and
    lockouts.
-3. Press latency: compare `debounce-default` with `debounce-stock` in a click-latency tester, or by feel.
+3. Press latency: compare `set debounce default` with `set debounce stock` in a click-latency tester, or by feel.
 4. Chatter: run a double-click tester (a web "mouse double click test") for 2 minutes of normal clicking and
-   dragging at `--post 2`, `4` and `8`. Count false double clicks.
+   dragging at `set debounce-post 2`, `4` and `8`. Count false double clicks.
 5. Drag clicking and spam clicking: confirm the click rate is not capped below what you need. If it is, lower
    `post`, `plock` or `relock`.
 
@@ -196,7 +195,7 @@ Each `--db-*` option takes ms, `stock` or `panel`.
   The reply is 12 bytes: raw[4], effective ms[4], stock ms[4]. Any other length-3 action gets the stock reply.
 * **Checks** (`stats_patch.py check`, run by `ko1 patch`; also `debounce_patch.py check`):
   * every getter against a reference: 7 setting classes × lifted / not lifted × 3 panel values
-  * **stock mode** (`debounce-stock`) runs the stock state machine with identical results on every trace and
+  * **stock mode** (`set debounce stock`) runs the stock state machine with identical results on every trace and
     three stock timing sets
   * the real edge and timer handlers match `model()` on every trace for 8 setting combinations, timestamps
     included

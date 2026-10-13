@@ -120,10 +120,10 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
-.\ko1 cfg lock-on
-.\ko1 cfg lock-lead 96
-.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set lock on
+.\ko1 cfg set lock-lead 96
+.\ko1 cfg set debounce 0 2 0 10
 .\ko1 cfg show
 ```
 
@@ -156,8 +156,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
-.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set debounce 0 2 0 10
 .\ko1 cfg show
 ```
 
@@ -190,14 +190,14 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 20k
-.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+.\ko1 cfg set fps 20k
+.\ko1 cfg set debounce 0 2 0 10
 .\ko1 cfg show
-.\ko1 cfg stats-on; .\ko1 cfg stats-reset
+.\ko1 cfg set stats on; .\ko1 cfg stats-reset
 .\ko1 cfg stats --once      # after some play
 ```
 
-Debounce and the frame rate (this build: `stock` or `20k` only) are saved. The lock starts on with lead 80 µs at every power-up; `lock-lead` / `lock-off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
+Debounce and the frame rate (this build: `stock` or `20k` only) are saved. The lock starts on with lead 80 µs at every power-up; `set lock-lead` / `set lock off` last until power-off. What the counters mean: [README_stats.md](README_stats.md).
 
 
 #### ABLODSTATS quick start
@@ -224,8 +224,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg lock-status
-.\ko1 cfg stats-on; .\ko1 cfg stats-reset
+.\ko1 cfg get lock
+.\ko1 cfg set stats on; .\ko1 cfg stats-reset
 .\ko1 cfg stats --once      # after some play
 ```
 
@@ -256,7 +256,7 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg lock-status       # on, lead 80 us
+.\ko1 cfg get lock          # on, lead 80 us
 .\ko1 cfg show
 ```
 
@@ -340,10 +340,10 @@ reported as `OK` or `MISMATCH`.
 > | Setting | Value | Command |
 > |---|---|---|
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
-> | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg fps-set 8-16k` or `.\ko1 cfg fps-set 20k` |
-> | Phase lock | **on, lead 96 µs** | `.\ko1 cfg lock-on` then `.\ko1 cfg lock-lead 96` |
+> | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg set fps 8-16k` or `.\ko1 cfg set fps 20k` |
+> | Phase lock | **on, lead 96 µs** | `.\ko1 cfg set lock on` then `.\ko1 cfg set lock-lead 96` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
-> | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10` |
+> | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg set debounce 0 2 0 10` |
 >
 > Everything here is saved on the mouse, so you only set it once. (On 1000 Hz polling you can try
 > `.\ko1 cfg set hyper on`; at 2000 Hz and above the mouse uses Hyper's sensor setup anyway.)
@@ -353,10 +353,10 @@ The same, in one paste:
 ```powershell
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
-.\ko1 cfg fps-set 8-16k     # or: fps-set 20k
-.\ko1 cfg lock-on
-.\ko1 cfg lock-lead 96
-.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+.\ko1 cfg set fps 8-16k     # or: set fps 20k
+.\ko1 cfg set lock on
+.\ko1 cfg set lock-lead 96
+.\ko1 cfg set debounce 0 2 0 10
 .\ko1 cfg show
 ```
 
@@ -401,7 +401,7 @@ More: `set motion-sync off`, `set angle-snap off`, `set sleep 5`, `dpi 400 800 1
 ### Click debounce (DB builds, saved)
 
 ```text
-PS> .\ko1 cfg debounce-set --post 5
+PS> .\ko1 cfg set debounce-post 5
            now  source    stock  meaning
 pre       0 ms  default    5 ms  press debounce (before the click)
 post      5 ms  set        2 ms  release debounce (after the click)
@@ -410,10 +410,10 @@ relock   20 ms  default   20 ms  lockout after a release
 (saved on the mouse: kept after power-off; factory reset in the panel clears it)
 ```
 
-All four at once (here pre 0, post 2, plock 0, relock 10):
+All four at once, in the order pre, post, plock, relock:
 
 ```text
-PS> .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
+PS> .\ko1 cfg set debounce 0 2 0 10
            now  source    stock  meaning
 pre       0 ms  set        5 ms  press debounce (before the click)
 post      2 ms  set        2 ms  release debounce (after the click)
@@ -422,9 +422,10 @@ relock   10 ms  set       20 ms  lockout after a release
 (saved on the mouse: kept after power-off; factory reset in the panel clears it)
 ```
 
-* **Values:** ms 0..100, `stock` or `default`, for `--pre`, `--post`, `--plock` and `--relock`.
-* **Other commands:** `debounce-status`; `debounce-stock` (exact stock behaviour, for A/B tests);
-  `debounce-default`.
+* **Values:** ms 0..100, `stock` or `default`. All four in order (`set debounce PRE POST PLOCK RELOCK`), or one with
+  `set debounce-pre`, `-post`, `-plock` or `-relock`.
+* **Other commands:** `get debounce`; `set debounce stock` (exact stock behaviour, for A/B tests);
+  `set debounce default`.
 * **What the four values mean:**
   * **`pre`:** wait before a press is reported. Keep it at 0.
   * **`post`:** a release only counts once the switch has stayed open this long. This filters chatter and
@@ -436,8 +437,8 @@ relock   10 ms  set       20 ms  lockout after a release
 ### Frame rate (DB builds, saved)
 
 ```text
-PS> .\ko1 cfg fps-set 16k
-frame rate: 16k: fixed 16.0k fps (frame 62.5 us) (saved on the mouse: kept after power-off)
+PS> .\ko1 cfg set fps 16k
+fps: stock -> 16k  OK  (fixed 16.0k fps (frame 62.5 us); saved on the mouse)
 applied now to the active mode (Hyper)
 ```
 
@@ -449,7 +450,7 @@ applied now to the active mode (Hyper)
   mode its own.
 * **Trade-off:** faster frames give fresher data and more headroom at speed, with less light per picture (and a
   little more battery). Slower frames give more light per picture, but each frame adds to the delay.
-* **Other commands:** `fps-status`; `hyperfps-on` / `hyperfps-off` are kept as `fps-set 20k` / `fps-set stock`.
+* **Other commands:** `get fps`, `fps-list`. The older `fps-set` and `hyperfps-on` / `-off` still work.
 * **ABLODSTATSDB:** only `stock` and `20k` (no code room for the rest).
 * **Accuracy:** rates are computed from the registers; the sensor's oscillator drifts with temperature.
   Exact presets: 20k, 16k, 10k, 8k, 5k, 4k; the others are within 2 %.
@@ -459,10 +460,10 @@ applied now to the active mode (Hyper)
 Saved on the mouse in ABLODLOCKDB; live only (back to on, 80 µs at power-up) in ABLODLOCK, ABLODSTATS and ABLODSTATSDB.
 
 ```text
-PS> .\ko1 cfg lock-status
-phase lock on, lead 80 us
-PS> .\ko1 cfg lock-lead 80
-lead 80 us (saved on the mouse)
+PS> .\ko1 cfg get lock
+on, lead 80 us
+PS> .\ko1 cfg set lock-lead 96
+lock-lead: 80 us -> 96 us  OK  (saved on the mouse)
 ```
 
 The lead is how long before each radio frame the sensor is read, so it sets how old the data is. Too short and
@@ -474,12 +475,12 @@ some readings miss their frame and wait a whole radio slot. Measured on a KO-ONE
 | **80 µs** (default) | **86 µs** | 0.9 % | **85 µs** | 2.2 % |
 | 96 µs | 101 µs | 0.5 % | – | – |
 
-`lock-off` turns the lock off and `lock-on` turns it back on.
+`set lock off` turns the lock off and `set lock on` turns it back on.
 
 ### Measuring
 
 ```powershell
-.\ko1 cfg stats-on; .\ko1 cfg stats-reset; .\ko1 cfg stats --once     # STATS builds: on-mouse counters
+.\ko1 cfg set stats on; .\ko1 cfg stats-reset; .\ko1 cfg stats --once     # STATS builds: on-mouse counters
 .\ko1 cfg link --seconds 10                                         # report timing at the host (keep its window focused)
 .\ko1 cfg watch 0x0B 0x0C 0x07                                      # sensor shutter and SQUAL, live
 ```
@@ -504,7 +505,7 @@ Builds without DB keep their lock settings live only (back to on / 80 µs at eve
 | Pointer dead after an aborted flash or dump | The mouse is still in its bootloader: `.\ko1 fw exit-bl`, or unplug and replug. A dump never writes flash. |
 | A flash stopped halfway | Do **not** unplug. Run the same `flash` command again; it detects the bootloader and carries on. |
 | Receiver keeps resetting, tracking stops, or a button misbehaves on a new build | Build and flash ABLOD with the cable ([quick start](#ablod-quick-start)), or the official image, then report it. |
-| Settings behave strangely after flashing | `.\ko1 cfg debounce-default`, `.\ko1 cfg fps-set stock`, `.\ko1 cfg lock-on`, or the panel's factory reset. |
+| Settings behave strangely after flashing | `.\ko1 cfg set debounce default`, `.\ko1 cfg set fps stock`, `.\ko1 cfg set lock on`, or the panel's factory reset. |
 | `could not open` | Close the CRDRAKO panel and other mouse software; they hold the device. |
 | `could not pick a unique config interface` | Add `--node "<path from .\ko1 fw list>"`. |
 | `.\ko1` not found | You are in the wrong folder: `dir -Recurse -Filter ko1.cmd`, then `cd` there. |

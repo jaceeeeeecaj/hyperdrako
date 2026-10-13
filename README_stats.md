@@ -4,7 +4,7 @@
 ([README_e2e_polling.md](README_e2e_polling.md)) flagged: sensor reads, the sensor health check, re-inits, the
 radio queue, the radio link (ACKs, retries, channel hops, link drops) and which sensor setup is active.
 `ko1 cfg stats` reads them while you use the mouse, `ko1 cfg stats-reset` zeroes them between test scenarios,
-and `ko1 cfg stats-on` / `stats-off` switch counting on and off.
+and `ko1 cfg set stats on` / `set stats off` switch counting on and off.
 
 **Counting is off after every power-up.** In that state each hook only checks the switch and runs the original
 code, so a freshly flashed mouse behaves like ABLOD plus a few instructions per hook. That makes the first flash
@@ -29,15 +29,15 @@ keep the stock or ABLOD hex at hand to flash back.
 ## Use
 
 ```
-.\ko1 cfg stats-on                          # start counting (off after every power-up)
+.\ko1 cfg set stats on                      # start counting (off after every power-up)
 .\ko1 cfg stats-reset                       # start a scenario from zero (keeps on/off)
 .\ko1 cfg stats                             # one line of deltas per second, Ctrl+C for the total
 .\ko1 cfg stats --log ce_on.csv             # same, plus a CSV row per second
 .\ko1 cfg stats --once                      # raw counters since power-up / last reset, and on/off
-.\ko1 cfg stats-off                         # stop counting; hooks only pass through
+.\ko1 cfg set stats off                     # stop counting; hooks only pass through
 ```
 
-Example workflow: `stats-on`, `stats-reset`, play or move for a minute in setting A, then read the totals with
+Example workflow: `set stats on`, `stats-reset`, play or move for a minute in setting A, then read the totals with
 `stats --once`. `stats-reset`, setting B, and so on. Each read is 8 short requests over the radio, so for the
 cleanest radio numbers read once at the end (`--once`) instead of live, or use `--interval 5`.
 

@@ -69,10 +69,10 @@ The lock is **on by default**, with an 80 µs lead. Controls (no reflash; saved 
 ABLODLOCKDB, live only in ABLODLOCK / ABLODSTATS / ABLODSTATSDB):
 
 ```
-.\ko1 cfg lock-status          # on/off and lead
-.\ko1 cfg lock-lead 48         # change the lead (0..252 us, step 4; 0 = default 80)
-.\ko1 cfg lock-off             # stock free-running read timer until the next power-up
-.\ko1 cfg lock-on
+.\ko1 cfg get lock             # on/off and lead
+.\ko1 cfg set lock-lead 48     # change the lead (0..252 us, step 4; 0 = default 80)
+.\ko1 cfg set lock off         # stock free-running read timer until the next power-up
+.\ko1 cfg set lock on
 ```
 
 `ABLODSTATS` contains the same lock (also on by default) plus the counters, so you can see what it does
@@ -140,7 +140,7 @@ Expected gain, to be confirmed on the mouse with `read->frame`:
 
 | Timing | Now | Tunable? |
 |---|---|---|
-| Read → radio frame | random 0 … one slot, drifting | **yes**: phase lock plus `lock-lead` (above) |
+| Read → radio frame | random 0 … one slot, drifting | **yes**: phase lock plus `set lock-lead` (above) |
 | Sensor frame timing | set by the sensor setup (page `0x06`) | yes, by register (`poke-script C --pages 06`); not documented, test by feel and `track` |
 | Motion Sync | panel setting | yes (`set motion-sync off`) |
 | Frame build → air | 10 µs before the slot boundary, then START at the boundary | already tight |

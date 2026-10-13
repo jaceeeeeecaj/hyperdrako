@@ -763,7 +763,98 @@ def show_hyperdrako(m):
         print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
 
 
+HD_SET = ("fps", "lock", "lock-lead", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+          "debounce-relock", "stats")
+
+
+def fps_short(d):
+    f = d["fps"]
+    if f is None:                                      # on/off-only build
+        return "20k" if d["hyperfps"] else "stock"
+    return "stock" if f == "stock" else FPS_PRESETS[f][0]
+
+
+def do_set_hd(m, name, values, apply=True):
+    """The hyperdrako settings, inline with the panel ones: set fps|lock|lock-lead|debounce...|stats."""
+    one = lambda: values[0] if len(values) == 1 else (_ for _ in ()).throw(
+        CfgError(f"set {name} takes one value"))
+    if name == "fps":
+        want = one().strip().lower()
+        idx = None if want == "stock" else fps_index(want)
+        old = fps_short(m.click_debounce())
+        d = m.fps_set(idx)
+        new = fps_short(d)
+        print(f"fps: {old} -> {new}  OK  ({'stock: each mode its own' if new == 'stock' else fps_text(fps_index(new))}; "
+              "saved on the mouse)")
+        if apply:
+            print(m.hyperfps_apply(d["hyperfps"]) if d["fps"] is None else
+                  m.fps_apply(None if d["fps"] == "stock" else d["fps"]))
+    elif name == "lock":
+        on = parse_bool(one())
+        old = m.lock_status()[0]
+        new = m.lock_switch(on)
+        print(f"lock: {'on' if old else 'off'} -> {'on' if new else 'off'}  "
+              f"{'OK' if new == on else 'MISMATCH'}  ({m.lock_persistence()})")
+    elif name == "lock-lead":
+        try:
+            us = int(one())
+        except ValueError:
+            raise CfgError("lock-lead is a number of microseconds, 0..252 in steps of 4") from None
+        old = m.lock_status()[1]
+        new = m.lock_lead(us)
+        print(f"lock-lead: {old} us -> {new} us  {'OK' if new == us - us % 4 else 'MISMATCH'}  "
+              f"({m.lock_persistence()})")
+    elif name == "debounce":
+        if len(values) == 1 and values[0].lower() in ("stock", "default"):
+            todo = [(k, db_code(values[0])) for k in DB_NAMES]
+        elif len(values) == 4:
+            todo = [(k, db_code(v)) for k, v in zip(DB_NAMES, values)]
+        else:
+            raise CfgError("set debounce PRE POST PLOCK RELOCK (ms 0..100, 'stock' or 'default' each), "
+                           "or set debounce stock|default")
+        d = None
+        for k, c in todo:
+            d = m.debounce_set(k, c)
+        for line in db_lines(d):
+            print(line)
+        print("(saved on the mouse: kept after power-off; factory reset in the panel clears it)")
+    elif name.startswith("debounce-"):
+        k = name[len("debounce-"):]
+        d = m.debounce_set(k, db_code(one()))
+        for line in db_lines(d):
+            print(line)
+    elif name == "stats":
+        on = parse_bool(one())
+        print(f"stats: counting {'on' if m.stats_switch(on) else 'off'} (resets to off at power-up)")
+
+
+def hd_get(m, name):
+    """Values for `get` of the hyperdrako settings (None if the name is not one)."""
+    if name == "fps":
+        d = m.click_debounce()
+        f = fps_short(d)
+        return f if f == "stock" else f"{f}: {fps_text(fps_index(f))}"
+    if name == "lock":
+        on, lead = m.lock_status()
+        return f"{'on' if on else 'off'}, lead {lead} us"
+    if name == "lock-lead":
+        return f"{m.lock_status()[1]} us"
+    if name == "debounce":
+        return "\n".join(db_lines(m.click_debounce()))
+    if name.startswith("debounce-") and name[len("debounce-"):] in DB_NAMES:
+        x = m.click_debounce()[name[len("debounce-"):]]
+        src = "stock" if x["raw"] == 255 else "default" if x["raw"] == 0 else "set"
+        return f"{x['ms']} ms ({src}; stock {x['stock_ms']} ms)"
+    return None
+
+
 def do_set(m, name, value):
+    if isinstance(value, (list, tuple)):
+        if name in HD_SET:
+            return do_set_hd(m, name, list(value))
+        if len(value) != 1:
+            raise CfgError(f"set {name} takes one value")
+        value = value[0]
     if name == "polling":
         hz = int(value)
         if hz not in POLL_CODE:
@@ -808,7 +899,7 @@ def do_set(m, name, value):
         want = minutes * 60; old = m.sleep_seconds(); m.set_sleep(want); new = settle(m.sleep_seconds, want)
     else:
         raise CfgError(f"unknown setting {name!r}; choose from polling lod lod-raw lod-mm angle-tune sleep "
-                       + " ".join(BOOLS))
+                       + " ".join(BOOLS) + " | hyperdrako: " + " ".join(HD_SET))
     fmt = lambda v: ("on" if v else "off") if isinstance(v, bool) else v
     status = "OK" if new == want else f"MISMATCH (asked {fmt(want)})"
     print(f"{name}: {fmt(old)} -> {fmt(new)}  {status}")
@@ -1155,8 +1246,13 @@ def build_parser():
     sub.add_parser("list")
     sub.add_parser("info")
     sub.add_parser("show")
-    g = sub.add_parser("get"); g.add_argument("name")
-    s = sub.add_parser("set"); s.add_argument("name"); s.add_argument("value")
+    g = sub.add_parser("get", help="read one setting (panel ones, plus fps, lock, lock-lead, debounce, "
+                                   "debounce-pre/-post/-plock/-relock, panel-debounce)")
+    g.add_argument("name")
+    s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
+                                   "hyperdrako ones: fps PRESET|stock, lock on|off, lock-lead US, "
+                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off")
+    s.add_argument("name"); s.add_argument("value", nargs="+")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
     d.add_argument("stages", nargs="+")
     ds = sub.add_parser("dpi-set", help="change ONE stage, e.g. dpi-set 30000 [--stage N] [--activate]")
@@ -1283,8 +1379,12 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = a.name
+            hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce")) else None
+            if hv is not None:
+                print(hv)
+                return 0
             vals = {"polling": m.polling, "lod": m.lod, "angle-tune": m.angle_tune,
-                    "sleep": m.sleep_seconds, "debounce": m.debounce, "dpi-active": m.active_stage,
+                    "sleep": m.sleep_seconds, "panel-debounce": m.debounce, "dpi-active": m.active_stage,
                     "dpi": lambda: " ".join(fmt_stage(s) for s in m.stages()),
                     "dpi-now": lambda: fmt_dpi_now(m),
                     "lod-raw": lambda: f"{m.lod_raw():#04x}",

@@ -184,6 +184,17 @@ def test_cfg_stats():
     assert code == 0 and "phase lock off" in out and sim.stats[176] == 1, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-on"])
     assert code == 0 and "phase lock on" in out and sim.stats[176] == 0, out
+    # inline forms: set/get lock, lock-lead
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-lead", "96"])
+    assert code == 0 and "lock-lead: 40 us -> 96 us  OK" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock", "off"])
+    assert code == 0 and "lock: on -> off  OK" in out and sim.stats[176] == 1, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock", "on"])
+    assert code == 0 and "lock: off -> on  OK" in out and sim.stats[176] == 0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "lock"])
+    assert code == 0 and "on, lead 96 us" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "stats", "off"])
+    assert code == 0 and "counting off" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats-off"])
     assert code == 0 and "off" in out and sim.stats[124] == 0, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats-on"])
@@ -281,6 +292,28 @@ def test_cfg_debounce():
     assert code != 0 and "fps-list" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-list"])
     assert code == 0 and "4k" in out and "fixed 4.0k fps" in out, out
+    # inline forms: set/get fps and debounce
+    sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "fps", "8-16k"])
+    i816 = [p[0] for p in ko1_cfg.FPS_PRESETS].index("8-16k")
+    assert code == 0 and sim.db_hf == i816 + 1 and "fps: 10-20k -> 8-16k  OK" in out \
+        and (7, 0x42, 25) in sim.pokes and (6, 0x53, 4) in sim.pokes, (out, sim.pokes)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "fps"])
+    assert code == 0 and "8-16k: 8.0k-16.0k fps" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "0", "2", "0", "10"])
+    assert code == 0 and sim.db == [1, 3, 1, 11] and "relock   10 ms  set" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "4"])
+    assert code == 0 and sim.db == [1, 5, 1, 11], out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "debounce-post"])
+    assert code == 0 and "4 ms (set" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "default"])
+    assert code == 0 and sim.db == [0, 0, 0, 0], out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "1", "2"])
+    assert code != 0 and "PRE POST PLOCK RELOCK" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "panel-debounce"])
+    assert code == 0 and out.strip().isdigit(), out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000", "2000"])
+    assert code != 0 and "takes one value" in out, out
     sim.fps_presets = None                                                # on/off-only build: presets refused
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
     assert code != 0 and "only has hyper-fps on/off" in out, out
