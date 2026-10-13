@@ -121,6 +121,8 @@ Unplug the cable and use the mouse over the receiver for a few minutes.
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg fps-set 8-16k     # or: fps-set 20k
+.\ko1 cfg lock-on
+.\ko1 cfg lock-lead 96
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
@@ -339,7 +341,7 @@ reported as `OK` or `MISMATCH`.
 > |---|---|---|
 > | CE (Competition) | **off** | `.\ko1 cfg set competition off` |
 > | Frame rate | **`8-16k`** (variable) or **`20k`** (fixed). Maintainer's pad: Artisan Type-83 | `.\ko1 cfg fps-set 8-16k` or `.\ko1 cfg fps-set 20k` |
-> | Phase lock | **on, lead 80 µs** | default, nothing to run |
+> | Phase lock | **on, lead 96 µs** | `.\ko1 cfg lock-on` then `.\ko1 cfg lock-lead 96` |
 > | Lift-off distance | **~1.5 mm** (raw `0x8A`, an estimate) | `.\ko1 cfg set lod-mm 1.5` |
 > | Click debounce | **pre 0, post 2, plock 0, relock 10** (still being tuned) | `.\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10` |
 >
@@ -352,6 +354,8 @@ The same, in one paste:
 .\ko1 cfg set competition off
 .\ko1 cfg set lod-mm 1.5
 .\ko1 cfg fps-set 8-16k     # or: fps-set 20k
+.\ko1 cfg lock-on
+.\ko1 cfg lock-lead 96
 .\ko1 cfg debounce-set --pre 0 --post 2 --plock 0 --relock 10
 .\ko1 cfg show
 ```
