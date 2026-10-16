@@ -88,7 +88,8 @@ FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (
     ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2),
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
-    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2))
+    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
 FPS_REPLY_LEN = 28                    # + [19] = number of presets, [20..27] = values in effect, 100 us units
 # ---- fine debounce (same builds): the button timers count in us instead of ms. The kernel tick is 32 us; every
 # ms -> ticks conversion on the button path is ceil(v * 31250 / 1000), which becomes ceil(v * 1 / 32) for v in us

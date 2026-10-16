@@ -83,7 +83,7 @@ every mode. `stock` leaves each mode its own values.
 | `16k` | fixed 16.0k (31.25 µs × 2) | | `6k` | fixed 6.1k (41.25 µs × 4) |
 | `15k` | fixed 14.8k (33.75 µs × 2) | | `5k` | fixed 5.0k (25 µs × 8) |
 | `14k` | fixed 13.8k (36.25 µs × 2) | | `4k` | fixed 4.0k (25 µs × 10) |
-| `13k` | fixed 12.9k (38.75 µs × 2) | | `13-20k` | 13.3k–20k (= stock Hyper) |
+| `13k` | fixed 12.9k (38.75 µs × 2) | | `13-20k` | 13.3k–20k (= stock Hyper; `13.3-20k` also works) |
 | `12k` | fixed 12.1k (41.25 µs × 2) | | `10-20k` | 10k–20k |
 | `11k` | fixed 11.1k (45 µs × 2) | | `8-20k` | 8k–20k |
 | | | | `6.7-20k` | 6.7k–20k |
@@ -91,6 +91,8 @@ every mode. `stock` leaves each mode its own values.
 | | | | `8-16k` | 8k–16k (31.25 µs × 2–4) |
 | | | | `8-13k` | 8k–13.3k (25 µs × 3–5) |
 | | | | `8-12k` | 8.1k–12.1k (41.25 µs × 2–3) |
+| | | | `4-8k` | 4k–8k (25 µs × 5–10) |
+| | | | `13.3k` | fixed 13.3k (25 µs × 3) |
 
 On the `14k` preset's unit (36.25 µs; `14k` is really 13.8k, and `13.8k` is accepted as its name):
 
@@ -103,7 +105,7 @@ On the `14k` preset's unit (36.25 µs; `14k` is really 13.8k, and `13.8k` is acc
 
 * **Limits:** no preset is faster than 20k (50 µs, the fastest any PixArt recipe uses), and the unit stays
   between 25 and 50 µs, the two values PixArt uses. Whether `07:42` also changes other internal timings is
-  unknown; presets at a 25 µs unit (20k, 10k, 8k, 5k, 4k and every range except `8-16k` and `8-12k`) change only the frame limits.
+  unknown; presets at a 25 µs unit (20k, 13.3k, 10k, 8k, 5k, 4k and every range except `8-16k` and `8-12k`) change only the frame limits.
 * **Accuracy:** computed, not measured; the internal oscillator drifts with temperature.
 * **Saved:** the preset is stored on the mouse (flags byte of the saved settings: bit 0 = override on, bits 2–7
   = preset index). `hyperfps-on` from earlier builds is preset `20k`, so a saved "on" carries over.
@@ -124,7 +126,7 @@ power-up.
 **Checked in emulation** (`debounce_patch.py check`, run by `ko1 patch`):
 * each of B, C, D and `copy2` writes exactly its stock sequence when the override is off, the index is out of
   range, or only the lock bit is set
-* with each of the 32 presets, the same sequence with only the five registers changed to the preset's values
+* with each of the 34 presets, the same sequence with only the five registers changed to the preset's values
 * every hook site holds the stock instruction pair the stubs reproduce
 * the command: set, query, the stored flags byte (the lock bit kept), the reply and the preset count
 * a corrupted table byte is caught (tested by corrupting the built image)

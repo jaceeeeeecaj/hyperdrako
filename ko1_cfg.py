@@ -576,7 +576,8 @@ FPS_PRESETS = (
     ("13-20k", 20, 3, 2), ("10-20k", 20, 4, 2), ("8-20k", 20, 5, 2), ("6.7-20k", 20, 6, 2), ("5-20k", 20, 8, 2),
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
-    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2))
+    ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 SCRIPT_TEXT = {"B": "Hyper", "C": "Hyper above 6999 DPI", "D": "CE", "copy2": "Hyper off"}
@@ -605,7 +606,7 @@ def fps_text(i):
 def fps_index(name):
     names = [p[0] for p in FPS_PRESETS]
     v = str(name).strip().lower().replace("fps", "")
-    v = {"13.8k": "14k"}.get(v, v)                    # the 14k preset's real rate
+    v = {"13.8k": "14k", "13.3-20k": "13-20k"}.get(v, v)   # real rates of the 14k / 13-20k presets
     if v in names:
         return names.index(v)
     raise CfgError(f"unknown frame-rate preset {name!r}: use 'stock' or one of {', '.join(names)} (fps-list)")

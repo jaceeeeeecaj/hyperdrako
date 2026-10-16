@@ -63,8 +63,8 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `92cdb5cc…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `318acdfa…` |
+| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `2de9aaa2…` |
+| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `79160f09…` |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
 | ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
@@ -458,8 +458,8 @@ applied now to the active mode (Hyper)
 * **What it is:** the sensor takes one picture per frame and may vary the frame length between two limits. Stock
   Hyper allows 50–75 µs (about 13.3k–20k fps); CE and Hyper above 6999 DPI are fixed at 20k; Hyper off
   allows about 6.7k–20k.
-* **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step), and variable ranges `13-20k`,
-  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`; and on the `14k` preset's unit (frames n × 36.25 µs): fixed `9.2k`,
+* **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step) plus `13.3k` (stock Hyper's slowest frame, fixed), and variable ranges `13-20k`,
+  `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`, `4-8k`; and on the `14k` preset's unit (frames n × 36.25 µs): fixed `9.2k`,
   `6.9k`, `5.5k`, `4.6k` and ranges `9.2-13.8k`, `6.9-13.8k`, `5.5-13.8k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
   mode its own.
 * **Trade-off:** faster frames give fresher data and more headroom at speed, with less light per picture (and a
