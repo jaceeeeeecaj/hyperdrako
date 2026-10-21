@@ -6,7 +6,7 @@ against the stock code before release. A flasher and a configurator (Windows, Li
 without the web panel.
 
 Unofficial and unaffiliated with CRDRAKO, WLmouse, PixArt or Nordic. Flashing firmware can brick a device and may
-void your warranty. You do this at your own risk. The receiver (dongle) firmware is never modified.
+void your warranty. You do this at your own risk. The current builds do not modify the receiver (dongle) firmware.
 
 ## Contents
 
@@ -544,18 +544,21 @@ Don't press **Update** in the CRDRAKO web panel: it puts the stock firmware back
 |---|---|---|
 | Windows, scripted (recommended) | nothing: `ko1.cmd` fetches a private Python on first run | `.\ko1` |
 | Prebuilt `ko1` executable | nothing | `ko1` |
+| Linux / macOS, scripted | Python 3; `./ko1 setup` once for the patch checkers (and hidapi on macOS) | `./ko1` |
 | Python 3, Linux | Python 3, no extra packages | `sudo python3 ko1.py` |
 | Python 3, Windows / macOS | Python 3 and `pip install hidapi` | `python ko1.py` |
 
 * **Building (`ko1 patch`):** applying and checking a build needs `unicorn` and `capstone` (the Windows setup
-  installs them). Regenerating a spec (`out/stats_patch.py spec …`, e.g. other default debounce values) also
-  needs `pip install keystone-engine`.
-* **Linux:** use `sudo`, or install the rule from `ko1 fw udev-rule` into `/etc/udev/rules.d/` and replug.
+  installs them; on Linux/macOS `./ko1 setup` puts them in `.ko1-venv`). Regenerating a spec
+  (`out/stats_patch.py spec …`, e.g. other default debounce values) also needs `pip install keystone-engine`.
+* **Linux:** use `sudo ./ko1 ...`, or install the rule from `./ko1 fw udev-rule` into `/etc/udev/rules.d/` and
+  replug. The rule matches vendor `373e`, so it covers the mouse, the receiver and both bootloaders.
 * **macOS:** allow your terminal under *Privacy & Security > Input Monitoring*.
 * **Offline machine:** run `python ko1_setup.py --pack` on a machine with internet and unzip
   `dist/ko1-offline.zip` on the target.
 * **Single exe:** `python build.py`, or the Wine route in [README_ko1_flash.md](README_ko1_flash.md).
-* **Remove everything:** `.\ko1 clean`, then delete the folder. Nothing is installed system-wide.
+* **Remove everything:** `.\ko1 clean` (Linux/macOS: `./ko1 clean`), then delete the folder. Nothing is
+  installed system-wide.
 
 ## Manual steps (any OS)
 
@@ -607,12 +610,12 @@ draw a slow 45° line: it must keep its angle at slow and fast speeds.
 |---|---|
 | [README_debounce.md](README_debounce.md) | Click debounce and frame rate: stock behaviour, the new algorithm, commands, test plan. |
 | [README_latency.md](README_latency.md) | End-to-end latency from sensor to USB, the phase lock and how to measure it. |
-| [README_stats.md](README_stats.md) | The telemetry builds and every counter. |
+| [README_stats.md](README_stats.md) | The telemetry builds and every counter, plus `ko1 soak`: the unattended battery/stability logger and its A/B protocol. |
 | [README_lod.md](README_lod.md) | Lift-off distance: the LOD builds, landing behaviour, research tools. |
 | [README_e2e_polling.md](README_e2e_polling.md) | Polling rate and CE end to end, sensor frame-rate registers, the `link` monitor. |
 | [README_performance_ce_hyper_modes_analysis.md](README_performance_ce_hyper_modes_analysis.md) | Which sensor script runs in which mode, and what Hyper and CE change. |
 | [README_ko1_cfg.md](README_ko1_cfg.md) | `ko1 cfg`: every command and the configuration protocol. |
-| [README_ko1_flash.md](README_ko1_flash.md) | `ko1 fw`: dump, verify, flash, safety notes, exe builds. |
+| [README_ko1_flash.md](README_ko1_flash.md) | `ko1 fw`: dump, verify, flash, safety notes, exe builds; the 8K receiver (`--device receiver`, not yet run on hardware). |
 | [out/analysis/](out/analysis) | Firmware findings: button path, settings store, sensor-script selection. |
 | [CRDRAKO_54H_mouse_firmware_arch_analysis_en.md](CRDRAKO_54H_mouse_firmware_arch_analysis_en.md) | Third-party architecture analysis (v01.06 / v01.07), kept for reference. |
 | [`AGENT_TASK_*.md`](.) | The task briefs used for each analysis (downshift, modes, LOD, dongle telemetry, click debounce). |

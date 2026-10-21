@@ -1,0 +1,10 @@
+{
+ "name": "mouse_rad",
+ "hex": "official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex",
+ "ram": [["0x23000000", "0x40000"]],
+ "periph": [["0x5F938000", "0x2000"], ["0x5F9A2000", "0x1000"], ["0x53028000", "0x1000"]],
+ "ram_code": [["0x0E086AB4", "0x23000C58", "0x2BCC"]],
+ "data": [["0x0E08967C", "0x23003820", "0xE00"]],
+ "stack": "0x23030000",
+ "note": "RAM code 0x23000C58..0x23003820 is loaded from flash 0x0E086AB4 (README_e2e_polling.md); .data copy covers the ADC curve tables only (V: values), the rest of .data/.bss starts zero"
+}

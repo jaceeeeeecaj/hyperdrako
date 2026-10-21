@@ -30,7 +30,8 @@ def main():
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--name", "ko1",
            "--onedir" if "--onedir" in sys.argv else "--onefile",
            "--paths", os.path.join(HERE, "out"), "--paths", HERE]
-    for prof in ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB"):
+    for prof in ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB",
+                 "ABLODLOCKDBRX", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKAUTO", "ABLODLOCKDBTRACKAUTORX", "RXCANARY_APP", "RXCANARY_RAD", "RXSCREEN_APP", "RXLAYOUT_APP"):
         cmd += ["--add-data", os.path.join(HERE, "out", f"patch_spec_{prof}.json") + os.pathsep + "out"]
     for mod in ("unicorn", "capstone"):
         if have(mod):
@@ -40,8 +41,8 @@ def main():
     if have("hid"):
         cmd += ["--hidden-import", "hid"]
     # ko1.py imports these by name at run time, so PyInstaller can't see them on its own
-    for mod in ("ko1_flash", "ko1_cfg", "ko1_hid", "ko1_link", "apply_patch", "verify_patch", "emulate",
-                "lod_patch", "stats_patch", "debounce_patch"):
+    for mod in ("ko1_flash", "ko1_cfg", "ko1_hid", "ko1_link", "ko1_soak", "apply_patch", "verify_patch", "emulate",
+                "lod_patch", "stats_patch", "debounce_patch", "rx_screen_patch"):
         cmd += ["--hidden-import", mod]
     cmd.append(os.path.join(HERE, "ko1.py"))
     print(" ".join(cmd))

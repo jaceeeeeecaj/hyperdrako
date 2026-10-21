@@ -45,6 +45,15 @@ PH = 128                            # phase block offset: count, sum, max, perio
 REPORT_TIMER = 0x5F9A2000           # sensor-read timer (1 us ticks); CC[3] is unused by the firmware
 LOCK, LEAD, LOCK_ADJ, LOCK_SKIP = 176, 178, 180, 184   # lock-OFF byte (0 = lock on, the power-up state),
                                                        # lead (us, halfword; 0 = default), adjust/skip counts
+TRACKB, IDLE_ADJ = 177, 126          # track mode byte (byte 1 of the lock word, live only, 0 after power-up); idle retimes (byte)
+GB, ALEAD = 125, 127                # dynamic-lead build (a DB build without telemetry: the counters region is unused): one-late-build
+                                    # flag, current lead in us (0 = not started: taken from the saved lead at the first lookup). The
+                                    # on/off switches of tracking and of the dynamic lead are bits 6 and 7 of the saved lead byte
+                                    # (set = off, so a fresh image has both on). The radio wrapper reaches the RAM bytes through
+                                    # r7 = STATS + RB, so every access is a short one.
+F_TRACK_OFF, F_AUTO_OFF, LEAD_MASK = 0x40, 0x80, 0x3F
+RB = 124
+AUTO_STEP, AUTO_FLOOR, AUTO_PERIOD_BITS, AUTO_CEIL = 4, 32, 11, 116   # us per change; lowest lead; a trial decrease every 2^11 motion retimes; highest lead (below R/2 = 125 at 4 kHz)
 LOCK_LAST, LOCK_RESCUE = 188, 190   # count at the last slot end (halfword); rescues (byte: read timer found past CC0)
 STATS_END = 0x2300B867              # first byte of radio TX queue 3: the block may never write here or beyond
 USABLE = STATS_END - STATS          # 191 bytes
@@ -115,6 +124,9 @@ def _capture(p, fail, tries=8):
 
 
 _PERSIST = False                     # set by cave_functions: DB builds keep lock settings in the saved image
+_TRACK = False                       # set by cave_functions: idle tracking ("track" feature)
+_AUTO = False                        # set by cave_functions: dynamic lead ("auto" feature)
+IDLE_DEADBAND, IDLE_MIN_REMAIN = 4, 16   # us: no retime under this phase error; no retime when a read is due within this
 
 
 def _img():
@@ -130,13 +142,27 @@ def _lock_is_off(reg, nxt):
     return _addr(reg, dp.IMG_DB + dp.P_FLAGS) + [f"ldrb {reg}, [{reg}]", f"tst {reg}, #{dp.F_LOCK_OFF}", f"bne {nxt}"]
 
 
+
+
 def _lead_r3():
-    """r3 = lead in us (default if 0)."""
+    """r3 = lead in us (default if 0); with the dynamic lead on, the current auto lead (started from the saved lead on first
+    use). The dynamic-lead build keeps its two switches in the top bits of the saved lead byte; the raw byte is left in r5
+    (the idle block tests the tracking bit in it). Uses r5 and r6 (dead at both call sites; ip holds the idle block's state)."""
     if not _PERSIST:
         return [f"ldrh r3, [r4, #{LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
     dp = _img()
-    return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
-                                                  f"moveq r3, #{LEAD_DEFAULT}"]
+    if not _AUTO:
+        return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
+                                                      f"moveq r3, #{LEAD_DEFAULT}"]
+    return (_addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r6, [r3]", "mov r5, r6", f"and r3, r6, #{LEAD_MASK}", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
+            f"moveq r3, #{LEAD_DEFAULT}", f"tst r6, #{F_AUTO_OFF}", "bne lead", f"ldrb r6, [r7, #{ALEAD - RB}]", "cbnz r6, usea",
+            f"strb r3, [r7, #{ALEAD - RB}]", "b lead", "usea:", "mov r3, r6", "lead:"])
+
+
+def _lead_call():
+    """The lead lookup at the two call sites: a call to the shared routine `leadf` at the end of the radio wrapper in the
+    auto build (r3 = lead, r6 and lr clobbered; the wrapper keeps lr on its stack), inline otherwise."""
+    return ["bl leadf"] if _AUTO else _lead_r3()
 
 
 def _lock_block(nxt):
@@ -165,15 +191,57 @@ def _lock_block(nxt):
                f"ldrh r3, [r4, #{LOCK_LAST}]", f"strh r0, [r4, #{LOCK_LAST}]",
                "cmp r0, r3", "bhs lcand", "cmp.w r0, r2, lsr #1", "bhs lcand",
                "str r2, [r1, #-0xc]",                                                # ticked: period R again
-               "lcand:", "tst r6, #0x400", f"beq {nxt}", "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
+               "lcand:", "tst r6, #0x400", f"beq {'lidle' if _TRACK else nxt}", "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
                "ldrb r3, [r5, #0x186]", "cmp r3, #4", f"bne {nxt}",
-               ] + _lead_r3() + ["cmp.w r3, r2, lsr #1", "bhs lskip",
+               ] + (_auto_update() if _AUTO else []) + _lead_call() + ["cmp.w r3, r2, lsr #1", "bhs lskip",
                "subs r3, r2, r3", "add r0, r3", "str r0, [r1, #-0xc]"]               # CC0 = c + R - lead
             + _inc(LOCK_ADJ, "r4", "r3") + [f"b {nxt}",
                "lrescue:", "str r2, [r1, #-0xc]"] + _addr("r3", REPORT_TIMER + 0x00C)
             + ["movs r0, #1", "str r0, [r3]", "movs r0, #0", f"strh r0, [r4, #{LOCK_LAST}]",   # TASKS_CLEAR
                f"ldrb r3, [r4, #{LOCK_RESCUE}]", "adds r3, #1", f"strb r3, [r4, #{LOCK_RESCUE}]", f"b {nxt}",
-               "lskip:"] + _inc(LOCK_SKIP, "r4", "r3"))
+               "lskip:"] + _inc(LOCK_SKIP, "r4", "r3") + (_idle_block(nxt) if _TRACK else []))
+
+
+def _auto_update():
+    """Auto lead, at a motion build (state 8 -> 4, motion queued). r0 = c (time since the last read), r2 = R. In steady state
+    c is about the lead. A read that missed its frame (the report was not queued yet) puts the frame one slot later, so
+    c is about lead + R/2. Two such builds in a row (GB = 1 after the first) raise the lead by AUTO_STEP (up to AUTO_CEIL).
+    On every AUTO_PERIOD-th motion retime (the lock's own adjust counter), an on-time build lowers it by AUTO_STEP (down to
+    AUTO_FLOOR): a trial that costs two late frames when it was too low and is then corrected. A single late build (a resend,
+    a restart after a pause) changes nothing. Uses r3, r5, r6 (dead here)."""
+    return [f"ldrb r3, [r7, #{ALEAD - RB}]", "cbz r3, la9", "subs r3, r0, r3", "lsrs r6, r2, #2", "cmp r3, r6", "blt aont",
+            f"ldrb r5, [r7, #{GB - RB}]", "cbnz r5, aup", "movs r5, #1", f"strb r5, [r7, #{GB - RB}]", "b la9",
+            "aup:", f"ldrb r3, [r7, #{ALEAD - RB}]", f"adds r3, #{AUTO_STEP}",
+            f"cmp r3, #{AUTO_CEIL}", "bhi aclr", f"strb r3, [r7, #{ALEAD - RB}]", "b aclr",
+            "aont:", f"ldr r3, [r7, #{LOCK_ADJ - RB}]", "adds r3, #1", f"lsls r3, r3, #{32 - AUTO_PERIOD_BITS}", "bne aclr",
+            f"ldrb r3, [r7, #{ALEAD - RB}]", f"cmp r3, #{AUTO_FLOOR + AUTO_STEP}", "blo aclr", f"subs r3, #{AUTO_STEP}",
+            f"strb r3, [r7, #{ALEAD - RB}]",
+            "aclr:", "movs r5, #0", f"strb r5, [r7, #{GB - RB}]", "la9:"]
+
+
+def _idle_block(nxt):
+    """Idle tracking (track mode). Runs at a slot end with no motion queued, state 8 before and after (nothing sent),
+    when the motion rule did not apply. r0 = c (time since the last read tick), r1 = &CC[3] (CC0 at r1 - 0xC),
+    r2 = R, r4 = STATS, r5 = RSTATE, r6 = flags. A slot end should sit `lead` after a read (reads every R, slot ends
+    every R/2): with rem = CC0 - c and t = (rem + lead) mod R/2, the pending read is t too late (t <= R/4: shorten
+    the current period by t) or R/2 - t too early (lengthen). Under IDLE_DEADBAND nothing changes, so a locked steady
+    state keeps CC0 = R. A period lasts one tick; the next one is R again (the restore rule). Branches to nxt when
+    done; falls through after the counter."""
+    return ([f"b {nxt}", "lidle:"] + ([] if _AUTO else
+                                       [f"ldrb r3, [r4, #{TRACKB}]", "cmp r3, #0", f"beq {nxt}"]) + [
+             "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
+             "ldrb r3, [r5, #0x186]", "cmp r3, #8", f"bne {nxt}",
+             "ldr ip, [r1, #-0xc]", "subs.w ip, ip, r0", f"cmp.w ip, #{IDLE_MIN_REMAIN}", f"blo {nxt}"]
+            + _lead_call() + ([f"tst r5, #{F_TRACK_OFF}", f"bne {nxt}"] if _AUTO else []) + ["lsrs r5, r2, #1", "cmp r3, r5", f"bhs {nxt}",
+             "add.w r6, ip, r3",
+             "lmod:", "cmp r6, r5", "blo lmodd", "subs r6, r6, r5", "b lmod",
+             "lmodd:", "lsrs r3, r5, #1", "cmp r6, r3", "bhi llng",
+             f"cmp r6, #{IDLE_DEADBAND}", f"blo {nxt}",
+             f"adds r3, r6, #{IDLE_MIN_REMAIN}", "cmp ip, r3", "blo llng", "sub.w r3, ip, r6", "b lidset",
+             "llng:", "subs r3, r5, r6", f"cmp r3, #{IDLE_DEADBAND}", f"blo {nxt}", "add r3, ip",
+             "lidset:", "add r3, r0", "str r3, [r1, #-0xc]",
+             ] + ([f"ldrb r3, [r7, #{IDLE_ADJ - RB}]", "adds r3, #1", f"strb r3, [r7, #{IDLE_ADJ - RB}]"] if _AUTO else
+                  [f"ldrb r3, [r4, #{IDLE_ADJ}]", "adds r3, #1", f"strb r3, [r4, #{IDLE_ADJ}]"]))
 
 
 def _snapshot():
@@ -195,17 +263,44 @@ def _lock_cmds_persist():
     """Same commands and replies as _lock_cmds_ram, stored in the saved image, then the firmware's save call.
     Uses r5 (image tail) and r6 (reply value); both are pushed by WGET."""
     dp = _img()
+    track_cmds = (["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0"] + ([] if _AUTO else ["cmp r0, #0xf7", "beq ltrkq"])) if _TRACK else []
+    auto_cmds = ["cmp r0, #0xf6", "beq lau1", "cmp r0, #0xf5", "beq lau0", "cmp r0, #0xf4", "beq lauq"] if _AUTO else []
+    if _AUTO:
+        # the saved lead byte: bits 0-5 lead/4, bit 6 tracking off, bit 7 dynamic lead off; setting the lead keeps the bits and
+        # restarts the dynamic lead from it
+        setlead = [f"subs r6, r0, #0x80", f"ldrb r2, [r5, #{dp.P_LEAD}]", f"and r2, r2, #{F_TRACK_OFF | F_AUTO_OFF}", "orrs r2, r6",
+                   f"strb r2, [r5, #{dp.P_LEAD}]", "movs r2, #0", f"strb r2, [r1, #{ALEAD}]", "b lsave"]
+        # the status reply carries the switches in its high byte: bit 0 tracking off, bit 1 dynamic lead off, bit 2 always set
+        # (this build; older builds send 0 there)
+        lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsrs r3, r2, #6", "adds r3, #4", f"and r2, r2, #{LEAD_MASK}", "lsls r2, r2, #2"]
+        lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "orr r2, r2, r3, lsl #8", "b rep3"]
+        flag_cmds = (["ltrk1:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #0", "b lflg",
+                      "ltrk0:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #1", "b lflg",
+                      ] if _TRACK else []) + [
+                     "lau1:", f"movs r2, #{F_AUTO_OFF}", "movs r3, #0", "b lflg",
+                     "lau0:", f"movs r2, #{F_AUTO_OFF}", "movs r3, #1", "b lflg",
+                     # set (r3 = 1) or clear (r3 = 0) the bit in r2 of the saved lead byte, save, reply 1 = on; a dynamic-lead
+                     # command also restarts the auto lead
+                     "lflg:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "cmp r3, #0", "it ne", "orrne r0, r2",
+                     f"strb r0, [r5, #{dp.P_LEAD}]", "eor r6, r3, #1", f"cmp r2, #{F_AUTO_OFF}", "bne lsave", "movs r2, #0",
+                     f"strb r2, [r1, #{ALEAD}]", "b lsave",
+                     # reply: the lead in use (0 = off or not started yet)
+                     "lauq:", f"ldrb r0, [r1, #{ALEAD}]", "b rep"]
+    else:
+        setlead = ["subs r6, r0, #0x80", f"strb r6, [r5, #{dp.P_LEAD}]", "b lsave"]
+        lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsls r2, r2, #2"]
+        lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "b rep3"]
+        flag_cmds = (["ltrk1:", "movs r0, #1", f"strb r0, [r1, #{TRACKB}]", "b rep",
+                      "ltrk0:", "movs r0, #0", f"strb r0, [r1, #{TRACKB}]", "b rep",
+                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else [])
     return (_addr("r5", dp.IMG_DB) + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa",
-             "beq lq3", "cmp r0, #0x80", "blo lnot", "cmp r0, #0xbf", "bhi lnot",
-             "subs r6, r0, #0x80", f"strb r6, [r5, #{dp.P_LEAD}]", "b lsave",
+             "beq lq3"] + track_cmds + auto_cmds + [
+             "cmp r0, #0x80", "blo lnot", "cmp r0, #0xbf", "bhi lnot"] + setlead + [
              "lon:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"bic r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #1", "b lsetf",
              "loff:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"orr r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #0",
              "lsetf:", f"strb r0, [r5, #{dp.P_FLAGS}]",
              "lsave:"] + dp.save_lines() + ["mov r0, r6", "b rep",
-             "lq3:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", "ubfx r0, r0, #1, #1", "eor r0, r0, #1",
-             f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsls r2, r2, #2", "cmp r2, #0", "it eq",
-             f"moveq r2, #{LEAD_DEFAULT}", "b rep3",
-             "lnot:"])
+             "lq3:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", "ubfx r0, r0, #1, #1", "eor r0, r0, #1"] + lead_of_tail + lq3_tail + flag_cmds + ["lnot:"])
 
 
 def _lock_cmds_ram(base):
@@ -223,11 +318,16 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST
+    global _PERSIST, _TRACK, _AUTO
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
+    _TRACK = "track" in features
+    _AUTO = "auto" in features
     addrs = addrs or {}
+
     f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2))
+    if _AUTO:                # the shared lead lookup sits in WRAD itself (a label call: Keystone mis-resolves absolute bl after relaxed branches)
+        f["WRAD"] = f["WRAD"] + ["leadf:"] + _lead_r3() + ["bx lr"]
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_fine_lines(DB_DEFAULTS) if _PERSIST else dp.dbget_lines(DB_DEFAULTS)
@@ -290,10 +390,12 @@ def _wget(features, dbget):
 
 def _lock_only_functions():
     f = {}
-    f["WRAD"] = (["push {r4, r5, r6, lr}"] + _stats("r4") + _lock_is_off("r0", "passthru")
+    regs = "r4, r5, r6, r7" if _AUTO else "r4, r5, r6"
+    f["WRAD"] = ([f"push {{{regs}, lr}}"] + _stats("r4") + _lock_is_off("r0", "passthru")
+                 + (["add.w r7, r4, #%d" % RB] if _AUTO else [])
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
-                 + _lock_block("done") + ["done:", "pop {r4, r5, r6, pc}",
-                    "passthru:", "pop.w {r4, r5, r6, lr}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"])
+                 + _lock_block("done") + ["done:", f"pop {{{regs}, pc}}",
+                    "passthru:", f"pop.w {{{regs}, lr}}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"])
     return f
 
 
@@ -423,7 +525,7 @@ def _place(features, known):
     blobs = {CAVE: bytearray(), CAVE2: bytearray()}
     addrs = {}
     for name, lines in cave_functions(features, known).items():
-        base = CAVE2 if name in CAVE2_FUNCS else CAVE
+        base = CAVE2 if name in CAVE2_FUNCS + (("WLIFT",) if _AUTO else ()) else CAVE      # (the dynamic-lead build moves WLIFT, 16 bytes, to balance the two bodies)
         out = blobs[base]
         a = (base + len(out) + 3) & ~3
         out += b"\x00\xbf" * ((a - base - len(out)) // 2)
@@ -533,9 +635,11 @@ def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db"} or ("stats" in features and "lock" not in features) \
-            or not ({"lock", "db"} & set(features)):
-        sys.exit("--features: lock, stats,lock, db, lock,db or stats,lock,db")
+    if not set(features) <= {"stats", "lock", "db", "track", "auto"} or ("stats" in features and "lock" not in features) \
+            or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
+                                                          or "track" in features and "stats" in features) \
+            or ("auto" in features and "track" not in features):
+        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track or lock,db,track,auto")
     import debounce_patch as dp
     for n in dp.NAMES:
         v = getattr(a, "db_" + n, None)
@@ -548,7 +652,8 @@ def cmd_spec(a):
     kept = [e for e in base["edits"] if not in_cave(int(e["address"], 16))]
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
-            "LOCK" if "lock" in features else "") + ("DB" if "db" in features else ""))
+            "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
+            + ("AUTO" if "auto" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
@@ -560,6 +665,24 @@ def cmd_spec(a):
         spec["lock"] = {"default": "on", "lead_default_us": LEAD_DEFAULT, "rates": "1/2/4 kHz",
                         "commands": "GET group 1 cmd 0x96 length 2: [7]=0xFC on, 0xFB off, 0xFA query "
                                     "(reply [6]=on [7..8]=lead), 0x80+lead/4 set lead"}
+    if "track" in features:
+        spec["lock"]["track"] = {"default": "off (live only, back to off after power-up)",
+                                 "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF9 track on, 0xF8 off, 0xF7 query (reply [6])",
+                                 "rule": "idle slot ends (state 8 before and after, no motion queued) retime the pending read so a slot end "
+                                         "sits `lead` after a read; dead band %d us; needs %d us before the pending read"
+                                         % (IDLE_DEADBAND, IDLE_MIN_REMAIN)}
+    if "auto" in features:
+        spec["lock"]["auto"] = {"default": "on in a fresh image (starts from the saved lead); the setting is saved with the other mouse settings",
+                                "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF6 auto on (reply 1), 0xF5 off (reply 0), both saved; 0xF4 query "
+                                            "(reply [6] = lead in use in us, 0 = off or not started); the 0xFA status reply byte [8] has the "
+                                            "switches (bit 0 tracking off, bit 1 dynamic lead off, bit 2 = this build); setting the saved lead (0x80..0xBF) "
+                                            "keeps them and restarts auto from it",
+                                "rule": "two motion builds in a row one slot late (c >= lead + R/4) raise the lead by %d us (max %d); "
+                                        "every %d-th motion retime, an on-time build lowers it by %d us (min %d)"
+                                        % (AUTO_STEP, AUTO_CEIL, 1 << AUTO_PERIOD_BITS, AUTO_STEP, AUTO_FLOOR),
+                                "track": "idle tracking: 0xF9 on (reply 1), 0xF8 off (reply 0), saved",
+                                "storage": "bits 6 (tracking off) and 7 (dynamic lead off) of the saved lead byte; both on in a fresh image",
+                                "ram": "STATS+%d late flag, +%d lead (0 = not started)" % (GB, ALEAD)}
     if "db" in features:
         if "lock" in features:
             spec["lock"]["storage"] = ("saved settings image (persistent)" if "stats" not in features
@@ -604,10 +727,31 @@ STRAY = []                          # (pc, address, size) of cave writes outside
 IMG_TAIL = 0x2300677A               # debounce_patch.IMG_DB: the 6 free bytes after the settings image CRC
 
 
+_CHK_AUTO = [False]                 # the build under test is the dynamic-lead build: tracking and the dynamic lead are on at power-up
+
+
+def set_flags(e, track_off=False, auto_off=False):
+    """Dynamic-lead build: the two switch bits (set = off) in the saved lead byte; the lead bits are kept."""
+    b = e.uc.mem_read(IMG_TAIL + 5, 1)[0]
+    e.uc.mem_write(IMG_TAIL + 5, bytes([(b & LEAD_MASK) | (F_TRACK_OFF if track_off else 0) | (F_AUTO_OFF if auto_off else 0)]))
+
+
+def base_mode(e, track=False):
+    """Put an emulator in the plain lock mode of the build under test: tracking `track`, dynamic lead off."""
+    if _CHK_AUTO[0]:
+        set_flags(e, not track, True)
+    else:
+        e.uc.mem_write(STATS + TRACKB, bytes([int(bool(track))]))
+
+
+_CHK_PERSIST = [False]              # the build under test keeps its lock settings in the saved image (the RAM store is unused)
+
+
 def set_lock(e, on, lead_us):
     """Put lock on/off and lead into both stores (RAM block for LOCK/STATS builds, saved image for DB builds)."""
-    e.uc.mem_write(STATS + LOCK, bytes([0 if on else 1]))
-    e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead_us))
+    if not _CHK_PERSIST[0]:
+        e.uc.mem_write(STATS + LOCK, bytes([0 if on else 1]))
+        e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead_us))
     flags = e.uc.mem_read(IMG_TAIL + 4, 1)[0]
     e.uc.mem_write(IMG_TAIL + 4, bytes([(flags & ~2) | (0 if on else 2)]))
     e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // 4]))
@@ -739,6 +883,7 @@ def lock_sim(pat, F, counting=0, out=print, slots=6000):
         rng = random.Random(aacb * 7919 + lead * 31 + ppm)
         e = Emu(pat, counting)
         set_lock(e, lock, lead)
+        base_mode(e)
         e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
         e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
         e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
@@ -808,6 +953,268 @@ def lock_sim(pat, F, counting=0, out=print, slots=6000):
     return total
 
 
+def track_sim(pat, F, out=print, counting=0):
+    """Closed loop for idle tracking: long motion pauses at +-ppm clock offsets, lock-only against track mode. Same
+    timeline model as lock_sim (reads on the read timer, a radio slot end every R/2 on a clock `ppm` off, a frame
+    built at the first slot end after a report is queued, state 8 -> 4 -> 8). Motion runs 600 slots, stops for a pause
+    of `pause` slots, then resumes. Asserted: no stalled compare, no read gap above 2.5 R, and in track mode the first
+    frames after the pause have read->frame within [lead - 4, lead + 25] us even though the clocks drifted apart
+    during the pause (lock-only is printed for comparison and is expected to be off by about the drift)."""
+    import random
+    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
+    total = 0
+    # (ticks per ms, lead, ppm, pause in slots)
+    configs = ((1, 0, 80, 4000), (2, 0, -80, 6000), (4, 0, 60, 8000), (1, 48, -60, 4000), (4, 200, 80, 8000))      # the last one: lead >= R/2, the lock stays off
+    for aacb, lead, ppm, pause in configs:
+        R = 1000 >> (aacb >> 1)
+        L = lead or LEAD_DEFAULT
+        res = {}
+        for track in (0, 1):
+            P = R / 2 * (1 + ppm * 1e-6)
+            rng = random.Random(aacb * 104729 + lead * 7 + ppm)
+            e = Emu(pat, counting)
+            set_lock(e, True, lead)
+            base_mode(e, track)
+            e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
+            e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
+            e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
+            e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
+            st = {"post": 8}
+            e.stub(RADIO_TIMER_ISR & ~1)
+            e.effect[RADIO_TIMER_ISR & ~1] = lambda uc: uc.mem_write(RSTATE + 0x186, bytes([st["post"]]))
+            t_clear = -rng.uniform(0, R)
+            reads, queue, ages, stalls, state = [], [], [], 0, 8
+            n_slots = 700 + pause + 120
+            first_after = []
+            for k in range(n_slots):
+                t = (k + 1) * P
+                cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
+                while t_clear + cc0 <= t:
+                    tk = t_clear + cc0
+                    reads.append(tk)
+                    if k < 600 or k >= 700 + pause:           # motion before and after the pause
+                        queue.append((tk + 40, tk))
+                    t_clear = tk
+                c = int(t - t_clear)
+                ready = [q for q in queue if q[0] <= t]
+                pre = state
+                item = None
+                if pre == 8 and ready:
+                    item = ready[0]; queue.remove(item); post = 4
+                else:
+                    post = 4 if pre == 4 else 8
+                st["post"] = post
+                e.uc.mem_write(RSTATE + 0x186, bytes([pre]))
+                e.uc.mem_write(Q2 + 1, bytes([0 if ready else 1]))
+                e.timer(c, delay=1)
+                e.calls.clear()
+                e.run(wrad, regs={"r0": 0})
+                new = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
+                if e.clears:
+                    t_clear = t
+                elif new != cc0 and new <= c:
+                    stalls += 1
+                if item:
+                    ages.append((k, t - item[1]))
+                    if k >= 700 + pause and len(first_after) < 3:
+                        first_after.append(t - item[1])
+                state = 8                                      # the ACK arrives in the next slot (no loss modelled here)
+            total += n_slots
+            gaps = [b - a for a, b in zip(reads, reads[1:])]
+            res[track] = first_after
+            idle_n = e.ram(STATS + IDLE_ADJ, 1)[0]
+            tag = f"track sim {1000 * aacb} Hz lead {L} ppm {ppm:+d} pause {pause} slots mode {'track' if track else 'lock '}"
+            out(f"  {tag}: first frames after the pause read->frame {[round(x) for x in first_after]} us, "
+                f"max read gap {max(gaps):.0f}, idle retimes {idle_n}")
+            if stalls:
+                F(f"{tag}: {stalls} CC0 writes behind the count")
+            if max(gaps) > 2.5 * R:
+                F(f"{tag}: read gap {max(gaps):.0f} us")
+            if track and L < R // 2 and not all(L - 4 <= x <= L + 25 for x in first_after[:2]):   # lead >= R/2: lock disabled
+                F(f"{tag}: first frames after the pause {first_after}, want about the lead {L}")
+            if not track and idle_n:
+                F(f"{tag}: idle retimes with track mode off")
+    return total
+
+
+def _auto_state(e, alead, gb, adj, off=0):
+    e.uc.mem_write(STATS + ALEAD, bytes([alead]))
+    e.uc.mem_write(STATS + GB, bytes([gb]))
+    e.uc.mem_write(STATS + LOCK_ADJ, struct.pack("<I", adj))
+    set_flags(e, False, bool(off))                 # tracking on; the dynamic lead on or off (bit 7 of the saved lead byte)
+
+
+def auto_cases(pat, F):
+    """Auto lead: every decision of the radio wrapper against a reference model, with auto on (the power-up state: lead
+    byte 0 = start from the saved lead) and off. A motion build (state 8 -> 4, motion queued) and an idle slot end with
+    tracking on, over the lead (not started, a floor, mid, near the ceiling, at the ceiling, above it), the late flag, the
+    retime count (so the trial decrease is hit and missed) and phases that are on time, just under and over the late
+    threshold, a whole slot late and mid-period. Compared: CC0, the auto bytes, the adjust and idle counters."""
+    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
+    n = 0
+    period = 1 << AUTO_PERIOD_BITS
+    for aacb in (1, 2, 4):
+        R = 1000 >> (aacb >> 1)
+        for user in (0, 100):
+            for off, alead in ((0, 0), (0, AUTO_FLOOR), (0, AUTO_FLOOR + AUTO_STEP - 1), (0, 80), (0, AUTO_CEIL - AUTO_STEP),
+                               (0, AUTO_CEIL), (0, 120), (1, 0)):
+                lead = user or LEAD_DEFAULT
+                cs = sorted({c for c in (alead, alead + 20, alead + R // 4 - 1, alead + R // 4, alead + R // 4 + 1,
+                                         alead + R // 2, alead + R // 2 + 30, R // 3, R - 1, 5, max(1, alead - 10)) if 0 < c < R})
+                for gb in (0, 1):
+                    for adj0 in (0, period - 1, 5, 2 * period - 1):
+                        for kind in ("build", "idle"):
+                            for c in cs:
+                                e = Emu(pat, 0)
+                                e.timer(c, 1)
+                                set_lock(e, True, user)
+                                _auto_state(e, alead, gb, adj0, off)
+                                e.uc.mem_write(STATS + LOCK_LAST, struct.pack("<H", 0))
+                                e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
+                                e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
+                                e.uc.mem_write(RSTATE + 0x186, b"\x08")
+                                e.uc.mem_write(Q2 + 1, bytes([0 if kind == "build" else 1]))
+                                e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
+                                e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
+                                post = 4 if kind == "build" else 8
+                                e.stub(RADIO_TIMER_ISR & ~1)
+                                e.effect[RADIO_TIMER_ISR & ~1] = lambda uc, post=post: uc.mem_write(RSTATE + 0x186, bytes([post]))
+                                e.run(wrad, regs={"r0": 0})
+                                n += 1
+                                cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
+                                adj = struct.unpack("<I", e.ram(STATS + LOCK_ADJ, 4))[0]
+                                got = (cc0, e.ram(STATS + ALEAD, 1)[0], e.ram(STATS + GB, 1)[0], adj, e.ram(STATS + IDLE_ADJ, 1)[0],
+                                       e.ram(IMG_TAIL + 5, 1)[0] >> 6)
+                                # reference
+                                w_cc0, w_a, w_gb, w_adj, w_idle = R, alead, gb, adj0, 0
+                                if kind == "build" and alead:
+                                    if c - alead >= R // 4:                             # one slot late
+                                        if gb == 0:
+                                            w_gb = 1
+                                        else:
+                                            w_gb = 0
+                                            if alead + AUTO_STEP <= AUTO_CEIL:
+                                                w_a = alead + AUTO_STEP
+                                    else:                                               # on time
+                                        w_gb = 0
+                                        if (adj0 + 1) % period == 0 and alead >= AUTO_FLOOR + AUTO_STEP:
+                                            w_a = alead - AUTO_STEP
+                                if not off and not w_a and (kind == "build" or R - c >= IDLE_MIN_REMAIN):
+                                    w_a = lead                                          # started from the saved lead (at the first lookup)
+                                L = lead if off else w_a
+                                if kind == "build":
+                                    if L < R // 2:
+                                        w_cc0, w_adj = c + R - L, adj0 + 1
+                                else:
+                                    rem = R - c
+                                    half = R // 2
+                                    if rem >= IDLE_MIN_REMAIN and L < half:
+                                        t = (rem + L) % half
+                                        new = None
+                                        if t <= half // 2:
+                                            if t >= IDLE_DEADBAND:
+                                                new = rem - t if rem - t >= IDLE_MIN_REMAIN else rem + half - t
+                                        elif half - t >= IDLE_DEADBAND:
+                                            new = rem + half - t
+                                        if new is not None:
+                                            w_cc0, w_idle = c + new, 1
+                                want = (w_cc0, w_a, w_gb, w_adj, w_idle, off << 1)
+                                if got != want:
+                                    F(f"auto {kind} aacb={aacb} user={user} off={off} lead={alead} gb={gb} adj={adj0} c={c}: "
+                                      f"got cc0/lead/gb/adj/idle/off {got} want {want}")
+                                if cc0 != R and cc0 <= c:
+                                    F(f"auto {kind} c={c}: CC0 {cc0} at or behind the count")
+    return n
+
+
+def auto_sim(pat, F, out=print):
+    """Closed loop for the auto lead. Same timeline model as lock_sim, but a report becomes available to the radio
+    `delay` us after the read (the read-to-queue path), a lost ACK now and then, and the radio clock `ppm` off. A frame
+    is late when the read missed its slot end. Asserted: no stalled compare, no read gap above 2.5 R, the lead stays inside
+    [AUTO_FLOOR, AUTO_CEIL], and
+      * path slower than the starting lead: the lead climbs until the late frames stop (final lead within one step
+        of the path delay or higher, and under 1 % late frames in the last third),
+      * path faster than the starting lead: the lead steps down at the trial builds, never below the floor,
+        and the late share stays small."""
+    import random
+    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
+    total = 0
+    # (ticks per ms, starting lead (0 = default), path delay us, ppm, slots)
+    configs = ((1, 0, 100, 80, 9000), (2, 0, 90, -80, 9000), (4, 0, 100, 60, 9000), (1, 48, 70, -40, 9000),
+               (2, 0, 40, 60, 24000), (4, 0, 60, -60, 24000), (1, 0, 160, 40, 9000))
+    for aacb, start, D, ppm, slots in configs:
+        R = 1000 >> (aacb >> 1)
+        P = R / 2 * (1 + ppm * 1e-6)
+        L0 = start or LEAD_DEFAULT
+        rng = random.Random(aacb * 1291 + D * 7 + ppm)
+        e = Emu(pat, 0)
+        set_lock(e, True, start)
+        set_flags(e, False, False)                                 # both on, as after power-up (lead taken from the saved lead)
+        e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
+        e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
+        e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
+        e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
+        st = {"post": 8}
+        e.stub(RADIO_TIMER_ISR & ~1)
+        e.effect[RADIO_TIMER_ISR & ~1] = lambda uc: uc.mem_write(RSTATE + 0x186, bytes([st["post"]]))
+        t_clear = -rng.uniform(0, R)
+        reads, queue, ages, state, stalls = [], [], [], 8, 0
+        leads = []
+        for k in range(slots):
+            t = (k + 1) * P
+            cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
+            while t_clear + cc0 <= t:
+                tk = t_clear + cc0
+                reads.append(tk)
+                queue.append((tk + D, tk))
+                t_clear = tk
+            c = int(t - t_clear)
+            ready = [q for q in queue if q[0] <= t]
+            pre = state
+            item = None
+            if pre == 8 and ready:
+                item = ready[0]; queue.remove(item); post = 4
+            else:
+                post = 4 if pre == 4 else 8
+            st["post"] = post
+            e.uc.mem_write(RSTATE + 0x186, bytes([pre]))
+            e.uc.mem_write(Q2 + 1, bytes([0 if ready else 1]))
+            e.timer(c, delay=1)
+            e.calls.clear()
+            e.run(wrad, regs={"r0": 0})
+            new = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
+            if e.clears:
+                t_clear = t
+            elif new != cc0 and new <= c:
+                stalls += 1
+            if item:
+                ages.append(t - item[1])
+                leads.append(e.ram(STATS + ALEAD, 1)[0])
+            state = (8 if rng.random() >= 0.01 else 4) if post == 4 else 8
+        total += slots
+        gaps = [b - a for a, b in zip(reads, reads[1:])]
+        final = e.ram(STATS + ALEAD, 1)[0]
+        third = len(ages) * 2 // 3
+        late = sum(1 for x in ages[third:] if x > D + R / 4) / max(1, len(ages) - third)
+        tag = f"auto sim {1000 * aacb} Hz start {L0} path {D} ppm {ppm:+d}"
+        out(f"  {tag}: final lead {final} us (min {min(leads)} max {max(leads)}), late frames in the last third {100 * late:.1f} %, "
+            f"mean age {sum(ages[third:]) / max(1, len(ages) - third):.0f} us, max read gap {max(gaps):.0f}")
+        if stalls:
+            F(f"{tag}: {stalls} CC0 writes behind the count")
+        if max(gaps) > 2.5 * R:
+            F(f"{tag}: read gap {max(gaps):.0f} us")
+        if not (AUTO_FLOOR <= min(leads) and max(leads) <= AUTO_CEIL):
+            F(f"{tag}: lead left [{AUTO_FLOOR}, {AUTO_CEIL}]: {min(leads)}..{max(leads)}")
+        if D > L0 and D <= AUTO_CEIL - AUTO_STEP:
+            if final < D - AUTO_STEP or late > 0.01:
+                F(f"{tag}: lead {final} did not reach the path delay (late {100 * late:.1f} %)")
+        if D < L0 - 2 * AUTO_STEP and slots > 20000 and final > L0 - AUTO_STEP:
+            F(f"{tag}: lead {final} did not step down from {L0}")
+        if late > 0.05 and D < AUTO_CEIL:
+            F(f"{tag}: {100 * late:.1f} % late frames")
+    return total
+
+
 def cmd_check(a):
     stock, pat = load_image(a.stock), load_image(a.patched)
     fails = []
@@ -831,6 +1238,17 @@ def cmd_check(a):
     import debounce_patch as dp
     db = dp.present(stock, pat)
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
+    _CHK_PERSIST[0] = persist
+    feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
+    track = auto = False
+    if lock and db and not stats:
+        for extra in (("track", "auto"), ("track",)):
+            want_cave = build_cave(feats + extra)[0]
+            if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
+                track, auto = True, "auto" in extra
+                break
+        build_cave(feats)                       # leave the module state as it was
+    _CHK_AUTO[0] = auto
 
     def stats_checks():
         # 1. per-tick op: every combination of the gating state, both images, counting on and off
@@ -1006,7 +1424,11 @@ def cmd_check(a):
         wrad = rd(pat, RADIO_LIT) & ~1
         nl = 0
         rates = ((1, 1), (2, 1), (4, 1), (8, 1), (1, 2), (3, 1))
-        events = ((8, 4, 1, 1), (8, 4, 0, 1), (6, 4, 1, 1), (8, 8, 1, 1), (8, 4, 1, 0))
+        events = ((8, 4, 1, 1, 0), (8, 4, 0, 1, 0), (6, 4, 1, 1, 0), (8, 8, 1, 1, 0), (8, 4, 1, 0, 0))
+        if track:                  # (pre, post, queue non-empty, slot end pending, track mode)
+            events += tuple((8, 8, 0, 1, 1) for _ in range(1)) + ((8, 8, 0, 1, 0), (8, 4, 0, 1, 1), (4, 8, 0, 1, 1),
+                                                                  (6, 8, 0, 1, 1), (8, 8, 1, 1, 1), (8, 8, 0, 0, 1),
+                                                                  (8, 4, 1, 1, 1))
         # link not up: no capture, no write, no count (pairing / reconnect must run as stock)
         for conn_pre, conn_post, active in ((0, 0, 1), (0, 1, 1), (1, 0, 1), (1, 1, 0), (0, 0, 0)):
             for aacb in (1, 2, 4):
@@ -1039,14 +1461,17 @@ def cmd_check(a):
                     states = ((Rm // 3, Rm, Rm // 10), (Rm // 10, Rm, Rm - 20), (Rm // 10, Rm + Rm // 2, Rm + 100),
                               (Rm + 100, Rm + Rm // 2, Rm // 2), (Rm + 30, Rm, Rm // 2), (Rm, Rm, Rm // 2),
                               (Rm // 2, Rm, Rm - 1))
-                    for pre, post, qnonempty, pending in events:
+                    if track:           # phase errors at the dead band and at the shorten/lengthen switch (R=1000, lead 80)
+                        states += tuple((c_, Rm, Rm // 10) for c_ in (576, 577, 583, 584, 330, 331, 332, 333, 340, 950, 990))
+                    for pre, post, qnonempty, pending, trk in events:
                         for c, cc0_0, last0 in states:
-                            for lead in (0, 64, 400):
+                            for lead in (0, 64, 252 if auto else 400):
                                 for delay in ((0, 3, None) if (aacb, div) == (1, 1) else (1,)):
                                     e = Emu(pat, counting)
                                     e.timer(c, delay)
                                     set_lock(e, lock, lead)
                                     e.uc.mem_write(STATS + LOCK_LAST, struct.pack("<H", last0))
+                                    base_mode(e, trk)
                                     e.uc.mem_write(TIMER020_CC6, struct.pack("<I", pending))
                                     e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
                                     e.uc.mem_write(RSTATE + 0x186, bytes([pre]))
@@ -1064,9 +1489,10 @@ def cmd_check(a):
                                     cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
                                     adj, skip = struct.unpack("<II", e.ram(STATS + LOCK_ADJ, 8))
                                     last, resc = struct.unpack("<HB", e.ram(STATS + LOCK_LAST, 3))
-                                    got = (cc0, e.clears, adj, skip, resc, last)
+                                    idle = e.ram(STATS + IDLE_ADJ, 1)[0]
+                                    got = (cc0, e.clears, adj, skip, resc, last, idle)
                                     # reference
-                                    w_cc0, w_clr, w_adj, w_skip, w_resc, w_last = cc0_0, 0, 0, 0, 0, last0
+                                    w_cc0, w_clr, w_adj, w_skip, w_resc, w_last, w_idle = cc0_0, 0, 0, 0, 0, last0, 0
                                     if lock and pending and R is not None:
                                         if delay is None:
                                             w_skip = 1
@@ -1082,11 +1508,25 @@ def cmd_check(a):
                                                     w_skip = 1
                                                 else:
                                                     w_cc0, w_adj = c + R - L, 1
-                                    want = (w_cc0, w_clr, w_adj, w_skip, w_resc, w_last)
+                                            elif track and trk and not qnonempty and pre == 8 and post == 8:
+                                                rem = w_cc0 - c                    # idle tracking (see _idle_block)
+                                                L = lead or LEAD_DEFAULT
+                                                half = R // 2
+                                                if rem >= IDLE_MIN_REMAIN and L < half:
+                                                    t = (rem + L) % half
+                                                    new = None
+                                                    if t <= half // 2:
+                                                        if t >= IDLE_DEADBAND:
+                                                            new = rem - t if rem - t >= IDLE_MIN_REMAIN else rem + half - t
+                                                    elif half - t >= IDLE_DEADBAND:
+                                                        new = rem + half - t
+                                                    if new is not None:
+                                                        w_cc0, w_idle = c + new, 1
+                                    want = (w_cc0, w_clr, w_adj, w_skip, w_resc, w_last, w_idle)
                                     tag = (f"lock aacb={aacb} div={div} pre={pre} post={post} q={qnonempty} pend={pending} "
                                            f"c={c} cc0={cc0_0} last={last0} lead={lead} delay={delay} lock={lock}")
                                     if got != want:
-                                        F(f"{tag}: got cc0/clear/adj/skip/rescue/last {got} want {want}")
+                                        F(f"{tag}: got cc0/clear/adj/skip/rescue/last/idle {got} want {want} trk={trk}")
                                     if cc0 != cc0_0 and not e.clears and cc0 <= c:
                                         F(f"{tag}: CC0 {cc0} written at or behind the count {c} (reads would stop)")
                                     if delay is not None and lock and pending and R and not e.captures:      # (counting adds a phase capture)
@@ -1095,16 +1535,23 @@ def cmd_check(a):
                                         F(f"lock with counting off moved counters: {counters(e)}")
         # 4c. closed loop: the real wrapper at every slot end against a timeline model of the read timer and the radio
         nsim = lock_sim(pat, F, counting=int(stats))
+        if track:
+            nsim += track_sim(pat, F, counting=int(stats))
+        if auto:
+            nl += auto_cases(pat, F)
+            nsim += auto_sim(pat, F)
     # 5. GET 0x96: stock reply for length 1; pages, on/off and reset for length 2
     PKT = 0x23009CE4
 
-    def get(img, length, page=0, blob=None, en=1, lock_state=None):
+    def get(img, length, page=0, blob=None, en=1, lock_state=None, lead_byte=None):
         e = Emu(img, en); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
         e.uc.mem_write(SQUAL_BYTE, b"\x5a")
         if blob is not None:
             e.uc.mem_write(STATS, blob)
         if lock_state is not None:
             set_lock(e, *lock_state)
+        if lead_byte is not None:
+            e.uc.mem_write(IMG_TAIL + 5, bytes([lead_byte]))
         e.uc.mem_write(PKT, bytes([0, 0, 2, length, 1, 0x96, 1, page]))
         tail0 = e.ram(IMG_TAIL, 6)
         e.run(0x0E06F66C, regs={"r4": PKT})
@@ -1147,7 +1594,8 @@ def cmd_check(a):
                 (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, 100, 1, 100, 0, 3)):
             e, rep, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(not off0, lead0))
             stats_before = bytearray(STATS_LEN)               # set_lock fills both stores before the request
-            stats_before[LOCK] = off0; struct.pack_into("<H", stats_before, LEAD, lead0)
+            if not persist:
+                stats_before[LOCK] = off0; struct.pack_into("<H", stats_before, LEAD, lead0)
             off_now, lead_now = get_lock(e, persist)
             other = e.ram(STATS, STATS_LEN) if persist else e.ram(STATS, LOCK)
             ok = off_now == want_off and lead_now == want_lead and rep[6] == want_rep and r3 == want_len \
@@ -1158,10 +1606,39 @@ def cmd_check(a):
             else:
                 ok = ok and not saves(e)
             if page == 0xFA:
-                ok = ok and struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT)
+                ok = ok and (rep[7] == (lead0 or LEAD_DEFAULT) and rep[8] == 4 if auto else
+                             struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT))
             if not ok:
                 F(f"lock command {page:#x}: off={off_now} lead={lead_now} rep={rep[6:9].hex()} len={r3} "
                   f"saves={saves(e)}")
+    if auto:
+        # (command, saved lead byte, ALEAD before, saved lead byte after, ALEAD after, reply, saved)
+        T, A, L20 = F_TRACK_OFF, F_AUTO_OFF, 20
+        for page, tail0, a0, tail1, a1, want_rep, nsaves in (
+                (0xF9, T | L20, 52, L20, 52, 1, 1), (0xF9, L20, 52, L20, 52, 1, 1), (0xF8, A | L20, 52, A | T | L20, 52, 0, 1),
+                (0xF6, A | T | L20, 52, T | L20, 0, 1, 1), (0xF6, L20, 0, L20, 0, 1, 1),
+                (0xF5, T | L20, 52, A | T | L20, 0, 0, 1), (0xF5, A | L20, 0, A | L20, 0, 0, 1),
+                (0xF4, A | T | L20, 0, A | T | L20, 0, 0, 0), (0xF4, T | L20, 52, T | L20, 52, 52, 0),
+                (0xF4, T | L20, 0, T | L20, 0, 0, 0),
+                (0x80 + 30, A | T | L20, 52, A | T | 30, 0, 30, 1), (0x80 + 63, 0, 52, 63, 0, 63, 1)):
+            blob = bytearray(STATS_LEN)
+            blob[ALEAD], blob[GB] = a0, 1
+            e, rep_, r3 = get(pat, 2, page, bytes(blob), lock_state=(True, 0), lead_byte=tail0)
+            after = bytearray(e.ram(STATS, STATS_LEN))
+            exp = bytearray(blob); exp[ALEAD] = a1
+            tail_now = e.ram(IMG_TAIL + 5, 1)[0]
+            ok = bytes(after) == bytes(exp) and rep_[6] == want_rep and r3 == 1 and tail_now == tail1 \
+                and len(saves(e)) == nsaves and all(c[1] == 8 for c in saves(e)) and e.ram(IMG_TAIL, 5) == e.tail0[:5]
+            if not ok:
+                F(f"auto/track command {page:#x} (lead byte {tail0:#04x}, auto lead {a0}): lead byte {tail_now:#04x} want {tail1:#04x}, "
+                  f"auto lead {after[ALEAD]} want {a1}, reply {rep_[6]} want {want_rep}, len {r3}, saves {len(saves(e))} want {nsaves}, "
+                  f"RAM changed {[i for i in range(STATS_LEN) if after[i] != exp[i]]}")
+        # the lock status reports the lead (switch bits removed) in byte 7 and the switches in byte 8: bit 0 tracking off, bit 1 dynamic lead off
+        for tail0 in (0, T | 20, A | 20, A | T | 63, A | T):
+            e, rep_, r3 = get(pat, 2, 0xFA, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=tail0)
+            if r3 != 3 or rep_[7] != ((tail0 & LEAD_MASK) * 4 or LEAD_DEFAULT) or rep_[8] != (tail0 >> 6) | 4 or rep_[6] != 1 \
+                    or e.ram(IMG_TAIL + 5, 1)[0] != tail0 or saves(e):
+                F(f"lock status with lead byte {tail0:#04x}: {rep_[6:9].hex()}")
     # 5b. debounce settings: GET 0x96 request length 3
     nd = 0
     if db:
@@ -1243,6 +1720,9 @@ def cmd_check(a):
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
                   if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS}
                      | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
+    import rx_link_patch as rxl                  # the receiver-screen feed adds two call sites into the copy3 tail
+    if rxl.present(stock, pat):
+        hook_sites |= rxl.SITES
     for x in range(IMAGE_BASE, IMAGE_BASE + len(pat) - 4, 2):
         if in_cave(x):
             continue

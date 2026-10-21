@@ -316,6 +316,35 @@ class Mouse:
         """Sensor-read phase lock on/off (on after every power-up). Returns the new state."""
         return bool(self._stats_req(0xFC if on else 0xFB)[6])
 
+    def lock_track(self, on=None):
+        """Idle tracking: keep the read phase pinned to the radio slots while the mouse is still. ABLODLOCKDBTRACKAUTO[RX]
+        saves the setting with the other mouse settings (on in a fresh image); ABLODLOCKDBTRACK keeps it live only (off after
+        power-up). on=None asks. Returns the state."""
+        sw = self.lock_switches()
+        if sw is not None:
+            if on is not None and self._stats_req(0xF9 if on else 0xF8)[6] != int(bool(on)):
+                raise CfgError("the mouse did not confirm the idle-tracking setting")
+            return self.lock_switches()[0]
+        try:
+            r = self._stats_req(0xF7 if on is None else (0xF9 if on else 0xF8))[6]
+        except CfgError:
+            r = None
+        if r not in (0, 1):
+            raise CfgError("the mouse did not answer the idle-tracking command: it is not running ABLODLOCKDBTRACK")
+        return bool(r)
+
+    def lock_auto(self, on=None):
+        """Dynamic lock lead (ABLODLOCKDBTRACKAUTO[RX]): the firmware raises the lead when frames miss their slot and lowers
+        it slowly. Saved with the other mouse settings (on in a fresh image; it starts from the saved lead). on=None asks.
+        Returns the lead in use in us, 0 when off."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer the dynamic-lead command: it is not running ABLODLOCKDBTRACKAUTO")
+        if on is not None and self._stats_req(0xF6 if on else 0xF5)[6] != int(bool(on)):
+            raise CfgError("the mouse did not confirm the dynamic-lead setting")
+        if not self.lock_switches()[1]:
+            return 0
+        return self._stats_req(0xF4)[6] or self.lock_status()[1]          # (0 until the first lookup: the saved lead)
+
     def lock_persistence(self):
         """How long lock settings last on this build: DB builds without stats save them."""
         try:
@@ -333,7 +362,14 @@ class Mouse:
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
         if n[3] != 3:
             raise CfgError("the mouse did not answer the lock query: it is not running ABLODLOCK or ABLODSTATS")
-        return bool(n[6]), n[7] | n[8] << 8
+        return bool(n[6]), n[7] | (n[8] << 8 if not n[8] & 4 else 0)       # (byte 8 holds the switches in the dynamic-lead build)
+
+    def lock_switches(self):
+        """(tracking on, dynamic lead on) as saved on the mouse, or None when the firmware is not ABLODLOCKDBTRACKAUTO[RX]."""
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 4:
+            return None
+        return not n[8] & 1, not n[8] & 2
 
     def lock_lead(self, us):
         """Set the lock's lead: how many us before the radio frame build the read is timed (0..252, step 4)."""
@@ -850,9 +886,18 @@ def show_hyperdrako(m):
             print(f"  {'hyper-fps':<13s} : {'on' if d['hyperfps'] else 'off'}")
     if lock is not None:
         print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
+        try:
+            print(f"  {'idle tracking':<13s} : {'on' if m.lock_track() else 'off'}")
+        except CfgError:
+            pass
+        try:
+            r = m.lock_auto()
+            print(f"  {'dynamic lead':<13s} : " + (f"on, now {r} us" if r else "off"))
+        except CfgError:
+            pass
 
 
-HD_SET = ("fps", "lock", "lock-lead", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "lock-auto", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -884,6 +929,14 @@ def do_set_hd(m, name, values, apply=True):
         new = m.lock_switch(on)
         print(f"lock: {'on' if old else 'off'} -> {'on' if new else 'off'}  "
               f"{'OK' if new == on else 'MISMATCH'}  ({m.lock_persistence()})")
+    elif name == "lock-track":
+        on = parse_bool(one())
+        new = m.lock_track(on)
+        print(f"lock-track: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  ({'saved on the mouse' if m.lock_switches() is not None else 'live only: off after power-up'})")
+    elif name == "lock-auto":
+        on = parse_bool(one())
+        r = m.lock_auto(on)
+        print(f"lock-auto: {f'on, lead {r} us' if r else 'off'}  OK  (saved on the mouse)")
     elif name == "lock-lead":
         try:
             us = int(one())
@@ -932,6 +985,11 @@ def hd_get(m, name):
         return f"{'on' if on else 'off'}, lead {lead} us"
     if name == "lock-lead":
         return f"{m.lock_status()[1]} us"
+    if name == "lock-track":
+        return "on" if m.lock_track() else "off"
+    if name == "lock-auto":
+        r = m.lock_auto()
+        return f"on, lead {r} us" if r else "off"
     if name == "debounce":
         return "\n".join(db_lines(m.click_debounce()))
     if name.startswith("debounce-") and name[len("debounce-"):] in DB_NAMES:
@@ -1397,6 +1455,10 @@ def build_parser():
     lk2.add_argument("--lead", type=int, help="microseconds between read and frame build (default 80)")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
+    lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKAUTO: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
+    lt.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    la = sub.add_parser("lock-auto", help="dynamic lock lead (ABLODLOCKDBTRACKAUTO: saved on the mouse, on by default)")
+    la.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
     ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252, step 4)")
     ll.add_argument("us", type=int)
     sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
@@ -1559,6 +1621,11 @@ def main(argv=None):
             print(f"phase lock {'on' if on else 'off'}, lead {lead} us")
         elif a.cmd == "lock-lead":
             print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
+        elif a.cmd == "lock-auto":
+            r = m.lock_auto(None if a.state is None else a.state == "on")
+            print(f"dynamic lead {f'on, lead {r} us' if r else 'off'}")
+        elif a.cmd == "lock-track":
+            print(f"idle tracking {'on' if m.lock_track(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "debounce-status":
             for line in db_lines(m.click_debounce()):
                 print(line)

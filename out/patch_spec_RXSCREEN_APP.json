@@ -1,0 +1,36 @@
+{
+ "profile": "RXSCREEN_APP",
+ "image_base": "0x0E03A800",
+ "image_size": 46148,
+ "stock_sha256": "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d",
+ "sleep_seconds": 300,
+ "sleep_ticks": 9375000,
+ "edit_count": 3,
+ "byte_count": 98,
+ "edits": [
+  {
+   "profile": "RXSCREEN_APP",
+   "fn": "btn_wrap + restart_timer in the old CE branch",
+   "address": "0x0E03B3DE",
+   "offset": 3038,
+   "expected_old_bytes": "0028b2d11f4d214a2c88137844f040042c801c4c0b25e170217101212570a0256171132183f00103137012796570164da070a171e2712372002200232146284604f0bbfc90b90223154c154d2370402363800022002321462846",
+   "new_bytes": "38bd13b548b943f60554c2f6007423783bb902290cd000f00ef8bde81340fff772bf06f03ef90023237000f004f813bd00f0e7fe13bd00b583b000220023cde9002340f64870c2f6007040f61852c0f28f0205f006fe03b000bd"
+  },
+  {
+   "profile": "RXSCREEN_APP",
+   "fn": "call site: btn_handler -> btn_wrap",
+   "address": "0x0E03B4E0",
+   "offset": 3296,
+   "expected_old_bytes": "fff700ff",
+   "new_bytes": "fff77eff"
+  },
+  {
+   "profile": "RXSCREEN_APP",
+   "fn": "IPC 0x09: k_timer_stop -> restart_timer",
+   "address": "0x0E03C4E4",
+   "offset": 7396,
+   "expected_old_bytes": "06f030ff",
+   "new_bytes": "fef796ff"
+  }
+ ]
+}

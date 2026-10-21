@@ -1,0 +1,22 @@
+{
+ "profile": "RXCANARY_APP",
+ "image_base": "0x0E03A800",
+ "image_size": 46148,
+ "stock_sha256": "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d",
+ "edit_count": 1,
+ "byte_count": 1,
+ "edits": [
+  {
+   "profile": "RXCANARY_APP",
+   "fn": "(none - alignment padding)",
+   "address": "0x0E03B2BB",
+   "offset": 2747,
+   "expected_old_bytes": "bf",
+   "new_bytes": "46",
+   "encoding": "PAD",
+   "instruction_before": "(padding; halfword 0xBF00)",
+   "instruction_after": "(padding; halfword 0x4600 = mov r0, r0)",
+   "reason": "Bootloader-acceptance canary (work/find_canary.py). 0x0E03B2BA-0x0E03B2BB (2 bytes) is alignment padding (nop before literal pool) right after the unconditional terminator `bx lr at 0x0E03B2B8`, in text that runs from flash (a `bl` target at a flash address follows/precedes it). Proven by script: not in an IT block, no branch/call targets it, no pc-relative literal load or adr covers it, no data word in the image points into it, no tbb/tbh table within 1 KiB before it. Even if executed, 0x4600 is `mov r0, r0`."
+  }
+ ]
+}

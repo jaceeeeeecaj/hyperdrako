@@ -2,12 +2,16 @@
 """
 ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
 
-  ko1 fetch                         download the official firmware (SHA-256 checked)
-  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB (or a spec .json), then check it
+  ko1 fetch [--receiver]            download the official mouse (or 8K receiver) firmware (SHA-256 checked)
+  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX (or a spec .json), then check it
+  ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
   ko1 fw     <command> ...          flasher: list | info | flash | verify | dump | enter-bl | exit-bl
+                                    (receiver: ko1 fw --device receiver ...)
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
+  ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
+  ko1 rxpair MOUSE_STOCK MOUSE_PATCHED CPURAD CPUAPP_STOCK CPUAPP_PATCHED   dock status message end to end (mouse -> radio -> dock -> screen)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
   ko1 diag                          print what the HID layer sees (attach this to bug reports)
   ko1 build-exe                     build dist/ko1.exe from source (needs the build layer: ko1_setup.py --with-build)
@@ -21,7 +25,16 @@ import sys
 STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
-PROFILES = ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB")
+PROFILES = ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB", "ABLODLOCKDBRX", "ABLODLOCKDBTRACK",
+            "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKAUTO", "ABLODLOCKDBTRACKAUTORX")
+RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
+    "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
+            "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d"),
+    "RAD": ("54H_dongle_Cpurad_App_v01.09.02.05.hex",
+            "921b7583c57d3a06a57af643e37229f75d2bf23546c56d6bc639f4b34bb99c08"),
+}
+# each is out/patch_spec_<NAME>_APP.json and/or out/patch_spec_<NAME>_RAD.json; a missing one = that core stays stock
+RX_PROFILES = ("RXCANARY", "RXSCREEN", "RXLAYOUT")
 
 
 def base_dir():
@@ -61,7 +74,7 @@ def spec_path(profile):
         return p
     if os.path.exists(profile):
         return profile
-    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB or a path to a patch_spec .json")
+    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX or a path to a patch_spec .json")
 
 
 def cmd_patch(argv):
@@ -70,11 +83,17 @@ def cmd_patch(argv):
         prog="ko1 patch",
         description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
     ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
-                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB or a path to a patch_spec .json (default AB); "
+                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX or a path to a patch_spec .json (default AB); "
                          "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
     ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
-    ap.add_argument("--no-check", action="store_true", help="skip the independent verification step")
+    ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",
+                    help="skip the independent verification step (the emulation checks; the patch is still applied)")
     a = ap.parse_args(argv)
+    if a.items[0].upper() in RX_PROFILES:
+        if len(a.items) != 3 or a.output:
+            ap.error(f"receiver profile: ko1 patch {a.items[0].upper()} CPUAPP.hex CPURAD.hex  (no -o; writes "
+                     f"patched_{a.items[0].upper()}_APP.hex and _RAD.hex here)")
+        return cmd_patch_rx(a.items[0].upper(), a.items[1:], a.no_check)
     if len(a.items) == 1:
         profile, stock = "AB", a.items[0]
     elif len(a.items) == 2:
@@ -104,9 +123,97 @@ def cmd_patch(argv):
         print("\nChecking the telemetry / phase-lock / debounce hooks against stock behaviour (Unicorn)...")
         sp = _import_out("stats_patch")
         rc = _call_script(lambda: sys.exit(sp.main(["check", stock, out])), "stats_patch", [])
+    if rc == 0 and json_key(spec, "rx_link"):
+        print("\nChecking the receiver-screen status feed (Unicorn)...")
+        rl = _import_out("rx_link_patch")
+        rc = rl.main(["check", stock, out, "--spec", spec])
     if rc == 0:
         print(f"\nOK. Next: ko1 fw flash {out} --dry-run")
     return rc
+
+
+def check_byte_diff(stock, patched, spec):
+    """Receiver builds have no Unicorn checker yet: require that exactly the spec's bytes changed, to the spec's
+    values, with the same image base and length."""
+    import ko1_flash
+    (b0, a), (b1, b) = ko1_flash.load_hex(stock), ko1_flash.load_hex(patched)
+    want = {}
+    for e in spec["edits"]:
+        addr = int(e["address"], 16)
+        for k, v in enumerate(bytes.fromhex(e["new_bytes"])):
+            want[addr + k] = v
+    got = {b0 + i: b[i] for i in range(min(len(a), len(b))) if a[i] != b[i]}
+    expected = bytearray(a)
+    for addr, v in want.items():
+        expected[addr - b0] = v
+    if b0 != b1 or len(a) != len(b) or bytes(expected) != b:
+        print(f"FAIL byte diff {patched}: base {b0:#x}/{b1:#x}, size {len(a)}/{len(b)}, changed "
+              + ", ".join(f"{x:#010x}" for x in sorted(got)) + "; spec: " + ", ".join(f"{x:#010x}" for x in sorted(want)))
+        return 1
+    print(f"  byte diff OK: {len(got)} byte(s) changed, image = stock + spec ({os.path.basename(patched)})")
+    return 0
+
+
+def cmd_patch_rx(profile, stocks, no_check):
+    import json
+    import ko1_flash
+    import hashlib
+    specs = {}
+    for k, mcu in (("APP", ko1_flash.RX_APP), ("RAD", ko1_flash.RX_RAD)):
+        p = os.path.join(base_dir(), "out", f"patch_spec_{profile}_{k}.json")
+        specs[mcu.base] = (k, p, json.load(open(p)) if os.path.exists(p) else None)
+    ap_mod = _import_out("apply_patch")
+    outs = []
+    for stock in stocks:
+        base, _ = ko1_flash.load_hex(stock)
+        if base not in specs:
+            sys.exit(f"{stock}: image starts at {base:#x}; give the receiver's Cpuapp and Cpurad stock hex "
+                     f"({RX_STOCK['APP'][0]}, {RX_STOCK['RAD'][0]})")
+        k, spec_path, spec = specs.pop(base)
+        if spec is None:
+            if hashlib.sha256(open(stock, "rb").read()).hexdigest() != RX_STOCK[k][1]:
+                sys.exit(f"{stock}: {profile} leaves this core stock, but this file is not the stock {RX_STOCK[k][0]}")
+            print(f"{profile}: the {k} core is unchanged; flash the stock {os.path.basename(stock)} with it")
+            outs.append(stock)
+            continue
+        out = f"patched_{spec['profile']}.hex"
+        rc = _call_script(ap_mod.main, "apply_patch", [stock, spec_path, out])
+        if rc:
+            return rc
+        if not no_check and check_byte_diff(stock, out, spec):
+            return 1
+        if not no_check:
+            try:
+                import unicorn, capstone  # noqa: F401
+            except ImportError as e:
+                print(f"error: the receiver patch check needs unicorn and capstone ({e}).\n"
+                      "  Linux/macOS: ./ko1 setup   (then re-run this command)\n"
+                      "  otherwise:   pip install unicorn capstone\n"
+                      f"  {out} was written but is NOT checked; don't flash it before the check passes.")
+                return 1
+            print(f"\nVerifying {out} independently (hex, bytes, instructions, boot path)...")
+            rv = _import_out("rx_verify_patch")
+            rc = rv.main([stock, out, spec_path])
+            if rc:
+                return rc
+        if not no_check and spec["profile"].startswith("RXSCREEN"):
+            print("\nChecking the screen/button hooks (Unicorn)...")
+            rs = _import_out("rx_screen_patch")
+            rc = rs.main(["check", stock, out, "--spec", spec_path])
+            if rc:
+                return rc
+        if not no_check and spec["profile"].startswith("RXLAYOUT"):
+            print("\nChecking the dock screen layout with the firmware's own drawing code (Unicorn)...")
+            rc = _import_out("rx_layout_patch").main(["check", stock, out, "--spec", spec_path])
+            if rc:
+                return rc
+        outs.append(out)
+    if specs:
+        sys.exit("give both receiver stock images (Cpuapp and Cpurad), one each")
+    print(f"\nOK. Back up the receiver first:  ko1 fw --device receiver dump -o receiver_backup "
+          f"--like {RX_STOCK['APP'][0]} --like {RX_STOCK['RAD'][0]}")
+    print(f"Then:  ko1 fw --device receiver flash {' '.join(outs)} --dry-run")
+    return 0
 
 
 def json_key(spec, key):
@@ -135,6 +242,15 @@ def cmd_check(argv):
     return _call_script(vp.main, "verify_patch", argv)
 
 
+def cmd_rxpair(argv):
+    """ko1 rxpair STOCK_MOUSE PATCHED_MOUSE STOCK_CPURAD STOCK_CPUAPP PATCHED_CPUAPP: the status message end to end."""
+    try:
+        import unicorn, capstone  # noqa: F401
+    except ImportError as e:
+        sys.exit(f"needs unicorn and capstone ({e}); ./ko1 setup")
+    return _import_out("rx_e2e").main(["check", *argv])
+
+
 def cmd_emulate(argv):
     em = _import_out("emulate")
     return _call_script(em.main, "emulate", argv)
@@ -144,23 +260,31 @@ def cmd_fetch(argv):
     import argparse
     import hashlib
     import urllib.request
-    ap = argparse.ArgumentParser(prog="ko1 fetch", description="Download the official firmware image.")
-    ap.add_argument("-o", "--output", default=os.path.join("official-firmware", STOCK_NAME))
+    ap = argparse.ArgumentParser(prog="ko1 fetch", description="Download the official firmware image(s).")
+    ap.add_argument("-o", "--output", help="mouse: output file (default official-firmware/<name>); "
+                                           "--receiver: output folder (default official-firmware)")
+    ap.add_argument("--receiver", action="store_true", help="download the two 8K receiver images instead")
     a = ap.parse_args(argv)
-    os.makedirs(os.path.dirname(a.output) or ".", exist_ok=True)
-    print("downloading", STOCK_URL)
-    try:
-        with urllib.request.urlopen(STOCK_URL, timeout=60) as r:
-            blob = r.read()
-    except Exception as e:  # noqa: BLE001
-        sys.exit(f"download failed ({e}). Download it in a browser from the URL above and put it at {a.output}")
-    got = hashlib.sha256(blob).hexdigest()
-    if got != STOCK_SHA256:
-        sys.exit(f"SHA-256 mismatch, file NOT saved.\n  expected {STOCK_SHA256}\n  got      {got}\n"
-                 "The patch was made for a different file; stop here.")
-    with open(a.output, "wb") as f:
-        f.write(blob)
-    print(f"saved {a.output} ({len(blob)} bytes), SHA-256 OK")
+    if a.receiver:
+        files = [(name, sha, os.path.join(a.output or "official-firmware", name)) for name, sha in RX_STOCK.values()]
+    else:
+        files = [(STOCK_NAME, STOCK_SHA256, a.output or os.path.join("official-firmware", STOCK_NAME))]
+    for name, sha, out in files:
+        url = STOCK_URL.rsplit("/", 1)[0] + "/" + name
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        print("downloading", url)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                blob = r.read()
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"download failed ({e}). Download it in a browser from the URL above and put it at {out}")
+        got = hashlib.sha256(blob).hexdigest()
+        if got != sha:
+            sys.exit(f"SHA-256 mismatch, file NOT saved.\n  expected {sha}\n  got      {got}\n"
+                     "The patch was made for a different file; stop here.")
+        with open(out, "wb") as f:
+            f.write(blob)
+        print(f"saved {out} ({len(blob)} bytes), SHA-256 OK")
     return 0
 
 
@@ -226,7 +350,10 @@ def main(argv=None):
         import ko1_cfg
         ko1_cfg.main(rest)
         return 0
-    table = {"patch": cmd_patch, "check": cmd_check, "emulate": cmd_emulate,
+    if cmd == "soak":
+        import ko1_soak
+        return ko1_soak.main(rest) or 0
+    table = {"patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
              "fetch": cmd_fetch, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
     if cmd in table:
         return table[cmd](rest)

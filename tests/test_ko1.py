@@ -6,6 +6,7 @@ simulated mouse in fake_hid.py (Windows/macOS-style behaviour), and check the Li
 hidraw ioctl numbers did not change in the refactor.
 """
 import contextlib
+import csv
 import io
 import os
 import sys
@@ -110,6 +111,401 @@ def test_dump_flash_verify_roundtrip():
         assert code != 0 and "verify mismatch" in out, out
 
 
+RX_APP = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpuapp_App_v01.09.02.05.hex")
+RX_RAD = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex")
+RXCAN_APP = os.path.join(_TMP, "patched_RXCANARY_APP.hex")
+RXCAN_RAD = os.path.join(_TMP, "patched_RXCANARY_RAD.hex")
+for _stock, _prof, _out in ((RX_APP, "RXCANARY_APP", RXCAN_APP), (RX_RAD, "RXCANARY_RAD", RXCAN_RAD)):
+    sys.argv = ["apply_patch", _stock, os.path.join(ROOT, "out", f"patch_spec_{_prof}.json"), _out]
+    with contextlib.redirect_stdout(io.StringIO()):
+        apply_patch.main()
+sys.argv = _argv
+
+
+def fresh_rx_sim():
+    abase, aimg = ko1_flash.load_hex(RX_APP)
+    rbase, rimg = ko1_flash.load_hex(RX_RAD)
+    sim = fake_hid.SimMouse(abase, aimg, fake_hid.RX_PID, fake_hid.RX_BL_PID,
+                            regions={0: (abase, aimg), 1: (rbase, rimg)})
+    fake_hid.install(sim)
+    ko1_hid._HidapiBackend._mod = None
+    ko1_hid.set_backend("hidapi")
+    return sim
+
+
+def panel_packets(path, target):
+    """Line-by-line port of the CRDRAKO panel's hex reader ($he) and packet builder (bse) in
+    index-fc0939af.js, plus programByDataParams' target byte: the packets the panel would send."""
+    text = open(path, newline="").read()
+    uppers, data, addrs = [], "", []
+    d, u, p = "", 0, 0
+    for S in text.replace("\n", "").split("\r"):
+        if S[7:9] == "04":
+            uppers.append(int(S[9:13], 16))
+        else:
+            f = int(S[3:7] or "0", 16)
+            if f == 0:
+                u, d = 0, S
+            if u == 0:
+                u, d = f, S
+            else:
+                g = f - u
+                if g != 16:
+                    data += "00" * max(0, g - p)
+                elif d[1:3] != "10":
+                    data += "00" * (16 - int(d[1:3], 16))
+                u, d = f, S
+        if S[:1] == ":":
+            if S[1:9] == "00000001":
+                break
+            if S[8:9] in ("0", "1"):
+                data += S[9:len(S) - 2]
+                p = (len(S) - 11) // 2
+                addrs.append(int(S[3:7], 16))
+    v = bytes.fromhex(data)
+    start = addrs[0] + (uppers[0] << 16)
+    k = (len(v) + 15) // 16
+    m = [16] * (k - 1) + [len(v) % 16 or 16]
+    y = [start + 16 * i for i in range(k)]
+    out, c, di = [], 0, 0
+    npk = (len(m) + 1) // 2
+    for f in range(npk):
+        if len(m) % 2 == 0 or f < npk - 1:
+            o = m[2 * f] + m[2 * f + 1]
+            addr = y[di]
+            di += o // 16 if o % 16 == 0 else 2
+        else:
+            o = m[-1]
+            addr = y[di]
+        pk = bytearray(64)
+        pk[2], pk[3], pk[4], pk[5], pk[6] = target, o + 5, 0xB0, 2, o
+        pk[7:11] = addr.to_bytes(4, "big")
+        chunk = v[c:c + o]
+        pk[11:11 + len(chunk)] = chunk
+        c += o
+        for i in range(11, 64):
+            pk[i] ^= 0x55
+        out.append(bytes(pk))
+    return out
+
+
+def test_program_packets_match_the_panel():
+    for path, target in ((STOCK, 0), (RX_APP, 0), (RX_RAD, 1), (RXCAN_APP, 0), (RXCAN_RAD, 1)):
+        base, img = ko1_flash.load_hex(path)
+        ours = [p for _, _, p in ko1_flash.build_program_packets(base, img, target)]
+        assert ours == panel_packets(path, target), path
+
+
+def test_receiver_canaries_reproducible():
+    import hashlib, json
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(ROOT, "out", "SHA256SUMS")) if len(l.split()) == 2}
+    for stock, path, prof in ((RX_APP, RXCAN_APP, "RXCANARY_APP"), (RX_RAD, RXCAN_RAD, "RXCANARY_RAD")):
+        assert hashlib.sha256(open(path, "rb").read()).hexdigest() == sums[f"patched_{prof}.hex"], prof
+        (b0, a), (b1, b) = ko1_flash.load_hex(stock), ko1_flash.load_hex(path)
+        diff = [b0 + i for i in range(len(a)) if a[i] != b[i]]
+        spec = json.load(open(os.path.join(ROOT, "out", f"patch_spec_{prof}.json")))
+        assert b0 == b1 and len(a) == len(b) and diff == [int(spec["edits"][0]["address"], 16)], (prof, diff)
+        assert b[diff[0] - b0] == 0x46 and spec["stock_sha256"] == hashlib.sha256(open(stock, "rb").read()).hexdigest()
+    try:
+        import capstone  # noqa: F401
+    except ImportError:
+        print("  (find_canary re-derivation skipped: capstone not installed)")
+        return
+    sys.path.insert(0, os.path.join(ROOT, "work"))
+    cwd = os.getcwd()
+    os.chdir(ROOT)
+    try:
+        import find_canary
+        for stock, prof in ((RX_APP, "RXCANARY_APP"), (RX_RAD, "RXCANARY_RAD"), (STOCK, "CANARY")):
+            _, _, cands = find_canary.candidates(stock)
+            addr = next(a for a, ok, *_ in cands if ok) + 1
+            spec = json.load(open(os.path.join(ROOT, "out", f"patch_spec_{prof}.json")))
+            assert addr == int(spec["edits"][0]["address"], 16), (prof, hex(addr))
+    finally:
+        os.chdir(cwd)
+
+
+def test_receiver_dump_flash_verify_roundtrip():
+    sim = fresh_rx_sim()
+    code, out = run(ko1_flash.main, ["--device", "receiver", "info"])
+    assert code == 0 and "firmware app" in out and "1.9.2.5" in out and "1.9.2.6" in out, out
+    with tempfile.TemporaryDirectory() as d:
+        stem = os.path.join(d, "backup")
+        code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "dump", "-o", stem,
+                                         "--like", RX_APP, "--like", RX_RAD])
+        assert code == 0 and sim.mode == "app" and sim.exits == [1], out
+        assert open(stem + "_app.hex", "rb").read() == open(RX_APP, "rb").read(), "Cpuapp backup != stock file"
+        assert open(stem + "_rad.hex", "rb").read() == open(RX_RAD, "rb").read(), "Cpurad backup != stock file"
+
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", RXCAN_RAD, RXCAN_APP])
+    assert code == 0 and sim.mode == "app", out
+    assert sim.erased == [0, 1] and sim.exits == [1, 1], (sim.erased, sim.exits)       # panel order, one exit
+    for t, path in ((0, RXCAN_APP), (1, RXCAN_RAD)):
+        base, img = ko1_flash.load_hex(path)
+        assert sim.regions[t][0] == base and bytes(sim.regions[t][1]) == img, path
+    assert "[app] verify OK" in out and "[rad] verify OK" in out and "running firmware rad" in out, out
+
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "verify", RXCAN_APP, RXCAN_RAD])
+    assert code == 0 and out.count("device flash matches") == 2, out
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "verify", RX_APP])
+    assert code != 0 and "verify mismatch at 0x0e03b2a0" in out, out             # the canary byte's 32-byte block
+    run(ko1_flash.main, ["--device", "receiver", "exit-bl"])
+    assert sim.mode == "app"
+
+
+def test_receiver_flash_guards():
+    sim = fresh_rx_sim()
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", RXCAN_APP])
+    assert code != 0 and "both receiver images" in out and sim.erased == [], out
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", STOCK])
+    assert code != 0 and "not where either receiver image starts" in out and sim.erased == [], out
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", RX_APP, RX_APP])
+    assert code != 0 and "two images" in out, out
+    code, out = run(ko1_flash.main, ["--device", "receiver", "flash", RX_APP, RX_RAD, "--dry-run"])
+    assert code == 0 and "dry run: nothing sent" in out and sim.mode == "app" and sim.erased == [], out
+    assert "first packet (app): 00 00 00 25 b0 02 20" in out and "first packet (rad): 00 00 01 25 b0 02 20" in out, out
+    code, out = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", RXCAN_RAD, "--single"])
+    assert code == 0 and sim.erased == [1] and sim.exits == [1], (out, sim.erased)
+    base, img = ko1_flash.load_hex(RX_APP)
+    assert bytes(sim.regions[0][1]) == img, "--single rad must not touch the Cpuapp image"
+
+
+def test_ko1_patch_and_fetch_receiver():
+    import hashlib, urllib.request
+    import ko1
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(ROOT, "out", "SHA256SUMS")) if len(l.split()) == 2}
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        os.chdir(d)
+        try:
+            code, out = run(ko1.main, ["patch", "RXCANARY", RX_RAD, RX_APP])
+            assert code == 0 and out.count("byte diff OK: 1 byte(s)") == 2, out
+            for name in ("patched_RXCANARY_APP.hex", "patched_RXCANARY_RAD.hex"):
+                assert hashlib.sha256(open(name, "rb").read()).hexdigest() == sums[name], name
+            code, out = run(ko1.main, ["patch", "RXCANARY", RX_APP])
+            assert code != 0 and "CPUAPP.hex CPURAD.hex" in out, out
+            code, out = run(ko1.main, ["patch", "RXCANARY", RX_APP, STOCK])
+            assert code != 0 and "Cpuapp and Cpurad stock hex" in out, out
+            real = urllib.request.urlopen
+            served = []
+
+            class Resp(io.BytesIO):
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+
+            def fake(url, timeout=None):
+                served.append(url)
+                return Resp(open(os.path.join(ROOT, "official-firmware", url.rsplit("/", 1)[1]), "rb").read())
+            urllib.request.urlopen = fake
+            try:
+                code, out = run(ko1.main, ["fetch", "--receiver", "-o", "fw"])
+            finally:
+                urllib.request.urlopen = real
+            assert code == 0 and out.count("SHA-256 OK") == 2, out
+            assert all(u.startswith("https://panel.crdrako.com/Config/fwfiles/TD013/54H_dongle_") for u in served)
+            assert open(os.path.join("fw", os.path.basename(RX_RAD)), "rb").read() == open(RX_RAD, "rb").read()
+        finally:
+            os.chdir(cwd)
+
+
+def test_rxscreen_build_reproducible_and_checked():
+    import hashlib, subprocess
+    try:
+        import unicorn, capstone, keystone  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn/capstone/keystone not installed; ./ko1 setup)")
+        return
+    out = os.path.join(ROOT, "out")
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
+    d = tempfile.mkdtemp()
+    spec = os.path.join(d, "spec.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "rx_screen_patch.py"), "spec", RX_APP, "-o", spec],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert open(spec, "rb").read() == open(os.path.join(out, "patch_spec_RXSCREEN_APP.json"), "rb").read(), \
+        "spec regenerated from stock differs from the published one"
+    hexout = os.path.join(d, "p.hex")
+    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), RX_APP, spec, hexout],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums["patched_RXSCREEN_APP.hex"]
+    r = subprocess.run([sys.executable, os.path.join(out, "rx_screen_patch.py"), "check", RX_APP, hexout],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
+    r = subprocess.run([sys.executable, os.path.join(out, "rx_screen_patch.py"), "check", RX_APP, RX_APP],
+                       capture_output=True, text=True)
+    assert r.returncode != 0, "the stock image must fail the screen-patch check"
+
+
+def test_rx_verify_patch_passes_builds_and_fails_tampering():
+    import subprocess
+    try:
+        import unicorn, capstone  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn/capstone not installed; ./ko1 setup)")
+        return
+    out = os.path.join(ROOT, "out")
+    script = os.path.join(out, "rx_verify_patch.py")
+    rad = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex")
+
+    def verify(stock, patched, name):
+        r = subprocess.run([sys.executable, script, stock, patched, os.path.join(out, f"patch_spec_{name}.json"),
+                            "--boot-steps", "20000"], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    for stock, name in ((RX_APP, "RXCANARY_APP"), (rad, "RXCANARY_RAD"), (RX_APP, "RXSCREEN_APP")):
+        code, text = verify(stock, os.path.join(out, f"patched_{name}.hex"), name)
+        assert code == 0 and "RESULT: PASS" in text, name + "\n" + text[-2500:]
+    # stock passed off as the patched file fails
+    code, text = verify(RX_APP, RX_APP, "RXSCREEN_APP")
+    assert code != 0 and "[FAIL] G1 byte: every edit has the spec's new_bytes" in text, text[-2500:]
+    # a hand-tampered copy fails: flip one byte outside the spec, re-checksummed so only the verifier can notice
+    d = tempfile.mkdtemp()
+    lines = open(os.path.join(out, "patched_RXSCREEN_APP.hex"), "rb").read().split(b"\r\n")
+    for i, ln in enumerate(lines):
+        if ln.startswith(b":10") and i > 40:
+            raw = bytearray(bytes.fromhex(ln[1:].decode()))
+            raw[4] ^= 0x01
+            raw[-1] = (-sum(raw[:-1])) & 0xFF
+            lines[i] = b":" + raw.hex().upper().encode()
+            break
+    bad = os.path.join(d, "tampered.hex")
+    open(bad, "wb").write(b"\r\n".join(lines))
+    code, text = verify(RX_APP, bad, "RXSCREEN_APP")
+    assert code != 0 and "[FAIL] G1 byte" in text, text[-2500:]
+
+
+def test_rx_layout_builds_reproducible_and_checked():
+    import hashlib, subprocess
+    try:
+        import unicorn, capstone, keystone  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn/capstone/keystone not installed; ./ko1 setup)")
+        return
+    out = os.path.join(ROOT, "out")
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
+    d = tempfile.mkdtemp()
+
+    def run_(*a):
+        return subprocess.run([sys.executable, *a], capture_output=True, text=True)
+    for tool, stock, name, hexname in (("rx_layout_patch.py", RX_APP, "RXLAYOUT_APP", "patched_RXLAYOUT_APP.hex"),
+                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBRX", "patched_ABLODLOCKDBRX.hex"),
+                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKRX", "patched_ABLODLOCKDBTRACKRX.hex"),
+                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKAUTORX", "patched_ABLODLOCKDBTRACKAUTORX.hex")):
+        spec = os.path.join(d, name + ".json")
+        base = (["--base", "ABLODLOCKDBTRACKAUTO"] if name.endswith("AUTORX") else
+                ["--base", "ABLODLOCKDBTRACK"] if name.endswith("TRACKRX") else [])
+        r = run_(os.path.join(out, tool), "spec", stock, *base, "-o", spec)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert open(spec, "rb").read() == open(os.path.join(out, f"patch_spec_{name}.json"), "rb").read()
+        hexout = os.path.join(d, hexname)
+        r = run_(os.path.join(out, "apply_patch.py"), stock, spec, hexout)
+        assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums[hexname]
+        r = run_(os.path.join(out, tool), "check", stock, hexout, *(["--spec", spec] if base else []))
+        assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
+        r = run_(os.path.join(out, tool), "check", stock, stock, *(["--spec", spec] if base else []))
+        assert r.returncode != 0, tool + " must fail on the stock image"
+    # the mouse build also passes the independent verifier and the lock/debounce checker
+    hexout = os.path.join(d, "patched_ABLODLOCKDBRX.hex")
+    r = run_(os.path.join(out, "verify_patch.py"), STOCK, hexout, os.path.join(out, "patch_spec_ABLODLOCKDBRX.json"))
+    assert r.returncode == 0, r.stdout[-3000:]
+    # the two long lock/debounce checks (this build and the dynamic-lead build) run side by side
+    hexa = os.path.join(d, "patched_ABLODLOCKDBTRACKAUTORX.hex")
+    slow = [subprocess.Popen([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, h],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for h in (hexout, hexa)]
+    # the status message end to end: mouse -> radio fragments -> dock Cpurad -> shared block -> dock app core -> screen
+    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
+             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
+    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
+             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, RX_APP)
+    assert r.returncode != 0, "the stock dock app core must fail the pair check"
+    # the dynamic-lead build with the feed: full lock/track/auto/debounce check and the pair check
+    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexa, os.path.join(ROOT, "official-firmware",
+             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
+    # and the receiver build passes the receiver verifier
+    r = run_(os.path.join(out, "rx_verify_patch.py"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"),
+             os.path.join(out, "patch_spec_RXLAYOUT_APP.json"), "--boot-steps", "20000")
+    assert r.returncode == 0, r.stdout[-3000:]
+    for proc, want in zip(slow, ("", "auto sim")):
+        text = proc.communicate()[0]
+        assert proc.returncode == 0 and "RESULT: PASS" in text and want in text, text[-3000:]
+
+
+def test_battery_replay_level_steps():
+    """work/scenarios/battery_replay.py: the real battery thread on a scripted ADC series (stability task, stage 2)."""
+    try:
+        import unicorn  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn not installed; ./ko1 setup)")
+        return
+    sys.path.insert(0, os.path.join(ROOT, "work", "scenarios"))
+    import battery_replay as br
+    raws = [3500] * 60 + list(range(3500, 3380, -1))
+    res = br.run_series(STOCK, raws, [0] * len(raws))
+    levels = [r[1] for r in res]
+    steps = [(a, b) for a, b in zip(levels[20:], levels[21:]) if a != b]
+    assert levels[-1] < 90 and all(b == a - 1 for a, b in steps), steps      # discharging: one % at a time, never up
+    # every % step sends exactly one battery report (id 3) and nothing else
+    assert all(r[2] == [3] for a, b, r in zip(levels[20:], levels[21:], res[21:]) if a != b)
+    assert all(r[2] == [] for a, b, r in zip(levels[20:], levels[21:], res[21:]) if a == b)
+
+
+def test_emu_harness_and_report_race():
+    """out/emu_harness.py selftest; the H7 finding (stability task) as a regression: a second report call inside the
+    3-instruction window after the ring index becomes 8 writes past the ring; at index 6 nothing does."""
+    try:
+        import unicorn  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn not installed; ./ko1 setup)")
+        return
+    sys.path.insert(0, os.path.join(ROOT, "work", "scenarios"))
+    import emu_harness
+    emu_harness.selftest()
+    import report_race as rr
+    for idx, want in ((7, ["0xe06e6a8", "0xe06e6aa", "0xe06e6ac"]), (6, [])):
+        hits = []
+        for at, nth in rr.positions(STOCK, 1, idx, 3):
+            _, _, w, cut = rr.outcome(STOCK, 1, idx, 3, 9, at, nth)
+            if cut and w:
+                hits.append(hex(at))
+        assert hits == want, (idx, hits)
+
+
+def test_track_build_reproducible_and_checked():
+    import hashlib, subprocess
+    try:
+        import unicorn, capstone, keystone  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn/capstone/keystone not installed; ./ko1 setup)")
+        return
+    out = os.path.join(ROOT, "out")
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
+    d = tempfile.mkdtemp()
+    spec = os.path.join(d, "s.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
+                        "--features", "lock,db,track", "-o", spec], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert open(spec, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACK.json"), "rb").read()
+    hexout = os.path.join(d, "t.hex")
+    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec, hexout], capture_output=True, text=True)
+    assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACK.hex"]
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hexout], capture_output=True, text=True)
+    assert r.returncode == 0 and "track sim" not in r.stderr and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
+    # dynamic lead: the spec regenerates, the hex matches; the full check runs in test_rx_layout_builds_reproducible_and_checked on the build with RX
+    spec3 = os.path.join(d, "s3.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
+                        "--features", "lock,db,track,auto", "-o", spec3], capture_output=True, text=True)
+    assert r.returncode == 0 and open(spec3, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACKAUTO.json"), "rb").read()
+    hex3 = os.path.join(d, "t3.hex")
+    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec3, hex3], capture_output=True, text=True)
+    assert r.returncode == 0 and hashlib.sha256(open(hex3, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACKAUTO.hex"]
+    # ABLODLOCKDB must still regenerate byte for byte
+    spec2 = os.path.join(d, "s2.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
+                        "--features", "lock,db", "-o", spec2], capture_output=True, text=True)
+    assert r.returncode == 0 and open(spec2, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDB.json"), "rb").read()
+
+
 def test_flash_dry_run_never_touches_device():
     fresh_sim()
     ko1_hid.set_backend("hidapi")
@@ -184,6 +580,36 @@ def test_cfg_stats():
     assert code == 0 and "phase lock off" in out and sim.stats[176] == 1, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-on"])
     assert code == 0 and "phase lock on" in out and sim.stats[176] == 0, out
+    # idle tracking (ABLODLOCKDBTRACK): absent on this simulated build, then present
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
+    assert code != 0 and "ABLODLOCKDBTRACK" in out, out
+    sim.track = True
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
+    assert code == 0 and "idle tracking off" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
+    assert code == 0 and "idle tracking on" in out and sim.stats[177] == 1, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-track", "off"])
+    assert code == 0 and "lock-track: off  OK" in out and sim.stats[177] == 0, out
+    # dynamic lead (ABLODLOCKDBTRACKAUTO): absent on this simulated build, then present with the switches saved in the lead byte
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto", "on"])
+    assert code != 0 and "ABLODLOCKDBTRACKAUTO" in out, out
+    sim.track = False
+    sim.auto = True
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto"])
+    assert code == 0 and "dynamic lead on, lead 80 us" in out and sim.lead_byte == 0, out          # a fresh image: both on
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
+    assert code == 0 and "idle tracking on" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-auto", "off"])
+    assert code == 0 and "lock-auto: off" in out and "saved on the mouse" in out and sim.lead_byte == 0x80, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "off"])
+    assert code == 0 and "idle tracking off" in out and sim.lead_byte == 0xC0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "lock-auto"])
+    assert code == 0 and "off" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto", "on"])
+    assert code == 0 and "dynamic lead on" in out and sim.lead_byte == 0x40, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
+    assert code == 0 and "idle tracking on" in out and sim.lead_byte == 0, out
+    sim.auto = False
     # inline forms: set/get lock, lock-lead
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-lead", "96"])
     assert code == 0 and "lock-lead: 40 us -> 96 us  OK" in out, out
@@ -540,6 +966,117 @@ def test_lod_patch_emulation():
         code, txt = run(lod_patch.main, ["check", STOCK, STOCK])      # stock must FAIL the raw model
         assert code != 0, txt
     sys.argv = _argv
+
+
+def test_soak_detect_reboot():
+    import ko1_soak
+    base = dict.fromkeys(ko1_cfg.STATS_FIELDS, 0)
+    row = lambda **kw: {"stats": dict(base, **kw), "lock_on": 1, "lock_lead": 80}
+    assert ko1_soak.detect_reboot(None, row(ticks=5)) is None
+    assert ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=2100, enabled=1)) is None, \
+        "counters that keep climbing must not be flagged"
+    r = ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=50, enabled=0))
+    assert r and "ticks" in r, r
+    r = ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=2050, enabled=0))
+    assert r and "off" in r, r                                 # enabled flips off with no counter drop
+    a, b = row(ticks=10), row(ticks=11)
+    a["lock_on"], b["lock_on"], b["lock_lead"] = 0, 1, 80
+    r = ko1_soak.detect_reboot(a, b)
+    assert r and "lock" in r, r
+    a2, b2 = row(ticks=10), row(ticks=11)
+    a2["lock_on"], b2["lock_on"] = 1, 1                         # already on: no reboot signal
+    assert ko1_soak.detect_reboot(a2, b2) is None
+
+
+def test_soak_node_and_link_trackers():
+    import ko1_soak
+    nt = ko1_soak.NodeTracker(True, t0=0.0)
+    assert nt.tick(True, 1.0) is None
+    assert nt.tick(False, 2.0) is None                          # goes absent: no event yet
+    ev = nt.tick(True, 5.0)
+    assert ev == {"kind": "receiver_reset", "start": 2.0, "end": 5.0, "duration_s": 3.0}, ev
+    nt.tick(False, 6.0)
+    ev = nt.close(9.0)
+    assert ev["duration_s"] == 3.0 and ev.get("open"), ev
+
+    lt = ko1_soak.LinkTracker()
+    assert lt.tick(True, 0.0) is None
+    assert lt.tick(False, 1.0) is None
+    assert lt.tick(False, 2.0) is None
+    ev = lt.tick(True, 4.0)
+    assert ev == {"kind": "link_drop", "start": 1.0, "end": 4.0, "duration_s": 3.0}, ev
+    assert lt.close(10.0) is None
+
+
+def test_soak_run_logs_reboot_and_link_drop():
+    import ko1_soak
+    m = ko1_cfg.Mouse(None, 2, 1)
+    stats_plan = [dict(ticks=0, enabled=1),                                  # probe_capabilities
+                  dict(ticks=1000, enabled=1), dict(ticks=2000, enabled=1),  # ticks 0, 1
+                  dict(ticks=50, enabled=0), dict(ticks=60, enabled=0)]      # ticks 4, 5 (2,3 are down)
+    stats_i = [0]
+
+    def stats_fn():
+        base = dict.fromkeys(ko1_cfg.STATS_FIELDS, 0)
+        base.update(stats_plan[stats_i[0]]); stats_i[0] += 1
+        return base
+    m.stats = stats_fn
+    m.lock_status = lambda: (True, 80)
+    battery_i = [0]
+
+    def battery_fn():
+        battery_i[0] += 1
+        if battery_i[0] in (3, 4):
+            raise ko1_cfg.CfgError("no reply")
+        return (0, 95)
+    m.battery = battery_fn
+    m.active_profile = lambda: 1
+
+    clock_vals = iter([0, 1, 2, 3, 4, 5, 6, 7])
+    sleeps = [0]
+
+    def fake_sleep(_):
+        sleeps[0] += 1
+        if sleeps[0] >= 6:
+            raise KeyboardInterrupt
+
+    stem = os.path.join(tempfile.mkdtemp(), "soaktest")
+    events = ko1_soak.run_soak(m, 0x006A, stem, 0, 1.0, find_nodes=lambda: [1],
+                               clock=lambda: next(clock_vals), sleep=fake_sleep, out=lambda *a: None)
+    kinds = {e["kind"] for e in events}
+    assert kinds == {"link_drop", "reboot"}, events
+    drop = next(e for e in events if e["kind"] == "link_drop")
+    assert (drop["start"], drop["end"], drop["duration_s"]) == (3.0, 5.0, 2.0), drop
+    reboot = next(e for e in events if e["kind"] == "reboot")
+    assert reboot["time"] == 5.0 and "ticks" in reboot["reason"], reboot
+    assert os.path.exists(stem + ".csv") and os.path.exists(stem + ".json")
+    rows = list(csv.reader(open(stem + ".csv")))
+    assert rows[0][0] == "time" and len(rows) == 7                           # header + 6 ticks
+    assert rows[3][2] == "0" and rows[5][2] == "1"                           # link_ok column, 0-based ticks 2/4
+
+    summary = ko1_soak.summarize(stem, out=lambda *a: None)
+    assert summary["rates"]["link_drop"]["count"] == 1 and summary["rates"]["reboot"]["count"] == 1
+    cmp = ko1_soak.compare([stem], [stem], out=lambda *a: None)
+    assert cmp["reboot"]["a"]["count"] == cmp["reboot"]["b"]["count"] == 1
+    assert cmp["reboot"]["p"] == 1.0, "comparing a log against itself must not look significant"
+
+
+def test_soak_statistics_helpers():
+    import ko1_soak
+    lo, hi = ko1_soak.poisson_ci(0)
+    assert lo == 0.0 and hi > 0.0
+    lo5, hi5 = ko1_soak.poisson_ci(5)
+    assert lo5 < 5 < hi5
+    p_same = ko1_soak.rate_compare_pvalue(10, 10.0, 10, 10.0)
+    assert p_same > 0.5, p_same
+    p_diff = ko1_soak.rate_compare_pvalue(2, 10.0, 40, 10.0)
+    assert p_diff < 0.01, p_diff
+    assert ko1_soak.rate_compare_pvalue(0, 0.0, 0, 5.0) == 1.0
+    assert ko1_soak.battery_band(97) == "95-99%" and ko1_soak.battery_band(None) == "unknown"
+    h = ko1_soak.gap_histogram([{"kind": "link_drop", "duration_s": 0.2},
+                                {"kind": "link_drop", "duration_s": 45.0},
+                                {"kind": "reboot"}], "link_drop")
+    assert h["count"] == 2 and h["median_s"] == 45.0 and h["max_s"] == 45.0
 
 
 def test_missing_backend_gives_clean_error():

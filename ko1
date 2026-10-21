@@ -1,0 +1,42 @@
+#!/bin/sh
+# ko1 launcher for Linux and macOS (the Windows one is ko1.cmd).
+#   ./ko1 diag | fw ... | cfg ... | soak ... | patch ... | fetch     (see: ./ko1 --help)
+#   ./ko1 setup    make .ko1-venv: unicorn + capstone + keystone (patch checkers, receiver patch builder), hidapi on macOS
+#   ./ko1 clean    remove .ko1-venv
+# Without setup it runs on the system python3: flashing, config and soak need nothing extra on Linux (hidraw).
+# HID access: run with sudo, or install the rule from `./ko1 fw udev-rule` (it covers mouse and receiver).
+HERE=$(cd "$(dirname "$0")" && pwd)
+VENV="$HERE/.ko1-venv"
+
+case "$1" in
+  setup)
+    if [ "$(id -u)" = 0 ] && [ -n "$SUDO_USER" ]; then
+      echo "run setup without sudo (only 'fw' and 'cfg' commands may need it)"; exit 1
+    fi
+    if [ -e "$VENV" ] && [ ! -w "$VENV" ]; then
+      echo "$VENV is not writable (left by an earlier 'sudo ./ko1 setup'?): sudo rm -rf '$VENV', then retry"; exit 1
+    fi
+    rm -rf "$VENV"
+    if ! python3 -m venv "$VENV" 2>/dev/null; then
+      # no ensurepip (Gentoo without USE=ensurepip, Debian without python3-venv): borrow the system pip
+      rm -rf "$VENV"
+      python3 -m venv --without-pip --system-site-packages "$VENV" || { echo "python3 -m venv failed"; exit 1; }
+      if ! "$VENV/bin/python3" -m pip --version >/dev/null 2>&1; then
+        rm -rf "$VENV"
+        echo "python3 has neither ensurepip nor pip. Install one of them, then retry:"
+        echo "  Gentoo:        emerge dev-python/pip   (or rebuild dev-lang/python with USE=ensurepip)"
+        echo "  Debian/Ubuntu: apt install python3-venv"
+        exit 1
+      fi
+    fi
+    "$VENV/bin/python3" -m pip install --quiet --upgrade pip 2>/dev/null
+    "$VENV/bin/python3" -m pip install --quiet unicorn capstone keystone-engine hidapi || exit 1
+    echo "ready: $VENV"
+    exit 0 ;;
+  clean)
+    rm -rf "$VENV"; echo "removed $VENV"; exit 0 ;;
+esac
+
+PY=python3
+[ -x "$VENV/bin/python3" ] && PY="$VENV/bin/python3"
+PYTHONDONTWRITEBYTECODE=1 exec "$PY" "$HERE/ko1.py" "$@"

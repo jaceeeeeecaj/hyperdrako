@@ -163,3 +163,27 @@ Expected gain, to be confirmed on the mouse with `read->frame`:
   effect is not documented.
 * OP1 8K v2 internals (U): its firmware is encrypted. It runs 8 kHz, where stage 4 is at most 125 µs, which
   alone makes it steadier than the KO-ONE at 1–2 kHz.
+
+
+## Idle tracking (`ABLODLOCKDBTRACK`, experimental)
+
+The lock above retimes the read only after a motion frame was built, so while the mouse is still the read phase drifts
+against the radio slots (a few ppm) and the first frame after a pause has a random read -> frame time. The
+`ABLODLOCKDBTRACK` profile (`ko1 patch ABLODLOCKDBTRACK 54H_mouse_Cpurad_App_v01.09.02.05.hex`) adds, behind a live
+switch that is **off after every power-up**, a retime at idle slot ends from the measured phase error. Details,
+budget (about 40-55 extra instructions per idle slot end, only while on) and the emulated first-frame results:
+`out/lock_v2_report.md`.
+
+```
+./ko1 cfg lock-track on      # or: ko1 cfg set lock-track on / get lock-track
+./ko1 cfg lock-track off     # or a power cycle
+```
+
+Status: checked in emulation (reference model, closed loop with 1-2 s pauses at +-60..80 ppm), **not run on a mouse**.
+
+## Dynamic lead (`ABLODLOCKDBTRACKAUTO`, experimental)
+
+The one firmware to flash (`ABLODLOCKDBTRACKAUTORX` adds the dock feed). Idle tracking and the dynamic lead are **mouse
+settings, saved like the others** (`ko1 cfg lock-track on|off`, `ko1 cfg lock-auto on|off`; both on in a fresh image). The auto
+lead starts from the saved lead (`lock-lead`); two builds in a row that missed their slot raise it by 4 us (up to 116), and a
+trial every 2048 motion retimes lowers it by 4 us (down to 32). Design, checks and what is not proven: `out/lock_v2_report.md`.

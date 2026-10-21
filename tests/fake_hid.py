@@ -15,42 +15,65 @@ import sys
 import types
 
 VID, APP_PID, BL_PID = 0x373E, 0x006A, 0xB06A
+RX_PID, RX_BL_PID = 0x006B, 0xB06B
 XOR = 0x55
 
-PATH_MOUSE = b"\\\\?\\hid#vid_373e&pid_006a&mi_00#7&1#{mouse}"
-PATH_KBD = b"\\\\?\\hid#vid_373e&pid_006a&mi_01&col01#7&2#{kbd}"
-PATH_VENDOR_DECOY = b"\\\\?\\hid#vid_373e&pid_006a&mi_02#7&3#{vendor-decoy}"
-PATH_VENDOR_CFG = b"\\\\?\\hid#vid_373e&pid_006a&mi_03#7&4#{vendor-cfg}"
-PATH_BL = b"\\\\?\\hid#vid_373e&pid_b06a&mi_00#7&5#{bl}"
+
+def _paths(app_pid, bl_pid):
+    a, b = f"pid_{app_pid:04x}".encode(), f"pid_{bl_pid:04x}".encode()
+    return (b"\\\\?\\hid#vid_373e&" + a + b"&mi_00#7&1#{mouse}",
+            b"\\\\?\\hid#vid_373e&" + a + b"&mi_01&col01#7&2#{kbd}",
+            b"\\\\?\\hid#vid_373e&" + a + b"&mi_02#7&3#{vendor-decoy}",
+            b"\\\\?\\hid#vid_373e&" + a + b"&mi_03#7&4#{vendor-cfg}",
+            b"\\\\?\\hid#vid_373e&" + b + b"&mi_00#7&5#{bl}")
+
+
+PATH_MOUSE, PATH_KBD, PATH_VENDOR_DECOY, PATH_VENDOR_CFG, PATH_BL = _paths(APP_PID, BL_PID)
 
 
 class SimMouse:
-    def __init__(self, base, image):
+    lead_byte = 0                       # the dynamic-lead build: saved lead byte (bits 6/7 = tracking / dynamic lead off)
+    """The wired mouse by default. With `regions` ({target: (base, image)}) and the receiver PIDs it is the
+    8K receiver: one flash region per MCU, selected by the packet's target byte, as the panel drives it."""
+
+    def __init__(self, base, image, app_pid=APP_PID, bl_pid=BL_PID, regions=None):
         self.base = base
-        self.flash = bytearray(image)           # what is "on the chip"
+        self.flash = bytearray(image)           # what is "on the chip" (mouse: the one region)
+        self.app_pid, self.bl_pid = app_pid, bl_pid
+        self.paths = _paths(app_pid, bl_pid)
+        self.regions = ({t: (b, bytearray(img)) for t, (b, img) in regions.items()} if regions
+                        else {None: (base, self.flash)})
         self.mode = "app"
         self.reply = None
         self.log = []
         self.fw = (1, 9, 2, 5)
+        self.erased, self.exits = [], []        # targets, in order
         # config-protocol state (group, set-cmd) -> value / list
         self.stages = [(800, 800), (1600, 1600), (3200, 3200)]
         self.regs = {}                          # (group, getcmd) -> byte
+
+    def region(self, target):
+        if None in self.regions:
+            return self.regions[None]
+        assert target in self.regions, f"bootloader packet for unknown MCU target {target}"
+        return self.regions[target]
 
     # -------------------------------------------------------- enumeration
     def enumerate(self, vid, pid):
         def ent(path, iface, page, usage, p):
             return {"path": path, "vendor_id": VID, "product_id": p, "interface_number": iface,
                     "usage_page": page, "usage": usage}
+        mouse, kbd, decoy, cfg, bl = self.paths
         if self.mode == "app":
-            allv = [ent(PATH_MOUSE, 0, 0x01, 0x02, APP_PID), ent(PATH_KBD, 1, 0x01, 0x06, APP_PID),
-                    ent(PATH_VENDOR_DECOY, 2, 0xFF01, 0x01, APP_PID),
-                    ent(PATH_VENDOR_CFG, 3, 0xFF00, 0x01, APP_PID)]
+            allv = [ent(mouse, 0, 0x01, 0x02, self.app_pid), ent(kbd, 1, 0x01, 0x06, self.app_pid),
+                    ent(decoy, 2, 0xFF01, 0x01, self.app_pid),
+                    ent(cfg, 3, 0xFF00, 0x01, self.app_pid)]
         else:
-            allv = [ent(PATH_BL, 0, 0xFF00, 0x01, BL_PID)]
+            allv = [ent(bl, 0, 0xFF00, 0x01, self.bl_pid)]
         return [e for e in allv if (not vid or e["vendor_id"] == vid) and (not pid or e["product_id"] == pid)]
 
     def takes_features(self, path):
-        return path in ((PATH_VENDOR_CFG,) if self.mode == "app" else (PATH_BL,))
+        return path in ((self.paths[3],) if self.mode == "app" else (self.paths[4],))
 
     # ------------------------------------------------------------ protocol
     def handle(self, data):
@@ -63,23 +86,30 @@ class SimMouse:
             if cls == 0 and cmd == 0 and p[6] == 0xB0:      # enter bootloader
                 self.mode, resets = "bl", True
             elif cls == 0 and cmd == 0x81:
-                n[6:10] = bytes(self.fw)
+                n[6:10] = bytes(self.fw) if None in self.regions else bytes(self.fw[:3]) + bytes([5 + target])
             else:
                 self._cfg(p, n)
         else:
             if cls == 0xB0 and cmd == 0x80:
-                n[8:12] = bytes([0x0B, 0x01, 0x02, 0x03])
+                n[8:12] = bytes([0x0B, 0x01, 0x02, 0x03 + (target or 0)])
             elif cls == 0xB0 and cmd == 0x01:
-                self.flash = bytearray(b"\xff" * len(self.flash))
+                base, fl = self.region(target)
+                fl[:] = b"\xff" * len(fl)
+                self.erased.append(target)
             elif cls == 0xB0 and cmd == 0x02:
+                base, fl = self.region(target)
                 cnt, addr = p[6], int.from_bytes(p[7:11], "big")
-                o = addr - self.base
-                self.flash[o:o + cnt] = bytes(b ^ XOR for b in p[11:11 + cnt])
+                o = addr - base
+                assert 0 <= o and o + cnt <= len(fl), f"program {addr:#x}+{cnt} outside MCU target {target}"
+                fl[o:o + cnt] = bytes(b ^ XOR for b in p[11:11 + cnt])
             elif cls == 0xB0 and cmd == 0x83:
+                base, fl = self.region(target)
                 addr = int.from_bytes(p[7:11], "big")
-                o = addr - self.base
-                n[11:43] = bytes(b ^ XOR for b in self.flash[o:o + 32])
+                o = addr - base
+                chunk = bytes(fl[max(o, 0):max(o, 0) + 32]) if 0 <= o < len(fl) else b""
+                n[11:43] = bytes(b ^ XOR for b in chunk.ljust(32, b"\xff"))
             elif cls == 0xB0 and cmd == 4:                  # leave bootloader
+                self.exits.append(target)
                 self.mode, resets = "app", True
         self.reply = None if resets else bytes(n)
         return -1 if resets else 65
@@ -143,11 +173,26 @@ class SimMouse:
                 self.stats[:124] = bytes(124); self.stats[128:176] = bytes(48); self.stats[180:188] = bytes(8); self.stats[190] = 0; n[3] = 1; n[6] = self.stats[124]
             elif p[7] in (0xFC, 0xFB):
                 self.stats[176] = 0 if p[7] == 0xFC else 1; n[3] = 1; n[6] = 1 - self.stats[176]
+            elif p[7] == 0xFA and getattr(self, "auto", False):
+                n[3] = 3; n[6] = 1; n[7] = (self.lead_byte & 0x3F) * 4 or 80; n[8] = 4 | self.lead_byte >> 6
             elif p[7] == 0xFA:
                 lead = (self.stats[178] | self.stats[179] << 8) or 80
                 n[3] = 3; n[6] = 1 - self.stats[176]; n[7], n[8] = lead & 255, lead >> 8
             elif 0x80 <= p[7] <= 0xBF:
                 v = (p[7] - 0x80) * 4; self.stats[178], self.stats[179] = v & 255, v >> 8; n[3] = 1; n[6] = v // 4
+            elif p[7] in (0xF9, 0xF8, 0xF7) and getattr(self, "track", False):
+                if p[7] != 0xF7:
+                    self.stats[177] = 1 if p[7] == 0xF9 else 0
+                n[3] = 1; n[6] = self.stats[177]
+            elif p[7] in (0xF9, 0xF8, 0xF6, 0xF5) and getattr(self, "auto", False):     # the dynamic-lead build: switches saved in the lead byte
+                bit = 0x40 if p[7] in (0xF9, 0xF8) else 0x80
+                off = p[7] in (0xF8, 0xF5)
+                self.lead_byte = (self.lead_byte & ~bit) | (bit if off else 0)
+                if bit == 0x80:
+                    self.stats[127] = 0
+                n[3] = 1; n[6] = 0 if off else 1
+            elif p[7] == 0xF4 and getattr(self, "auto", False):
+                n[3] = 1; n[6] = self.stats[127] if not self.lead_byte & 0x80 else 0
             elif p[7] in (0xFE, 0xFD):
                 self.stats[124] = 1 if p[7] == 0xFE else 0; n[3] = 1; n[6] = self.stats[124]
             else:
