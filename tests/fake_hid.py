@@ -32,6 +32,8 @@ PATH_MOUSE, PATH_KBD, PATH_VENDOR_DECOY, PATH_VENDOR_CFG, PATH_BL = _paths(APP_P
 
 
 class SimMouse:
+    pl = bytearray(168)                     # the button-pin logger block (control bytes + ring), see out/stats_patch.py PL_*
+    pincnf = [0] * 12
     lead_byte = 0                       # the dynamic-lead build: saved lead byte (bits 6/7 = tracking / dynamic lead off)
     """The wired mouse by default. With `regions` ({target: (base, image)}) and the receiver PIDs it is the
     8K receiver: one flash region per MCU, selected by the packet's target byte, as the panel drives it."""
@@ -173,26 +175,43 @@ class SimMouse:
                 self.stats[:124] = bytes(124); self.stats[128:176] = bytes(48); self.stats[180:188] = bytes(8); self.stats[190] = 0; n[3] = 1; n[6] = self.stats[124]
             elif p[7] in (0xFC, 0xFB):
                 self.stats[176] = 0 if p[7] == 0xFC else 1; n[3] = 1; n[6] = 1 - self.stats[176]
-            elif p[7] == 0xFA and getattr(self, "auto", False):
-                n[3] = 3; n[6] = 1; n[7] = (self.lead_byte & 0x3F) * 4 or 80; n[8] = 4 | self.lead_byte >> 6
+            elif p[7] == 0xFA and getattr(self, "click", False):
+                n[3] = 3; n[6] = 1; n[7] = (self.lead_byte & 7) * 16 or 80; n[8] = (self.lead_byte >> 3) + 0x20
             elif p[7] == 0xFA:
                 lead = (self.stats[178] | self.stats[179] << 8) or 80
                 n[3] = 3; n[6] = 1 - self.stats[176]; n[7], n[8] = lead & 255, lead >> 8
+            elif getattr(self, "click", False) and 0x80 <= p[7] <= 0x87:
+                self.lead_byte = (self.lead_byte & ~7) | (p[7] - 0x80); n[3] = 1; n[6] = p[7] - 0x80
             elif 0x80 <= p[7] <= 0xBF:
                 v = (p[7] - 0x80) * 4; self.stats[178], self.stats[179] = v & 255, v >> 8; n[3] = 1; n[6] = v // 4
             elif p[7] in (0xF9, 0xF8, 0xF7) and getattr(self, "track", False):
                 if p[7] != 0xF7:
                     self.stats[177] = 1 if p[7] == 0xF9 else 0
                 n[3] = 1; n[6] = self.stats[177]
-            elif p[7] in (0xF9, 0xF8, 0xF6, 0xF5) and getattr(self, "auto", False):     # the dynamic-lead build: switches saved in the lead byte
-                bit = 0x40 if p[7] in (0xF9, 0xF8) else 0x80
-                off = p[7] in (0xF8, 0xF5)
-                self.lead_byte = (self.lead_byte & ~bit) | (bit if off else 0)
-                if bit == 0x80:
-                    self.stats[127] = 0
-                n[3] = 1; n[6] = 0 if off else 1
-            elif p[7] == 0xF4 and getattr(self, "auto", False):
-                n[3] = 1; n[6] = self.stats[127] if not self.lead_byte & 0x80 else 0
+            elif p[7] in (0xD0, 0xD1, 0xD2, 0xD5, 0xD6) and getattr(self, "pinlog", False):          # the button-pin logger
+                pl = self.pl
+                if p[7] == 0xD0:
+                    pl[:] = bytes(len(pl)); pl[0] = 1; n[3] = 1; n[6] = 1
+                elif p[7] == 0xD1:
+                    pl[0] = 0; n[3] = 1; n[6] = 0
+                elif p[7] == 0xD6:
+                    pl[2] = 0; n[3] = 1; n[6] = 0
+                elif p[7] == 0xD5:
+                    q = pl[2]; n[3] = 3; n[6:9] = pl[q:q + 3]; pl[2] = q + 3
+                else:
+                    pl[0] = 0
+                    for i, v in enumerate(self.pincnf):
+                        pl[12 + 4 * i:16 + 4 * i] = v.to_bytes(4, "little")
+                    n[3] = 1; n[6] = 1
+            elif getattr(self, "click", False) and (p[7] in (0xF9, 0xF8) or p[7] in (0xE0, 0xE1, 0xE2, 0xE4, 0xE5, 0xE6, 0xF0, 0xF1, 0xF2)):     # the click build
+                if p[7] in (0xF9, 0xF8):
+                    self.lead_byte = (self.lead_byte & ~0x08) | (0 if p[7] == 0xF9 else 0x08)
+                    n[3] = 1; n[6] = 1 if p[7] == 0xF9 else 0
+                else:
+                    base, m = p[7] & 0xFC, p[7] & 3
+                    mask, val = {0xE0: (0x30, m << 4), 0xE4: (0xC0, m << 6), 0xF0: (0xF0, m * 0x50)}[base]
+                    self.lead_byte = (self.lead_byte & ~mask) | val
+                    n[3] = 1; n[6] = m
             elif p[7] in (0xFE, 0xFD):
                 self.stats[124] = 1 if p[7] == 0xFE else 0; n[3] = 1; n[6] = self.stats[124]
             else:

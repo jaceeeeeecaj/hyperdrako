@@ -78,6 +78,13 @@ FPS_SITES = {"B": (0x0E0839D4, 0x0E0839DC, 0x0E0839F4, 0x0E0839FC, 0x0E083A14), 
              "C": (0x0E083CD2, 0x0E083CDA, 0x0E083CF2, 0x0E083CFA, 0x0E083D12),   # in FPS_FIELDS order
              "D": (0x0E083FF8, 0x0E084000, 0x0E084018, 0x0E084020, 0x0E084038),
              "copy2": (0x0E0846DE, 0x0E0846E6, 0x0E0846FE, 0x0E084706, 0x0E08471E)}
+CE_RETIRED = False                    # set by stats_patch (click build): CE mode's script D is gone (its flash is cave), so it has no frame-rate sites
+
+
+def fps_sites():
+    return {k: v for k, v in FPS_SITES.items() if not (CE_RETIRED and k == "D")}
+
+
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units)
@@ -313,7 +320,7 @@ def fps_lines(tab):
 def fps_site_edits(wfps):
     sp = _sp()
     e = []
-    for script, sites in FPS_SITES.items():
+    for script, sites in fps_sites().items():
         for j, site in enumerate(sites):
             stub = FPS_STUBS.index((FPS_FIELDS[j][1], FPS_STOCK[script][j]))
             e.append(("fps_site", site, sp.assemble([f"bl #{wfps + 8 * stub:#x}"], site)))
@@ -672,8 +679,10 @@ def db_checks(stock, pat, F, out=print):
             out_.append((page, r, v))
         return out_
     scripts = {"B": sp.SCRIPT["B"], "C": sp.SCRIPT["C"], "D": sp.SCRIPT["D"], "copy2": sp.SCRIPT["copy2"]}
+    if CE_RETIRED:
+        del scripts["D"]
     fps = fps_present(stock, pat)
-    hooked = FPS_SITES if fps else HF_SITES
+    hooked = fps_sites() if fps else HF_SITES
     base = bytearray(pat)                   # the same image with only the frame-rate sites back to stock bytes
     for sites in hooked.values():
         for site in sites:
@@ -682,7 +691,7 @@ def db_checks(stock, pat, F, out=print):
     base = bytes(base)
     if fps:
         # the sites hold exactly the stock "movs r1, #v; movs r0, #reg" the stubs reproduce
-        for script, sites in FPS_SITES.items():
+        for script, sites in fps_sites().items():
             for j, site in enumerate(sites):
                 o = site - sp.IMAGE_BASE
                 if stock[o:o + 4] != bytes([FPS_STOCK[script][j], 0x21, FPS_FIELDS[j][1], 0x20]):

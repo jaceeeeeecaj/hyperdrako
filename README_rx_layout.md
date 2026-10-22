@@ -48,15 +48,15 @@ every power-up) plus the same feed. The two feed functions sit behind the track 
 ./ko1 cfg lock-track on        # idle tracking is live only
 ```
 
-## The one mouse firmware: `ABLODLOCKDBTRACKAUTORX`
+## The one mouse firmware: `ABLODLOCKDBTRACKCLICKRX`
 
-Idle tracking, the dynamic lead and the dock status feed. Tracking and the dynamic lead are saved mouse settings (on in a fresh image). The two
-feed functions are split between the two spare code areas (`XS` after the copy1 body, `PD` after the copy3 body). The dock
-side is the same `RXLAYOUT`. The dock screen shows the saved lead, not the auto lead in use (`ko1 cfg get lock-auto`).
+Idle tracking, the two-contact click modes (`README_click.md`) and the dock status feed. Tracking and the click mode are saved mouse
+settings (a fresh image: tracking on, stock clicks). The two feed functions sit behind the GET wrapper in the copy1 body. The dock side
+is the same `RXLAYOUT`; its PHASE LOCK number is the saved lead.
 
 ```
-./ko1 patch ABLODLOCKDBTRACKAUTORX official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex
+./ko1 patch ABLODLOCKDBTRACKCLICKRX official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex
 ./ko1 patch RXLAYOUT official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
-./ko1 fw flash patched_ABLODLOCKDBTRACKAUTORX.hex
+./ko1 fw flash patched_ABLODLOCKDBTRACKCLICKRX.hex
 ./ko1 fw --device receiver flash patched_RXLAYOUT_APP.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
 ```

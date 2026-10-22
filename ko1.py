@@ -3,7 +3,7 @@
 ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
 
   ko1 fetch [--receiver]            download the official mouse (or 8K receiver) firmware (SHA-256 checked)
-  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX (or a spec .json), then check it
+  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBPINLOG (or a spec .json), then check it
   ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
@@ -26,7 +26,7 @@ STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
 PROFILES = ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB", "ABLODLOCKDBRX", "ABLODLOCKDBTRACK",
-            "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKAUTO", "ABLODLOCKDBTRACKAUTORX")
+            "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBPINLOG")
 RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
     "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
             "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d"),
@@ -74,7 +74,7 @@ def spec_path(profile):
         return p
     if os.path.exists(profile):
         return profile
-    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX or a path to a patch_spec .json")
+    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBPINLOG or a path to a patch_spec .json")
 
 
 def cmd_patch(argv):
@@ -83,7 +83,7 @@ def cmd_patch(argv):
         prog="ko1 patch",
         description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
     ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
-                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKAUTO, ABLODLOCKDBTRACKAUTORX or a path to a patch_spec .json (default AB); "
+                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODDB, ABLODLOCKDB, ABLODSTATSDB, ABLODLOCKDBRX, ABLODLOCKDBTRACK, ABLODLOCKDBTRACKRX, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBPINLOG or a path to a patch_spec .json (default AB); "
                          "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
     ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",

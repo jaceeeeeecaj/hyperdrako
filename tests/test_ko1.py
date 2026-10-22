@@ -389,9 +389,9 @@ def test_rx_layout_builds_reproducible_and_checked():
     for tool, stock, name, hexname in (("rx_layout_patch.py", RX_APP, "RXLAYOUT_APP", "patched_RXLAYOUT_APP.hex"),
                                        ("rx_link_patch.py", STOCK, "ABLODLOCKDBRX", "patched_ABLODLOCKDBRX.hex"),
                                        ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKRX", "patched_ABLODLOCKDBTRACKRX.hex"),
-                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKAUTORX", "patched_ABLODLOCKDBTRACKAUTORX.hex")):
+                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKCLICKRX", "patched_ABLODLOCKDBTRACKCLICKRX.hex")):
         spec = os.path.join(d, name + ".json")
-        base = (["--base", "ABLODLOCKDBTRACKAUTO"] if name.endswith("AUTORX") else
+        base = (["--base", "ABLODLOCKDBTRACKCLICK"] if name.endswith("CLICKRX") else
                 ["--base", "ABLODLOCKDBTRACK"] if name.endswith("TRACKRX") else [])
         r = run_(os.path.join(out, tool), "spec", stock, *base, "-o", spec)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -408,7 +408,7 @@ def test_rx_layout_builds_reproducible_and_checked():
     r = run_(os.path.join(out, "verify_patch.py"), STOCK, hexout, os.path.join(out, "patch_spec_ABLODLOCKDBRX.json"))
     assert r.returncode == 0, r.stdout[-3000:]
     # the two long lock/debounce checks (this build and the dynamic-lead build) run side by side
-    hexa = os.path.join(d, "patched_ABLODLOCKDBTRACKAUTORX.hex")
+    hexa = os.path.join(d, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
     slow = [subprocess.Popen([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, h],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for h in (hexout, hexa)]
     # the status message end to end: mouse -> radio fragments -> dock Cpurad -> shared block -> dock app core -> screen
@@ -418,7 +418,7 @@ def test_rx_layout_builds_reproducible_and_checked():
     r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
              "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, RX_APP)
     assert r.returncode != 0, "the stock dock app core must fail the pair check"
-    # the dynamic-lead build with the feed: full lock/track/auto/debounce check and the pair check
+    # the click build with the feed: full lock/track/click/debounce check and the pair check
     r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexa, os.path.join(ROOT, "official-firmware",
              "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
     assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
@@ -426,7 +426,7 @@ def test_rx_layout_builds_reproducible_and_checked():
     r = run_(os.path.join(out, "rx_verify_patch.py"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"),
              os.path.join(out, "patch_spec_RXLAYOUT_APP.json"), "--boot-steps", "20000")
     assert r.returncode == 0, r.stdout[-3000:]
-    for proc, want in zip(slow, ("", "auto sim")):
+    for proc, want in zip(slow, ("", "")):
         text = proc.communicate()[0]
         assert proc.returncode == 0 and "RESULT: PASS" in text and want in text, text[-3000:]
 
@@ -491,14 +491,24 @@ def test_track_build_reproducible_and_checked():
     assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACK.hex"]
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hexout], capture_output=True, text=True)
     assert r.returncode == 0 and "track sim" not in r.stderr and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    # dynamic lead: the spec regenerates, the hex matches; the full check runs in test_rx_layout_builds_reproducible_and_checked on the build with RX
+    # click build: the spec regenerates, the hex matches; the full check runs in test_rx_layout_builds_reproducible_and_checked on the build with RX
     spec3 = os.path.join(d, "s3.json")
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db,track,auto", "-o", spec3], capture_output=True, text=True)
-    assert r.returncode == 0 and open(spec3, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACKAUTO.json"), "rb").read()
+                        "--features", "lock,db,track,click", "-o", spec3], capture_output=True, text=True)
+    assert r.returncode == 0 and open(spec3, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACKCLICK.json"), "rb").read()
     hex3 = os.path.join(d, "t3.hex")
     r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec3, hex3], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(hex3, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACKAUTO.hex"]
+    assert r.returncode == 0 and hashlib.sha256(open(hex3, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACKCLICK.hex"]
+    # the button-pin logger (diagnostic): the spec regenerates, the hex matches; the full check runs below
+    spec4 = os.path.join(d, "s4.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
+                        "--features", "lock,db,pinlog", "-o", spec4], capture_output=True, text=True)
+    assert r.returncode == 0 and open(spec4, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBPINLOG.json"), "rb").read()
+    hex4 = os.path.join(d, "t4.hex")
+    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec4, hex4], capture_output=True, text=True)
+    assert r.returncode == 0 and hashlib.sha256(open(hex4, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBPINLOG.hex"]
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hex4], capture_output=True, text=True)
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
     # ABLODLOCKDB must still regenerate byte for byte
     spec2 = os.path.join(d, "s2.json")
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
@@ -590,26 +600,61 @@ def test_cfg_stats():
     assert code == 0 and "idle tracking on" in out and sim.stats[177] == 1, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-track", "off"])
     assert code == 0 and "lock-track: off  OK" in out and sim.stats[177] == 0, out
-    # dynamic lead (ABLODLOCKDBTRACKAUTO): absent on this simulated build, then present with the switches saved in the lead byte
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto", "on"])
-    assert code != 0 and "ABLODLOCKDBTRACKAUTO" in out, out
+    # click build (ABLODLOCKDBTRACKCLICK): absent on this simulated build, then present with the switches saved in the lead byte
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])
+    assert code != 0 and "ABLODLOCKDBTRACKCLICK" in out, out
     sim.track = False
-    sim.auto = True
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto"])
-    assert code == 0 and "dynamic lead on, lead 80 us" in out and sim.lead_byte == 0, out          # a fresh image: both on
+    sim.click = True
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode"])
+    assert code == 0 and "left stock, right stock" in out and sim.lead_byte == 0, out                  # a fresh image: stock clicks, tracking on
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
     assert code == 0 and "idle tracking on" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-auto", "off"])
-    assert code == 0 and "lock-auto: off" in out and "saved on the mouse" in out and sim.lead_byte == 0x80, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])               # a mode alone sets both buttons
+    assert code == 0 and "left fast, right fast" in out and sim.lead_byte == 0x50, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])
+    assert code == 0 and "left safe, right fast" in out and sim.lead_byte == 0x60, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "click-right", "stock"])
+    assert code == 0 and "left safe, right stock  OK" in out and "saved on the mouse" in out and sim.lead_byte == 0x20, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "off"])
-    assert code == 0 and "idle tracking off" in out and sim.lead_byte == 0xC0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "lock-auto"])
-    assert code == 0 and "off" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-auto", "on"])
-    assert code == 0 and "dynamic lead on" in out and sim.lead_byte == 0x40, out
+    assert code == 0 and "idle tracking off" in out and sim.lead_byte == 0x28, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-left"])
+    assert code == 0 and "safe" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-mode"])
+    assert code == 0 and "left safe, right stock" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "200"])
+    assert code != 0 and "0..112" in out and sim.lead_byte == 0x28, out                               # the click build's lead: 0..112 in steps of 16
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "40"])
+    assert code != 0 and "steps of 16" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "96"])
+    assert code == 0 and "lead 96 us" in out and sim.lead_byte == 0x2E, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "both", "stock"])
+    assert code == 0 and "left stock, right stock" in out and sim.lead_byte == 0x0E, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
-    assert code == 0 and "idle tracking on" in out and sim.lead_byte == 0, out
-    sim.auto = False
+    assert code == 0 and "idle tracking on" in out and sim.lead_byte == 0x06, out
+    sim.click = False
+    # button-pin logger (ABLODLOCKDBPINLOG, diagnostic)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
+    assert code != 0 and "ABLODLOCKDBPINLOG" in out, out
+    sim.pinlog = True
+    sim.pl = bytearray(168)
+    sim.pincnf = [0x00000002] * 12
+    sim.pincnf[2] = 0x000C0008 | 0x00030004                       # P0.08: pull-up, sense low (as an example)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
+    assert code == 0 and "logging" in out and sim.pl[0] == 1, out
+    bit = ko1_cfg.PL_BIT
+    idle = (1 << bit["P0.08"]) | (1 << bit["P2.10"])                  # both main pins high (released)
+    # a left click: P0.08 goes low, P2.10 stays high; later P0.08 goes high again
+    for k, (st, ts) in enumerate(((idle, 1), (idle & ~(1 << bit["P0.08"]), 40), (idle, 70))):
+        sim.pl[12 + 8 * k:20 + 8 * k] = st.to_bytes(4, "little") + ts.to_bytes(4, "little")
+    sim.pl[8:12] = (100).to_bytes(4, "little")
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "show", "--rate", "2000"])
+    assert code == 0 and "3 state changes in 100 ticks (one tick = 500 us)" in out, out
+    assert "P0.08 1->0" in out and "P0.08 0->1" in out and "P2.10 1->0" not in out, out
+    assert " 19500 " in out and "34500 " in out, out                   # (40 - 1) and (70 - 1) ticks of 500 us
+    assert sim.pl[0] == 0
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "cfg"])
+    assert code == 0 and "P0.08  0x000f000c" in out and "up" in out and "low" in out, out
+    sim.pinlog = False
     # inline forms: set/get lock, lock-lead
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-lead", "96"])
     assert code == 0 and "lock-lead: 40 us -> 96 us  OK" in out, out

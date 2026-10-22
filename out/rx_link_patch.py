@@ -48,38 +48,52 @@ DIRTY = 0x2300AACE                                   # "send report 9" flag
 PROFILE = "ABLODLOCKDBRX"
 # base profile -> (first free byte of the copy3 tail, resulting profile). The TRACK build's own cave is 140 bytes
 # longer, so the two functions (68 bytes) go behind it (0x0E084C32 .. 0x0E084CA4 is free there).
-# The dynamic-lead build fills the two spare code areas almost to the end: XS (52 bytes) goes behind the copy1 body, PD (18, at an
-# address = 2 mod 4 so its literal needs no padding) behind the copy3 body. Their addresses follow the build's own cave sizes.
+# The click build keeps its switches in the saved lead byte (bits 0-4 lead / 4, bit 5 tracking off, bits 6-7 click mode) and has room
+# in the copy1 body: XS (52 bytes with the lead mask) and PD (18, at an address = 2 mod 4 so its literal needs no padding) go
+# behind it, back to back; the addresses follow the build's own cave sizes.
 BASES = {"ABLODLOCKDB": (0x0E084BA8, "ABLODLOCKDBRX", None), "ABLODLOCKDBTRACK": (0x0E084C34, "ABLODLOCKDBTRACKRX", None),
-         "ABLODLOCKDBTRACKAUTO": (0x0E084BA8, "ABLODLOCKDBTRACKAUTORX", "auto")}
+         "ABLODLOCKDBTRACKCLICK": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKRX", "click")}
 RX_TYPE4_DATA = 0x230083B1 - 0x230083A6      # receiver Cpurad: type-4 buffer 0x230083A5 (+1 data) .. next buffer 0x230083B1
 CURRENT = "ABLODLOCKDB"
 FIXED = None                                         # name -> address when the two functions live in different caves
 REGIONS = ((0x0E084BA8, 0x0E084CA4),)                # byte ranges the functions may use (the base build leaves them untouched)
 
 
+MASK, SHIFT = None, 2                                # lead mask and shift (lead = (byte & MASK) << SHIFT us) of the saved byte; the click build: 7 and 4
+
+
 def configure(base):
-    global CAVE_AT, PROFILE, FIXED, REGIONS, CURRENT
+    global CAVE_AT, PROFILE, FIXED, REGIONS, CURRENT, MASK, SHIFT
     CURRENT = base
     CAVE_AT, PROFILE, FIXED = BASES[base]
     REGIONS = ((CAVE_AT, CAVE_END),)
-    if FIXED == "auto":
+    MASK, SHIFT = None, 2
+    if FIXED == "click":
         import stats_patch as sp
-        ends = {start: start + len(code) for start, code in sp.build_cave(("lock", "db", "track", "auto"))[0]}
-        xs = (ends[sp.CAVE] + 3) & ~3
-        pd = ends[sp.CAVE2] + (2 if ends[sp.CAVE2] % 4 == 0 else 0)
-        sp.build_cave(("lock", "db"))                # leave stats_patch's module state as it was
+        dp = sp._dp()
+        saved = (sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, dp.CE_RETIRED)
+        try:
+            blobs = sp.build_cave(("lock", "db", "track", "click"))[0]
+        finally:
+            sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, dp.CE_RETIRED = saved
+        end = max(a + len(c) for a, c in blobs if a == sp.CAVE)
+        xs = (end + 3) & ~3
+        MASK, SHIFT = sp.LEAD_MASK, sp.LEAD_SHIFT
+        FIXED = {"XS": xs, "PD": 0}
+        xs_len = len(sp.assemble(functions()["XS"], xs))
+        pd = xs + xs_len
+        pd += 2 if pd % 4 == 0 else 0
         FIXED = {"XS": xs, "PD": pd}
-        REGIONS = ((xs, sp.CAVE_END), (pd, sp.CAVE2_END))
+        REGIONS = ((xs, sp.CAVE_END),)
 
 
 def functions():
-    # the dynamic-lead build keeps its switches in the top two bits of the saved lead byte
-    mask = ["and r2, r2, #0x3f"] if FIXED else []
+    # the click build keeps its switches in the top three bits of the saved lead byte
+    mask = [f"and r2, r2, #{MASK:#x}"] if MASK else []
     return {
         # r1 = message buffer {len, pad, payload[0..7], ...}; r0 = 4. Clobbers r2 only.
         "XS": ["movs r2, #11", "strb r2, [r1]", f"movs r2, #{MAGIC:#x}", "strb r2, [r1, #10]",
-               f"ldr r2, [pc, #{28 + 4 * len(mask)}]", "ldrb r3, [r2]", "ldrb r2, [r2, #1]", *mask, "lsls r2, r2, #2", "cbnz r2, keep",
+               f"ldr r2, [pc, #{28 + 4 * len(mask)}]", "ldrb r3, [r2]", "ldrb r2, [r2, #1]", *mask, f"lsls r2, r2, #{SHIFT}", "cbnz r2, keep",
                f"movs r2, #{LEAD_DEFAULT}", "keep:", "tst r3, #2", "beq on", "movs r2, #0", "on:", "strb r2, [r1, #11]",
                "ldr r2, [pc, #12]", "ldrb r2, [r2]", "strb r2, [r1, #12]", f"b.w #{SEND_FN:#x}",
                f".word {FLAGS:#x}", f".word {HOPIDX:#x}"],
@@ -159,6 +173,18 @@ def present(stock, pat):
         return False
     finally:
         configure(keep)
+
+
+def select(stock, pat):
+    """Configure for the base build whose feed call sites `pat` carries; returns its name (None: leaves the default)."""
+    for base in BASES:
+        configure(base)
+        _, sites, _ = build()
+        if all(bytes(pat[a - IMAGE_BASE:a - IMAGE_BASE + len(c)]) == c != bytes(stock[a - IMAGE_BASE:a - IMAGE_BASE + len(c)])
+               for _, a, c in sites):
+            return base
+    configure("ABLODLOCKDB")
+    return None
 
 
 SITES = {SITE_SEND, SITE_PERIODIC}
@@ -322,7 +348,7 @@ def _check(a):
                  0x2300AE83: b"\x01",                                   # report path enabled
                  0x230064F4: bytes([rng.randrange(0, 3)]),              # active profile
                  0x2300A974: bytes([rng.randrange(0, 2)]),
-                 FLAGS: bytes([rng.getrandbits(8)]), FLAGS + 1: bytes([rng.choice((0, 1, 20, 63) + ((0x40 | 20, 0x80 | 63, 0xC0, 0xC0 | 1) if FIXED else ()))]), HOPIDX: bytes([rng.getrandbits(8)])}
+                 FLAGS: bytes([rng.getrandbits(8)]), FLAGS + 1: bytes([rng.choice((0, 1, 5, 7) + ((0x08 | 5, 0x10 | 7, 0xC0, 0xF0 | 1, 0xFF) if MASK else (20, 63)))]), HOPIDX: bytes([rng.getrandbits(8)])}
         res = []
         for img in (stock, pat):
             e = Emu(img)
@@ -339,7 +365,7 @@ def _check(a):
             bad.append(f"trial {trial}: sends {len(sent_s)}/{len(sent_p)}")
             continue
         bs, bp = sent_s[0][2], sent_p[0][2]
-        lock_us = 0 if fixed[FLAGS][0] & F_LOCK_OFF else ((fixed[FLAGS + 1][0] & (0x3F if FIXED else 0xFF)) * 4 or LEAD_DEFAULT)
+        lock_us = 0 if fixed[FLAGS][0] & F_LOCK_OFF else ((fixed[FLAGS + 1][0] & (MASK or 0xFF)) << SHIFT or LEAD_DEFAULT)
         if sent_s[0][1] != 4 or sent_p[0][1] != 4:
             bad.append(f"trial {trial}: message type {sent_s[0][1]}/{sent_p[0][1]}")
         if bs[0] != 8 or bp[0] != 11:

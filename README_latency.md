@@ -181,9 +181,8 @@ budget (about 40-55 extra instructions per idle slot end, only while on) and the
 
 Status: checked in emulation (reference model, closed loop with 1-2 s pauses at +-60..80 ppm), **not run on a mouse**.
 
-## Dynamic lead (`ABLODLOCKDBTRACKAUTO`, experimental)
+## Idle tracking as a saved setting (`ABLODLOCKDBTRACKCLICK`)
 
-The one firmware to flash (`ABLODLOCKDBTRACKAUTORX` adds the dock feed). Idle tracking and the dynamic lead are **mouse
-settings, saved like the others** (`ko1 cfg lock-track on|off`, `ko1 cfg lock-auto on|off`; both on in a fresh image). The auto
-lead starts from the saved lead (`lock-lead`); two builds in a row that missed their slot raise it by 4 us (up to 116), and a
-trial every 2048 motion retimes lowers it by 4 us (down to 32). Design, checks and what is not proven: `out/lock_v2_report.md`.
+The single mouse firmware (`ABLODLOCKDBTRACKCLICKRX`, see `README_click.md`) keeps idle tracking as a saved mouse setting, on in a fresh
+image: `ko1 cfg lock-track on|off`. The lead is 0..124 us there (five bits; the top three bits of the saved byte hold the tracking
+switch and the click mode). An adaptive lead was tried and dropped (`out/lock_v2_report.md`).

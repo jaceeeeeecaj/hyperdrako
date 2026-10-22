@@ -1,0 +1,103 @@
+# Two-contact clicks: stock, fast and safe (`ABLODLOCKDBTRACKCLICK[RX]`)
+
+**Status:** built and checked in emulation (reference models, the real debounce engine on two-contact traces, mutation checks).
+**Not yet run on a mouse.** This is the single mouse firmware: it includes the phase lock, idle tracking, the debounce and frame-rate
+settings, the dock status feed (`...CLICKRX`) and the click modes. CE mode is gone (see "What it costs").
+
+## The hardware (measured with the pin logger, `README_pinlog.md`)
+
+The left and right switches are SPDT with both contacts on MCU pins:
+
+| Switch | NC (top, low at rest) | NO (bottom, high at rest) |
+|---|---|---|
+| Left | P0.08 | P0.05 |
+| Right | P2.10 | P2.09 |
+
+A press leaves NC first and reaches NO 0.25-2 ms later (slow presses up to 3 ms); a release is the mirror image. The stock firmware
+reports a press about 0.5 ms after NO closes, and a release a few ms after NO opens (the debounce settings of this build).
+
+## Modes (`ko1 cfg click-mode [left|right|both] stock|fast|safe`, saved on the mouse, chosen per button)
+
+| Mode | Press is reported when | Release is reported when |
+|---|---|---|
+| `stock` (default) | exactly as before (stock engine and the DB build's debounce) | as before |
+| `fast` | NC has been open for 300 us, rounded up to whole report ticks (3 ticks at 8 kHz, 2 at 4 kHz, 1 at 2 kHz and below) | NC has been closed for the same time |
+| `safe` | NC is open **and** NO is closed | NC is closed **and** NO is open |
+
+* `safe` is a latch: anything else keeps the state. A bounce on one contact cannot make a second click, a partial press that never
+  reaches NO gives no click, and it needs no debounce timer (works with debounce 0).
+* `fast` fires as the leaf leaves the top contact, 1-1.5 ms before `stock` or `safe` (emulated: 2250 us against 3500 us at 8 kHz on the
+  reference click). The 300 us filter rejects the 250 us NC lift seen at rest. A real partial press (NC open for 2 ms, NO never
+  reached) gives a click, which is what "fast" means. **At 1 kHz the filter is one tick (1 ms), so a lift that straddles a tick gives a
+  1 ms click: use fast at 4 kHz or more.**
+* Both modes work by polling at the report tick, so a click is reported up to one tick after the contact change (125 us at 8 kHz,
+  250 us at 4 kHz, 1 ms at 1 kHz). They are not interrupt-driven; the stock interrupt path is left exactly as it is.
+
+## How it works
+
+1. **Reading:** the report tick (`0x0E07CCF2`, which starts the sensor burst; it also runs on the cable and while still) now calls
+   `WCLK` first. It reads the input registers of P0 and P2, keeps a logical state and a filter count per button, and on a change
+   reports through the firmware's own click report function `0x230016AC` with the arguments the debounce engine would use (the action
+   byte and the binding pointer of the active profile at `0x2300AA21 + 7p + 16 idx`). Everything downstream (bindings, macros,
+   the HID report) is unchanged.
+2. **Suppressing the stock report:** the first 8 bytes of that function (RAM code, flash `0x0E087508`) jump to `WDSP`. In fast and safe
+   mode a report for button 2 or 3 that does not come from `WCLK` is dropped. The stock engine and its GPIO interrupt re-arming keep
+   running untouched; only its report for the two buttons disappears. Other buttons, the wheel, stock mode and the value 3 (which is not
+   a mode) behave as stock.
+3. **Switching back:** `WCLK` also releases a click that fast or safe left pressed when you set `stock` again.
+
+## Settings and commands
+
+The saved lead byte (image tail `+5`) is now `right << 6 | left << 4 | tracking_off << 3 | lead / 16`: **the lead is 0..112 us in steps of
+16** (it was 0..252 in steps of 4; 0 still means the default 80). The left and right buttons each have their own mode, so for example
+the left can be `fast` and the right `safe`. A fresh image has stock clicks and tracking on.
+
+```
+ko1 cfg click-mode                  # show both buttons
+ko1 cfg click-mode fast             # both buttons
+ko1 cfg click-mode left safe        # one button (left, right or both)
+ko1 cfg set click-right fast        # the same through set / get: click-mode, click-left, click-right
+ko1 cfg lock-track on|off           # idle tracking, saved
+ko1 cfg lock-lead 96                # 0..112 us in steps of 16 on this build; keeps the other settings
+ko1 cfg show                        # lists both click modes and tracking
+```
+
+GET `0x96` `[7]`: `0xF9`/`0xF8` tracking on/off (reply 1/0); click mode stock/fast/safe (reply the mode) of the left button `0xE0..0xE2`, the
+right button `0xE4..0xE6`, both `0xF0..0xF2`; `0x80..0x87` the lead (x 16 us); `0xFA` status: `[7]` lead us, `[8]` = `(saved byte >> 3) + 0x20`
+(bit 0 tracking off, bits 1-2 left mode, bits 3-4 right mode, bit 5 = this build, which is how `ko1 cfg` recognises it).
+
+## What it costs
+
+* **CE mode is removed.** Its sensor script (`0x0E083F4E..0x0E084324`, 982 bytes, called only from the mode dispatch) is a third spare
+  code area now; the dispatch entry and the call site are retired the same way copy1/copy3 were, and its frame-rate presets go with it.
+  Selecting CE in the panel does nothing.
+* **The dynamic lead is gone** (`out/lock_v2_report.md`).
+* **Lead range** 0..112 us in steps of 16 us (the settings byte had to share its bits with the two modes).
+
+## Checks (`ko1 patch` runs them; `stats_patch.py check`)
+
+* **Poller:** 14400 ticks against a Python model for twelve left/right mode pairs (including the unused value 3) and the four report rates: the reports made (button, pressed,
+  action byte, binding pointer), the state and filter counters, the injection flag, and that the sensor burst is still reached with its
+  own arguments.
+* **Hook:** 216 cases over nine mode pairs: stock mode, mode 3, other buttons, a button whose own mode is stock and our own reports run the
+  function exactly as the stock image does (same calls, same writes, callee-saved registers kept); a stock report for a left or right
+  button in fast or safe mode returns at once.
+* **Whole chain:** 81 cases run the real debounce engine (every edge of both contacts), the hook and the poller on nine traces (clean and
+  short clicks, NO bounce, NC bounce, lifts without NO, a slow press, a double click) at 8, 4 and 1 kHz: stock mode (even with the right button in another mode) equals the same build
+  without the hook; fast and safe equal the model; presses and releases always pair up.
+* Mutation checks (a wrong mode compare, filter rounding, button range and latch each fail the checks); commands, saved bits and status;
+  the independent verifier (retired scripts skipped); the older builds still pass.
+
+## First flash and hardware test
+
+```
+./ko1 patch ABLODLOCKDBTRACKCLICKRX official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex
+./ko1 patch RXLAYOUT official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+sudo ./ko1 fw flash patched_ABLODLOCKDBTRACKCLICKRX.hex
+sudo ./ko1 fw --device receiver flash patched_RXLAYOUT_APP.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+sudo ./ko1 cfg click-mode left safe    # try safe first, then fast; each button on its own
+```
+
+Test plan: click normally in `safe` and `fast` for a while at 4 kHz or more; look for missed or double clicks (the main risks are an
+untested interaction with sleep and wake, and fast mode on a switch that chatters). `ko1 cfg set click-mode stock` returns to the old
+behaviour at once. If a button misbehaves, flash `patched_ABLODLOCKDBTRACKRX.hex` (no click modes).

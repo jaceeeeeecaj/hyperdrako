@@ -317,9 +317,9 @@ class Mouse:
         return bool(self._stats_req(0xFC if on else 0xFB)[6])
 
     def lock_track(self, on=None):
-        """Idle tracking: keep the read phase pinned to the radio slots while the mouse is still. ABLODLOCKDBTRACKAUTO[RX]
-        saves the setting with the other mouse settings (on in a fresh image); ABLODLOCKDBTRACK keeps it live only (off after
-        power-up). on=None asks. Returns the state."""
+        """Idle tracking: keep the read phase pinned to the radio slots while the mouse is still. The click build
+        (ABLODLOCKDBTRACKCLICK[RX]) saves the setting with the other mouse settings (on in a fresh image); ABLODLOCKDBTRACK keeps
+        it live only (off after power-up). on=None asks. Returns the state."""
         sw = self.lock_switches()
         if sw is not None:
             if on is not None and self._stats_req(0xF9 if on else 0xF8)[6] != int(bool(on)):
@@ -333,17 +333,66 @@ class Mouse:
             raise CfgError("the mouse did not answer the idle-tracking command: it is not running ABLODLOCKDBTRACK")
         return bool(r)
 
-    def lock_auto(self, on=None):
-        """Dynamic lock lead (ABLODLOCKDBTRACKAUTO[RX]): the firmware raises the lead when frames miss their slot and lowers
-        it slowly. Saved with the other mouse settings (on in a fresh image; it starts from the saved lead). on=None asks.
-        Returns the lead in use in us, 0 when off."""
-        if self.lock_switches() is None:
-            raise CfgError("the mouse did not answer the dynamic-lead command: it is not running ABLODLOCKDBTRACKAUTO")
-        if on is not None and self._stats_req(0xF6 if on else 0xF5)[6] != int(bool(on)):
-            raise CfgError("the mouse did not confirm the dynamic-lead setting")
-        if not self.lock_switches()[1]:
-            return 0
-        return self._stats_req(0xF4)[6] or self.lock_status()[1]          # (0 until the first lookup: the saved lead)
+    def click_mode(self, button="both", mode=None):
+        """Two-contact click mode of the left and right button (ABLODLOCKDBTRACKCLICK[RX]): "stock" (the firmware's own click, taken
+        when the leaf reaches the bottom contact plus its debounce), "fast" (when the leaf leaves the top contact) or "safe" (when the
+        leaf has left the top contact and reached the bottom one; released when it is back on top and off the bottom). Saved with the
+        other mouse settings. `button` is "left", "right" or "both". mode=None asks. Returns (left mode, right mode) as names."""
+        sw = self.lock_switches()
+        if sw is None:
+            raise CfgError("the mouse did not answer the click-mode command: it is not running ABLODLOCKDBTRACKCLICK")
+        if mode is not None:
+            want = CLICK_MODES.index(mode)
+            base = {"left": 0xE0, "right": 0xE4, "both": 0xF0}[button]
+            if self._stats_req(base + want)[6] != want:
+                raise CfgError("the mouse did not confirm the click mode")
+            sw = self.lock_switches()
+        return CLICK_MODES[sw[1]], CLICK_MODES[sw[2]]
+
+    # ---- button-pin logger (ABLODLOCKDBPINLOG, a diagnostic build)
+    def _pl_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the pin-logger command: it is not running ABLODLOCKDBPINLOG "
+                       "(`ko1 patch ABLODLOCKDBPINLOG ...`)")
+
+    def pinlog_start(self):
+        """Clear the ring and start logging changes of the 12 button-record pins."""
+        if self._pl_req(0xD0, 1)[6] != 1:
+            raise CfgError("the pin logger did not start")
+
+    def pinlog_stop(self):
+        self._pl_req(0xD1, 1)
+
+    def pinlog_read(self):
+        """The control bytes and the ring (PL_BYTES bytes), read three at a time. A request that is repeated after a lost reply
+        would move the firmware's read pointer twice and shift every byte after it, so each request is tried once and the whole read
+        starts again on a failure; two reads in a row must agree."""
+        last = None
+        for _ in range(8):
+            try:
+                self._pl_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < PL_BYTES:
+                    out += bytes(self._pl_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:PL_BYTES])
+            if out == last:
+                return out
+            last = out
+        raise CfgError("the pin log could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
+
+    def pinlog_dump_cfg(self):
+        """Stop logging and read the PIN_CNF word of each of the 12 pins: {pin name: value}."""
+        self._pl_req(0xD2, 1)
+        raw = self.pinlog_read()
+        cfg = {PL_NAMES[i]: int.from_bytes(raw[PL_RING_AT + 4 * i:PL_RING_AT + 4 * i + 4], "little") for i in range(len(PL_NAMES))}
+        return cfg
 
     def lock_persistence(self):
         """How long lock settings last on this build: DB builds without stats save them."""
@@ -362,19 +411,26 @@ class Mouse:
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
         if n[3] != 3:
             raise CfgError("the mouse did not answer the lock query: it is not running ABLODLOCK or ABLODSTATS")
-        return bool(n[6]), n[7] | (n[8] << 8 if not n[8] & 4 else 0)       # (byte 8 holds the switches in the dynamic-lead build)
+        return bool(n[6]), n[7] | (n[8] << 8 if not n[8] & 0x20 else 0)       # (byte 8 holds the switches in the click build)
 
     def lock_switches(self):
-        """(tracking on, dynamic lead on) as saved on the mouse, or None when the firmware is not ABLODLOCKDBTRACKAUTO[RX]."""
+        """(tracking on, left click mode 0..2, right click mode 0..2) as saved on the mouse, or None when the firmware is not
+        ABLODLOCKDBTRACKCLICK[RX]."""
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
-        if n[3] != 3 or not n[8] & 4:
+        if n[3] != 3 or not n[8] & 0x20:
             return None
-        return not n[8] & 1, not n[8] & 2
+        mode = lambda v: 0 if v == 3 else v                                 # (the firmware treats 3 as stock)
+        return not n[8] & 1, mode((n[8] >> 1) & 3), mode((n[8] >> 3) & 3)
 
     def lock_lead(self, us):
-        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252, step 4)."""
+        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252, step 4; 0..112 in steps of 16
+        in the click build, whose saved lead byte shares its bits with the switches)."""
         if not 0 <= us <= 252:
             raise CfgError("lead must be 0..252 us")
+        if self.lock_switches() is not None:
+            if us > 112 or us % 16:
+                raise CfgError("lead must be 0..112 us in steps of 16 on the click build (0 = the default 80)")
+            return self._stats_req(0x80 + us // 16)[6] * 16
         return self._stats_req(0x80 + us // 4)[6] * 4
 
     # ---- click debounce (ABLODDB / ABLODLOCKDB / ABLODSTATSDB): GET 0x96 with request length 3
@@ -891,13 +947,70 @@ def show_hyperdrako(m):
         except CfgError:
             pass
         try:
-            r = m.lock_auto()
-            print(f"  {'dynamic lead':<13s} : " + (f"on, now {r} us" if r else "off"))
+            l_, r_ = m.click_mode()
+            print(f"  {'click mode':<13s} : left {l_}, right {r_}")
         except CfgError:
             pass
 
 
-HD_SET = ("fps", "lock", "lock-lead", "lock-track", "lock-auto", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+CLICK_MODES = ("stock", "fast", "safe")
+
+
+# ---- button-pin logger layout (out/stats_patch.py: PL_*)
+PL_PINS = (0x05, 0x01, 0x08, 0x49, 0x4B, 0x4A, 0x43, 0x45, 0x29, 0x27, 0x23, 0x22)       # port * 32 + pin
+PL_NAMES = tuple(f"P{p >> 5}.{p & 31:02d}" for p in PL_PINS)
+PL_SHIFT = (0, 9, 19)
+PL_BIT = {PL_NAMES[i]: PL_SHIFT[p >> 5] + (p & 31) for i, p in enumerate(PL_PINS)}
+PL_BIT["L rep"], PL_BIT["R rep"] = 2, 3                 # the firmware's own "button reported as pressed" bits (left, right)
+PL_COLS = PL_NAMES + ("L rep", "R rep")
+PL_RING_AT, PL_ENTRIES, PL_BYTES = 12, 19, 165
+
+
+def pinlog_decode(raw, slot_us=1000.0):
+    """(entries, current tick count): entries = [(count, state)] in time order from the dump of pinlog_read()."""
+    ts_now = int.from_bytes(raw[8:12], "little")
+    ents = []
+    for i in range(PL_ENTRIES):
+        o = PL_RING_AT + 8 * i
+        if o + 8 > len(raw):
+            break
+        state, ts = int.from_bytes(raw[o:o + 4], "little"), int.from_bytes(raw[o + 4:o + 8], "little")
+        if ts:
+            ents.append((ts, state))
+    ents.sort()
+    return ents, ts_now
+
+
+def pinlog_text(raw, slot_us=1000.0):
+    ents, ts_now = pinlog_decode(raw, slot_us)
+    if not ents:
+        return [f"no changes logged ({ts_now} sensor ticks counted since `start`"
+                + ("; the logger never ran: is the mouse in the state that runs the report timer?)" if not ts_now else ")")]
+    lines = [f"{len(ents)} state changes in {ts_now} ticks (one tick = {slot_us:.0f} us); pins as 1 = high, 0 = low"]
+    lines.append(f"{'t (us)':>9s}  " + " ".join(f"{n:>5s}" for n in PL_COLS) + "   changed")
+    prev = None
+    t0 = ents[0][0]
+    for ts, st in ents:
+        lv = {n: (st >> PL_BIT[n]) & 1 for n in PL_COLS}
+        ch = [] if prev is None else [f"{n} {prev[n]}->{lv[n]}" for n in PL_COLS if lv[n] != prev[n]]
+        lines.append(f"{(ts - t0) * slot_us:9.0f}  " + " ".join(f"{lv[n]:>5d}" for n in PL_COLS) + "   " + (", ".join(ch) if prev else "(first state)"))
+        prev = lv
+    return lines
+
+
+def pincfg_text(cfg):
+    """PIN_CNF fields (nRF layout, H): DIR bit 0 (1 = output), INPUT bit 1 (0 = buffer connected), PULL bits 2-3 (1 down, 3 up),
+    SENSE bits 16-17 (2 high, 3 low)."""
+    lines = [f"{'pin':>6s}  {'PIN_CNF':>10s}  dir   input buffer  pull   sense"]
+    for n, v in cfg.items():
+        if n.startswith("_"):
+            continue
+        lines.append(f"{n:>6s}  {v:#010x}  {'out' if v & 1 else 'in ':3s}   {'disconnected' if v & 2 else 'connected   '}  "
+                     f"{('none', 'down', '?', 'up')[(v >> 2) & 3]:5s}  {('off', '?', 'high', 'low')[(v >> 16) & 3]}")
+    return lines
+
+
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -933,10 +1046,14 @@ def do_set_hd(m, name, values, apply=True):
         on = parse_bool(one())
         new = m.lock_track(on)
         print(f"lock-track: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  ({'saved on the mouse' if m.lock_switches() is not None else 'live only: off after power-up'})")
-    elif name == "lock-auto":
-        on = parse_bool(one())
-        r = m.lock_auto(on)
-        print(f"lock-auto: {f'on, lead {r} us' if r else 'off'}  OK  (saved on the mouse)")
+    elif name in ("click-mode", "click-left", "click-right"):
+        v = one().lower()
+        if v not in CLICK_MODES:
+            raise CfgError(f"{name} is stock, fast or safe")
+        btn = {"click-mode": "both", "click-left": "left", "click-right": "right"}[name]
+        l_, r_ = m.click_mode(btn, v)
+        ok = (l_ == v or btn == "right") and (r_ == v or btn == "left")
+        print(f"{name}: left {l_}, right {r_}  {'OK' if ok else 'MISMATCH'}  (saved on the mouse)")
     elif name == "lock-lead":
         try:
             us = int(one())
@@ -987,9 +1104,9 @@ def hd_get(m, name):
         return f"{m.lock_status()[1]} us"
     if name == "lock-track":
         return "on" if m.lock_track() else "off"
-    if name == "lock-auto":
-        r = m.lock_auto()
-        return f"on, lead {r} us" if r else "off"
+    if name in ("click-mode", "click-left", "click-right"):
+        l_, r_ = m.click_mode()
+        return {"click-left": l_, "click-right": r_}.get(name, f"left {l_}, right {r_}")
     if name == "debounce":
         return "\n".join(db_lines(m.click_debounce()))
     if name.startswith("debounce-") and name[len("debounce-"):] in DB_NAMES:
@@ -1455,10 +1572,15 @@ def build_parser():
     lk2.add_argument("--lead", type=int, help="microseconds between read and frame build (default 80)")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
-    lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKAUTO: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
+    lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
     lt.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
-    la = sub.add_parser("lock-auto", help="dynamic lock lead (ABLODLOCKDBTRACKAUTO: saved on the mouse, on by default)")
-    la.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    cm = sub.add_parser("click-mode", help="click mode of the two-contact switches (ABLODLOCKDBTRACKCLICK, saved on the mouse): stock, "
+                                          "fast (on leaving the top contact) or safe (top left and bottom reached); per button")
+    cm.add_argument("args", nargs="*", metavar="[left|right|both] [stock|fast|safe]", help="omit to show; a mode alone sets both buttons")
+    pl = sub.add_parser("pinlog", help="button-pin logger (ABLODLOCKDBPINLOG, diagnostic): start, stop, show, cfg")
+    pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
+                    help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
+    pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
     ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252, step 4)")
     ll.add_argument("us", type=int)
     sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
@@ -1560,7 +1682,7 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = SET_ALIASES.get(a.name, a.name)
-            hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce")) else None
+            hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce", "click")) else None
             if hv is not None:
                 print(hv)
                 return 0
@@ -1621,9 +1743,27 @@ def main(argv=None):
             print(f"phase lock {'on' if on else 'off'}, lead {lead} us")
         elif a.cmd == "lock-lead":
             print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
-        elif a.cmd == "lock-auto":
-            r = m.lock_auto(None if a.state is None else a.state == "on")
-            print(f"dynamic lead {f'on, lead {r} us' if r else 'off'}")
+        elif a.cmd == "click-mode":
+            words = [w.lower() for w in a.args]
+            btn = words.pop(0) if words and words[0] in ("left", "right", "both") else "both"
+            if len(words) > 1 or (words and words[0] not in CLICK_MODES):
+                raise CfgError("usage: click-mode [left|right|both] [stock|fast|safe]")
+            l_, r_ = m.click_mode(btn, words[0] if words else None)
+            print(f"click mode: left {l_}, right {r_}")
+        elif a.cmd == "pinlog":
+            if a.action == "start":
+                m.pinlog_start()
+                print("logging: click and hold the buttons, then run `ko1 cfg pinlog show`")
+            elif a.action == "stop":
+                m.pinlog_stop()
+                print("stopped")
+            elif a.action == "show":
+                m.pinlog_stop()
+                for line in pinlog_text(m.pinlog_read(), 1000000.0 / a.rate):
+                    print(line)
+            else:
+                for line in pincfg_text(m.pinlog_dump_cfg()):
+                    print(line)
         elif a.cmd == "lock-track":
             print(f"idle tracking {'on' if m.lock_track(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "debounce-status":

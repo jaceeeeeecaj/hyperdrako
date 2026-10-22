@@ -31,7 +31,7 @@ def main():
            "--onedir" if "--onedir" in sys.argv else "--onefile",
            "--paths", os.path.join(HERE, "out"), "--paths", HERE]
     for prof in ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB",
-                 "ABLODLOCKDBRX", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKAUTO", "ABLODLOCKDBTRACKAUTORX", "RXCANARY_APP", "RXCANARY_RAD", "RXSCREEN_APP", "RXLAYOUT_APP"):
+                 "ABLODLOCKDBRX", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBPINLOG", "RXCANARY_APP", "RXCANARY_RAD", "RXSCREEN_APP", "RXLAYOUT_APP"):
         cmd += ["--add-data", os.path.join(HERE, "out", f"patch_spec_{prof}.json") + os.pathsep + "out"]
     for mod in ("unicorn", "capstone"):
         if have(mod):

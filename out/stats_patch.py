@@ -46,14 +46,24 @@ REPORT_TIMER = 0x5F9A2000           # sensor-read timer (1 us ticks); CC[3] is u
 LOCK, LEAD, LOCK_ADJ, LOCK_SKIP = 176, 178, 180, 184   # lock-OFF byte (0 = lock on, the power-up state),
                                                        # lead (us, halfword; 0 = default), adjust/skip counts
 TRACKB, IDLE_ADJ = 177, 126          # track mode byte (byte 1 of the lock word, live only, 0 after power-up); idle retimes (byte)
-GB, ALEAD = 125, 127                # dynamic-lead build (a DB build without telemetry: the counters region is unused): one-late-build
-                                    # flag, current lead in us (0 = not started: taken from the saved lead at the first lookup). The
-                                    # on/off switches of tracking and of the dynamic lead are bits 6 and 7 of the saved lead byte
-                                    # (set = off, so a fresh image has both on). The radio wrapper reaches the RAM bytes through
-                                    # r7 = STATS + RB, so every access is a short one.
-F_TRACK_OFF, F_AUTO_OFF, LEAD_MASK = 0x40, 0x80, 0x3F
-RB = 124
-AUTO_STEP, AUTO_FLOOR, AUTO_PERIOD_BITS, AUTO_CEIL = 4, 32, 11, 116   # us per change; lowest lead; a trial decrease every 2^11 motion retimes; highest lead (below R/2 = 125 at 4 kHz)
+# click build (ABLODLOCKDBTRACKCLICK): a DB build without telemetry (the counters region of the stats block is unused). The switches live in
+# the saved lead byte (image tail +5): bits 0-2 = lead / 16 us (0..112 us, 0 = the default 80), bit 3 = idle tracking OFF (so a fresh image
+# has it on), bits 4-5 = click mode of the left button, bits 6-7 = click mode of the right button (0 stock, 1 fast, 2 safe).
+F_TRACK_OFF, LEAD_MASK, LEAD_SHIFT = 0x08, 0x07, 4
+CM_SHIFT = (4, 6)                             # left, right
+CK_INJ, CK_S, CK_C = 0, 1, 3                  # RAM: 1 while our own click report runs; logical state (left, right); filter count (left, right)
+CK_PINS = ((0x5F938000, 8, 5), (0x5F938400, 10, 9))     # per button: (port base, NC pin, NO pin): left P0.08/P0.05, right P2.10/P2.09
+CK_FILTER_US = 300                            # fast mode: a contact level must hold this long (rounded up to whole report ticks)
+DISPATCH, DISPATCH_FLASH = 0x230016AC, 0x0E087508   # click report function (RAM code run address, flash image address)
+RAMCODE_RUN, RAMCODE_SRC, RAMCODE_LEN = 0x23000C58, 0x0E086AB4, 0x2BCC    # the RAM-code block and its flash source
+# button-pin logger (diagnostic build ABLODLOCKDBPINLOG): control bytes and a ring in the unused counters region of the stats block
+PL_ARMED, PL_HEAD, PL_PTR, PL_LAST, PL_TS, PL_RING, PL_ENTRIES = 0, 1, 2, 4, 8, 12, 19      # entry = state (u32) + slot-end count (u32)
+PL_PORTS = (0x5F938000, 0x5F938200, 0x5F938400)                                              # P0, P1, P2 (port n at + 0x200 n); IN at +0x0C
+PL_MASKS = (0x122, 0x28C, 0xE28)                                                              # P0.1/5/8, P1.2/3/7/9, P2.3/5/9/10/11
+PL_SHIFTS = (0, 9, 19)                                                                        # state = m0 | m1 << 9 | m2 << 19
+PL_PINS = (0x05, 0x01, 0x08, 0x49, 0x4B, 0x4A, 0x43, 0x45, 0x29, 0x27, 0x23, 0x22)         # port * 32 + pin of the 12 button-record inputs
+PL_CFG = PL_RING                                                                              # the PIN_CNF dump (12 words) lands at STATS + 12
+PL_REPORTED = 0x2300A91E                                                                      # halfword: bit n = button index n is reported as pressed (set by the click report path 0x0E087508, cleared on release); bits 2 and 3 (left, right) are logged as state bits 2 and 3
 LOCK_LAST, LOCK_RESCUE = 188, 190   # count at the last slot end (halfword); rescues (byte: read timer found past CC0)
 STATS_END = 0x2300B867              # first byte of radio TX queue 3: the block may never write here or beyond
 USABLE = STATS_END - STATS          # 191 bytes
@@ -63,6 +73,7 @@ Q2 = 0x2300B73D                     # radio TX queue 2 (motion): +1 = empty flag
 AE8A_DIV, AACB_TPMS = 0x2300AE8A, 0x2300AACB   # report divider (1 at >=1 kHz), report ticks per ms (1/2/4/8)
 CAVE, CAVE_END = 0x0E084324, 0x0E08464C          # copy1 body
 CAVE2, CAVE2_END = 0x0E084978, 0x0E084CA4        # copy3 body (unused, retired too)
+CAVE3, CAVE3_END = 0x0E083F4E, 0x0E084324        # sensor script D (CE mode); a cave only in the click build, which retires CE mode
 
 # original targets
 TICK_OP, DECODE_OP = 0x0E07CC84, 0x0E07CA04
@@ -125,7 +136,8 @@ def _capture(p, fail, tries=8):
 
 _PERSIST = False                     # set by cave_functions: DB builds keep lock settings in the saved image
 _TRACK = False                       # set by cave_functions: idle tracking ("track" feature)
-_AUTO = False                        # set by cave_functions: dynamic lead ("auto" feature)
+_CLICK = False                       # set by cave_functions: persistent switches and two-contact click modes ("click" feature)
+_PINLOG = False                      # set by cave_functions: button-pin logger ("pinlog" feature, a diagnostic build)
 IDLE_DEADBAND, IDLE_MIN_REMAIN = 4, 16   # us: no retime under this phase error; no retime when a read is due within this
 
 
@@ -145,24 +157,17 @@ def _lock_is_off(reg, nxt):
 
 
 def _lead_r3():
-    """r3 = lead in us (default if 0); with the dynamic lead on, the current auto lead (started from the saved lead on first
-    use). The dynamic-lead build keeps its two switches in the top bits of the saved lead byte; the raw byte is left in r5
-    (the idle block tests the tracking bit in it). Uses r5 and r6 (dead at both call sites; ip holds the idle block's state)."""
+    """r3 = lead in us (default if 0). The click build keeps its switches in the upper bits of the saved lead byte, so the lead is
+    the low three bits there, in steps of 16 us."""
     if not _PERSIST:
         return [f"ldrh r3, [r4, #{LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
     dp = _img()
-    if not _AUTO:
-        return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
-                                                      f"moveq r3, #{LEAD_DEFAULT}"]
-    return (_addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r6, [r3]", "mov r5, r6", f"and r3, r6, #{LEAD_MASK}", "lsls r3, r3, #2", "cmp r3, #0", "it eq",
-            f"moveq r3, #{LEAD_DEFAULT}", f"tst r6, #{F_AUTO_OFF}", "bne lead", f"ldrb r6, [r7, #{ALEAD - RB}]", "cbnz r6, usea",
-            f"strb r3, [r7, #{ALEAD - RB}]", "b lead", "usea:", "mov r3, r6", "lead:"])
+    return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]"] + ([f"and r3, r3, #{LEAD_MASK}"] if _CLICK else []) + [
+        f"lsls r3, r3, #{LEAD_SHIFT if _CLICK else 2}", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
 
 
 def _lead_call():
-    """The lead lookup at the two call sites: a call to the shared routine `leadf` at the end of the radio wrapper in the
-    auto build (r3 = lead, r6 and lr clobbered; the wrapper keeps lr on its stack), inline otherwise."""
-    return ["bl leadf"] if _AUTO else _lead_r3()
+    return _lead_r3()
 
 
 def _lock_block(nxt):
@@ -193,30 +198,13 @@ def _lock_block(nxt):
                "str r2, [r1, #-0xc]",                                                # ticked: period R again
                "lcand:", "tst r6, #0x400", f"beq {'lidle' if _TRACK else nxt}", "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
                "ldrb r3, [r5, #0x186]", "cmp r3, #4", f"bne {nxt}",
-               ] + (_auto_update() if _AUTO else []) + _lead_call() + ["cmp.w r3, r2, lsr #1", "bhs lskip",
+               ] + _lead_call() + ["cmp.w r3, r2, lsr #1", "bhs lskip",
                "subs r3, r2, r3", "add r0, r3", "str r0, [r1, #-0xc]"]               # CC0 = c + R - lead
             + _inc(LOCK_ADJ, "r4", "r3") + [f"b {nxt}",
                "lrescue:", "str r2, [r1, #-0xc]"] + _addr("r3", REPORT_TIMER + 0x00C)
             + ["movs r0, #1", "str r0, [r3]", "movs r0, #0", f"strh r0, [r4, #{LOCK_LAST}]",   # TASKS_CLEAR
                f"ldrb r3, [r4, #{LOCK_RESCUE}]", "adds r3, #1", f"strb r3, [r4, #{LOCK_RESCUE}]", f"b {nxt}",
                "lskip:"] + _inc(LOCK_SKIP, "r4", "r3") + (_idle_block(nxt) if _TRACK else []))
-
-
-def _auto_update():
-    """Auto lead, at a motion build (state 8 -> 4, motion queued). r0 = c (time since the last read), r2 = R. In steady state
-    c is about the lead. A read that missed its frame (the report was not queued yet) puts the frame one slot later, so
-    c is about lead + R/2. Two such builds in a row (GB = 1 after the first) raise the lead by AUTO_STEP (up to AUTO_CEIL).
-    On every AUTO_PERIOD-th motion retime (the lock's own adjust counter), an on-time build lowers it by AUTO_STEP (down to
-    AUTO_FLOOR): a trial that costs two late frames when it was too low and is then corrected. A single late build (a resend,
-    a restart after a pause) changes nothing. Uses r3, r5, r6 (dead here)."""
-    return [f"ldrb r3, [r7, #{ALEAD - RB}]", "cbz r3, la9", "subs r3, r0, r3", "lsrs r6, r2, #2", "cmp r3, r6", "blt aont",
-            f"ldrb r5, [r7, #{GB - RB}]", "cbnz r5, aup", "movs r5, #1", f"strb r5, [r7, #{GB - RB}]", "b la9",
-            "aup:", f"ldrb r3, [r7, #{ALEAD - RB}]", f"adds r3, #{AUTO_STEP}",
-            f"cmp r3, #{AUTO_CEIL}", "bhi aclr", f"strb r3, [r7, #{ALEAD - RB}]", "b aclr",
-            "aont:", f"ldr r3, [r7, #{LOCK_ADJ - RB}]", "adds r3, #1", f"lsls r3, r3, #{32 - AUTO_PERIOD_BITS}", "bne aclr",
-            f"ldrb r3, [r7, #{ALEAD - RB}]", f"cmp r3, #{AUTO_FLOOR + AUTO_STEP}", "blo aclr", f"subs r3, #{AUTO_STEP}",
-            f"strb r3, [r7, #{ALEAD - RB}]",
-            "aclr:", "movs r5, #0", f"strb r5, [r7, #{GB - RB}]", "la9:"]
 
 
 def _idle_block(nxt):
@@ -227,12 +215,12 @@ def _idle_block(nxt):
     the current period by t) or R/2 - t too early (lengthen). Under IDLE_DEADBAND nothing changes, so a locked steady
     state keeps CC0 = R. A period lasts one tick; the next one is R again (the restore rule). Branches to nxt when
     done; falls through after the counter."""
-    return ([f"b {nxt}", "lidle:"] + ([] if _AUTO else
+    return ([f"b {nxt}", "lidle:"] + (_addr("r3", _img().IMG_DB + _img().P_LEAD) + ["ldrb r3, [r3]", f"tst r3, #{F_TRACK_OFF}", f"bne {nxt}"] if _CLICK else
                                        [f"ldrb r3, [r4, #{TRACKB}]", "cmp r3, #0", f"beq {nxt}"]) + [
              "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
              "ldrb r3, [r5, #0x186]", "cmp r3, #8", f"bne {nxt}",
              "ldr ip, [r1, #-0xc]", "subs.w ip, ip, r0", f"cmp.w ip, #{IDLE_MIN_REMAIN}", f"blo {nxt}"]
-            + _lead_call() + ([f"tst r5, #{F_TRACK_OFF}", f"bne {nxt}"] if _AUTO else []) + ["lsrs r5, r2, #1", "cmp r3, r5", f"bhs {nxt}",
+            + _lead_call() + ["lsrs r5, r2, #1", "cmp r3, r5", f"bhs {nxt}",
              "add.w r6, ip, r3",
              "lmod:", "cmp r6, r5", "blo lmodd", "subs r6, r6, r5", "b lmod",
              "lmodd:", "lsrs r3, r5, #1", "cmp r6, r3", "bhi llng",
@@ -240,8 +228,7 @@ def _idle_block(nxt):
              f"adds r3, r6, #{IDLE_MIN_REMAIN}", "cmp ip, r3", "blo llng", "sub.w r3, ip, r6", "b lidset",
              "llng:", "subs r3, r5, r6", f"cmp r3, #{IDLE_DEADBAND}", f"blo {nxt}", "add r3, ip",
              "lidset:", "add r3, r0", "str r3, [r1, #-0xc]",
-             ] + ([f"ldrb r3, [r7, #{IDLE_ADJ - RB}]", "adds r3, #1", f"strb r3, [r7, #{IDLE_ADJ - RB}]"] if _AUTO else
-                  [f"ldrb r3, [r4, #{IDLE_ADJ}]", "adds r3, #1", f"strb r3, [r4, #{IDLE_ADJ}]"]))
+             f"ldrb r3, [r4, #{IDLE_ADJ}]", "adds r3, #1", f"strb r3, [r4, #{IDLE_ADJ}]"])
 
 
 def _snapshot():
@@ -261,41 +248,48 @@ def _lock_cmds(base):
 
 def _lock_cmds_persist():
     """Same commands and replies as _lock_cmds_ram, stored in the saved image, then the firmware's save call.
-    Uses r5 (image tail) and r6 (reply value); both are pushed by WGET."""
+    Uses r5 (image tail) and r6 (reply value); both are pushed by WGET.
+
+    Click build: the saved lead byte is `right << 6 | left << 4 | track_off << 3 | lead / 16`. Commands (GET 0x96, length 2, [7]):
+    0xF9 / 0xF8 idle tracking on / off (reply 1 / 0); click mode stock / fast / safe (reply the mode) of the left button 0xE0..0xE2,
+    of the right button 0xE4..0xE6, of both 0xF0..0xF2; 0x80..0x87 set the lead (x 16 us, the switches are kept); 0xFA status (reply
+    length 3: on, lead us, switches = (byte >> 3) + 0x20: bit 0 tracking off, bits 1-2 left mode, bits 3-4 right mode, bit 5 always
+    set = this build)."""
     dp = _img()
-    track_cmds = (["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0"] + ([] if _AUTO else ["cmp r0, #0xf7", "beq ltrkq"])) if _TRACK else []
-    auto_cmds = ["cmp r0, #0xf6", "beq lau1", "cmp r0, #0xf5", "beq lau0", "cmp r0, #0xf4", "beq lauq"] if _AUTO else []
-    if _AUTO:
-        # the saved lead byte: bits 0-5 lead/4, bit 6 tracking off, bit 7 dynamic lead off; setting the lead keeps the bits and
-        # restarts the dynamic lead from it
-        setlead = [f"subs r6, r0, #0x80", f"ldrb r2, [r5, #{dp.P_LEAD}]", f"and r2, r2, #{F_TRACK_OFF | F_AUTO_OFF}", "orrs r2, r6",
-                   f"strb r2, [r5, #{dp.P_LEAD}]", "movs r2, #0", f"strb r2, [r1, #{ALEAD}]", "b lsave"]
-        # the status reply carries the switches in its high byte: bit 0 tracking off, bit 1 dynamic lead off, bit 2 always set
-        # (this build; older builds send 0 there)
-        lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsrs r3, r2, #6", "adds r3, #4", f"and r2, r2, #{LEAD_MASK}", "lsls r2, r2, #2"]
-        lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "orr r2, r2, r3, lsl #8", "b rep3"]
-        flag_cmds = (["ltrk1:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #0", "b lflg",
-                      "ltrk0:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #1", "b lflg",
-                      ] if _TRACK else []) + [
-                     "lau1:", f"movs r2, #{F_AUTO_OFF}", "movs r3, #0", "b lflg",
-                     "lau0:", f"movs r2, #{F_AUTO_OFF}", "movs r3, #1", "b lflg",
-                     # set (r3 = 1) or clear (r3 = 0) the bit in r2 of the saved lead byte, save, reply 1 = on; a dynamic-lead
-                     # command also restarts the auto lead
-                     "lflg:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "cmp r3, #0", "it ne", "orrne r0, r2",
-                     f"strb r0, [r5, #{dp.P_LEAD}]", "eor r6, r3, #1", f"cmp r2, #{F_AUTO_OFF}", "bne lsave", "movs r2, #0",
-                     f"strb r2, [r1, #{ALEAD}]", "b lsave",
-                     # reply: the lead in use (0 = off or not started yet)
-                     "lauq:", f"ldrb r0, [r1, #{ALEAD}]", "b rep"]
-    else:
+    if not _CLICK:
+        track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0", "cmp r0, #0xf7", "beq ltrkq"] if _TRACK else []
         setlead = ["subs r6, r0, #0x80", f"strb r6, [r5, #{dp.P_LEAD}]", "b lsave"]
         lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsls r2, r2, #2"]
         lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "b rep3"]
         flag_cmds = (["ltrk1:", "movs r0, #1", f"strb r0, [r1, #{TRACKB}]", "b rep",
                       "ltrk0:", "movs r0, #0", f"strb r0, [r1, #{TRACKB}]", "b rep",
-                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else [])
+                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else []) + (_pinlog_cmds() if _PINLOG else [])
+        top = 0xbf
+        if _PINLOG:
+            track_cmds += ["cmp r0, #0xd0", "beq lpl0", "cmp r0, #0xd1", "beq lpl1", "cmp r0, #0xd2", "beq lpl2", "cmp r0, #0xd5", "beq lpl5",
+                           "cmp r0, #0xd6", "beq lpl6"]
+    else:
+        modes = [(0xE0, "l", 0x30, 0x10), (0xE4, "r", 0xC0, 0x40), (0xF0, "b", 0xF0, 0x50)]      # left, right, both: command base, name, field mask, mode multiplier
+        track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0"] + [
+            x for base, nm, _, _ in modes for m in range(3) for x in (f"cmp r0, #{base + m:#x}", f"beq lck{nm}{m}")]
+        top = 0x87
+        setlead = ["subs r6, r0, #0x80", f"ldrb r2, [r5, #{dp.P_LEAD}]", f"and r2, r2, #{0xFF & ~LEAD_MASK}", "orrs r2, r6",
+                   f"strb r2, [r5, #{dp.P_LEAD}]", "b lsave"]
+        lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsrs r3, r2, #3", "adds r3, #0x20", f"and r2, r2, #{LEAD_MASK}", f"lsls r2, r2, #{LEAD_SHIFT}"]
+        lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "orr r2, r2, r3, lsl #8", "b rep3"]
+        flag_cmds = ["ltrk1:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #0", "b lflg",
+                     "ltrk0:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #1", "b lflg",
+                     # set (r3 = 1) or clear (r3 = 0) the bit in r2 of the saved lead byte, save, reply 1 = on (the bit means off)
+                     "lflg:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "cmp r3, #0", "it ne", "orrne r0, r2",
+                     f"strb r0, [r5, #{dp.P_LEAD}]", "eor r6, r3, #1", "b lsave"]
+        # click mode m of one button (field mask r2, value r3) or of both: save, reply the mode m (r6)
+        for base, nm, mask, mult in modes:
+            for m in range(3):
+                flag_cmds += [f"lck{nm}{m}:", f"movs r3, #{m * mult}", f"movs r2, #{mask}", f"movs r6, #{m}"] + (["b lckm"] if (nm, m) != ("b", 2) else [])
+        flag_cmds += ["lckm:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "orrs r0, r3", f"strb r0, [r5, #{dp.P_LEAD}]", "b lsave"]
     return (_addr("r5", dp.IMG_DB) + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa",
-             "beq lq3"] + track_cmds + auto_cmds + [
-             "cmp r0, #0x80", "blo lnot", "cmp r0, #0xbf", "bhi lnot"] + setlead + [
+             "beq lq3"] + track_cmds + [
+             "cmp r0, #0x80", "blo lnot", f"cmp r0, #{top:#x}", "bhi lnot"] + setlead + [
              "lon:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"bic r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #1", "b lsetf",
              "loff:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"orr r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #0",
              "lsetf:", f"strb r0, [r5, #{dp.P_FLAGS}]",
@@ -318,16 +312,21 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST, _TRACK, _AUTO
+    global _PERSIST, _TRACK, _CLICK, _PINLOG
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     _TRACK = "track" in features
-    _AUTO = "auto" in features
+    _CLICK = "click" in features
+    _dp().CE_RETIRED = _CLICK
+    _PINLOG = "pinlog" in features
     addrs = addrs or {}
 
     f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2))
-    if _AUTO:                # the shared lead lookup sits in WRAD itself (a label call: Keystone mis-resolves absolute bl after relaxed branches)
-        f["WRAD"] = f["WRAD"] + ["leadf:"] + _lead_r3() + ["bx lr"]
+    if _PINLOG:
+        f["WPL"] = _pinlog_sample()
+    if _CLICK:
+        f["WCLK"] = _click_poll()
+        f["WDSP"] = _click_hook()
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_fine_lines(DB_DEFAULTS) if _PERSIST else dp.dbget_lines(DB_DEFAULTS)
@@ -381,22 +380,114 @@ def _wget(features, dbget):
         L += dp.wget_db_lines(dbget, fps=_PERSIST)
         # wide encodings for every branch to a label, so Keystone never relaxes one (see assemble())
         import re
-        L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(stock|dbcmd|dbrep|dbset)$", r"\1.w \2", x)
+        wide = "stock|dbcmd|dbrep|dbset" + ("|lpl0|lpl1|lpl2|lpl5|lpl6|rep|rep3" if _PINLOG else "") \
+            + ("|lck[lrb][012]|ltrk0|ltrk1|lq3|lon|loff|rep|rep3|lsave|lckm|lflg" if _CLICK else "")
+        L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(" + wide + r")$", r"\1.w \2", x)
              for x in L]
     L += ["stock:", f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + [
           "ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]
+    if _PINLOG:                                   # (data last: the assembler's call-target check disassembles the code in order)
+        L += ["lptab:", ".byte " + ", ".join(str(x) for x in PL_PINS)]
     return L
 
 
 def _lock_only_functions():
     f = {}
-    regs = "r4, r5, r6, r7" if _AUTO else "r4, r5, r6"
+    regs = "r4, r5, r6"
     f["WRAD"] = ([f"push {{{regs}, lr}}"] + _stats("r4") + _lock_is_off("r0", "passthru")
-                 + (["add.w r7, r4, #%d" % RB] if _AUTO else [])
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
                  + _lock_block("done") + ["done:", f"pop {{{regs}, pc}}",
-                    "passthru:", f"pop.w {{{regs}, lr}}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"])
+                    "passthru:", f"pop.w {{{regs}, lr}}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"]
+                 )
     return f
+
+
+def _pinlog_sample():
+    """Button-pin logger: the cave function WPL, put in front of the sensor-burst call of the report tick (0x0E07CCF2, which also
+    runs on the USB cable, unlike the radio slot ends). The burst's arguments, the return address and every register it keeps are
+    left as they were. While armed it reads IN of P0, P1 and P2, keeps the 12 button-record pins packed into one 31-bit state and,
+    when the state differs from the last one, stores (state, tick count) in the ring. The count goes up at every tick, so a time is
+    count * report period (1000, 500, 250 or 125 us at 1, 2, 4 or 8 kHz)."""
+    L = ["push {r0, r1, r2, r3, r4, lr}"] + _stats("r4") + ["bl plog", "pop {r0, r1, r2, r3}", "pop {r4, lr}", f"b.w #{BURST:#x}",
+         "plog:", f"ldrb r0, [r4, #{PL_ARMED}]", "cbz r0, pret"]
+    for i, (base, mask, sh) in enumerate(zip(PL_PORTS, PL_MASKS, PL_SHIFTS)):
+        if i == 0:
+            L += _addr("r1", base)
+            L += ["ldr r0, [r1, #0xc]", f"movw r2, #{mask:#x}", "ands r0, r2"]
+        else:
+            L += [f"ldr r2, [r1, #{0x200 * i + 0xc:#x}]", f"movw r3, #{mask:#x}", "ands r2, r3", f"lsls r2, r2, #{sh}", "orrs r0, r2"]
+    L += _addr("r2", PL_REPORTED) + ["ldrh r2, [r2]", "and r2, r2, #12", "orrs r0, r2"]
+    L += [f"ldr r1, [r4, #{PL_TS}]", "adds r1, #1", f"str r1, [r4, #{PL_TS}]", f"ldr r2, [r4, #{PL_LAST}]", "cmp r0, r2", "beq pret",
+          f"str r0, [r4, #{PL_LAST}]", f"ldrb r2, [r4, #{PL_HEAD}]", "add.w r3, r4, r2, lsl #3",
+          f"str r0, [r3, #{PL_RING}]", f"str r1, [r3, #{PL_RING + 4}]", "adds r2, #1", f"cmp r2, #{PL_ENTRIES}", "it hs", "movhs r2, #0",
+          f"strb r2, [r4, #{PL_HEAD}]", "pret:", "bx lr"]
+    return L
+
+
+def _pinlog_cmds():
+    """GET 0x96 commands of the logger (r0 = [7], r1 = STATS; reply through rep / rep3; r2, r3, r6 free):
+    0xD0 start (clears the ring, so an entry with a zero count is unused; logs the first state), 0xD1 stop, 0xD2 stop and dump the 12 PIN_CNF words to STATS + 12,
+    0xD6 read pointer = 0, 0xD5 read the 3 bytes at STATS + pointer (reply length 3) and advance the pointer."""
+    return (["lpl0:", "movs r0, #0", f"movs r3, #{PL_RING}", "lpl0c:", "str r0, [r1, r3]", "adds r3, #4",
+            f"cmp r3, #{PL_RING + 8 * PL_ENTRIES}", "bne lpl0c",
+            "movs r0, #1", f"strb r0, [r1, #{PL_ARMED}]", "movs r0, #0", f"strb r0, [r1, #{PL_HEAD}]", f"str r0, [r1, #{PL_TS}]",
+            "mvns r2, r0", f"str r2, [r1, #{PL_LAST}]", "movs r0, #1", "b rep",
+            "lpl1:", "movs r0, #0", f"strb r0, [r1, #{PL_ARMED}]", "b rep",
+            "lpl6:", "movs r0, #0", f"strb r0, [r1, #{PL_PTR}]", "b rep",
+            "lpl5:", f"ldrb r3, [r1, #{PL_PTR}]", "add r6, r1, r3", "ldrb r0, [r6]", "ldrb r2, [r6, #1]", "ldrb r6, [r6, #2]",
+            "orr r2, r2, r6, lsl #8", "adds r3, #3", f"strb r3, [r1, #{PL_PTR}]", "b rep3",
+            "lpl2:", "adr.w r6, lptab", "movs r3, #0", "movs r0, #0", f"strb r0, [r1, #{PL_ARMED}]",
+            "lpl2l:", "ldrb r0, [r6, r3]", "lsrs r2, r0, #5", "lsls r2, r2, #9", f"movw ip, #{PL_PORTS[0] & 0xFFFF:#x}",
+            f"movt ip, #{PL_PORTS[0] >> 16:#x}", "add r2, ip", "and r0, r0, #31", "add.w r2, r2, r0, lsl #2", "ldr.w r0, [r2, #0x80]",
+            "add.w r2, r1, r3, lsl #2", f"str r0, [r2, #{PL_CFG}]", "adds r3, #1", f"cmp r3, #{len(PL_PINS)}", "bne lpl2l",
+            "movs r0, #1", "b rep"])
+
+
+def _click_poll():
+    """Cave function WCLK, put in front of the sensor-burst call of the report tick (0x0E07CCF2): the two-contact click modes.
+    The burst's arguments and the return address are left as they were. Per tick it reads the NC and NO pin of the left and
+    right switch and keeps a logical state per button (0 released, 1 pressed); when the state changes it reports the click through
+    the firmware's own report function 0x230016AC with the arguments the debounce engine would use (action byte and binding
+    pointer of the active profile), with CK_INJ set so the hook lets it through. Each button has its own mode (saved lead byte,
+    bits 4-5 left, 6-7 right):
+      0 stock: nothing, except releasing a click that fast or safe left pressed when the mode was switched back
+      1 fast : the state follows the NC contact (open = pressed) once a level has held for F ticks (CK_FILTER_US, rounded up)
+      2 safe : a latch: NC open and NO closed = pressed, NC closed and NO open = released, anything else keeps the state
+    Registers: r4 the saved byte, r5 P0 inputs, r6 P2 inputs, r7 STATS, r8 filter ticks."""
+    dp = _img()
+    L = ["push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}"] + _addr("r4", dp.IMG_DB + dp.P_LEAD) + [
+         "ldrb r4, [r4]", "tst r4, #0xf0"] + _stats("r7") + [
+         "bne ckgo", f"ldrb r0, [r7, #{CK_S}]", f"ldrb r1, [r7, #{CK_S + 1}]", "orrs r0, r1", "beq ckdone",
+         "ckgo:"] + _addr("r5", CK_PINS[0][0] + 0xC) + ["ldr r5, [r5]"] + _addr("r6", CK_PINS[1][0] + 0xC) + ["ldr r6, [r6]"] + _addr("r0", AACB_TPMS) + [
+         "ldrb r0, [r0]", "add.w r0, r0, r0, lsl #1", "adds r0, #9", "movs r1, #10", dp.udiv("r8", "r0", "r1"),
+         f"ubfx r0, r5, #{CK_PINS[0][1]}, #1", f"ubfx r1, r5, #{CK_PINS[0][2]}, #1", "movs r2, #0", "bl ckb",
+         f"ubfx r0, r6, #{CK_PINS[1][1]}, #1", f"ubfx r1, r6, #{CK_PINS[1][2]}, #1", "movs r2, #1", "bl ckb",
+         "ckdone:", "pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}", f"movw ip, #{(BURST | 1) & 0xFFFF:#x}", f"movt ip, #{BURST >> 16:#x}", "bx ip",
+         # ckb: r0 = NC level, r1 = NO level, r2 = button 0 (left) / 1 (right); keeps r4..r8; clobbers r0-r3, ip, lr (ip = mode, lr = state)
+         "ckb:", "push {r2, lr}", "add.w r3, r7, r2", "lsl.w ip, r2, #1", "add.w ip, ip, #4", "lsr.w ip, r4, ip", "and.w ip, ip, #3",
+         f"ldrb lr, [r3, #{CK_S}]", "cmp ip, #2", "beq cksafe", "cmp ip, #1", "beq ckfast",
+         "movs r0, #0", "b ckchg",
+         "cksafe:", "eors r1, r0", "it eq", "moveq r0, lr", "b ckchg",
+         "ckfast:", "cmp r0, lr", "bne ckf1", "movs r0, #0", f"strb r0, [r3, #{CK_C}]", "mov r0, lr", "b ckchg",
+         "ckf1:", f"ldrb r1, [r3, #{CK_C}]", "adds r1, #1", "cmp r1, r8", "blo ckf2", "movs r1, #0", f"strb r1, [r3, #{CK_C}]", "b ckchg",
+         "ckf2:", f"strb r1, [r3, #{CK_C}]", "mov r0, lr",
+         "ckchg:", "cmp r0, lr", "beq ckret", f"strb r0, [r3, #{CK_S}]", "mov.w ip, #1", f"strb ip, [r7, #{CK_INJ}]",
+         "mov r1, r0"] + _addr("r3", 0x2300AE77) + ["ldrb r3, [r3]", "rsb r0, r3, r3, lsl #3", "adds r2, #2", "add.w r0, r0, r2, lsl #4"] + _addr("ip", 0x2300AA21) + [
+         "add r0, ip", "adds r3, r0, #4", "ldrb r0, [r0, #2]"] + _addr("ip", DISPATCH | 1) + ["blx ip", "mov.w ip, #0", f"strb ip, [r7, #{CK_INJ}]",
+         "ckret:", "pop {r2, pc}"]
+    return L
+
+
+def _click_hook():
+    """Cave function WDSP: the first 8 bytes of the click report function 0x230016AC (RAM code) are replaced by a jump here. In fast
+    and safe mode (per button; mode 3 is not a mode: stock) a report for button 2 (left) or 3 (right) that does not come from our own
+    code (CK_INJ clear) is dropped: the stock state machine keeps running, only its report disappears. Everything else runs the
+    displaced instructions and returns into the function at 0x230016B4. Uses ip (free at this point of the AAPCS)."""
+    dp = _img()
+    return _addr("ip", dp.IMG_DB + dp.P_LEAD) + ["ldrb ip, [ip]", "cmp r2, #2", "beq wl", "cmp r2, #3", "bne wstock", f"lsrs ip, ip, #{CM_SHIFT[1]}", "b wm",
+         "wl:", f"ubfx ip, ip, #{CM_SHIFT[0]}, #2", "wm:", "subs.w ip, ip, #1", "cmp ip, #1", "bhi wstock"] \
+        + _addr("ip", STATS + CK_INJ) + ["ldrb ip, [ip]", "cmp ip, #0", "bne wstock", "bx lr",
+         "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _addr("ip", (DISPATCH + 8) | 1) + ["bx ip"]
 
 
 def _lock_on_sets_r0():
@@ -516,16 +607,25 @@ def build_cave(features=("stats", "lock")):
     addrs = {}
     for _pass in (0, 1):                # pass 0 finds the addresses, pass 1 assembles calls between functions
         blobs, addrs = _place(features, addrs)
-    if CAVE + len(blobs[CAVE]) > CAVE_END or CAVE2 + len(blobs[CAVE2]) > CAVE2_END:
+    if CAVE + len(blobs[CAVE]) > CAVE_END or CAVE2 + len(blobs[CAVE2]) > CAVE2_END \
+            or (CAVE3 in blobs and CAVE3 + len(blobs[CAVE3]) > CAVE3_END):
         sys.exit("cave overflow")
     return [(k, bytes(v)) for k, v in blobs.items() if v], addrs
 
 
+def _cave_of(name):
+    if _CLICK:                       # copy1: the GET wrapper; copy3: the radio wrapper and the debounce getters; the rest in CE's script D
+        return CAVE if name == "WGET" else CAVE2 if name in ("WRAD", "DBGET") else CAVE3
+    return CAVE2 if name in CAVE2_FUNCS + (("WFPS", "WLIFT") if _PINLOG else ()) else CAVE
+
+
 def _place(features, known):
     blobs = {CAVE: bytearray(), CAVE2: bytearray()}
+    if "click" in features:
+        blobs[CAVE3] = bytearray()
     addrs = {}
     for name, lines in cave_functions(features, known).items():
-        base = CAVE2 if name in CAVE2_FUNCS + (("WLIFT",) if _AUTO else ()) else CAVE      # (the dynamic-lead build moves WLIFT, 16 bytes, to balance the two bodies)
+        base = _cave_of(name)
         out = blobs[base]
         a = (base + len(out) + 3) & ~3
         out += b"\x00\xbf" * ((a - base - len(out)) // 2)
@@ -549,6 +649,15 @@ def site_edits(addrs, features=("stats", "lock")):
         e.append(("retire_calls", site, assemble(["b #0x0e07cfca", "nop"], site)))
     e.append(("retire_modes", DISPATCH_TBB, bytes([DISPATCH_EXIT_IDX])))        # mode 1 (copy3)
     e.append(("retire_modes", DISPATCH_TBB + 2, bytes([DISPATCH_EXIT_IDX])))    # mode 3 (copy1)
+    if "click" in features:           # CE mode (script D, table entry 4): retired, its flash becomes cave
+        e.append(("retire_modes", DISPATCH_TBB + 4, bytes([DISPATCH_EXIT_IDX])))
+        e.append(("retire_calls", 0x0E07D032, assemble(["b #0x0e07cfca", "nop"], 0x0E07D032)))
+    if "pinlog" in features:
+        e.append(("burst_call", 0x0E07CCF2, bl(0x0E07CCF2, addrs["WPL"])))
+    if "click" in features:
+        e.append(("burst_call", 0x0E07CCF2, bl(0x0E07CCF2, addrs["WCLK"])))
+        # RAM code: `ldr.w pc, [pc]` + the hook address replace the first 8 bytes of the click report function (push.w, cmp, mov)
+        e.append(("click_hook", DISPATCH_FLASH, bytes.fromhex("dff800f0") + struct.pack("<I", addrs["WDSP"] | 1)))
     if "stats" not in features:
         return e
     e.append(("ops_tick", 0x0E086494, word(addrs["W40"])))
@@ -598,7 +707,7 @@ def make_edits(stock, features=("stats", "lock")):
     edits = []
     for region, a, nb in regions:
         ob = stock[a - IMAGE_BASE:a - IMAGE_BASE + len(nb)]
-        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table", "lift_lit")
+        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table", "lift_lit", "click_hook")
         if data:
             insns = [(a, len(nb), None)]
         else:
@@ -628,18 +737,19 @@ def make_edits(stock, features=("stats", "lock")):
 
 
 def in_cave(a):
-    return CAVE <= a < CAVE_END or CAVE2 <= a < CAVE2_END
+    return CAVE <= a < CAVE_END or CAVE2 <= a < CAVE2_END or (_CLICK and CAVE3 <= a < CAVE3_END)
 
 
 def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db", "track", "auto"} or ("stats" in features and "lock" not in features) \
+    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog"} or ("stats" in features and "lock" not in features) \
             or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
                                                           or "track" in features and "stats" in features) \
-            or ("auto" in features and "track" not in features):
-        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track or lock,db,track,auto")
+            or ("click" in features and "track" not in features) \
+            or ("pinlog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click"} & set(features))):
+        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track, lock,db,track,click or lock,db,pinlog")
     import debounce_patch as dp
     for n in dp.NAMES:
         v = getattr(a, "db_" + n, None)
@@ -653,14 +763,14 @@ def cmd_spec(a):
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
             "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
-            + ("AUTO" if "auto" in features else ""))
+            + ("CLICK" if "click" in features else "") + ("PINLOG" if "pinlog" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
     spec.update({"profile": name, "image_base": "0x%08X" % IMAGE_BASE, "image_size": 150740,
                  "stock_sha256": STOCK_SHA, "edit_count": len(all_edits),
                  "byte_count": sum(len(bytes.fromhex(e["new_bytes"])) for e in all_edits),
-                 "retired_scripts": ["copy1", "copy3"]})
+                 "retired_scripts": ["copy1", "copy3"] + (["D"] if "click" in features else [])})
     if "lock" in features:
         spec["lock"] = {"default": "on", "lead_default_us": LEAD_DEFAULT, "rates": "1/2/4 kHz",
                         "commands": "GET group 1 cmd 0x96 length 2: [7]=0xFC on, 0xFB off, 0xFA query "
@@ -671,18 +781,16 @@ def cmd_spec(a):
                                  "rule": "idle slot ends (state 8 before and after, no motion queued) retime the pending read so a slot end "
                                          "sits `lead` after a read; dead band %d us; needs %d us before the pending read"
                                          % (IDLE_DEADBAND, IDLE_MIN_REMAIN)}
-    if "auto" in features:
-        spec["lock"]["auto"] = {"default": "on in a fresh image (starts from the saved lead); the setting is saved with the other mouse settings",
-                                "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF6 auto on (reply 1), 0xF5 off (reply 0), both saved; 0xF4 query "
-                                            "(reply [6] = lead in use in us, 0 = off or not started); the 0xFA status reply byte [8] has the "
-                                            "switches (bit 0 tracking off, bit 1 dynamic lead off, bit 2 = this build); setting the saved lead (0x80..0xBF) "
-                                            "keeps them and restarts auto from it",
-                                "rule": "two motion builds in a row one slot late (c >= lead + R/4) raise the lead by %d us (max %d); "
-                                        "every %d-th motion retime, an on-time build lowers it by %d us (min %d)"
-                                        % (AUTO_STEP, AUTO_CEIL, 1 << AUTO_PERIOD_BITS, AUTO_STEP, AUTO_FLOOR),
-                                "track": "idle tracking: 0xF9 on (reply 1), 0xF8 off (reply 0), saved",
-                                "storage": "bits 6 (tracking off) and 7 (dynamic lead off) of the saved lead byte; both on in a fresh image",
-                                "ram": "STATS+%d late flag, +%d lead (0 = not started)" % (GB, ALEAD)}
+    if "click" in features:
+        spec["lock"]["click"] = {"storage": "saved lead byte (image tail +5): bits 0-4 lead/4 us, bit 5 idle tracking off, bits 6-7 click mode",
+                                 "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF9 tracking on, 0xF8 off (reply 1/0); 0xF0 stock, 0xF1 fast, "
+                                             "0xF2 safe click mode (reply the mode); 0x80..0x9F set the lead (0..124 us); 0xFA status: [6] lock on, "
+                                             "[7] lead us, [8] = (saved byte >> 5) + 8 (bit 0 tracking off, bits 1-2 click mode, bit 3 = this build)",
+                                 "left/right": "left NC P0.08, NO P0.05; right NC P2.10, NO P2.09 (measured with the pin logger)",
+                                 "fast": "press when NC has been open for %d us (whole report ticks), release when NC has been closed for %d us" % (CK_FILTER_US, CK_FILTER_US),
+                                 "safe": "press when NC is open and NO is closed, release when NC is closed and NO is open (a latch: no timer, no debounce)",
+                                 "hook": "the report function %#x is entered through a hook that drops the stock left/right reports in fast and safe mode; "
+                                         "the click code reports through the same function" % DISPATCH}
     if "db" in features:
         if "lock" in features:
             spec["lock"]["storage"] = ("saved settings image (persistent)" if "stats" not in features
@@ -709,8 +817,9 @@ def cmd_spec(a):
     for e in all_edits:
         o = int(e["address"], 16) - IMAGE_BASE
         nb = bytes.fromhex(e["new_bytes"]); img[o:o + len(nb)] = nb
-    ls = vp.emu_logs(IMAGE_BASE, stock, ("copy1", "copy3"))
-    lp = vp.emu_logs(IMAGE_BASE, bytes(img), ("copy1", "copy3"))
+    retired = ("copy1", "copy3") + (("D",) if "click" in features else ())
+    ls = vp.emu_logs(IMAGE_BASE, stock, retired)
+    lp = vp.emu_logs(IMAGE_BASE, bytes(img), retired)
     spec["expected_write_log_differences"] = sum(x != y for k in ls for x, y in zip(ls[k], lp[k]))
     out = a.output or os.path.join(HERE, f"patch_spec_{name}.json")
     with open(out, "w") as f:
@@ -727,19 +836,21 @@ STRAY = []                          # (pc, address, size) of cave writes outside
 IMG_TAIL = 0x2300677A               # debounce_patch.IMG_DB: the 6 free bytes after the settings image CRC
 
 
-_CHK_AUTO = [False]                 # the build under test is the dynamic-lead build: tracking and the dynamic lead are on at power-up
+_CHK_CLICK = [False]                # the build under test is the click build (persistent tracking switch, click modes)
 
 
-def set_flags(e, track_off=False, auto_off=False):
-    """Dynamic-lead build: the two switch bits (set = off) in the saved lead byte; the lead bits are kept."""
+def set_flags(e, track_off=False, mode=0, mode_r=None):
+    """Click build: the switch bits in the saved lead byte (bit 3 = tracking off, bits 4-5 left click mode, bits 6-7 right); the lead
+    bits are kept. `mode` is the left button's mode and, unless `mode_r` is given, the right one's."""
     b = e.uc.mem_read(IMG_TAIL + 5, 1)[0]
-    e.uc.mem_write(IMG_TAIL + 5, bytes([(b & LEAD_MASK) | (F_TRACK_OFF if track_off else 0) | (F_AUTO_OFF if auto_off else 0)]))
+    mode_r = mode if mode_r is None else mode_r
+    e.uc.mem_write(IMG_TAIL + 5, bytes([(b & LEAD_MASK) | (F_TRACK_OFF if track_off else 0) | (mode << CM_SHIFT[0]) | (mode_r << CM_SHIFT[1])]))
 
 
 def base_mode(e, track=False):
-    """Put an emulator in the plain lock mode of the build under test: tracking `track`, dynamic lead off."""
-    if _CHK_AUTO[0]:
-        set_flags(e, not track, True)
+    """Put an emulator in the plain lock mode of the build under test: tracking `track`, stock clicks."""
+    if _CHK_CLICK[0]:
+        set_flags(e, not track, 0)
     else:
         e.uc.mem_write(STATS + TRACKB, bytes([int(bool(track))]))
 
@@ -754,13 +865,13 @@ def set_lock(e, on, lead_us):
         e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead_us))
     flags = e.uc.mem_read(IMG_TAIL + 4, 1)[0]
     e.uc.mem_write(IMG_TAIL + 4, bytes([(flags & ~2) | (0 if on else 2)]))
-    e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // 4]))
+    e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // (16 if _CHK_CLICK[0] else 4)]))
 
 
 def get_lock(e, persist):
     """(off byte 0/1, lead us as stored, 0 = default)."""
     if persist:
-        return (e.uc.mem_read(IMG_TAIL + 4, 1)[0] >> 1) & 1, e.uc.mem_read(IMG_TAIL + 5, 1)[0] * 4
+        return (e.uc.mem_read(IMG_TAIL + 4, 1)[0] >> 1) & 1, e.uc.mem_read(IMG_TAIL + 5, 1)[0] * (16 if _CHK_CLICK[0] else 4)
     return e.uc.mem_read(STATS + LOCK, 1)[0], struct.unpack("<H", bytes(e.uc.mem_read(STATS + LEAD, 2)))[0]
 
 
@@ -873,8 +984,9 @@ def lock_sim(pat, F, counting=0, out=print, slots=6000):
     wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
     total = 0
     # (ticks per ms, lead, radio ppm, ACK loss, lock on)
+    big = 112 if _CHK_CLICK[0] else 200                  # the click build's lead is three bits in steps of 16 us: at most 112 us
     configs = ((1, 0, 80, 0.01, 1), (2, 0, -80, 0.01, 1), (4, 0, 40, 0.02, 1), (1, 48, -40, 0.0, 1),
-               (2, 200, 60, 0.01, 1), (4, 200, 60, 0.0, 1), (1, 0, 80, 0.01, 0), (2, 0, -80, 0.01, 0))
+               (2, big, 60, 0.01, 1), (4, big, 60, 0.0, 1), (1, 0, 80, 0.01, 0), (2, 0, -80, 0.01, 0))
     for aacb, lead, ppm, loss, lock in configs:
         R = 1000 >> (aacb >> 1)
         P = R / 2 * (1 + ppm * 1e-6)
@@ -964,7 +1076,7 @@ def track_sim(pat, F, out=print, counting=0):
     wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
     total = 0
     # (ticks per ms, lead, ppm, pause in slots)
-    configs = ((1, 0, 80, 4000), (2, 0, -80, 6000), (4, 0, 60, 8000), (1, 48, -60, 4000), (4, 200, 80, 8000))      # the last one: lead >= R/2, the lock stays off
+    configs = ((1, 0, 80, 4000), (2, 0, -80, 6000), (4, 0, 60, 8000), (1, 48, -60, 4000), (4, 112 if _CHK_CLICK[0] else 200, 80, 8000))      # the last one: lead >= R/2 (200; the click build's largest lead 112 is just under), the lock stays off
     for aacb, lead, ppm, pause in configs:
         R = 1000 >> (aacb >> 1)
         L = lead or LEAD_DEFAULT
@@ -1037,182 +1149,313 @@ def track_sim(pat, F, out=print, counting=0):
     return total
 
 
-def _auto_state(e, alead, gb, adj, off=0):
-    e.uc.mem_write(STATS + ALEAD, bytes([alead]))
-    e.uc.mem_write(STATS + GB, bytes([gb]))
-    e.uc.mem_write(STATS + LOCK_ADJ, struct.pack("<I", adj))
-    set_flags(e, False, bool(off))                 # tracking on; the dynamic lead on or off (bit 7 of the saved lead byte)
-
-
-def auto_cases(pat, F):
-    """Auto lead: every decision of the radio wrapper against a reference model, with auto on (the power-up state: lead
-    byte 0 = start from the saved lead) and off. A motion build (state 8 -> 4, motion queued) and an idle slot end with
-    tracking on, over the lead (not started, a floor, mid, near the ceiling, at the ceiling, above it), the late flag, the
-    retime count (so the trial decrease is hit and missed) and phases that are on time, just under and over the late
-    threshold, a whole slot late and mid-period. Compared: CC0, the auto bytes, the adjust and idle counters."""
-    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
+def click_cases(pat, F):
+    """Two-contact click modes: the cave function WCLK (called where the report tick starts the sensor burst) against a reference
+    model, tick by tick on random contact levels (all four modes, every report rate): the click reports it makes (button index,
+    pressed, and the action byte and binding pointer of the active profile), the logical state and the filter counters, that the burst
+    is still reached with its own arguments, and that the injection flag is set during a report and clear after."""
+    import random
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+    rng = random.Random(11)
+    wclk = _bl_target(pat, 0x0E07CCF2)
     n = 0
-    period = 1 << AUTO_PERIOD_BITS
-    for aacb in (1, 2, 4):
-        R = 1000 >> (aacb >> 1)
-        for user in (0, 100):
-            for off, alead in ((0, 0), (0, AUTO_FLOOR), (0, AUTO_FLOOR + AUTO_STEP - 1), (0, 80), (0, AUTO_CEIL - AUTO_STEP),
-                               (0, AUTO_CEIL), (0, 120), (1, 0)):
-                lead = user or LEAD_DEFAULT
-                cs = sorted({c for c in (alead, alead + 20, alead + R // 4 - 1, alead + R // 4, alead + R // 4 + 1,
-                                         alead + R // 2, alead + R // 2 + 30, R // 3, R - 1, 5, max(1, alead - 10)) if 0 < c < R})
-                for gb in (0, 1):
-                    for adj0 in (0, period - 1, 5, 2 * period - 1):
-                        for kind in ("build", "idle"):
-                            for c in cs:
-                                e = Emu(pat, 0)
-                                e.timer(c, 1)
-                                set_lock(e, True, user)
-                                _auto_state(e, alead, gb, adj0, off)
-                                e.uc.mem_write(STATS + LOCK_LAST, struct.pack("<H", 0))
-                                e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
-                                e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
-                                e.uc.mem_write(RSTATE + 0x186, b"\x08")
-                                e.uc.mem_write(Q2 + 1, bytes([0 if kind == "build" else 1]))
-                                e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
-                                e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
-                                post = 4 if kind == "build" else 8
-                                e.stub(RADIO_TIMER_ISR & ~1)
-                                e.effect[RADIO_TIMER_ISR & ~1] = lambda uc, post=post: uc.mem_write(RSTATE + 0x186, bytes([post]))
-                                e.run(wrad, regs={"r0": 0})
-                                n += 1
-                                cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
-                                adj = struct.unpack("<I", e.ram(STATS + LOCK_ADJ, 4))[0]
-                                got = (cc0, e.ram(STATS + ALEAD, 1)[0], e.ram(STATS + GB, 1)[0], adj, e.ram(STATS + IDLE_ADJ, 1)[0],
-                                       e.ram(IMG_TAIL + 5, 1)[0] >> 6)
-                                # reference
-                                w_cc0, w_a, w_gb, w_adj, w_idle = R, alead, gb, adj0, 0
-                                if kind == "build" and alead:
-                                    if c - alead >= R // 4:                             # one slot late
-                                        if gb == 0:
-                                            w_gb = 1
-                                        else:
-                                            w_gb = 0
-                                            if alead + AUTO_STEP <= AUTO_CEIL:
-                                                w_a = alead + AUTO_STEP
-                                    else:                                               # on time
-                                        w_gb = 0
-                                        if (adj0 + 1) % period == 0 and alead >= AUTO_FLOOR + AUTO_STEP:
-                                            w_a = alead - AUTO_STEP
-                                if not off and not w_a and (kind == "build" or R - c >= IDLE_MIN_REMAIN):
-                                    w_a = lead                                          # started from the saved lead (at the first lookup)
-                                L = lead if off else w_a
-                                if kind == "build":
-                                    if L < R // 2:
-                                        w_cc0, w_adj = c + R - L, adj0 + 1
+    for mode_l, mode_r in ((0, 0), (1, 1), (2, 2), (1, 2), (2, 1), (0, 1), (1, 0), (0, 2), (2, 0), (3, 2), (2, 3), (3, 3)):
+        for tpms in (1, 2, 4, 8):
+            e = Emu(pat, 0)
+            set_flags(e, False, mode_l, mode_r)
+            prof = rng.randrange(4)
+            table = bytes(rng.getrandbits(8) for _ in range(0x80))
+            e.uc.mem_write(0x2300AA21, table)
+            e.uc.mem_write(0x2300AE77, bytes([prof]))
+            e.uc.mem_write(AACB_TPMS, bytes([tpms]))
+            e.stub(BURST)
+            e.stub(DISPATCH & ~1)
+            seen = []
+            e.effect[DISPATCH & ~1] = lambda uc: seen.append(
+                tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)) + (e.ram(STATS + CK_INJ, 1)[0],))
+            model = {"s": [rng.randrange(2), rng.randrange(2)], "c": [rng.randrange(3), rng.randrange(3)]}
+            e.uc.mem_write(STATS + CK_S, bytes(model["s"])); e.uc.mem_write(STATS + CK_C, bytes(model["c"]))
+            F_ticks = (3 * tpms + 9) // 10
+            pins = [1, 0, 1, 0]                                   # left NC, left NO, right NC, right NO
+            for tick in range(300):
+                for k in range(4):
+                    if rng.random() < (0.35 if tick % 40 < 8 else 0.06):      # busy phases and quiet ones
+                        pins[k] ^= 1
+                p0 = rng.getrandbits(32) & ~((1 << CK_PINS[0][1]) | (1 << CK_PINS[0][2])) | pins[0] << CK_PINS[0][1] | pins[1] << CK_PINS[0][2]
+                p2 = rng.getrandbits(32) & ~((1 << CK_PINS[1][1]) | (1 << CK_PINS[1][2])) | pins[2] << CK_PINS[1][1] | pins[3] << CK_PINS[1][2]
+                e.uc.mem_write(CK_PINS[0][0] + 0xC, struct.pack("<I", p0)); e.uc.mem_write(CK_PINS[1][0] + 0xC, struct.pack("<I", p2))
+                seen.clear(); e.calls.clear()
+                regs = {"r0": rng.getrandbits(32), "r1": rng.getrandbits(32), "r2": rng.getrandbits(32), "r3": rng.getrandbits(32),
+                        "r4": rng.getrandbits(32), "r5": rng.getrandbits(32), "r6": rng.getrandbits(32), "r7": rng.getrandbits(32),
+                        "r8": rng.getrandbits(32)}
+                e.run(wclk, regs=regs)
+                n += 1
+                want = []
+                if mode_l or mode_r or any(model["s"]):
+                    for b in (0, 1):
+                        mode = (mode_l, mode_r)[b]
+                        nc, no, s_ = pins[2 * b], pins[2 * b + 1], model["s"][b]
+                        if mode == 2:
+                            w = nc if nc ^ no else s_
+                        elif mode == 1:
+                            if nc == s_:
+                                model["c"][b], w = 0, s_
+                            else:
+                                c_ = model["c"][b] + 1
+                                if c_ >= F_ticks:
+                                    model["c"][b], w = 0, nc
                                 else:
-                                    rem = R - c
-                                    half = R // 2
-                                    if rem >= IDLE_MIN_REMAIN and L < half:
-                                        t = (rem + L) % half
-                                        new = None
-                                        if t <= half // 2:
-                                            if t >= IDLE_DEADBAND:
-                                                new = rem - t if rem - t >= IDLE_MIN_REMAIN else rem + half - t
-                                        elif half - t >= IDLE_DEADBAND:
-                                            new = rem + half - t
-                                        if new is not None:
-                                            w_cc0, w_idle = c + new, 1
-                                want = (w_cc0, w_a, w_gb, w_adj, w_idle, off << 1)
-                                if got != want:
-                                    F(f"auto {kind} aacb={aacb} user={user} off={off} lead={alead} gb={gb} adj={adj0} c={c}: "
-                                      f"got cc0/lead/gb/adj/idle/off {got} want {want}")
-                                if cc0 != R and cc0 <= c:
-                                    F(f"auto {kind} c={c}: CC0 {cc0} at or behind the count")
+                                    model["c"][b], w = c_, s_
+                        else:
+                            w = 0
+                        if w != s_:
+                            model["s"][b] = w
+                            a_ = 0x2300AA21 + 7 * prof + 16 * (b + 2)
+                            want.append((table[a_ + 2 - 0x2300AA21], w, b + 2, a_ + 4, 1))
+                got = [tuple(x) for x in seen]
+                state = (list(e.ram(STATS + CK_S, 2)), list(e.ram(STATS + CK_C, 2)), e.ram(STATS + CK_INJ, 1)[0])
+                if got != want or state != (model["s"], model["c"], 0):
+                    F(f"click modes {mode_l}/{mode_r} tpms {tpms} tick {tick} pins {pins}: reports {got} want {want}; state {state} want "
+                      f"{(model['s'], model['c'], 0)}")
+                    break
+                burst = [c for c in e.calls if c[0] == BURST]
+                if len(burst) != 1 or burst[0][1:] != (regs["r0"], regs["r1"]):
+                    F(f"click: the sensor burst must be reached once with the caller's r0/r1: {e.calls}")
+                    break
     return n
 
 
-def auto_sim(pat, F, out=print):
-    """Closed loop for the auto lead. Same timeline model as lock_sim, but a report becomes available to the radio
-    `delay` us after the read (the read-to-queue path), a lost ACK now and then, and the radio clock `ppm` off. A frame
-    is late when the read missed its slot end. Asserted: no stalled compare, no read gap above 2.5 R, the lead stays inside
-    [AUTO_FLOOR, AUTO_CEIL], and
-      * path slower than the starting lead: the lead climbs until the late frames stop (final lead within one step
-        of the path delay or higher, and under 1 % late frames in the last third),
-      * path faster than the starting lead: the lead steps down at the trial builds, never below the floor,
-        and the late share stays small."""
+def click_hook_cases(stock, pat, F):
+    """The hook on the click report function 0x230016AC (RAM code). Stock mode, mode 3 (not a mode), any button but 2 and 3, and our own
+    reports (CK_INJ set) must run the function exactly as stock does (same calls, same writes, callee-saved registers kept); a
+    report for left or right in fast or safe mode that is not ours must return at once, touching nothing."""
     import random
-    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
-    total = 0
-    # (ticks per ms, starting lead (0 = default), path delay us, ppm, slots)
-    configs = ((1, 0, 100, 80, 9000), (2, 0, 90, -80, 9000), (4, 0, 100, 60, 9000), (1, 48, 70, -40, 9000),
-               (2, 0, 40, 60, 24000), (4, 0, 60, -60, 24000), (1, 0, 160, 40, 9000))
-    for aacb, start, D, ppm, slots in configs:
-        R = 1000 >> (aacb >> 1)
-        P = R / 2 * (1 + ppm * 1e-6)
-        L0 = start or LEAD_DEFAULT
-        rng = random.Random(aacb * 1291 + D * 7 + ppm)
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    rng = random.Random(23)
+    ramcode = lambda img: img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN]
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    body = ramcode(stock)[DISPATCH - RAMCODE_RUN:DISPATCH - RAMCODE_RUN + 0x140]
+    targets = sorted({int(i.op_str[1:], 16) for i in cs.disasm(body, DISPATCH) if i.mnemonic in ("bl", "b.w") and i.op_str.startswith("#")})
+    targets = [t for t in targets if not DISPATCH <= t < DISPATCH + 0x140]
+
+    def run(img, mode, args, inj):
+        e = Emu(img, 0)
+        e.uc.mem_write(RAMCODE_RUN, ramcode(img))
+        set_flags(e, False, *mode)
+        e.uc.mem_write(STATS + CK_INJ, bytes([inj]))
+        e.uc.mem_write(PL_REPORTED, struct.pack("<H", args[4]))
+        for t in targets:
+            e.stub(t)
+        for k, v in ((0x2300AA21, bytes(range(0x50))),):
+            e.uc.mem_write(k, v)
+        regs = dict(zip(("r0", "r1", "r2", "r3"), args[:4]))
+        regs.update({f"r{x}": 0x7000 + x for x in (4, 5, 6, 7, 8)})
+        before = bytes(e.uc.mem_read(0x23000000, 0x20000))
+        e.run(DISPATCH, regs=regs)
+        after = bytes(e.uc.mem_read(0x23000000, 0x20000))
+        changed = {0x23000000 + i: after[i] for i in range(len(after)) if after[i] != before[i]}
+        kept = [e.uc.reg_read(getattr(__import__("unicorn.arm_const", fromlist=["x"]), f"UC_ARM_REG_R{x}")) == 0x7000 + x for x in (4, 5, 6, 7, 8)]
+        return [c[:2] for c in e.calls], changed, all(kept)
+    n = 0
+    for mode in ((0, 0), (1, 1), (2, 2), (3, 3), (1, 0), (0, 2), (2, 1), (3, 1), (1, 3)):
+        for idx in (0, 1, 2, 3, 4, 6):
+            for inj in (0, 1):
+                for pressed in (0, 1):
+                    args = (rng.choice((0, 1, 2, 5)), pressed, idx, 0x2300AA21 + rng.randrange(0x30), rng.getrandbits(16))
+                    a, b = run(stock, mode, args, inj), run(pat, mode, args, inj)
+                    n += 1
+                    dropped = idx in (2, 3) and mode[idx - 2] in (1, 2) and not inj
+                    if dropped:
+                        if a[0] == [] or b[0] != [] or b[1].keys() - {STATS + CK_INJ} or not b[2]:
+                            F(f"click hook: mode {mode} button {idx} must be dropped: calls {b[0]} writes {sorted(hex(k) for k in b[1])} "
+                              f"(stock makes {len(a[0])} calls)")
+                    elif (a[0], a[1], a[2]) != (b[0], b[1], b[2]):
+                        F(f"click hook: mode {mode} button {idx} inj {inj} pressed {pressed} must behave as stock: stock {a[0]} {len(a[1])} "
+                          f"writes, patched {b[0]} {len(b[1])} writes, registers kept {b[2]}")
+    return n
+
+
+def click_chain(stock, pat, F):
+    """The whole chain on two-contact click traces: the firmware's own debounce engine (edge handler 0x23000E10, timer handler
+    0x23000F3C, fed every edge of both contacts as the stock interrupt path does), the hook on the report function and the click
+    poller (once per report tick). Reports are the writes to the pressed mask 0x2300A91E (bit 2 = left). Stock mode must report exactly
+    what the same build reports without the hook; fast and safe must report only what the poller model says (the engine's own reports are dropped), so
+    every click on every trace gives one press and one release and bounce adds none."""
+    dp = _dp()
+    from unicorn import UC_HOOK_MEM_WRITE
+    from unicorn.arm_const import UC_ARM_REG_R0
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    wclk = _bl_target(pat, 0x0E07CCF2)
+    ref = bytearray(pat)                       # the same build with the report hook taken out: what stock mode has to equal
+    ref[DISPATCH_FLASH - IMAGE_BASE:DISPATCH_FLASH - IMAGE_BASE + 8] = stock[DISPATCH_FLASH - IMAGE_BASE:DISPATCH_FLASH - IMAGE_BASE + 8]
+    ref = bytes(ref)
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    body = stock[DISPATCH_FLASH - IMAGE_BASE:DISPATCH_FLASH - IMAGE_BASE + 0x140]
+    targets = sorted({int(i.op_str[1:], 16) - DISPATCH_FLASH + DISPATCH for i in cs.disasm(body, DISPATCH_FLASH)
+                      if i.mnemonic in ("bl", "b.w") and i.op_str.startswith("#")})
+    # a click: (time us, nc, no) level changes; NC rests closed (0), NO open (1)
+    def click(t, hold, travel=1500, nc_bounce=(), no_bounce=()):
+        ev = [(t, "nc", 1), (t + travel, "no", 0)] + [(t + travel + o, "no", v) for o, v in no_bounce]
+        ev += [(t + hold, "no", 1), (t + hold + travel, "nc", 0)] + [(t + hold + travel + o, "nc", v) for o, v in nc_bounce]
+        return ev
+    traces = {
+        "clean click": click(2000, 60000),
+        "short click": click(2000, 8000, travel=900),
+        "NO bounce on make": click(2000, 40000, no_bounce=((100, 1), (250, 0))),
+        "NC bounce on break": click(2000, 40000, nc_bounce=((125, 1), (375, 0))),
+        "NC lift without NO": [(2000, "nc", 1), (2250, "nc", 0)],
+        "NC lift 2 ms without NO": [(2000, "nc", 1), (4000, "nc", 0)],
+        "slow press": click(2000, 90000, travel=6000),
+        "double click": click(2000, 30000) + click(90000, 30000),
+        "released while still on top": [(2000, "nc", 1), (2300, "nc", 0), (2600, "nc", 1), (2900, "nc", 0)],
+    }
+    n = 0
+    for tick_us, tpms in ((125, 8), (250, 4), (1000, 1)):
+        ftk = (3 * tpms + 9) // 10
+        for mode in (0, 1, 2):
+            for name, ev in traces.items():
+                runs = {}
+                for tag, img in (("stock", ref), ("patched", pat)):
+                    e = Emu(img, 0)
+                    e.uc.mem_write(RAMCODE_RUN, img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
+                    e.uc.mem_write(dp.AA96, bytes((0, 4, 0, 10, 10, 0, 0)))
+                    e.uc.mem_write(dp.PROFILES + 4, b"\x01"); e.uc.mem_write(dp.PROFILES + dp.PROFILE_SIZE + 7, bytes([4]))
+                    e.uc.mem_write(dp.A977 + 2 * dp.BTN_SIZE, bytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]))
+                    e.uc.mem_write(AACB_TPMS, bytes([tpms]))
+                    if tag == "patched":
+                        set_flags(e, False, mode, 2 if mode == 0 else 0)       # the right button's mode must not touch the left one
+                    for t_ in targets:
+                        e.stub(t_)
+                    now = {"t": 0}
+                    log = []
+                    timer = {"at": None}
+                    e.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, addr, size, val, _, log=log, now=now: log.append(
+                        (now["t"], "down" if val & 4 else "up")) if (val & 4) != (struct.unpack("<H", bytes(uc.mem_read(PL_REPORTED, 2)))[0] & 4) else None,
+                        begin=PL_REPORTED, end=PL_REPORTED + 1)
+                    e.stub(dp.START_TIMER)
+                    e.effect[dp.START_TIMER] = lambda uc, timer=timer, now=now: timer.__setitem__(
+                        "at", now["t"] + (uc.reg_read(__import__("unicorn").arm_const.UC_ARM_REG_R1) & 0xFF) * 1000)
+                    levels = {"nc": 0, "no": 1}
+                    q = sorted([(t, 0, k, v) for t, k, v in ev])
+                    end = max(t for t, _, _, _ in q) + 20000
+                    ticks = list(range(0, end, tick_us))
+                    ti = qi = 0
+                    while True:
+                        nxt = [x for x in (ticks[ti] if ti < len(ticks) else None, q[qi][0] if qi < len(q) else None, timer["at"]) if x is not None]
+                        if not nxt:
+                            break
+                        t = min(nxt)
+                        now["t"] = t
+                        if timer["at"] is not None and timer["at"] == t:
+                            timer["at"] = None
+                            e.run(dp.TIMER_FN, regs={"r0": 2, "r1": levels["no"]})
+                            r = e.uc.reg_read(UC_ARM_REG_R0)
+                            if r == 3 and levels["no"] == 1:
+                                e.run(dp.EDGE_FN, regs={"r0": 2, "r1": 1})
+                            elif r == 4 and levels["no"] == 0:
+                                e.run(dp.EDGE_FN, regs={"r0": 2, "r1": 0})
+                            continue
+                        if qi < len(q) and q[qi][0] == t:
+                            _, _, k, v = q[qi]; qi += 1
+                            if levels[k] != v:
+                                levels[k] = v
+                                e.run(dp.EDGE_FN, regs={"r0": 2, "r1": v})        # the stock interrupt path: every edge reaches the engine
+                            continue
+                        ti += 1
+                        if tag == "patched":
+                            p0 = (levels["nc"] << CK_PINS[0][1]) | (levels["no"] << CK_PINS[0][2])
+                            e.uc.mem_write(CK_PINS[0][0] + 0xC, struct.pack("<I", p0))
+                            e.uc.mem_write(CK_PINS[1][0] + 0xC, struct.pack("<I", 1 << CK_PINS[1][2]))      # right switch idle
+                            e.stub(BURST)
+                            e.run(wclk, regs={"r0": 0, "r1": 0})
+                    runs[tag] = log
+                n += 1
+                if mode == 0:
+                    if runs["patched"] != runs["stock"]:
+                        F(f"click chain, stock mode, '{name}' at {tick_us} us: reports {runs['patched']} differ from the same build without the hook: {runs['stock']}")
+                    continue
+                # model: the poller on the levels at each tick
+                lv = {"nc": 0, "no": 1}; q = sorted(ev); qi = 0; s_ = 0; c_ = 0; want = []
+                for tk in range(0, max(t for t, _, _ in ev) + 20000, tick_us):
+                    # edges are applied before the tick that follows them (same order as the run above at equal times)
+                    while qi < len(q) and q[qi][0] <= tk:
+                        lv[q[qi][1]] = q[qi][2]; qi += 1
+                    nc, no = lv["nc"], lv["no"]
+                    if mode == 2:
+                        w = nc if nc ^ no else s_
+                    else:
+                        if nc == s_:
+                            c_, w = 0, s_
+                        else:
+                            c_ += 1
+                            if c_ >= ftk:
+                                c_, w = 0, nc
+                            else:
+                                w = s_
+                    if w != s_:
+                        s_ = w
+                        want.append((tk, "down" if w else "up"))
+                if runs["patched"] != want:
+                    F(f"click chain, mode {mode}, '{name}' at {tick_us} us: reports {runs['patched']} want {want}")
+                downs = sum(1 for _, k in runs["patched"] if k == "down")
+                ups = sum(1 for _, k in runs["patched"] if k == "up")
+                if downs != ups:
+                    F(f"click chain, mode {mode}, '{name}' at {tick_us} us: {downs} presses but {ups} releases")
+    return n
+
+
+def pinlog_cases(pat, F):
+    """Button-pin logger: the cave function WPL (called where the report tick starts the sensor burst) against a reference: random
+    port inputs, armed or not, a full ring; the burst must still be reached once with its original arguments and the caller's
+    return address, and the registers a caller may rely on must be intact."""
+    import random
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+                                   UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_LR, UC_ARM_REG_SP)
+    rng = random.Random(77)
+    wpl = _bl_target(pat, 0x0E07CCF2)
+    n = 0
+
+    def state(p0, p1, p2, rep_):
+        return ((p0 & PL_MASKS[0]) | ((p1 & PL_MASKS[1]) << PL_SHIFTS[1]) | ((p2 & PL_MASKS[2]) << PL_SHIFTS[2])
+                | (rep_ & 12))
+    for trial in range(600):
+        armed = rng.choice((0, 1, 1, 2))
+        ports = [rng.getrandbits(32) for _ in range(3)]
+        reported = rng.getrandbits(16)
+        st = state(*ports, reported)
+        last = st if rng.random() < 0.4 else rng.getrandbits(32)
+        head, ts = rng.randrange(PL_ENTRIES), rng.choice((0, 5, 0xFFFFFFFF, rng.getrandbits(32)))
         e = Emu(pat, 0)
-        set_lock(e, True, start)
-        set_flags(e, False, False)                                 # both on, as after power-up (lead taken from the saved lead)
-        e.uc.mem_write(RSTATE + 1, bytes([1, 1]))
-        e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([aacb]))
-        e.uc.mem_write(TIMER020_CC6, struct.pack("<I", 1))
-        e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
-        st = {"post": 8}
-        e.stub(RADIO_TIMER_ISR & ~1)
-        e.effect[RADIO_TIMER_ISR & ~1] = lambda uc: uc.mem_write(RSTATE + 0x186, bytes([st["post"]]))
-        t_clear = -rng.uniform(0, R)
-        reads, queue, ages, state, stalls = [], [], [], 8, 0
-        leads = []
-        for k in range(slots):
-            t = (k + 1) * P
-            cc0 = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
-            while t_clear + cc0 <= t:
-                tk = t_clear + cc0
-                reads.append(tk)
-                queue.append((tk + D, tk))
-                t_clear = tk
-            c = int(t - t_clear)
-            ready = [q for q in queue if q[0] <= t]
-            pre = state
-            item = None
-            if pre == 8 and ready:
-                item = ready[0]; queue.remove(item); post = 4
-            else:
-                post = 4 if pre == 4 else 8
-            st["post"] = post
-            e.uc.mem_write(RSTATE + 0x186, bytes([pre]))
-            e.uc.mem_write(Q2 + 1, bytes([0 if ready else 1]))
-            e.timer(c, delay=1)
-            e.calls.clear()
-            e.run(wrad, regs={"r0": 0})
-            new = struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0]
-            if e.clears:
-                t_clear = t
-            elif new != cc0 and new <= c:
-                stalls += 1
-            if item:
-                ages.append(t - item[1])
-                leads.append(e.ram(STATS + ALEAD, 1)[0])
-            state = (8 if rng.random() >= 0.01 else 4) if post == 4 else 8
-        total += slots
-        gaps = [b - a for a, b in zip(reads, reads[1:])]
-        final = e.ram(STATS + ALEAD, 1)[0]
-        third = len(ages) * 2 // 3
-        late = sum(1 for x in ages[third:] if x > D + R / 4) / max(1, len(ages) - third)
-        tag = f"auto sim {1000 * aacb} Hz start {L0} path {D} ppm {ppm:+d}"
-        out(f"  {tag}: final lead {final} us (min {min(leads)} max {max(leads)}), late frames in the last third {100 * late:.1f} %, "
-            f"mean age {sum(ages[third:]) / max(1, len(ages) - third):.0f} us, max read gap {max(gaps):.0f}")
-        if stalls:
-            F(f"{tag}: {stalls} CC0 writes behind the count")
-        if max(gaps) > 2.5 * R:
-            F(f"{tag}: read gap {max(gaps):.0f} us")
-        if not (AUTO_FLOOR <= min(leads) and max(leads) <= AUTO_CEIL):
-            F(f"{tag}: lead left [{AUTO_FLOOR}, {AUTO_CEIL}]: {min(leads)}..{max(leads)}")
-        if D > L0 and D <= AUTO_CEIL - AUTO_STEP:
-            if final < D - AUTO_STEP or late > 0.01:
-                F(f"{tag}: lead {final} did not reach the path delay (late {100 * late:.1f} %)")
-        if D < L0 - 2 * AUTO_STEP and slots > 20000 and final > L0 - AUTO_STEP:
-            F(f"{tag}: lead {final} did not step down from {L0}")
-        if late > 0.05 and D < AUTO_CEIL:
-            F(f"{tag}: {100 * late:.1f} % late frames")
-    return total
+        for base, v in zip(PL_PORTS, ports):
+            e.uc.mem_write(base + 0xC, struct.pack("<I", v))
+        e.uc.mem_write(PL_REPORTED, struct.pack("<H", reported))
+        e.uc.mem_write(STATS + PL_ARMED, bytes([armed])); e.uc.mem_write(STATS + PL_HEAD, bytes([head]))
+        e.uc.mem_write(STATS + PL_LAST, struct.pack("<I", last)); e.uc.mem_write(STATS + PL_TS, struct.pack("<I", ts))
+        ring0 = bytes(rng.getrandbits(8) for _ in range(8 * PL_ENTRIES))
+        e.uc.mem_write(STATS + PL_RING, ring0)
+        e.stub(BURST)
+        regs = {"r0": rng.getrandbits(32), "r1": rng.getrandbits(32), "r2": rng.getrandbits(32), "r3": rng.getrandbits(32),
+                "r4": rng.getrandbits(32), "r5": rng.getrandbits(32), "r6": rng.getrandbits(32), "r7": rng.getrandbits(32)}
+        e.run(wpl, regs=regs)
+        n += 1
+        want_ring, want_head, want_last, want_ts = bytearray(ring0), head, last, ts
+        if armed:
+            want_ts = (ts + 1) & 0xFFFFFFFF
+            if st != last:
+                want_last = st
+                struct.pack_into("<II", want_ring, 8 * head, st, want_ts)
+                want_head = (head + 1) % PL_ENTRIES
+        got = (e.ram(STATS + PL_ARMED, 1)[0], e.ram(STATS + PL_HEAD, 1)[0], struct.unpack("<I", e.ram(STATS + PL_LAST, 4))[0],
+               struct.unpack("<I", e.ram(STATS + PL_TS, 4))[0], bytes(e.ram(STATS + PL_RING, 8 * PL_ENTRIES)))
+        if got != (armed, want_head, want_last, want_ts, bytes(want_ring)):
+            F(f"pinlog sample: armed={armed} head={head} state={st:#x} last={last:#x}: got head {got[1]} last {got[2]:#x} ts {got[3]:#x}, "
+              f"want head {want_head} last {want_last:#x} ts {want_ts:#x}, ring {'ok' if got[4] == bytes(want_ring) else 'WRONG'}")
+        # the burst call: reached once, with the caller's r0..r3, and the caller's r4..r7 intact when it returns
+        kept = {r: e.uc.reg_read(getattr(__import__("unicorn.arm_const", fromlist=["x"]), "UC_ARM_REG_" + r.upper())) for r in regs}
+        if len(e.calls) != 1 or e.calls[0][0] != BURST or e.calls[0][1:] != (regs["r0"], regs["r1"]) \
+                or any(kept[r] != regs[r] for r in ("r2", "r3", "r4", "r5", "r6", "r7")):
+            F(f"pinlog: the sensor burst must be reached once with the caller's registers: {e.calls}, kept {[hex(kept[r]) for r in regs]}")
+    return n
 
 
 def cmd_check(a):
@@ -1240,15 +1483,17 @@ def cmd_check(a):
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
     _CHK_PERSIST[0] = persist
     feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
-    track = auto = False
+    track = click = pinlog = False
+    found = ()
     if lock and db and not stats:
-        for extra in (("track", "auto"), ("track",)):
+        for extra in (("track", "click"), ("track",), ("pinlog",)):
             want_cave = build_cave(feats + extra)[0]
             if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
-                track, auto = True, "auto" in extra
+                track, click, pinlog = "track" in extra, "click" in extra, "pinlog" in extra
+                found = extra
                 break
-        build_cave(feats)                       # leave the module state as it was
-    _CHK_AUTO[0] = auto
+        build_cave(feats + (("click",) if click else ()))     # leave the module state matching the image (the click build retires CE mode)
+    _CHK_CLICK[0] = click
 
     def stats_checks():
         # 1. per-tick op: every combination of the gating state, both images, counting on and off
@@ -1465,7 +1710,7 @@ def cmd_check(a):
                         states += tuple((c_, Rm, Rm // 10) for c_ in (576, 577, 583, 584, 330, 331, 332, 333, 340, 950, 990))
                     for pre, post, qnonempty, pending, trk in events:
                         for c, cc0_0, last0 in states:
-                            for lead in (0, 64, 252 if auto else 400):
+                            for lead in (0, 64, 112 if click else 400):
                                 for delay in ((0, 3, None) if (aacb, div) == (1, 1) else (1,)):
                                     e = Emu(pat, counting)
                                     e.timer(c, delay)
@@ -1537,14 +1782,17 @@ def cmd_check(a):
         nsim = lock_sim(pat, F, counting=int(stats))
         if track:
             nsim += track_sim(pat, F, counting=int(stats))
-        if auto:
-            nl += auto_cases(pat, F)
-            nsim += auto_sim(pat, F)
+        if pinlog:
+            nl += pinlog_cases(pat, F)
+        if click:
+            nl += click_cases(pat, F) + click_hook_cases(stock, pat, F) + click_chain(stock, pat, F)
     # 5. GET 0x96: stock reply for length 1; pages, on/off and reset for length 2
     PKT = 0x23009CE4
 
-    def get(img, length, page=0, blob=None, en=1, lock_state=None, lead_byte=None):
+    def get(img, length, page=0, blob=None, en=1, lock_state=None, lead_byte=None, pre=None):
         e = Emu(img, en); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
+        if pre is not None:
+            pre(e)
         e.uc.mem_write(SQUAL_BYTE, b"\x5a")
         if blob is not None:
             e.uc.mem_write(STATS, blob)
@@ -1588,10 +1836,12 @@ def cmd_check(a):
                     or e.ram(STATS, CTRL) != bytes(CTRL) or saves(e):
                 F(f"switch command {page:#x}: ctrl={e.ram(STATS + CTRL, 1)[0]} reply={rep[6]}")
     if lock:
+        L1, L2 = (96, 5) if click else (100, 20)               # a lead the build can store; a lead code
         for page, off0, lead0, want_off, want_lead, want_rep, want_len in (
-                (0xFC, 1, 0, 0, 0, 1, 1), (0xFC, 1, 100, 0, 100, 1, 1), (0xFB, 0, 64, 1, 64, 0, 1),
-                (0x80 + 20, 0, 64, 0, 80, 20, 1), (0x80, 1, 64, 1, 0, 0, 1), (0xBF, 0, 0, 0, 252, 0x3F, 1),
-                (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, 100, 1, 100, 0, 3)):
+                (0xFC, 1, 0, 0, 0, 1, 1), (0xFC, 1, L1, 0, L1, 1, 1), (0xFB, 0, 64, 1, 64, 0, 1),
+                (0x80 + L2, 0, 64, 0, 80, L2, 1), (0x80, 1, 64, 1, 0, 0, 1),
+                ((0x87, 0, 0, 0, 112, 7, 1) if click else (0xBF, 0, 0, 0, 252, 0x3F, 1)),
+                (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, L1, 1, L1, 0, 3)):
             e, rep, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(not off0, lead0))
             stats_before = bytearray(STATS_LEN)               # set_lock fills both stores before the request
             if not persist:
@@ -1606,39 +1856,77 @@ def cmd_check(a):
             else:
                 ok = ok and not saves(e)
             if page == 0xFA:
-                ok = ok and (rep[7] == (lead0 or LEAD_DEFAULT) and rep[8] == 4 if auto else
+                ok = ok and (rep[7] == (lead0 or LEAD_DEFAULT) and rep[8] == 0x20 if click else
                              struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT))
             if not ok:
                 F(f"lock command {page:#x}: off={off_now} lead={lead_now} rep={rep[6:9].hex()} len={r3} "
                   f"saves={saves(e)}")
-    if auto:
-        # (command, saved lead byte, ALEAD before, saved lead byte after, ALEAD after, reply, saved)
-        T, A, L20 = F_TRACK_OFF, F_AUTO_OFF, 20
-        for page, tail0, a0, tail1, a1, want_rep, nsaves in (
-                (0xF9, T | L20, 52, L20, 52, 1, 1), (0xF9, L20, 52, L20, 52, 1, 1), (0xF8, A | L20, 52, A | T | L20, 52, 0, 1),
-                (0xF6, A | T | L20, 52, T | L20, 0, 1, 1), (0xF6, L20, 0, L20, 0, 1, 1),
-                (0xF5, T | L20, 52, A | T | L20, 0, 0, 1), (0xF5, A | L20, 0, A | L20, 0, 0, 1),
-                (0xF4, A | T | L20, 0, A | T | L20, 0, 0, 0), (0xF4, T | L20, 52, T | L20, 52, 52, 0),
-                (0xF4, T | L20, 0, T | L20, 0, 0, 0),
-                (0x80 + 30, A | T | L20, 52, A | T | 30, 0, 30, 1), (0x80 + 63, 0, 52, 63, 0, 63, 1)):
-            blob = bytearray(STATS_LEN)
-            blob[ALEAD], blob[GB] = a0, 1
-            e, rep_, r3 = get(pat, 2, page, bytes(blob), lock_state=(True, 0), lead_byte=tail0)
-            after = bytearray(e.ram(STATS, STATS_LEN))
-            exp = bytearray(blob); exp[ALEAD] = a1
+    if click:
+        T, L5 = F_TRACK_OFF, 5
+        # (command, saved lead byte before, saved lead byte after, reply, saves)
+        for page, tail0, tail1, want_rep, nsaves in (
+                (0xF9, T | L5, L5, 1, 1), (0xF9, L5 | 0xF0, L5 | 0xF0, 1, 1), (0xF8, L5, T | L5, 0, 1), (0xF8, 0x50 | L5, 0x50 | T | L5, 0, 1),
+                (0xF0, 0xF0 | T | L5, T | L5, 0, 1), (0xF1, T | L5, 0x50 | T | L5, 1, 1), (0xF2, 0x50 | L5, 0xA0 | L5, 2, 1), (0xF2, 0xFF, 0xAF, 2, 1),
+                (0xE0, 0xFF, 0xCF, 0, 1), (0xE1, 0x00, 0x10, 1, 1), (0xE2, 0xC0 | L5, 0xE0 | L5, 2, 1),
+                (0xE4, 0xFF, 0x3F, 0, 1), (0xE5, 0x30, 0x70, 1, 1), (0xE6, 0x30 | T, 0xB0 | T, 2, 1),
+                (0x80 + 7, 0xF0 | T | L5, 0xF0 | T | 7, 7, 1), (0x80, 0xFF, 0xF8, 0, 1), (0x80 + 3, 0, 3, 3, 1)):
+            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=tail0)
             tail_now = e.ram(IMG_TAIL + 5, 1)[0]
-            ok = bytes(after) == bytes(exp) and rep_[6] == want_rep and r3 == 1 and tail_now == tail1 \
+            ok = e.ram(STATS, STATS_LEN) == bytes(STATS_LEN) and rep_[6] == want_rep and r3 == 1 and tail_now == tail1 \
                 and len(saves(e)) == nsaves and all(c[1] == 8 for c in saves(e)) and e.ram(IMG_TAIL, 5) == e.tail0[:5]
             if not ok:
-                F(f"auto/track command {page:#x} (lead byte {tail0:#04x}, auto lead {a0}): lead byte {tail_now:#04x} want {tail1:#04x}, "
-                  f"auto lead {after[ALEAD]} want {a1}, reply {rep_[6]} want {want_rep}, len {r3}, saves {len(saves(e))} want {nsaves}, "
-                  f"RAM changed {[i for i in range(STATS_LEN) if after[i] != exp[i]]}")
-        # the lock status reports the lead (switch bits removed) in byte 7 and the switches in byte 8: bit 0 tracking off, bit 1 dynamic lead off
-        for tail0 in (0, T | 20, A | 20, A | T | 63, A | T):
+                F(f"click command {page:#x} (lead byte {tail0:#04x}): lead byte {tail_now:#04x} want {tail1:#04x}, reply {rep_[6]} want "
+                  f"{want_rep}, len {r3}, saves {len(saves(e))} want {nsaves}, RAM changed {bytes(e.ram(STATS, STATS_LEN)) != bytes(STATS_LEN)}")
+        # a lead command above 0x87 (more than 112 us), and the unused mode codes, are not ours: the stock reply, nothing saved or changed
+        for page in (0x88, 0xBF, 0xE3, 0xE7, 0xF3):
+            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=0x55)
+            if rep_[6] != 0x5A or r3 != 1 or saves(e) or e.ram(IMG_TAIL + 5, 1)[0] != 0x55:
+                F(f"click build: command {page:#x} must get the stock reply, reply {rep_[6]:#x} len {r3} saves {len(saves(e))}")
+        # the lock status: byte 7 = lead (switch bits removed), byte 8 = (saved byte >> 3) + 0x20
+        for tail0 in (0, T | 5, 0x10 | 5, 0xE0 | T | 7, 0xF8, 0xC0):
             e, rep_, r3 = get(pat, 2, 0xFA, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=tail0)
-            if r3 != 3 or rep_[7] != ((tail0 & LEAD_MASK) * 4 or LEAD_DEFAULT) or rep_[8] != (tail0 >> 6) | 4 or rep_[6] != 1 \
+            if r3 != 3 or rep_[7] != ((tail0 & LEAD_MASK) * 16 or LEAD_DEFAULT) or rep_[8] != (tail0 >> 3) + 0x20 or rep_[6] != 1 \
                     or e.ram(IMG_TAIL + 5, 1)[0] != tail0 or saves(e):
                 F(f"lock status with lead byte {tail0:#04x}: {rep_[6:9].hex()}")
+    if pinlog:
+        import random
+        rng = random.Random(5)
+        ctrl = lambda e: (e.ram(STATS + PL_ARMED, 1)[0], e.ram(STATS + PL_HEAD, 1)[0], e.ram(STATS + PL_PTR, 1)[0],
+                          struct.unpack("<I", e.ram(STATS + PL_LAST, 4))[0], struct.unpack("<I", e.ram(STATS + PL_TS, 4))[0])
+        blob = bytearray(rng.getrandbits(8) for _ in range(STATS_LEN))
+        # start: armed, empty ring (head 0, count 0, last = all ones so the first sample is logged); stop; reader pointer
+        e, rep_, r3 = get(pat, 2, 0xD0, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[PL_ARMED], exp[PL_HEAD] = 1, 0; exp[PL_LAST:PL_LAST + 4] = b"\xff" * 4; exp[PL_TS:PL_TS + 4] = bytes(4)
+        exp[PL_RING:PL_RING + 8 * PL_ENTRIES] = bytes(8 * PL_ENTRIES)
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 1 or r3 != 1 or saves(e):
+            F(f"pinlog start: reply {rep_[6]} len {r3} RAM changed {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != exp[i]]}")
+        e, rep_, r3 = get(pat, 2, 0xD1, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[PL_ARMED] = 0
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 0 or r3 != 1 or saves(e):
+            F(f"pinlog stop: reply {rep_[6]} len {r3}")
+        e, rep_, r3 = get(pat, 2, 0xD6, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[PL_PTR] = 0
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 0 or r3 != 1:
+            F(f"pinlog reset pointer: reply {rep_[6]} len {r3}")
+        for ptr in (0, 3, 60, 159, 162):
+            b2 = bytearray(blob); b2[PL_PTR] = ptr
+            e, rep_, r3 = get(pat, 2, 0xD5, bytes(b2), lock_state=(True, 0))
+            exp = bytearray(b2); exp[PL_PTR] = ptr + 3
+            if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or bytes(rep_[6:9]) != bytes(b2[ptr:ptr + 3]) or r3 != 3:
+                F(f"pinlog read at {ptr}: reply {bytes(rep_[6:9]).hex()} want {bytes(b2[ptr:ptr + 3]).hex()} len {r3}")
+        # PIN_CNF dump: every one of the 12 words, disarmed
+        cfg = {}
+
+        def seed(e):
+            for k, pin in enumerate(PL_PINS):
+                cfg[k] = rng.getrandbits(32)
+                e.uc.mem_write(PL_PORTS[0] + 0x200 * (pin >> 5) + 0x80 + 4 * (pin & 31), struct.pack("<I", cfg[k]))
+        e, rep_, r3 = get(pat, 2, 0xD2, bytes(blob), lock_state=(True, 0), pre=seed)
+        exp = bytearray(blob); exp[PL_ARMED] = 0
+        for k in range(len(PL_PINS)):
+            struct.pack_into("<I", exp, PL_CFG + 4 * k, cfg[k])
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 1 or r3 != 1 or saves(e):
+            F(f"pinlog PIN_CNF dump: reply {rep_[6]} len {r3} RAM changed {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != exp[i]]}")
     # 5b. debounce settings: GET 0x96 request length 3
     nd = 0
     if db:
@@ -1706,11 +1994,11 @@ def cmd_check(a):
             F("length-3 request on an image without the debounce patch must get the stock reply")
     # 6. dispatch: modes 1/3 retired, 2/4/5 unchanged
     tb = pat[DISPATCH_TBB - IMAGE_BASE:DISPATCH_TBB - IMAGE_BASE + 5]
-    if list(tb) != [DISPATCH_EXIT_IDX, 0x27, DISPATCH_EXIT_IDX, 0x03, 0x10]:
+    if list(tb) != [DISPATCH_EXIT_IDX, 0x27, DISPATCH_EXIT_IDX, 0x03, DISPATCH_EXIT_IDX if click else 0x10]:
         F(f"dispatch table {tb.hex()}")
     # 7. outside the caves, only the hook words point into the cave; no bl/b reaches the caves
     allowed = ({0x0E086494, 0x0E086498, 0x0E070934, 0x0E070990} if stats else set()) | ({RADIO_LIT} if lock else set()) \
-        | ({dp.LIFT_LIT} if db and not stats else set())
+        | ({dp.LIFT_LIT} if db and not stats else set()) | ({DISPATCH_FLASH + 4} if click else set())
     for k in range(0, len(pat) - 3, 2):
         w = struct.unpack_from("<I", pat, k)[0] & ~1
         if in_cave(w) and not in_cave(IMAGE_BASE + k) and IMAGE_BASE + k not in allowed:
@@ -1718,7 +2006,7 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C}) | ({g + 2 for g in dp.GETTERS}
+                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set())) | ({g + 2 for g in dp.GETTERS}
                      | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
     import rx_link_patch as rxl                  # the receiver-screen feed adds two call sites into the copy3 tail
     if rxl.present(stock, pat):
