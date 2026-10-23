@@ -74,3 +74,7 @@ to exactly the change of the totals between the first and the last frame that ar
 
 Flash order: receiver `RXABS` first (done), then the mouse: `./ko1 patch ABLODLOCKDBTRACKCLICKRX ...` and `./ko1 fw flash patched_ABLODLOCKDBTRACKCLICKRX.hex`, then
 `sudo ./ko1 cfg abs on`. If the cursor misbehaves: `sudo ./ko1 cfg abs off`.
+
+Building and checking the receiver files needs only `unicorn` and `capstone` (what `ko1`'s Windows setup installs): the assembled bytes of the hook and the function are stored in
+`out/patch_spec_RXHOOK0_RAD.json` / `out/patch_spec_RXABS_RAD.json` (the tests regenerate them with the assembler and require them to be identical). Files that matter on a copy of the repo:
+`ko1.py`, `out/rx_abs_patch.py`, `out/dongle_emu.py`, those two spec files, and the prebuilt `patched_RXLAYOUT_APP.hex` / `patched_RXABS_RAD.hex` in the repo root (flash those directly if you do not want to build).

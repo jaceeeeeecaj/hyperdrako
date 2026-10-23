@@ -192,9 +192,9 @@ def cmd_patch_rx_abs(profile, stocks, no_check):
         return rc
     if not no_check:
         try:
-            import unicorn, capstone, keystone  # noqa: F401
+            import unicorn, capstone  # noqa: F401
         except ImportError as e:
-            print(f"error: the receiver patch check needs unicorn, capstone and keystone ({e}).\n"
+            print(f"error: the receiver patch check needs unicorn and capstone ({e}).\n"
                   "  Linux/macOS: ./ko1 setup   (then re-run this command)\n"
                   f"  {out} was written but is NOT checked; don't flash it before the check passes.")
             return 1

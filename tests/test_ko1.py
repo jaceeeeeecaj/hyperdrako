@@ -1205,6 +1205,14 @@ def test_rxabs_receiver_hook_builds_checked_and_flashable():
         r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, hexp, "--spec", spec)
         assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]
         built[mode] = hexp
+    # building and checking the receiver files must not need keystone (the Windows setup installs unicorn and capstone only): the assembled bytes come from the specs
+    nok = ("import sys; sys.modules['keystone'] = None; sys.path.insert(0, %r); import rx_abs_patch as r; "
+           "sys.exit(r.main(sys.argv[1:]))" % out)
+    nk = os.path.join(d, "nokeystone.hex")
+    r = subprocess.run([sys.executable, "-c", nok, "build", RX_RAD, "--mode", "abs", "-o", nk], capture_output=True, text=True)
+    assert r.returncode == 0 and open(nk, "rb").read() == open(built["abs"], "rb").read(), r.stdout + r.stderr
+    r = subprocess.run([sys.executable, "-c", nok, "check", RX_RAD, nk], capture_output=True, text=True)
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-800:] + r.stderr[-800:]
     # the whole link: the patched mouse callback feeding the patched receiver dispatcher, with lost frames and a full send queue
     r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, built["abs"])
     assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]

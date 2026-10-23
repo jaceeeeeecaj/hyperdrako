@@ -54,11 +54,26 @@ def asm(lines, addr):
     return bytes(enc)
 
 
-def hook_bytes():
+def hook_bytes_asm():
     t = CAVE | 1
     b = asm([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip", "nop", "nop", "nop"], HOOK)
     assert len(b) == 16, len(b)
     return b
+
+
+def _prebuilt(mode):
+    """The assembled bytes stored in out/patch_spec_<profile>_RAD.json (regenerated and compared by the tests), so that building and checking need no assembler:
+    the Windows setup installs unicorn and capstone but not keystone. Returns (hook bytes, function bytes) or None."""
+    path = os.path.join(HERE, f"patch_spec_{PROFILE[mode]}_RAD.json")
+    if not os.path.exists(path):
+        return None
+    spec = json.load(open(path))
+    return bytes.fromhex(spec["edits"][0]["new_bytes"]), bytes.fromhex(spec["appended"][0]["bytes"])
+
+
+def hook_bytes(mode="abs"):
+    pre = _prebuilt(mode)
+    return pre[0] if pre is not None else hook_bytes_asm()
 
 
 def cave_lines(mode, broken=False):
@@ -84,7 +99,8 @@ def cave_lines(mode, broken=False):
 
 
 def cave_bytes(mode, broken=False):
-    return asm(cave_lines(mode, broken), CAVE)
+    pre = None if broken else _prebuilt(mode)
+    return pre[1] if pre is not None else asm(cave_lines(mode, broken), CAVE)
 
 
 def build_image(stock, mode, broken=False):
@@ -98,16 +114,16 @@ def build_image(stock, mode, broken=False):
     if CAVE + len(cave) > CAVE_END:
         sys.exit(f"cave overflow: {len(cave)} bytes")
     img = bytearray(stock)
-    img[o:o + 16] = hook_bytes()
+    img[o:o + 16] = hook_bytes(mode)
     img += b"\xff" * (CAVE - IMAGE_BASE - len(img))
     img += cave
     return bytes(img)
 
 
 def spec_for(stock, mode):
-    cave = cave_bytes(mode)
+    cave = asm(cave_lines(mode), CAVE)
     return {"profile": PROFILE[mode] + "_RAD", "image_base": f"0x{IMAGE_BASE:08X}", "stock_sha256": STOCK_SHA, "mode": mode,
-            "edits": [{"address": f"0x{HOOK:08X}", "expected_old_bytes": HOOK_OLD.hex(), "new_bytes": hook_bytes().hex(),
+            "edits": [{"address": f"0x{HOOK:08X}", "expected_old_bytes": HOOK_OLD.hex(), "new_bytes": hook_bytes_asm().hex(),
                        "reason": "call the delta function instead of copying dx and dy"}],
             "appended": [{"address": f"0x{CAVE:08X}", "bytes": cave.hex(), "length": len(cave)}],
             "baseline": f"0x{BASELINE:08X}", "image_length": CAVE - IMAGE_BASE + len(cave)}
@@ -176,7 +192,7 @@ def cmd_check(args):
         F(f"image base {pbase:#x}, stock {base:#x}")
     if patched[:HOOK - base] != stock[:HOOK - base] or patched[HOOK - base + 16:len(stock)] != stock[HOOK - base + 16:]:
         F("the image differs from stock outside the 16 hook bytes")
-    if patched[HOOK - base:HOOK - base + 16] != hook_bytes():
+    if patched[HOOK - base:HOOK - base + 16] != hook_bytes(mode):
         F("hook bytes differ from the generator's")
     cave = patched[CAVE - base:]
     if patched[len(stock):CAVE - base] != b"\xff" * (CAVE - base - len(stock)):
