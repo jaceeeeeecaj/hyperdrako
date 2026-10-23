@@ -184,5 +184,5 @@ Status: checked in emulation (reference model, closed loop with 1-2 s pauses at 
 ## Idle tracking as a saved setting (`ABLODLOCKDBTRACKCLICK`)
 
 The single mouse firmware (`ABLODLOCKDBTRACKCLICKRX`, see `README_click.md`) keeps idle tracking as a saved mouse setting, on in a fresh
-image: `ko1 cfg lock-track on|off`. The lead is 0..124 us there (five bits; the top three bits of the saved byte hold the tracking
-switch and the click mode). An adaptive lead was tried and dropped (`out/lock_v2_report.md`).
+image: `ko1 cfg lock-track on|off`. The lead is unchanged (0..252 us in steps of 4, `ko1 cfg lock-lead`); both live in the build's own
+settings block, not in the stock settings image. An adaptive lead was tried and dropped (`out/lock_v2_report.md`).

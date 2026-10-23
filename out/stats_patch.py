@@ -46,18 +46,44 @@ REPORT_TIMER = 0x5F9A2000           # sensor-read timer (1 us ticks); CC[3] is u
 LOCK, LEAD, LOCK_ADJ, LOCK_SKIP = 176, 178, 180, 184   # lock-OFF byte (0 = lock on, the power-up state),
                                                        # lead (us, halfword; 0 = default), adjust/skip counts
 TRACKB, IDLE_ADJ = 177, 126          # track mode byte (byte 1 of the lock word, live only, 0 after power-up); idle retimes (byte)
-# click build (ABLODLOCKDBTRACKCLICK): a DB build without telemetry (the counters region of the stats block is unused). The switches live in
-# the saved lead byte (image tail +5): bits 0-2 = lead / 16 us (0..112 us, 0 = the default 80), bit 3 = idle tracking OFF (so a fresh image
-# has it on), bits 4-5 = click mode of the left button, bits 6-7 = click mode of the right button (0 stock, 1 fast, 2 safe).
-F_TRACK_OFF, LEAD_MASK, LEAD_SHIFT = 0x08, 0x07, 4
-CM_SHIFT = (4, 6)                             # left, right
+# click build (ABLODLOCKDBTRACKCLICK): a DB build without telemetry (the counters region of the stats block is unused). Its settings
+# do not share the stock settings image: they have their own 16-byte block in MRAM, in the unused part of the page that holds the
+# stock image (the driver writes MRAM in place, 16-byte aligned, without erasing, and nothing in the firmware erases it):
+#   0 'H'  1 'D'  2 version 2  3 lead in us (0 = default 80)  4 flags  5..13 zero (room for more)  14..15 = (sum of bytes 0..13) + 0x5A5A, little endian
+# flags: bit 0 idle tracking OFF (a fresh or invalid block: tracking on), bits 1-2 left click mode, bits 3-4 right click mode
+# (0 stock, 1 fast, 2 safe; 3 counts as stock). A boot hook copies a valid block into RAM (STATS + HD_LEAD / HD_FLAGS); everything else
+# reads only those two RAM bytes, so a setting costs no more at run time than any other RAM variable. Zero RAM = the defaults.
+HD_OFF, HD_MRAM = 0x1A7800, 0x0E1A7800
+HD_VERSION = 2
+HD_LEAD, HD_FLAGS = 125, 127                   # (bytes 125 and 127 of the counters region: the checker only reads byte 124 of that word)
+HD_F_TRACK_OFF = 0x01
+CM_SHIFT = (1, 3)                             # left, right
+HD_WRITE, HD_LOAD_FN, HD_LOAD_CALL = 0x0E070F88, 0x0E071220, 0x0E06CDFE     # driver write(offset, buf, len); the settings load and its one call
 CK_INJ, CK_S, CK_C = 0, 1, 3                  # RAM: 1 while our own click report runs; logical state (left, right); filter count (left, right)
 CK_PINS = ((0x5F938000, 8, 5), (0x5F938400, 10, 9))     # per button: (port base, NC pin, NO pin): left P0.08/P0.05, right P2.10/P2.09
+# absolute positions (click build, default off): the mouse keeps running 16-bit totals of dx and dy and, when the setting is on, sends the totals
+# instead of the per-frame sums, in every motion frame the builder makes (button and wheel frames too), and marks the frame (header bit 3). The receiver (out/rx_abs_patch.py) turns totals into deltas.
+ABS_TX, ABS_TY = 8, 10                       # RAM (STATS+): total x, total y (u16, wrap)
+HD_F_ABS = 0x40                              # HD_FLAGS bit 6: send totals
+ABS_ACC_SITE, ABS_HDR_SITE = 0x0E070604, 0x0E088B04
+ABS_ACC_OLD = bytes.fromhex("714a" "4388" "1188" "0b44" "1380" "704a" "8388" "1188" "0b44" "1380")   # the two `A94E += dx`, `A94C += dy` accumulations (20 bytes)
+ABS_HDR_OLD = bytes.fromhex("1870" "bdf90460" "0f4b" "a070" "a680" "e580" "1a70")                       # frame builder: [B1FA] = 2, header = 2, dx, dy, [B1F9] = 1
+ACC_X, ACC_Y = 0x2300A94E, 0x2300A94C        # the stock sums (cleared when the motion is queued)
+RAM_B1F9 = 0x2300B1F9
 CK_FILTER_US = 300                            # fast mode: a contact level must hold this long (rounded up to whole report ticks)
 DISPATCH, DISPATCH_FLASH = 0x230016AC, 0x0E087508   # click report function (RAM code run address, flash image address)
 RAMCODE_RUN, RAMCODE_SRC, RAMCODE_LEN = 0x23000C58, 0x0E086AB4, 0x2BCC    # the RAM-code block and its flash source
 # button-pin logger (diagnostic build ABLODLOCKDBPINLOG): control bytes and a ring in the unused counters region of the stats block
 PL_ARMED, PL_HEAD, PL_PTR, PL_LAST, PL_TS, PL_RING, PL_ENTRIES = 0, 1, 2, 4, 8, 12, 19      # entry = state (u32) + slot-end count (u32)
+# radio-slot logger (diagnostic build ABLODLOCKDBRADIOLOG): how the slot grid moves against the mouse's own read timer, per slot-end class.
+# Layout in the unused counters region of the stats block (all bytes below RL_END):
+#   0 armed  1 event ring head  2 read pointer  3 flags (bit 0 have previous phase, bit 1 have previous step)  4..7 slot-end count
+#   8..9 previous phase  10..11 previous step  12 previous post-state  14..15 phase taken before the ISR  16..17 read period  18 that sample is valid
+#   20..31 three signed 32-bit sums of e1 (idle, ack, miss; us)  32..133 three histograms of the step change e2, 17 bins (-8..+8, clipped) of u16,
+#   one per class  136..167 ring of 8 events: u32 = slot count (low 16 bits) | (e2 & 0xFF) << 16 | class << 24
+RL_ARMED, RL_HEAD, RL_PTR, RL_FLAGS, RL_SLOT, RL_PHI, RL_D, RL_LASTPOST, RL_PHN, RL_RN, RL_VALID, RL_SUM, RL_H0, RL_RING, RL_END = \
+    0, 1, 2, 3, 4, 8, 10, 12, 14, 16, 18, 20, 32, 136, 168
+RL_EVT = 3                                   # |e2| above this (us) is logged as an event
 PL_PORTS = (0x5F938000, 0x5F938200, 0x5F938400)                                              # P0, P1, P2 (port n at + 0x200 n); IN at +0x0C
 PL_MASKS = (0x122, 0x28C, 0xE28)                                                              # P0.1/5/8, P1.2/3/7/9, P2.3/5/9/10/11
 PL_SHIFTS = (0, 9, 19)                                                                        # state = m0 | m1 << 9 | m2 << 19
@@ -138,6 +164,7 @@ _PERSIST = False                     # set by cave_functions: DB builds keep loc
 _TRACK = False                       # set by cave_functions: idle tracking ("track" feature)
 _CLICK = False                       # set by cave_functions: persistent switches and two-contact click modes ("click" feature)
 _PINLOG = False                      # set by cave_functions: button-pin logger ("pinlog" feature, a diagnostic build)
+_RADIOLOG = False                    # set by cave_functions: radio-slot logger ("radiolog" feature, a diagnostic build)
 IDLE_DEADBAND, IDLE_MIN_REMAIN = 4, 16   # us: no retime under this phase error; no retime when a read is due within this
 
 
@@ -157,13 +184,13 @@ def _lock_is_off(reg, nxt):
 
 
 def _lead_r3():
-    """r3 = lead in us (default if 0). The click build keeps its switches in the upper bits of the saved lead byte, so the lead is
-    the low three bits there, in steps of 16 us."""
+    """r3 = lead in us (default if 0). The click build reads its own RAM copy of the lead (in us, see HD_LEAD); r4 = STATS."""
     if not _PERSIST:
         return [f"ldrh r3, [r4, #{LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
     dp = _img()
-    return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]"] + ([f"and r3, r3, #{LEAD_MASK}"] if _CLICK else []) + [
-        f"lsls r3, r3, #{LEAD_SHIFT if _CLICK else 2}", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
+    if _CLICK:
+        return [f"ldrb r3, [r4, #{HD_LEAD}]", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
+    return _addr("r3", dp.IMG_DB + dp.P_LEAD) + ["ldrb r3, [r3]", "lsls r3, r3, #2", "cmp r3, #0", "it eq", f"moveq r3, #{LEAD_DEFAULT}"]
 
 
 def _lead_call():
@@ -215,7 +242,7 @@ def _idle_block(nxt):
     the current period by t) or R/2 - t too early (lengthen). Under IDLE_DEADBAND nothing changes, so a locked steady
     state keeps CC0 = R. A period lasts one tick; the next one is R again (the restore rule). Branches to nxt when
     done; falls through after the counter."""
-    return ([f"b {nxt}", "lidle:"] + (_addr("r3", _img().IMG_DB + _img().P_LEAD) + ["ldrb r3, [r3]", f"tst r3, #{F_TRACK_OFF}", f"bne {nxt}"] if _CLICK else
+    return ([f"b {nxt}", "lidle:"] + ([f"ldrb r3, [r4, #{HD_FLAGS}]", f"tst r3, #{HD_F_TRACK_OFF}", f"bne {nxt}"] if _CLICK else
                                        [f"ldrb r3, [r4, #{TRACKB}]", "cmp r3, #0", f"beq {nxt}"]) + [
              "and r3, r6, #0xff", "cmp r3, #8", f"bne {nxt}",
              "ldrb r3, [r5, #0x186]", "cmp r3, #8", f"bne {nxt}",
@@ -246,15 +273,27 @@ def _lock_cmds(base):
     return _lock_cmds_ram(base)
 
 
+def _hd_save():
+    """`lhd`: write the build's settings block (HD_*) from the two RAM bytes (r1 = STATS) and reply r6. The block is built on the stack
+    (16 bytes) and written through the firmware's own storage driver call HD_WRITE(offset, buf, len); the checksum is the sum of
+    bytes 0..13 plus 0x5A5A."""
+    return ["lhd:", "sub sp, #16", "movs r0, #0", "str r0, [sp]", "str r0, [sp, #4]", "str r0, [sp, #8]", "str r0, [sp, #12]",
+            "movs r0, #0x48", "strb r0, [sp]", "movs r0, #0x44", "strb r0, [sp, #1]", f"movs r0, #{HD_VERSION}", "strb r0, [sp, #2]",
+            f"ldrb r0, [r1, #{HD_LEAD}]", "strb r0, [sp, #3]", f"ldrb r0, [r1, #{HD_FLAGS}]", "strb r0, [sp, #4]",
+            "movs r2, #0", "movs r3, #0", "lhds:", "ldrb r0, [sp, r2]", "add r3, r0", "adds r2, #1", "cmp r2, #14", "bne lhds",
+            "movw r0, #0x5a5a", "add r3, r0", "strh r3, [sp, #14]"] \
+        + _addr("r0", HD_OFF) + ["mov r1, sp", "movs r2, #16"] + _addr("ip", HD_WRITE | 1) + ["blx ip", "add sp, #16", "mov r0, r6", "b rep"]
+
+
 def _lock_cmds_persist():
     """Same commands and replies as _lock_cmds_ram, stored in the saved image, then the firmware's save call.
     Uses r5 (image tail) and r6 (reply value); both are pushed by WGET.
 
-    Click build: the saved lead byte is `right << 6 | left << 4 | track_off << 3 | lead / 16`. Commands (GET 0x96, length 2, [7]):
-    0xF9 / 0xF8 idle tracking on / off (reply 1 / 0); click mode stock / fast / safe (reply the mode) of the left button 0xE0..0xE2,
-    of the right button 0xE4..0xE6, of both 0xF0..0xF2; 0x80..0x87 set the lead (x 16 us, the switches are kept); 0xFA status (reply
-    length 3: on, lead us, switches = (byte >> 3) + 0x20: bit 0 tracking off, bits 1-2 left mode, bits 3-4 right mode, bit 5 always
-    set = this build)."""
+    Click build: lead and switches live in the build's own MRAM block (HD_*), not in the stock settings image. Commands (GET 0x96,
+    length 2, [7]): 0xF9 / 0xF8 idle tracking on / off (reply 1 / 0); click mode stock / fast / safe (reply the mode) of the left button
+    0xE0..0xE2, of the right button 0xE4..0xE6, of both 0xF0..0xF2; 0xEC / 0xED absolute positions on / off (flags bit 6); 0x00..0x7F set the lead to that many us, 0x80..0xBF to 4 us x (code - 0x80) (as in every build); 0xEF all
+    defaults; 0xFA status (reply length 3: on, lead us, switches = flags + 0x20: bit 0 tracking off, bits 1-2 left mode, bits 3-4 right
+    mode, bit 5 always set = this build). Every change is written to the MRAM block at once."""
     dp = _img()
     if not _CLICK:
         track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0", "cmp r0, #0xf7", "beq ltrkq"] if _TRACK else []
@@ -263,33 +302,45 @@ def _lock_cmds_persist():
         lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "b rep3"]
         flag_cmds = (["ltrk1:", "movs r0, #1", f"strb r0, [r1, #{TRACKB}]", "b rep",
                       "ltrk0:", "movs r0, #0", f"strb r0, [r1, #{TRACKB}]", "b rep",
-                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else []) + (_pinlog_cmds() if _PINLOG else [])
+                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else []) + (_pinlog_cmds() if _PINLOG else []) \
+            + (_radiolog_cmds() if _RADIOLOG else [])
         top = 0xbf
         if _PINLOG:
             track_cmds += ["cmp r0, #0xd0", "beq lpl0", "cmp r0, #0xd1", "beq lpl1", "cmp r0, #0xd2", "beq lpl2", "cmp r0, #0xd5", "beq lpl5",
                            "cmp r0, #0xd6", "beq lpl6"]
+        if _RADIOLOG:
+            track_cmds += ["cmp r0, #0xd0", "beq lrl0", "cmp r0, #0xd1", "beq lrl1", "cmp r0, #0xd5", "beq lrl5", "cmp r0, #0xd6", "beq lrl6"]
     else:
-        modes = [(0xE0, "l", 0x30, 0x10), (0xE4, "r", 0xC0, 0x40), (0xF0, "b", 0xF0, 0x50)]      # left, right, both: command base, name, field mask, mode multiplier
-        track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0"] + [
+        modes = [(0xE0, "l", 0x06, 0x02), (0xE4, "r", 0x18, 0x08), (0xF0, "b", 0x1E, 0x0A)]      # left, right, both: command base, name, field mask, mode multiplier
+        track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0", "cmp r0, #0xef", "beq lhdz",
+                      "cmp r0, #0xec", "beq labs1", "cmp r0, #0xed", "beq labs0"] + [
             x for base, nm, _, _ in modes for m in range(3) for x in (f"cmp r0, #{base + m:#x}", f"beq lck{nm}{m}")]
-        top = 0x87
-        setlead = ["subs r6, r0, #0x80", f"ldrb r2, [r5, #{dp.P_LEAD}]", f"and r2, r2, #{0xFF & ~LEAD_MASK}", "orrs r2, r6",
-                   f"strb r2, [r5, #{dp.P_LEAD}]", "b lsave"]
-        lead_of_tail = [f"ldrb r2, [r5, #{dp.P_LEAD}]", "lsrs r3, r2, #3", "adds r3, #0x20", f"and r2, r2, #{LEAD_MASK}", f"lsls r2, r2, #{LEAD_SHIFT}"]
+        top = 0xbf
+        # the lead (us) and the switches are the click build's own RAM bytes, saved by `lhd` to their own MRAM block. 0x00..0x7F set the
+        # lead to that many us; 0x80..0xBF set it to 4 us steps up to 252 (the codes every build has had), reply code - 0x80.
+        setlead = ["subs r6, r0, #0x80", "lsls r2, r6, #2", f"strb r2, [r1, #{HD_LEAD}]", "b lhd",
+                   "lfine:", f"strb r0, [r1, #{HD_LEAD}]", "mov r6, r0", "b lhd"]
+        lead_of_tail = [f"ldrb r2, [r1, #{HD_LEAD}]", f"ldrb r3, [r1, #{HD_FLAGS}]", "adds r3, #0x20"]
         lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "orr r2, r2, r3, lsl #8", "b rep3"]
-        flag_cmds = ["ltrk1:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #0", "b lflg",
-                     "ltrk0:", f"movs r2, #{F_TRACK_OFF}", "movs r3, #1", "b lflg",
-                     # set (r3 = 1) or clear (r3 = 0) the bit in r2 of the saved lead byte, save, reply 1 = on (the bit means off)
-                     "lflg:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "cmp r3, #0", "it ne", "orrne r0, r2",
-                     f"strb r0, [r5, #{dp.P_LEAD}]", "eor r6, r3, #1", "b lsave"]
+        flag_cmds = ["ltrk1:", f"movs r2, #{HD_F_TRACK_OFF}", "movs r3, #0", "b lflg",
+                     "ltrk0:", f"movs r2, #{HD_F_TRACK_OFF}", "movs r3, #1", "b lflg",
+                     # set (r3 = 1) or clear (r3 = 0) the bit in r2 of the flags byte, save, reply 1 = on (the bit means off)
+                     "lflg:", f"ldrb r0, [r1, #{HD_FLAGS}]", "bics r0, r2", "cmp r3, #0", "it ne", "orrne r0, r2",
+                     f"strb r0, [r1, #{HD_FLAGS}]", "eor r6, r3, #1", "b lhd"]
         # click mode m of one button (field mask r2, value r3) or of both: save, reply the mode m (r6)
         for base, nm, mask, mult in modes:
             for m in range(3):
-                flag_cmds += [f"lck{nm}{m}:", f"movs r3, #{m * mult}", f"movs r2, #{mask}", f"movs r6, #{m}"] + (["b lckm"] if (nm, m) != ("b", 2) else [])
-        flag_cmds += ["lckm:", f"ldrb r0, [r5, #{dp.P_LEAD}]", "bics r0, r2", "orrs r0, r3", f"strb r0, [r5, #{dp.P_LEAD}]", "b lsave"]
+                flag_cmds += [f"lck{nm}{m}:", f"movs r3, #{m * mult}", f"movs r2, #{mask}", f"movs r6, #{m}", "b lckm"]
+        # 0xEC / 0xED: absolute positions on / off (flag bit 6), saved, reply 1 / 0
+        flag_cmds += ["labs1:", f"ldrb r0, [r1, #{HD_FLAGS}]", f"orr r0, r0, #{HD_F_ABS}", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd",
+                      "labs0:", f"ldrb r0, [r1, #{HD_FLAGS}]", f"bic r0, r0, #{HD_F_ABS}", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #0", "b lhd"]
+        flag_cmds += ["lckm:", f"ldrb r0, [r1, #{HD_FLAGS}]", "bics r0, r2", "orrs r0, r3", f"strb r0, [r1, #{HD_FLAGS}]", "b lhd",
+                      # 0xEF: back to the defaults (lead 80, tracking on, stock clicks), saved; reply 1
+                      "lhdz:", "movs r0, #0", f"strb r0, [r1, #{HD_LEAD}]", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd"]
+        flag_cmds += _hd_save()
     return (_addr("r5", dp.IMG_DB) + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa",
              "beq lq3"] + track_cmds + [
-             "cmp r0, #0x80", "blo lnot", f"cmp r0, #{top:#x}", "bhi lnot"] + setlead + [
+             "cmp r0, #0x80", "blo lfine" if _CLICK else "blo lnot", f"cmp r0, #{top:#x}", "bhi lnot"] + setlead + [
              "lon:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"bic r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #1", "b lsetf",
              "loff:", f"ldrb r0, [r5, #{dp.P_FLAGS}]", f"orr r0, r0, #{dp.F_LOCK_OFF}", "movs r6, #0",
              "lsetf:", f"strb r0, [r5, #{dp.P_FLAGS}]",
@@ -312,12 +363,13 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST, _TRACK, _CLICK, _PINLOG
+    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     _TRACK = "track" in features
     _CLICK = "click" in features
     _dp().CE_RETIRED = _CLICK
     _PINLOG = "pinlog" in features
+    _RADIOLOG = "radiolog" in features
     addrs = addrs or {}
 
     f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
@@ -327,6 +379,9 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     if _CLICK:
         f["WCLK"] = _click_poll()
         f["WDSP"] = _click_hook()
+        f["WHD"] = _hd_load()
+        f["WTOT"] = _abs_total()
+        f["WHDR"] = _abs_hdr()
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_fine_lines(DB_DEFAULTS) if _PERSIST else dp.dbget_lines(DB_DEFAULTS)
@@ -381,7 +436,8 @@ def _wget(features, dbget):
         # wide encodings for every branch to a label, so Keystone never relaxes one (see assemble())
         import re
         wide = "stock|dbcmd|dbrep|dbset" + ("|lpl0|lpl1|lpl2|lpl5|lpl6|rep|rep3" if _PINLOG else "") \
-            + ("|lck[lrb][012]|ltrk0|ltrk1|lq3|lon|loff|rep|rep3|lsave|lckm|lflg" if _CLICK else "")
+            + ("|lrl0|lrl1|lrl5|lrl6|rep|rep3" if _RADIOLOG else "") \
+            + ("|[A-Za-z0-9_]+" if _CLICK else "")
         L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(" + wide + r")$", r"\1.w \2", x)
              for x in L]
     L += ["stock:", f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + [
@@ -394,12 +450,77 @@ def _wget(features, dbget):
 def _lock_only_functions():
     f = {}
     regs = "r4, r5, r6"
+    if _RADIOLOG:                    # the logger runs at every slot end; this diagnostic build has no phase lock (a clean phase, and no room)
+        f["WRAD"] = ([f"push {{{regs}, lr}}"] + _stats("r4") + _snapshot() + ["movs r0, #0", f"strb r0, [r4, #{RL_VALID}]",
+                      f"ldrb r0, [r4, #{RL_ARMED}]", "cmp r0, #0", "beq rlpre", "tst r6, #0x100", "beq rlpre"] + _capture("rp", "rlpre")
+                     + [f"strh r0, [r4, #{RL_PHN}]", "ldr r2, [r1, #-0xc]", f"strh r2, [r4, #{RL_RN}]", "movs r0, #1", f"strb r0, [r4, #{RL_VALID}]",
+                        "rlpre:"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
+                     + _radiolog_block() + ["rldone:", f"pop {{{regs}, pc}}"])
+        return f
     f["WRAD"] = ([f"push {{{regs}, lr}}"] + _stats("r4") + _lock_is_off("r0", "passthru")
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
                  + _lock_block("done") + ["done:", f"pop {{{regs}, pc}}",
                     "passthru:", f"pop.w {{{regs}, lr}}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"]
                  )
     return f
+
+
+def _radiolog_block():
+    """Radio-slot logger, run after the original radio ISR at every slot end. Needs r4 = STATS, r5 = RSTATE,
+    r6 = pre-call flags. While armed, at each slot end with the radio active it uses the report-timer count phi (time since the
+    last sensor-read tick) that WRAD took BEFORE the original radio ISR ran (so the ISR's own run time does not enter it), the step d = (phi - previous phi) mod R (R = the read period CC0) and the step change e2 = d - previous d
+    reduced to (-R/2, R/2]. A slot grid that runs free against the read timer keeps d constant (e2 within the clock drift); a
+    correction toward the dongle shows as a step in e2. Each slot end is classed idle / ack / miss as the statistics build does
+    (ack: state 8 before and 4 after the previous slot; miss: state 6 or 4 before); e2 goes into that class's histogram
+    and an event ring when |e2| > RL_EVT. e1 = d - R/2 (the grid should advance half a read period per slot) is summed per class:
+    sum / count is the net drift of the grid against the read timer in us per slot."""
+    return ([f"ldrb r0, [r4, #{RL_ARMED}]", "cmp r0, #0", "beq rldone",
+             "tst r6, #0x100", "beq rldone",
+             "ldrb r0, [r5, #2]", "cmp r0, #0", "beq rldone",
+             f"ldrb r0, [r4, #{RL_VALID}]", "cmp r0, #0", "beq rldone",
+             f"ldrh r0, [r4, #{RL_PHN}]", f"ldrh r2, [r4, #{RL_RN}]",
+             "and r3, r6, #0xff", f"ldrb r1, [r4, #{RL_LASTPOST}]",
+             "cmp r3, #8", "bne rlnot8",
+             "cmp r1, #4", "ite eq", "moveq r3, #1", "movne r3, #0", "b rlcls",
+             "rlnot8:", "cmp r3, #6", "beq rlmiss", "cmp r3, #4", "bne rlidle",
+             "rlmiss:", "movs r3, #2", "b rlcls",
+             "rlidle:", "movs r3, #0",
+             "rlcls:", "ldrb r1, [r5, #0x186]", f"strb r1, [r4, #{RL_LASTPOST}]",
+             f"ldr r1, [r4, #{RL_SLOT}]", "adds r1, #1", f"str r1, [r4, #{RL_SLOT}]",
+             f"ldrb ip, [r4, #{RL_FLAGS}]",
+             "tst ip, #1", "bne rlhp",
+             f"strh r0, [r4, #{RL_PHI}]", "orr ip, ip, #1", f"strb ip, [r4, #{RL_FLAGS}]", "b rldone",
+             "rlhp:", f"ldrh r1, [r4, #{RL_PHI}]", f"strh r0, [r4, #{RL_PHI}]",
+             "subs r1, r0, r1", "it lt", "addlt r1, r1, r2",
+             "lsrs r0, r2, #1", "subs r0, r1, r0", "push {r2}", "add.w ip, r4, r3, lsl #2", f"ldr r2, [ip, #{RL_SUM}]", "add r2, r0",
+             f"str r2, [ip, #{RL_SUM}]", "pop {r2}", f"ldrb ip, [r4, #{RL_FLAGS}]",
+             "tst ip, #2", "bne rlhd",
+             f"strh r1, [r4, #{RL_D}]", "orr ip, ip, #2", f"strb ip, [r4, #{RL_FLAGS}]", "b rldone",
+             "rlhd:", f"ldrh r0, [r4, #{RL_D}]", f"strh r1, [r4, #{RL_D}]",
+             "subs r0, r1, r0",
+             "lsrs r1, r2, #1", "cmp r0, r1", "it gt", "subgt r0, r0, r2",
+             "rsb r1, r1, #0", "cmp r0, r1", "it lt", "addlt r0, r0, r2",
+             "mov r1, r0",
+             "cmp r0, #8", "it gt", "movgt r0, #8", "cmn r0, #8", "it lt", "mvnlt r0, #7", "adds r0, #8",
+             "add.w r2, r3, r3, lsl #4", "lsls r2, r2, #1", "add r2, r4", f"add.w r2, r2, #{RL_H0}", "add.w r2, r2, r0, lsl #1",
+             "ldrh r0, [r2]", "adds r0, #1", "strh r0, [r2]",
+             f"cmp r1, #{RL_EVT}", "bgt rlev", f"cmn r1, #{RL_EVT}", "bge rldone",
+             "rlev:", f"ldrb r0, [r4, #{RL_HEAD}]",
+             f"ldrh ip, [r4, #{RL_SLOT}]", "and r1, r1, #0xff", "orr ip, ip, r1, lsl #16", "orr ip, ip, r3, lsl #24",
+             "add.w r2, r4, r0, lsl #2", f"str ip, [r2, #{RL_RING}]",
+             "adds r0, #1", "and r0, r0, #7", f"strb r0, [r4, #{RL_HEAD}]"])
+
+
+def _radiolog_cmds():
+    """GET 0x96 commands of the radio-slot logger (r0 = [7], r1 = STATS; reply through rep / rep3; r2, r3, r6 free):
+    0xD0 clear the block and arm, 0xD1 disarm, 0xD6 read pointer = 0, 0xD5 read the 3 bytes at STATS + pointer (reply length 3) and
+    advance the pointer."""
+    return (["lrl0:", "movs r0, #0", "movs r3, #0", "lrl0c:", "str r0, [r1, r3]", "adds r3, #4", f"cmp r3, #{RL_END}", "bne lrl0c",
+             "movs r0, #1", f"strb r0, [r1, #{RL_ARMED}]", "b rep",
+             "lrl1:", "movs r0, #0", f"strb r0, [r1, #{RL_ARMED}]", "b rep",
+             "lrl6:", "movs r0, #0", f"strb r0, [r1, #{RL_PTR}]", "b rep",
+             "lrl5:", f"ldrb r3, [r1, #{RL_PTR}]", "add r6, r1, r3", "ldrb r0, [r6]", "ldrb r2, [r6, #1]", "ldrb r6, [r6, #2]",
+             "orr r2, r2, r6, lsl #8", "adds r3, #3", f"strb r3, [r1, #{RL_PTR}]", "b rep3"])
 
 
 def _pinlog_sample():
@@ -448,15 +569,15 @@ def _click_poll():
     The burst's arguments and the return address are left as they were. Per tick it reads the NC and NO pin of the left and
     right switch and keeps a logical state per button (0 released, 1 pressed); when the state changes it reports the click through
     the firmware's own report function 0x230016AC with the arguments the debounce engine would use (action byte and binding
-    pointer of the active profile), with CK_INJ set so the hook lets it through. Each button has its own mode (saved lead byte,
-    bits 4-5 left, 6-7 right):
+    pointer of the active profile), with CK_INJ set so the hook lets it through. Each button has its own mode (HD_FLAGS, bits
+    1-2 left, 3-4 right):
       0 stock: nothing, except releasing a click that fast or safe left pressed when the mode was switched back
       1 fast : the state follows the NC contact (open = pressed) once a level has held for F ticks (CK_FILTER_US, rounded up)
       2 safe : a latch: NC open and NO closed = pressed, NC closed and NO open = released, anything else keeps the state
-    Registers: r4 the saved byte, r5 P0 inputs, r6 P2 inputs, r7 STATS, r8 filter ticks."""
+    Registers: r4 HD_FLAGS, r5 P0 inputs, r6 P2 inputs, r7 STATS, r8 filter ticks."""
     dp = _img()
-    L = ["push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}"] + _addr("r4", dp.IMG_DB + dp.P_LEAD) + [
-         "ldrb r4, [r4]", "tst r4, #0xf0"] + _stats("r7") + [
+    L = ["push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}"] + _stats("r7") + [
+         f"ldrb r4, [r7, #{HD_FLAGS}]", "tst r4, #0x1e", 
          "bne ckgo", f"ldrb r0, [r7, #{CK_S}]", f"ldrb r1, [r7, #{CK_S + 1}]", "orrs r0, r1", "beq ckdone",
          "ckgo:"] + _addr("r5", CK_PINS[0][0] + 0xC) + ["ldr r5, [r5]"] + _addr("r6", CK_PINS[1][0] + 0xC) + ["ldr r6, [r6]"] + _addr("r0", AACB_TPMS) + [
          "ldrb r0, [r0]", "add.w r0, r0, r0, lsl #1", "adds r0, #9", "movs r1, #10", dp.udiv("r8", "r0", "r1"),
@@ -464,7 +585,7 @@ def _click_poll():
          f"ubfx r0, r6, #{CK_PINS[1][1]}, #1", f"ubfx r1, r6, #{CK_PINS[1][2]}, #1", "movs r2, #1", "bl ckb",
          "ckdone:", "pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}", f"movw ip, #{(BURST | 1) & 0xFFFF:#x}", f"movt ip, #{BURST >> 16:#x}", "bx ip",
          # ckb: r0 = NC level, r1 = NO level, r2 = button 0 (left) / 1 (right); keeps r4..r8; clobbers r0-r3, ip, lr (ip = mode, lr = state)
-         "ckb:", "push {r2, lr}", "add.w r3, r7, r2", "lsl.w ip, r2, #1", "add.w ip, ip, #4", "lsr.w ip, r4, ip", "and.w ip, ip, #3",
+         "ckb:", "push {r2, lr}", "add.w r3, r7, r2", "lsl.w ip, r2, #1", "add.w ip, ip, #1", "lsr.w ip, r4, ip", "and.w ip, ip, #3",
          f"ldrb lr, [r3, #{CK_S}]", "cmp ip, #2", "beq cksafe", "cmp ip, #1", "beq ckfast",
          "movs r0, #0", "b ckchg",
          "cksafe:", "eors r1, r0", "it eq", "moveq r0, lr", "b ckchg",
@@ -478,16 +599,49 @@ def _click_poll():
     return L
 
 
+def _abs_total():
+    """Cave function WTOT, called (bl) in place of the two `sum += sample` accumulations of the motion callback 0x0E0705F8 (20 bytes at ABS_ACC_SITE).
+    r0 = the sample (kept), r1..r3 and ip are free there. Does the stock accumulation of dx and dy, and adds the same to the running totals."""
+    return (_addr("r2", ACC_X) + ["ldrh r3, [r0, #2]", "ldrh r1, [r2]", "add r1, r3", "strh r1, [r2]"]
+            + _stats("ip") + [f"ldrh r1, [ip, #{ABS_TX}]", "add r1, r3", f"strh r1, [ip, #{ABS_TX}]"]
+            + _addr("r2", ACC_Y) + ["ldrh r3, [r0, #4]", "ldrh r1, [r2]", "add r1, r3", "strh r1, [r2]",
+                                    f"ldrh r1, [ip, #{ABS_TY}]", "add r1, r3", f"strh r1, [ip, #{ABS_TY}]", "bx lr"])
+
+
+def _abs_hdr():
+    """Cave function WHDR, called (movw/movt/blx ip: it is RAM code) in place of the 16 bytes of the frame builder 0x0E088A20 that write the
+    motion frame's header, dx, dy and the pending flags. Same effects as the stock bytes, except when the totals setting is on: the header is r0 | 8
+    (r0 is 2 there) and the frame carries the LIVE running totals instead of the queue entry's dx / dy. That matters for frames built for a button
+    or wheel event (no motion queued: the entry is 0, 0, which a receiver would read as "the totals are now 0": the position teleports) and keeps a frame
+    from carrying older totals than the mouse has. Entered with r0 = 2, r2 = 1, r3 = &B1FA, r4 = the frame buffer, r5 = dy, [sp + 4] = dx."""
+    return (["push {r1}", "strb r0, [r3]", "ldrsh.w r6, [sp, #8]"] + _addr("r3", RAM_B1F9) + _stats("r1")
+            + [f"ldrb ip, [r1, #{HD_FLAGS}]", f"tst ip, #{HD_F_ABS}", "mov ip, r0", "ittt ne", "orrne.w ip, ip, #8",
+               f"ldrhne.w r6, [r1, #{ABS_TX}]", f"ldrhne.w r5, [r1, #{ABS_TY}]",
+               "strb ip, [r4, #2]", "strh r6, [r4, #4]", "strh r5, [r4, #6]", "strb r2, [r3]", "pop {r1}", "bx lr"])
+
+
 def _click_hook():
     """Cave function WDSP: the first 8 bytes of the click report function 0x230016AC (RAM code) are replaced by a jump here. In fast
     and safe mode (per button; mode 3 is not a mode: stock) a report for button 2 (left) or 3 (right) that does not come from our own
     code (CK_INJ clear) is dropped: the stock state machine keeps running, only its report disappears. Everything else runs the
     displaced instructions and returns into the function at 0x230016B4. Uses ip (free at this point of the AAPCS)."""
     dp = _img()
-    return _addr("ip", dp.IMG_DB + dp.P_LEAD) + ["ldrb ip, [ip]", "cmp r2, #2", "beq wl", "cmp r2, #3", "bne wstock", f"lsrs ip, ip, #{CM_SHIFT[1]}", "b wm",
+    return _addr("ip", STATS + HD_FLAGS) + ["ldrb ip, [ip]", "cmp r2, #2", "beq wl", "cmp r2, #3", "bne wstock", f"ubfx ip, ip, #{CM_SHIFT[1]}, #2", "b wm",
          "wl:", f"ubfx ip, ip, #{CM_SHIFT[0]}, #2", "wm:", "subs.w ip, ip, #1", "cmp ip, #1", "bhi wstock"] \
         + _addr("ip", STATS + CK_INJ) + ["ldrb ip, [ip]", "cmp ip, #0", "bne wstock", "bx lr",
          "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _addr("ip", (DISPATCH + 8) | 1) + ["bx ip"]
+
+
+def _hd_load():
+    """Cave function WHD: the boot hook. The firmware's settings load (HD_LOAD_FN) has one caller (HD_LOAD_CALL); that call now comes
+    here, runs the original, then copies the click build's MRAM block into RAM if it is valid (magic 'HD', version 2, checksum): the lead
+    and flags bytes. A missing or damaged block leaves the RAM bytes zero = the defaults. Callee-saved registers are kept."""
+    return ["push {r4, r5, r6, lr}"] + _addr("ip", HD_LOAD_FN | 1) + ["blx ip"] + _addr("r4", HD_MRAM) + _stats("r5") + [
+            "ldrh r0, [r4]", "movw r1, #0x4448", "cmp r0, r1", "bne hdn", "ldrb r0, [r4, #2]", f"cmp r0, #{HD_VERSION}", "bne hdn",
+            "movs r2, #0", "movs r3, #0", "hdl:", "ldrb r0, [r4, r2]", "add r3, r0", "adds r2, #1", "cmp r2, #14", "bne hdl",
+            "movw r0, #0x5a5a", "add r3, r0", "uxth r3, r3", "ldrh r0, [r4, #14]", "cmp r0, r3", "bne hdn",
+            "ldrb r0, [r4, #3]", f"strb r0, [r5, #{HD_LEAD}]", "ldrb r0, [r4, #4]", f"strb r0, [r5, #{HD_FLAGS}]",
+            "hdn:", "pop {r4, r5, r6, pc}"]
 
 
 def _lock_on_sets_r0():
@@ -658,6 +812,10 @@ def site_edits(addrs, features=("stats", "lock")):
         e.append(("burst_call", 0x0E07CCF2, bl(0x0E07CCF2, addrs["WCLK"])))
         # RAM code: `ldr.w pc, [pc]` + the hook address replace the first 8 bytes of the click report function (push.w, cmp, mov)
         e.append(("click_hook", DISPATCH_FLASH, bytes.fromhex("dff800f0") + struct.pack("<I", addrs["WDSP"] | 1)))
+        e.append(("hd_load", HD_LOAD_CALL, bl(HD_LOAD_CALL, addrs["WHD"])))
+        e.append(("abs_acc", ABS_ACC_SITE, bl(ABS_ACC_SITE, addrs["WTOT"]) + assemble(["nop"] * 8, ABS_ACC_SITE + 4)))
+        t = addrs["WHDR"] | 1
+        e.append(("abs_hdr", ABS_HDR_SITE, assemble([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip", "nop", "nop", "nop"], ABS_HDR_SITE)))
     if "stats" not in features:
         return e
     e.append(("ops_tick", 0x0E086494, word(addrs["W40"])))
@@ -744,12 +902,13 @@ def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog"} or ("stats" in features and "lock" not in features) \
+    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog"} or ("stats" in features and "lock" not in features) \
             or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
                                                           or "track" in features and "stats" in features) \
             or ("click" in features and "track" not in features) \
-            or ("pinlog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click"} & set(features))):
-        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track, lock,db,track,click or lock,db,pinlog")
+            or ("pinlog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "radiolog"} & set(features))) \
+            or ("radiolog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "pinlog"} & set(features))):
+        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track, lock,db,track,click, lock,db,pinlog or lock,db,radiolog")
     import debounce_patch as dp
     for n in dp.NAMES:
         v = getattr(a, "db_" + n, None)
@@ -763,7 +922,7 @@ def cmd_spec(a):
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
             "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
-            + ("CLICK" if "click" in features else "") + ("PINLOG" if "pinlog" in features else ""))
+            + ("CLICK" if "click" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
@@ -782,10 +941,12 @@ def cmd_spec(a):
                                          "sits `lead` after a read; dead band %d us; needs %d us before the pending read"
                                          % (IDLE_DEADBAND, IDLE_MIN_REMAIN)}
     if "click" in features:
-        spec["lock"]["click"] = {"storage": "saved lead byte (image tail +5): bits 0-4 lead/4 us, bit 5 idle tracking off, bits 6-7 click mode",
-                                 "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF9 tracking on, 0xF8 off (reply 1/0); 0xF0 stock, 0xF1 fast, "
-                                             "0xF2 safe click mode (reply the mode); 0x80..0x9F set the lead (0..124 us); 0xFA status: [6] lock on, "
-                                             "[7] lead us, [8] = (saved byte >> 5) + 8 (bit 0 tracking off, bits 1-2 click mode, bit 3 = this build)",
+        spec["lock"]["click"] = {"storage": "its own 16-byte MRAM block at 0x%08X (offset 0x%X): 'H' 'D' version 2, lead in us, flags, zeros, checksum; "
+                                            "copied to STATS+%d (lead in us) and STATS+%d (flags) by a boot hook (the one call of the settings load, 0x%08X); "
+                                            "flags: bit 0 idle tracking off, bits 1-2 left click mode, bits 3-4 right click mode" % (HD_MRAM, HD_OFF, HD_LEAD, HD_FLAGS, HD_LOAD_CALL),
+                                 "commands": "GET group 1 cmd 0x96 length 2: [7]=0xF9 tracking on, 0xF8 off (reply 1/0); click mode stock/fast/safe (reply the mode) "
+                                             "0xE0..0xE2 left, 0xE4..0xE6 right, 0xF0..0xF2 both; 0x00..0x7F set the lead to that many us, 0x80..0xBF to 4 us x (code-0x80); 0xEF all defaults; "
+                                             "0xFA status: [6] lock on, [7] lead us, [8] = flags + 0x20",
                                  "left/right": "left NC P0.08, NO P0.05; right NC P2.10, NO P2.09 (measured with the pin logger)",
                                  "fast": "press when NC has been open for %d us (whole report ticks), release when NC has been closed for %d us" % (CK_FILTER_US, CK_FILTER_US),
                                  "safe": "press when NC is open and NO is closed, release when NC is closed and NO is open (a latch: no timer, no debounce)",
@@ -840,11 +1001,18 @@ _CHK_CLICK = [False]                # the build under test is the click build (p
 
 
 def set_flags(e, track_off=False, mode=0, mode_r=None):
-    """Click build: the switch bits in the saved lead byte (bit 3 = tracking off, bits 4-5 left click mode, bits 6-7 right); the lead
-    bits are kept. `mode` is the left button's mode and, unless `mode_r` is given, the right one's."""
-    b = e.uc.mem_read(IMG_TAIL + 5, 1)[0]
+    """Click build: the flags byte in RAM (HD_FLAGS: bit 0 tracking off, bits 1-2 left click mode, bits 3-4 right); `mode` is the left
+    button's mode and, unless `mode_r` is given, the right one's."""
     mode_r = mode if mode_r is None else mode_r
-    e.uc.mem_write(IMG_TAIL + 5, bytes([(b & LEAD_MASK) | (F_TRACK_OFF if track_off else 0) | (mode << CM_SHIFT[0]) | (mode_r << CM_SHIFT[1])]))
+    e.uc.mem_write(STATS + HD_FLAGS, bytes([(HD_F_TRACK_OFF if track_off else 0) | (mode << CM_SHIFT[0]) | (mode_r << CM_SHIFT[1])]))
+
+
+def hd_block(lead, flags, magic=(0x48, 0x44), version=2, tamper=0):
+    """The click build's 16-byte MRAM block as the firmware writes it (checksum = sum of bytes 0..13 + 0x5A5A)."""
+    b = bytearray(16)
+    b[0], b[1], b[2], b[3], b[4] = magic[0], magic[1], version, lead, flags
+    struct.pack_into("<H", b, 14, (sum(b[:14]) + 0x5A5A + tamper) & 0xFFFF)
+    return bytes(b)
 
 
 def base_mode(e, track=False):
@@ -865,13 +1033,16 @@ def set_lock(e, on, lead_us):
         e.uc.mem_write(STATS + LEAD, struct.pack("<H", lead_us))
     flags = e.uc.mem_read(IMG_TAIL + 4, 1)[0]
     e.uc.mem_write(IMG_TAIL + 4, bytes([(flags & ~2) | (0 if on else 2)]))
-    e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // (16 if _CHK_CLICK[0] else 4)]))
+    if _CHK_CLICK[0]:
+        e.uc.mem_write(STATS + HD_LEAD, bytes([lead_us]))             # the click build keeps the lead in its own block (RAM copy, us)
+    else:
+        e.uc.mem_write(IMG_TAIL + 5, bytes([lead_us // 4]))
 
 
 def get_lock(e, persist):
     """(off byte 0/1, lead us as stored, 0 = default)."""
     if persist:
-        return (e.uc.mem_read(IMG_TAIL + 4, 1)[0] >> 1) & 1, e.uc.mem_read(IMG_TAIL + 5, 1)[0] * (16 if _CHK_CLICK[0] else 4)
+        return (e.uc.mem_read(IMG_TAIL + 4, 1)[0] >> 1) & 1, e.uc.mem_read(STATS + HD_LEAD, 1)[0] if _CHK_CLICK[0] else e.uc.mem_read(IMG_TAIL + 5, 1)[0] * 4
     return e.uc.mem_read(STATS + LOCK, 1)[0], struct.unpack("<H", bytes(e.uc.mem_read(STATS + LEAD, 2)))[0]
 
 
@@ -884,6 +1055,7 @@ class Emu:
         self.uc.mem_map(IMAGE_BASE, (len(img) + 0xFFFF) & ~0xFFFF)
         self.uc.mem_write(IMAGE_BASE, img)
         self.uc.mem_map(0x23000000, 0x40000)
+        self.uc.mem_map(HD_MRAM & ~0xFFF, 0x1000)         # the MRAM page of the click build's settings block (the loader reads it in place)
         self.uc.mem_map(0x53000000, 0x100000)            # radio-domain peripherals (event registers)
         self.uc.mem_map(0x5F900000, 0x100000)            # global peripherals (report timer)
         self.uc.mem_write(STATS + CTRL, bytes([1 if enabled else 0]))
@@ -904,7 +1076,8 @@ class Emu:
                 return
             ok = (STATS <= addr and addr + size <= STATS_END) or 0x23020000 <= addr < 0x23040000 \
                 or (IMG_TAIL <= addr and addr + size <= IMG_TAIL + 6) \
-                or 0x23009CE4 <= addr < 0x23009CE4 + 64
+                or 0x23009CE4 <= addr < 0x23009CE4 + 64 \
+                or (_CLICK and (addr, size) in ((ACC_X, 2), (ACC_Y, 2), (RAM_B1F9 + 1, 1), (RAM_B1F9, 1)))    # (the four stock writes the absolute-position hooks took over)
             if not ok:
                 STRAY.append((pc, addr, size))
         self.uc.hook_add(UC_HOOK_MEM_WRITE, guard, begin=0x23000000, end=0x2303FFFF)
@@ -984,7 +1157,7 @@ def lock_sim(pat, F, counting=0, out=print, slots=6000):
     wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
     total = 0
     # (ticks per ms, lead, radio ppm, ACK loss, lock on)
-    big = 112 if _CHK_CLICK[0] else 200                  # the click build's lead is three bits in steps of 16 us: at most 112 us
+    big = 200
     configs = ((1, 0, 80, 0.01, 1), (2, 0, -80, 0.01, 1), (4, 0, 40, 0.02, 1), (1, 48, -40, 0.0, 1),
                (2, big, 60, 0.01, 1), (4, big, 60, 0.0, 1), (1, 0, 80, 0.01, 0), (2, 0, -80, 0.01, 0))
     for aacb, lead, ppm, loss, lock in configs:
@@ -1076,7 +1249,7 @@ def track_sim(pat, F, out=print, counting=0):
     wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
     total = 0
     # (ticks per ms, lead, ppm, pause in slots)
-    configs = ((1, 0, 80, 4000), (2, 0, -80, 6000), (4, 0, 60, 8000), (1, 48, -60, 4000), (4, 112 if _CHK_CLICK[0] else 200, 80, 8000))      # the last one: lead >= R/2 (200; the click build's largest lead 112 is just under), the lock stays off
+    configs = ((1, 0, 80, 4000), (2, 0, -80, 6000), (4, 0, 60, 8000), (1, 48, -60, 4000), (4, 200, 80, 8000))      # the last one: lead >= R/2, the lock stays off
     for aacb, lead, ppm, pause in configs:
         R = 1000 >> (aacb >> 1)
         L = lead or LEAD_DEFAULT
@@ -1147,6 +1320,51 @@ def track_sim(pat, F, out=print, counting=0):
             if not track and idle_n:
                 F(f"{tag}: idle retimes with track mode off")
     return total
+
+
+def hd_load_run(pat, block, extra=None):
+    """Run the boot hook on an emulator whose MRAM block holds `block`; returns (lead/4, flags) as in RAM afterwards, or an error string."""
+    from unicorn.arm_const import UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6
+    whd = _bl_target(pat, HD_LOAD_CALL)
+    e = Emu(pat, 0)
+    e.uc.mem_write(HD_MRAM, block)
+    e.stub(HD_LOAD_FN & ~1)
+    e.run(whd, regs={"r4": 0x1111, "r5": 0x2222, "r6": 0x3333})
+    kept = (e.uc.reg_read(UC_ARM_REG_R4), e.uc.reg_read(UC_ARM_REG_R5), e.uc.reg_read(UC_ARM_REG_R6)) == (0x1111, 0x2222, 0x3333)
+    once = [c[0] for c in e.calls] == [HD_LOAD_FN & ~1]
+    other = bytearray(e.ram(STATS, STATS_LEN)); lead, flags = other[HD_LEAD], other[HD_FLAGS]; other[HD_LEAD] = other[HD_FLAGS] = 0
+    if not (kept and once and bytes(other) == bytes(STATS_LEN)):
+        return f"kept {kept} once {once} other RAM touched {bytes(other) != bytes(STATS_LEN)}"
+    return lead, flags
+
+
+def hd_load_cases(pat, F):
+    """The boot hook: the original settings load runs once, a valid block (magic, version, checksum) sets the two RAM bytes, anything else
+    (erased, zeros, wrong magic or version, a bad checksum, one flipped bit anywhere) leaves them zero = the defaults."""
+    import random
+    rng = random.Random(3)
+    n = 0
+    for lead4, flags in ((0, 0), (84, 0x01), (63, 0x1F), (5, 0x0A), (255, 0xFF)):
+        got = hd_load_run(pat, hd_block(lead4, flags)); n += 1
+        if got != (lead4, flags):
+            F(f"boot hook: block ({lead4}, {flags:#x}) loaded as {got}")
+    good = hd_block(33, 0x0B)
+    bad = [bytes([0xFF]) * 16, bytes(16), hd_block(33, 0x0B, magic=(0x48, 0x45)), hd_block(33, 0x0B, magic=(0x49, 0x44)),
+           hd_block(33, 0x0B, version=1), hd_block(33, 0x0B, version=3), hd_block(33, 0x0B, version=0), hd_block(33, 0x0B, tamper=1), hd_block(33, 0x0B, tamper=0x100)]
+    for byte in range(16):
+        for bit in (0, 3, 7):
+            b = bytearray(good); b[byte] ^= 1 << bit
+            bad.append(bytes(b))
+    for blk in bad:
+        got = hd_load_run(pat, blk); n += 1
+        if got != (0, 0):
+            F(f"boot hook: damaged block {blk.hex()} loaded as {got}")
+    for _ in range(100):
+        blk = bytes(rng.getrandbits(8) for _ in range(16)); n += 1
+        got = hd_load_run(pat, blk)
+        if got != (0, 0):
+            F(f"boot hook: random block {blk.hex()} loaded as {got}")
+    return n
 
 
 def click_cases(pat, F):
@@ -1458,6 +1676,186 @@ def pinlog_cases(pat, F):
     return n
 
 
+def radiolog_cases(pat, F):
+    """Radio-slot logger: the radio wrapper (WRAD) at a slot end against a reference model of the logger block: random pre/post
+    states, links, phases, read periods and histogram contents, armed or not, the capture landing late or never. The original ISR
+    must run once with r0 = 0 whatever happens; while armed the lock must not touch the read timer."""
+    import random
+    rng = random.Random(21)
+    wrad = struct.unpack_from("<I", pat, RADIO_LIT - IMAGE_BASE)[0] & ~1
+    n = 0
+    for trial in range(1500):
+        armed = rng.choice((0, 1, 1, 1))
+        pending = rng.choice((0, 1, 1, 1))
+        conn, active = rng.choice((1, 1, 1, 0)), rng.choice((1, 1, 1, 0))
+        pre, post = rng.choice((4, 6, 8, 8, 2)), rng.choice((4, 8, 8, 6))
+        last = rng.choice((0, 4, 4, 6, 8))
+        R = rng.choice((1000, 500, 250, 125, 115, 999))
+        c = rng.randrange(0, R + 20) if rng.random() < 0.9 else rng.randrange(0, 3000)
+        landed = rng.random() < 0.9
+        flags = rng.choice((0, 1, 3, 3, 3, 2))
+        prev_phi = rng.randrange(0, R) if rng.random() < 0.9 else rng.randrange(0, 3000)
+        prev_d = rng.randrange(0, R)
+        if rng.random() < 0.4:                              # a steady grid: the step repeats, a little drift
+            prev_d = (c - prev_phi) % R + rng.choice((-3, -2, -1, 0, 0, 0, 1, 2, 3, 4, 5, -9)) if flags == 3 else prev_d
+            prev_d = max(0, prev_d)
+        slot0 = rng.choice((0, 5, 0xFFFE, 0xFFFFFFFE, rng.getrandbits(32)))
+        head = rng.randrange(8)
+        sums0 = [rng.choice((0, 5, -7, 0x7FFFFFF0, -0x7FFFFFF0, rng.getrandbits(32) - (1 << 31))) for _ in range(3)]
+        hist0 = bytes(rng.getrandbits(8) if rng.random() < 0.3 else 0 for _ in range(102))
+        if rng.random() < 0.15:
+            hist0 = bytes([0xFF] * 102)
+        ring0 = bytes(rng.getrandbits(8) for _ in range(32))
+        e = Emu(pat, 0)
+        base_mode(e)
+        e.uc.mem_write(RSTATE + 1, bytes([conn, active])); e.uc.mem_write(RSTATE + 0x186, bytes([pre]))
+        e.uc.mem_write(TIMER020_CC6, struct.pack("<I", pending))
+        e.uc.mem_write(AE8A_DIV, b"\x01"); e.uc.mem_write(AACB_TPMS, bytes([rng.choice((1, 2, 4))]))
+        e.uc.mem_write(REPORT_TIMER + 0x540, struct.pack("<I", R))
+        blk = bytearray(RL_END)
+        blk[RL_ARMED], blk[RL_HEAD], blk[RL_FLAGS], blk[RL_LASTPOST] = armed, head, flags, last
+        struct.pack_into("<I", blk, RL_SLOT, slot0); struct.pack_into("<HH", blk, RL_PHI, prev_phi, prev_d)
+        blk[RL_H0:RL_H0 + 102] = hist0; blk[RL_RING:RL_RING + 32] = ring0
+        struct.pack_into("<3i", blk, RL_SUM, *sums0)
+        e.uc.mem_write(STATS, bytes(blk))
+        e.stub(RADIO_TIMER_ISR & ~1)
+        e.effect[RADIO_TIMER_ISR & ~1] = lambda uc, p=post: uc.mem_write(RSTATE + 0x186, bytes([p]))
+        e.timer(c, delay=rng.choice((0, 1, 3)) if landed else 50)
+        e.run(wrad, regs={"r0": rng.getrandbits(32)})
+        n += 1
+        # reference
+        w = bytearray(blk)
+        valid = armed and pending and landed
+        w[RL_VALID] = int(bool(valid))
+        if valid:
+            struct.pack_into("<HH", w, RL_PHN, c & 0xFFFF, R & 0xFFFF)
+        if valid and active:
+            cls = (1 if last == 4 else 0) if pre == 8 else 2 if pre in (6, 4) else 0
+            w[RL_LASTPOST] = post
+            struct.pack_into("<I", w, RL_SLOT, (slot0 + 1) & 0xFFFFFFFF)
+            if not flags & 1:
+                struct.pack_into("<H", w, RL_PHI, c & 0xFFFF); w[RL_FLAGS] = flags | 1
+            else:
+                d = c - prev_phi
+                if d < 0:
+                    d += R
+                struct.pack_into("<H", w, RL_PHI, c & 0xFFFF)
+                sums = list(struct.unpack_from("<3i", w, RL_SUM))
+                sums[cls] = ((sums[cls] + d - (R >> 1) + (1 << 31)) & 0xFFFFFFFF) - (1 << 31)
+                struct.pack_into("<3i", w, RL_SUM, *sums)
+                if not flags & 2:
+                    struct.pack_into("<H", w, RL_D, d & 0xFFFF); w[RL_FLAGS] = flags | 2
+                else:
+                    struct.pack_into("<H", w, RL_D, d & 0xFFFF)
+                    e2 = d - prev_d
+                    if e2 > R >> 1:
+                        e2 -= R
+                    if e2 < -(R >> 1):
+                        e2 += R
+                    b = min(8, max(-8, e2)) + 8
+                    o = RL_H0 + 34 * cls + 2 * b
+                    struct.pack_into("<H", w, o, (struct.unpack_from("<H", w, o)[0] + 1) & 0xFFFF)
+                    if e2 > RL_EVT or e2 < -RL_EVT:
+                        struct.pack_into("<I", w, RL_RING + 4 * head, ((slot0 + 1) & 0xFFFF) | ((e2 & 0xFF) << 16) | (cls << 24))
+                        w[RL_HEAD] = (head + 1) & 7
+        got = bytes(e.ram(STATS, RL_END))
+        bad = [i for i in range(RL_END) if got[i] != w[i]]
+        if bad:
+            F(f"radiolog: armed={armed} pending={pending} conn={conn} active={active} pre={pre} post={post} last={last} R={R} c={c} landed={landed} "
+              f"flags={flags}: bytes {bad[:6]} differ (got {[got[i] for i in bad[:6]]}, want {[w[i] for i in bad[:6]]})")
+        if len(e.calls) != 1 or e.calls[0][0] != RADIO_TIMER_ISR & ~1 or e.calls[0][1] != 0:
+            F(f"radiolog: the original radio ISR must run once with r0 = 0: {e.calls}")
+        if e.clears or struct.unpack("<I", e.ram(REPORT_TIMER + 0x540, 4))[0] != R:
+            F("radiolog: nothing may touch the read timer in this build")
+    return n
+
+
+def abs_cases(stock, pat, F):
+    """Absolute positions (click build): the motion callback 0x0E0705F8 and the frame builder's header bytes, patched against stock.
+    The callback: the same calls, payload and RAM outside the stats block with the setting on or off; the running totals (sum of every
+    sample's dx / dy, 16 bit) count every sample whatever happens to the send. The frame builder's header bytes: setting off, the stock bytes;
+    setting on, header bit 3 set and dx / dy are the live totals, whatever the queue entry held (a button frame has 0, 0), nothing else changes."""
+    import random
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
+    rng = random.Random(31)
+    n = 0
+
+    def cb_run(img, flagbyte, dx, dy, accx, accy, totx, toty, absflag, sendret, state):
+        e = Emu(img, 0)
+        sends = []
+        for a, r in ((0x0E06E448, 1), (0x0E084E98, state), (0x0E07D932, 0), (0x0E07D938, 0), (0x0E06B964, 0)):
+            e.stub(a, r)
+
+        def send_eff(uc):
+            r1 = uc.reg_read(UC_ARM_REG_R1)
+            sends.append((uc.reg_read(UC_ARM_REG_R0), bytes(uc.mem_read(r1 + 4, 4))))
+        e.stub(SEND, sendret)
+        e.effect[SEND] = send_eff
+        e.end(0x0E068B64)
+        e.uc.mem_write(0x23020000, bytes([flagbyte, 0]) + struct.pack("<hh", dx, dy))
+        e.uc.mem_write(ACC_X, struct.pack("<H", accx)); e.uc.mem_write(ACC_Y, struct.pack("<H", accy))
+        e.uc.mem_write(STATS + ABS_TX, struct.pack("<HH", totx, toty))
+        e.uc.mem_write(STATS + HD_FLAGS, bytes([HD_F_ABS if absflag else 0]))
+        e.run(MOTION_CB, regs={"r0": 0x23020000})
+        ram = bytearray(e.ram(0x23000000, 0x3F000))
+        ram[STATS - 0x23000000:STATS_END - 0x23000000] = bytes(STATS_END - STATS)
+        if absflag:                                          # (the message buffer on the stack holds the totals instead of the sums: checked through the send)
+            ram[0x2302FF00 - 0x23000000:0x23030010 - 0x23000000] = bytes(0x110)
+        return e, sends, bytes(ram)
+    for trial in range(400):
+        flagbyte = rng.choice((0, 1, 1, 1, 2))
+        dx, dy = rng.choice((0, 1, -1, 5, -300, 32767, -32768, rng.randrange(-32768, 32768))), rng.randrange(-2000, 2000)
+        accx, accy = rng.choice((0, 0, rng.getrandbits(16))), rng.choice((0, 0, rng.getrandbits(16)))
+        totx, toty = rng.choice((0, 0xFFFF, 0xFFFE, rng.getrandbits(16))), rng.getrandbits(16)
+        absflag, sendret, state = rng.getrandbits(1), rng.getrandbits(1), rng.choice((8, 8, 6, 7))
+        args = (flagbyte, dx, dy, accx, accy, totx, toty, absflag, sendret, state)
+        es, ss, rs = cb_run(stock, *args)
+        ep, sp_, rp = cb_run(pat, *args)
+        n += 1
+        mk = lambda e_: [(c[0], c[1], c[2] if c[0] == SEND else None) for c in e_.calls]      # (r1 is only meaningful for the send)
+        if mk(es) != mk(ep) or rs != rp:
+            F(f"abs callback {args}: calls/RAM differ from stock: {[hex(c[0]) for c in es.calls]} vs {[hex(c[0]) for c in ep.calls]}, "
+              f"RAM {'same' if rs == rp else 'different'}")
+            continue
+        nx, ny = (totx + (dx if flagbyte else 0)) & 0xFFFF, (toty + (dy if flagbyte else 0)) & 0xFFFF
+        got = struct.unpack("<HH", ep.ram(STATS + ABS_TX, 4))
+        if got != (nx, ny):
+            F(f"abs totals {args}: {got} want {(nx, ny)}")
+        if len(ss) != len(sp_) or any(a[0] != b[0] for a, b in zip(ss, sp_)):
+            F(f"abs send {args}: {ss} vs {sp_}")
+        elif sp_ and sp_[0][1] != ss[0][1]:
+            F(f"abs payload {args}: {sp_[0][1].hex()} (stock {ss[0][1].hex()}): the motion queue entry must stay the stock sums")
+    # the frame builder's header bytes: the stock 16 bytes against the hook + WHDR, from the same registers
+    for trial in range(300):
+        absflag = rng.getrandbits(1)
+        dy, dx = rng.randrange(-32768, 32768), rng.randrange(-32768, 32768)
+        r6, r0, r2 = rng.getrandbits(32), rng.choice((2, 2, 5)), rng.choice((1, 1, 3))
+        tx_, ty_ = rng.getrandbits(16), rng.getrandbits(16)
+        if rng.random() < 0.3:
+            dx = dy = 0                                          # a button / wheel frame: no motion queued
+        outs = []
+        for img in (stock, pat):
+            e = Emu(img, 0)
+            e.end(ABS_HDR_SITE + 16)
+            e.uc.mem_write(STATS + HD_FLAGS, bytes([HD_F_ABS if absflag else 0]))
+            e.uc.mem_write(STATS + ABS_TX, struct.pack("<HH", tx_, ty_))
+            e.uc.mem_write(0x23030004, struct.pack("<h", dx))
+            e.uc.mem_write(0x23020100, bytes(16))
+            e.run(ABS_HDR_SITE, regs={"r0": r0, "r2": r2, "r3": 0x2300B1FA, "r4": 0x23020100, "r5": dy & 0xFFFFFFFF, "r6": r6})
+            import unicorn.arm_const as C
+            regs = tuple(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{i}")) for i in (0, 1, 2, 3, 4))
+            outs.append((regs, e.ram(0x23020100, 16), e.ram(0x2300B1F9, 2), e.calls))
+        n += 1
+        (rs_, buf_s, fl_s, _), (rp_, buf_p, fl_p, _) = outs
+        want = bytearray(buf_s)
+        want[2] = (r0 | 8) if absflag else r0
+        if absflag:
+            want[4:8] = struct.pack("<HH", tx_, ty_)
+        if rs_ != rp_ or fl_s != fl_p or bytes(buf_p) != bytes(want):
+            F(f"abs header absflag={absflag} r0={r0} r2={r2}: regs {rs_ == rp_}, flags {fl_s.hex()} vs {fl_p.hex()}, frame {buf_s.hex()} vs {buf_p.hex()}")
+    return n
+
+
 def cmd_check(a):
     stock, pat = load_image(a.stock), load_image(a.patched)
     fails = []
@@ -1483,13 +1881,13 @@ def cmd_check(a):
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
     _CHK_PERSIST[0] = persist
     feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
-    track = click = pinlog = False
+    track = click = pinlog = radiolog = False
     found = ()
     if lock and db and not stats:
-        for extra in (("track", "click"), ("track",), ("pinlog",)):
+        for extra in (("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
             want_cave = build_cave(feats + extra)[0]
             if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
-                track, click, pinlog = "track" in extra, "click" in extra, "pinlog" in extra
+                track, click, pinlog, radiolog = "track" in extra, "click" in extra, "pinlog" in extra, "radiolog" in extra
                 found = extra
                 break
         build_cave(feats + (("click",) if click else ()))     # leave the module state matching the image (the click build retires CE mode)
@@ -1664,7 +2062,7 @@ def cmd_check(a):
     if stats:
         n, nr = stats_checks()
     nl = nsim = 0
-    if lock:
+    if lock and not radiolog:         # (the radio-log build has no phase lock)
         # 4b. phase lock: every CC0 decision against a reference model, with captures that land late or never
         wrad = rd(pat, RADIO_LIT) & ~1
         nl = 0
@@ -1710,7 +2108,7 @@ def cmd_check(a):
                         states += tuple((c_, Rm, Rm // 10) for c_ in (576, 577, 583, 584, 330, 331, 332, 333, 340, 950, 990))
                     for pre, post, qnonempty, pending, trk in events:
                         for c, cc0_0, last0 in states:
-                            for lead in (0, 64, 112 if click else 400):
+                            for lead in (0, 64, 250 if click else 400):
                                 for delay in ((0, 3, None) if (aacb, div) == (1, 1) else (1,)):
                                     e = Emu(pat, counting)
                                     e.timer(c, delay)
@@ -1779,18 +2177,25 @@ def cmd_check(a):
                                     if not counting and any(counters(e).values()):
                                         F(f"lock with counting off moved counters: {counters(e)}")
         # 4c. closed loop: the real wrapper at every slot end against a timeline model of the read timer and the radio
-        nsim = lock_sim(pat, F, counting=int(stats))
+        nsim = 0 if radiolog else lock_sim(pat, F, counting=int(stats))
         if track:
             nsim += track_sim(pat, F, counting=int(stats))
         if pinlog:
             nl += pinlog_cases(pat, F)
+        if radiolog:
+            nl += radiolog_cases(pat, F)
         if click:
-            nl += click_cases(pat, F) + click_hook_cases(stock, pat, F) + click_chain(stock, pat, F)
+            nl += click_cases(pat, F) + click_hook_cases(stock, pat, F) + click_chain(stock, pat, F) + hd_load_cases(pat, F) + abs_cases(stock, pat, F)
     # 5. GET 0x96: stock reply for length 1; pages, on/off and reset for length 2
     PKT = 0x23009CE4
 
-    def get(img, length, page=0, blob=None, en=1, lock_state=None, lead_byte=None, pre=None):
+    def get(img, length, page=0, blob=None, en=1, lock_state=None, lead_byte=None, pre=None, hd=None):
         e = Emu(img, en); e.stub(SQUAL_POST); e.end(REPLY_DONE); e.stub(dp.SAVE)
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+        e.hd_writes = []
+        e.stub(HD_WRITE & ~1)
+        e.effect[HD_WRITE & ~1] = lambda uc: e.hd_writes.append((uc.reg_read(UC_ARM_REG_R0), bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 16)),
+                                                                  uc.reg_read(UC_ARM_REG_R2)))
         if pre is not None:
             pre(e)
         e.uc.mem_write(SQUAL_BYTE, b"\x5a")
@@ -1800,6 +2205,8 @@ def cmd_check(a):
             set_lock(e, *lock_state)
         if lead_byte is not None:
             e.uc.mem_write(IMG_TAIL + 5, bytes([lead_byte]))
+        if hd is not None:
+            e.uc.mem_write(STATS + HD_LEAD, bytes([hd[0]])); e.uc.mem_write(STATS + HD_FLAGS, bytes([hd[1]]))
         e.uc.mem_write(PKT, bytes([0, 0, 2, length, 1, 0x96, 1, page]))
         tail0 = e.ram(IMG_TAIL, 6)
         e.run(0x0E06F66C, regs={"r4": PKT})
@@ -1836,14 +2243,16 @@ def cmd_check(a):
                     or e.ram(STATS, CTRL) != bytes(CTRL) or saves(e):
                 F(f"switch command {page:#x}: ctrl={e.ram(STATS + CTRL, 1)[0]} reply={rep[6]}")
     if lock:
-        L1, L2 = (96, 5) if click else (100, 20)               # a lead the build can store; a lead code
         for page, off0, lead0, want_off, want_lead, want_rep, want_len in (
-                (0xFC, 1, 0, 0, 0, 1, 1), (0xFC, 1, L1, 0, L1, 1, 1), (0xFB, 0, 64, 1, 64, 0, 1),
-                (0x80 + L2, 0, 64, 0, 80, L2, 1), (0x80, 1, 64, 1, 0, 0, 1),
-                ((0x87, 0, 0, 0, 112, 7, 1) if click else (0xBF, 0, 0, 0, 252, 0x3F, 1)),
-                (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, L1, 1, L1, 0, 3)):
+                (0xFC, 1, 0, 0, 0, 1, 1), (0xFC, 1, 100, 0, 100, 1, 1), (0xFB, 0, 64, 1, 64, 0, 1),
+                (0x80 + 20, 0, 64, 0, 80, 20, 1), (0x80, 1, 64, 1, 0, 0, 1), (0xBF, 0, 0, 0, 252, 0x3F, 1),
+                (0xFA, 0, 0, 0, 0, 1, 3), (0xFA, 1, 100, 1, 100, 0, 3)):
+            if click and (0x80 <= page <= 0xBF or page == 0xFA):
+                continue                                    # the click build keeps the lead and the status in its own block: tested below
             e, rep, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(not off0, lead0))
             stats_before = bytearray(STATS_LEN)               # set_lock fills both stores before the request
+            if click:
+                stats_before[HD_LEAD] = lead0                   # (the click build keeps the lead in its own RAM byte, in us)
             if not persist:
                 stats_before[LOCK] = off0; struct.pack_into("<H", stats_before, LEAD, lead0)
             off_now, lead_now = get_lock(e, persist)
@@ -1856,38 +2265,47 @@ def cmd_check(a):
             else:
                 ok = ok and not saves(e)
             if page == 0xFA:
-                ok = ok and (rep[7] == (lead0 or LEAD_DEFAULT) and rep[8] == 0x20 if click else
-                             struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT))
+                ok = ok and struct.unpack_from("<H", rep, 7)[0] == (lead0 or LEAD_DEFAULT)
             if not ok:
                 F(f"lock command {page:#x}: off={off_now} lead={lead_now} rep={rep[6:9].hex()} len={r3} "
                   f"saves={saves(e)}")
     if click:
-        T, L5 = F_TRACK_OFF, 5
-        # (command, saved lead byte before, saved lead byte after, reply, saves)
-        for page, tail0, tail1, want_rep, nsaves in (
-                (0xF9, T | L5, L5, 1, 1), (0xF9, L5 | 0xF0, L5 | 0xF0, 1, 1), (0xF8, L5, T | L5, 0, 1), (0xF8, 0x50 | L5, 0x50 | T | L5, 0, 1),
-                (0xF0, 0xF0 | T | L5, T | L5, 0, 1), (0xF1, T | L5, 0x50 | T | L5, 1, 1), (0xF2, 0x50 | L5, 0xA0 | L5, 2, 1), (0xF2, 0xFF, 0xAF, 2, 1),
-                (0xE0, 0xFF, 0xCF, 0, 1), (0xE1, 0x00, 0x10, 1, 1), (0xE2, 0xC0 | L5, 0xE0 | L5, 2, 1),
-                (0xE4, 0xFF, 0x3F, 0, 1), (0xE5, 0x30, 0x70, 1, 1), (0xE6, 0x30 | T, 0xB0 | T, 2, 1),
-                (0x80 + 7, 0xF0 | T | L5, 0xF0 | T | 7, 7, 1), (0x80, 0xFF, 0xF8, 0, 1), (0x80 + 3, 0, 3, 3, 1)):
-            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=tail0)
-            tail_now = e.ram(IMG_TAIL + 5, 1)[0]
-            ok = e.ram(STATS, STATS_LEN) == bytes(STATS_LEN) and rep_[6] == want_rep and r3 == 1 and tail_now == tail1 \
-                and len(saves(e)) == nsaves and all(c[1] == 8 for c in saves(e)) and e.ram(IMG_TAIL, 5) == e.tail0[:5]
+        from unicorn.arm_const import UC_ARM_REG_R0 as _R0
+        # (command, (lead/4, flags) before, (lead/4, flags) after, reply)
+        for page, before, after, want_rep in (
+                (0xF9, (20, 0x07), (20, 0x06), 1), (0xF8, (20, 0x06), (20, 0x07), 0), (0xF0, (20, 0x1F), (20, 0x01), 0), (0xF1, (20, 0x01), (20, 0x0B), 1),
+                (0xF2, (7, 0x00), (7, 0x14), 2), (0xE0, (5, 0x1F), (5, 0x19), 0), (0xE1, (5, 0x00), (5, 0x02), 1), (0xE2, (5, 0x18), (5, 0x1C), 2),
+                (0xE4, (5, 0x1F), (5, 0x07), 0), (0xE5, (5, 0x06), (5, 0x0E), 1), (0xE6, (5, 0x07), (5, 0x17), 2),
+                (0x80 + 21, (0, 0x1E), (84, 0x1E), 21), (0x80, (63, 0x1F), (0, 0x1F), 0), (0xBF, (0, 0x00), (252, 0x00), 63), (0x80 + 62, (3, 0x0A), (248, 0x0A), 62),
+                (0x54, (0, 0x1E), (84, 0x1E), 84), (0x00, (99, 0x0A), (0, 0x0A), 0), (0x7F, (0, 0x00), (127, 0x00), 127), (0x01, (80, 0x1F), (1, 0x1F), 1), (0x53, (7, 0x03), (83, 0x03), 83),
+                (0xEC, (20, 0x1E), (20, 0x5E), 1), (0xED, (20, 0x5E), (20, 0x1E), 0), (0xEC, (0, 0x00), (0, 0x40), 1), (0xED, (63, 0x1F), (63, 0x1F), 0),
+                (0xEF, (33, 0x5F), (0, 0), 1)):
+            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), hd=before)
+            ram = (e.ram(STATS + HD_LEAD, 1)[0], e.ram(STATS + HD_FLAGS, 1)[0])
+            other = bytearray(e.ram(STATS, STATS_LEN)); other[HD_LEAD] = other[HD_FLAGS] = 0
+            ok = ram == after and rep_[6] == want_rep and r3 == 1 and not saves(e) and bytes(other) == bytes(STATS_LEN) \
+                and e.hd_writes == [(HD_OFF, hd_block(*after), 16)] and e.ram(IMG_TAIL, 6) == e.tail0
             if not ok:
-                F(f"click command {page:#x} (lead byte {tail0:#04x}): lead byte {tail_now:#04x} want {tail1:#04x}, reply {rep_[6]} want "
-                  f"{want_rep}, len {r3}, saves {len(saves(e))} want {nsaves}, RAM changed {bytes(e.ram(STATS, STATS_LEN)) != bytes(STATS_LEN)}")
-        # a lead command above 0x87 (more than 112 us), and the unused mode codes, are not ours: the stock reply, nothing saved or changed
-        for page in (0x88, 0xBF, 0xE3, 0xE7, 0xF3):
-            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=0x55)
-            if rep_[6] != 0x5A or r3 != 1 or saves(e) or e.ram(IMG_TAIL + 5, 1)[0] != 0x55:
-                F(f"click build: command {page:#x} must get the stock reply, reply {rep_[6]:#x} len {r3} saves {len(saves(e))}")
-        # the lock status: byte 7 = lead (switch bits removed), byte 8 = (saved byte >> 3) + 0x20
-        for tail0 in (0, T | 5, 0x10 | 5, 0xE0 | T | 7, 0xF8, 0xC0):
-            e, rep_, r3 = get(pat, 2, 0xFA, bytes(STATS_LEN), lock_state=(True, 0), lead_byte=tail0)
-            if r3 != 3 or rep_[7] != ((tail0 & LEAD_MASK) * 16 or LEAD_DEFAULT) or rep_[8] != (tail0 >> 3) + 0x20 or rep_[6] != 1 \
-                    or e.ram(IMG_TAIL + 5, 1)[0] != tail0 or saves(e):
-                F(f"lock status with lead byte {tail0:#04x}: {rep_[6:9].hex()}")
+                F(f"click command {page:#x} from {before}: RAM {ram} want {after}, reply {rep_[6]} want {want_rep}, len {r3}, "
+                  f"stock saves {len(saves(e))}, block writes {[(hex(a_), b_.hex(), n_) for a_, b_, n_ in e.hd_writes]} want {hd_block(*after).hex()}")
+        # commands that are not ours (the unused mode codes) get the stock reply and write nothing
+        for page in (0xE3, 0xE7, 0xF3):
+            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), hd=(9, 0x0F))
+            if rep_[6] != 0x5A or r3 != 1 or saves(e) or e.hd_writes or (e.ram(STATS + HD_LEAD, 1)[0], e.ram(STATS + HD_FLAGS, 1)[0]) != (9, 0x0F):
+                F(f"click build: command {page:#x} must get the stock reply, reply {rep_[6]:#x} len {r3} writes {len(e.hd_writes)}")
+        # the lock status: byte 7 = lead us, byte 8 = flags + 0x20; nothing is written
+        for hd in ((0, 0), (21, 0x01), (255, 0x1F), (3, 0x0A), (84, 0x1E)):
+            e, rep_, r3 = get(pat, 2, 0xFA, bytes(STATS_LEN), lock_state=(True, 0), hd=hd)
+            if r3 != 3 or rep_[7] != (hd[0] or LEAD_DEFAULT) or rep_[8] != hd[1] + 0x20 or rep_[6] != 1 or saves(e) or e.hd_writes:
+                F(f"lock status with block {hd}: {rep_[6:9].hex()}")
+        # a command's block, loaded by the boot hook into a fresh emulator, gives the same two RAM bytes
+        for page, before in ((0xF2, (7, 0x01)), (0xE5, (50, 0x00)), (0x80 + 33, (0, 0x0F)), (0x53, (0, 0x0F))):
+            e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), hd=before)
+            (_, blk, _), = e.hd_writes
+            got = hd_load_run(pat, blk)
+            want = (e.ram(STATS + HD_LEAD, 1)[0], e.ram(STATS + HD_FLAGS, 1)[0])
+            if got != want:
+                F(f"click: the block written by command {page:#x} loads as {got}, want {want}")
     if pinlog:
         import random
         rng = random.Random(5)
@@ -1927,6 +2345,32 @@ def cmd_check(a):
             struct.pack_into("<I", exp, PL_CFG + 4 * k, cfg[k])
         if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 1 or r3 != 1 or saves(e):
             F(f"pinlog PIN_CNF dump: reply {rep_[6]} len {r3} RAM changed {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != exp[i]]}")
+    if radiolog:
+        import random
+        rng = random.Random(6)
+        blob = bytearray(rng.getrandbits(8) for _ in range(STATS_LEN))
+        e, rep_, r3 = get(pat, 2, 0xD0, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[:RL_END] = bytes(RL_END); exp[RL_ARMED] = 1
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 1 or r3 != 1 or saves(e):
+            F(f"radiolog start: reply {rep_[6]} len {r3} RAM changed {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != exp[i]]}")
+        e, rep_, r3 = get(pat, 2, 0xD1, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[RL_ARMED] = 0
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 0 or r3 != 1 or saves(e):
+            F(f"radiolog stop: reply {rep_[6]} len {r3}")
+        e, rep_, r3 = get(pat, 2, 0xD6, bytes(blob), lock_state=(True, 0))
+        exp = bytearray(blob); exp[RL_PTR] = 0
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 0 or r3 != 1:
+            F(f"radiolog reset pointer: reply {rep_[6]} len {r3}")
+        for ptr in (0, 3, 60, 156, 159):
+            b2 = bytearray(blob); b2[RL_PTR] = ptr
+            e, rep_, r3 = get(pat, 2, 0xD5, bytes(b2), lock_state=(True, 0))
+            exp = bytearray(b2); exp[RL_PTR] = ptr + 3
+            if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or bytes(rep_[6:9]) != bytes(b2[ptr:ptr + 3]) or r3 != 3:
+                F(f"radiolog read at {ptr}: reply {bytes(rep_[6:9]).hex()} want {bytes(b2[ptr:ptr + 3]).hex()} len {r3}")
+        for page in (0xD2, 0xD3, 0xD4):                         # the pin logger's other codes are not ours: stock reply, nothing written
+            e, rep_, r3 = get(pat, 2, page, bytes(blob), lock_state=(True, 0))
+            if rep_[6] != 0x5A or r3 != 1 or bytes(e.ram(STATS, STATS_LEN)) != bytes(blob):
+                F(f"radiolog build: command {page:#x} must get the stock reply, reply {rep_[6]:#x} len {r3}")
     # 5b. debounce settings: GET 0x96 request length 3
     nd = 0
     if db:
@@ -2006,7 +2450,7 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set())) | ({g + 2 for g in dp.GETTERS}
+                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set()) | ({HD_LOAD_CALL, ABS_ACC_SITE} if click else set())) | ({g + 2 for g in dp.GETTERS}
                      | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
     import rx_link_patch as rxl                  # the receiver-screen feed adds two call sites into the copy3 tail
     if rxl.present(stock, pat):

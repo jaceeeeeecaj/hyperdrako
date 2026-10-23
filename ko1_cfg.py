@@ -285,8 +285,8 @@ class Mouse:
         return self.l.xfer(pkt(self.t, 1, 1, 0x96, self.profile))[6]
 
     # ---- telemetry (ABLODSTATS firmware): GET 0x96 with length 2 reads 16-byte pages of counters
-    def _stats_req(self, page, tries=3):
-        want = 1 if page >= 0x80 else STATS_PAGE
+    def _stats_req(self, page, tries=3, command=False):
+        want = 1 if page >= 0x80 or command else STATS_PAGE      # (commands answer with one byte; the click build's fine lead is a low code)
         for _ in range(tries):                 # over the radio a stale/odd reply can slip through once
             n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, page))
             if n[3] == want:
@@ -333,6 +333,19 @@ class Mouse:
             raise CfgError("the mouse did not answer the idle-tracking command: it is not running ABLODLOCKDBTRACK")
         return bool(r)
 
+    def abs_positions(self, on=None):
+        """Absolute positions (ABLODLOCKDBTRACKCLICK[RX], saved with the other settings, off by default): the mouse sends running totals of dx and dy
+        (header bit 3 set) and the receiver (RXABS) turns them into deltas, so a lost frame costs no counts. **Only turn it on after flashing
+        patched_RXABS_RAD.hex to the receiver**: a stock receiver reads the totals as deltas. on=None asks. Returns the state."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if on is not None and self._stats_req(0xEC if on else 0xED, command=True)[6] != int(bool(on)):
+            raise CfgError("the mouse did not confirm the absolute-position setting")
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 0x20:
+            raise CfgError("the mouse did not answer the status query")
+        return bool(n[8] & 0x40)
+
     def click_mode(self, button="both", mode=None):
         """Two-contact click mode of the left and right button (ABLODLOCKDBTRACKCLICK[RX]): "stock" (the firmware's own click, taken
         when the leaf reaches the bottom contact plus its debounce), "fast" (when the leaf leaves the top contact) or "safe" (when the
@@ -348,6 +361,49 @@ class Mouse:
                 raise CfgError("the mouse did not confirm the click mode")
             sw = self.lock_switches()
         return CLICK_MODES[sw[1]], CLICK_MODES[sw[2]]
+
+    def click_reset(self):
+        """Back to the click build's defaults: lead 80 us, idle tracking on, stock clicks (saved)."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if self._stats_req(0xEF)[6] != 1:
+            raise CfgError("the mouse did not confirm the reset")
+
+    # ---- radio-slot logger (ABLODLOCKDBRADIOLOG, a diagnostic build)
+    def _rl_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the radio-logger command: it is not running ABLODLOCKDBRADIOLOG "
+                       "(`ko1 patch ABLODLOCKDBRADIOLOG ...`)")
+
+    def radiolog_start(self):
+        """Clear the block and start logging the slot grid (the phase lock stays out of the way while it runs)."""
+        if self._rl_req(0xD0, 1)[6] != 1:
+            raise CfgError("the radio logger did not start")
+
+    def radiolog_stop(self):
+        self._rl_req(0xD1, 1)
+
+    def radiolog_read(self):
+        """The logger block (RL_BYTES bytes), read three at a time with the same single-try / two-reads-agree rule as pinlog_read."""
+        last = None
+        for _ in range(8):
+            try:
+                self._rl_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < RL_BYTES:
+                    out += bytes(self._rl_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:RL_BYTES])
+            if out == last:
+                return out
+            last = out
+        raise CfgError("the radio log could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
 
     # ---- button-pin logger (ABLODLOCKDBPINLOG, a diagnostic build)
     def _pl_req(self, code, want, tries=3):
@@ -400,6 +456,8 @@ class Mouse:
             self._db_req(0xC8, tries=1)
         except CfgError:
             return "back to on / 80 us after power-up"
+        if self.lock_switches() is not None:                 # (the click build has no stats pages: code 0 would set the lead)
+            return "saved on the mouse"
         try:
             self._stats_req(0, tries=1)
         except CfgError:
@@ -423,14 +481,12 @@ class Mouse:
         return not n[8] & 1, mode((n[8] >> 1) & 3), mode((n[8] >> 3) & 3)
 
     def lock_lead(self, us):
-        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252, step 4; 0..112 in steps of 16
-        in the click build, whose saved lead byte shares its bits with the switches)."""
+        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252; the click build takes
+        every microsecond up to 127, above that steps of 4, other builds always steps of 4). Returns the lead now in effect."""
         if not 0 <= us <= 252:
             raise CfgError("lead must be 0..252 us")
-        if self.lock_switches() is not None:
-            if us > 112 or us % 16:
-                raise CfgError("lead must be 0..112 us in steps of 16 on the click build (0 = the default 80)")
-            return self._stats_req(0x80 + us // 16)[6] * 16
+        if us < 128 and self.lock_switches() is not None:
+            return self._stats_req(us, command=True)[6]
         return self._stats_req(0x80 + us // 4)[6] * 4
 
     # ---- click debounce (ABLODDB / ABLODLOCKDB / ABLODSTATSDB): GET 0x96 with request length 3
@@ -949,6 +1005,7 @@ def show_hyperdrako(m):
         try:
             l_, r_ = m.click_mode()
             print(f"  {'click mode':<13s} : left {l_}, right {r_}")
+            print(f"  {'absolute pos':<13s} : {'on' if m.abs_positions() else 'off'}")
         except CfgError:
             pass
 
@@ -964,6 +1021,59 @@ PL_BIT = {PL_NAMES[i]: PL_SHIFT[p >> 5] + (p & 31) for i, p in enumerate(PL_PINS
 PL_BIT["L rep"], PL_BIT["R rep"] = 2, 3                 # the firmware's own "button reported as pressed" bits (left, right)
 PL_COLS = PL_NAMES + ("L rep", "R rep")
 PL_RING_AT, PL_ENTRIES, PL_BYTES = 12, 19, 165
+
+
+RL_BYTES, RL_SUM, RL_H0, RL_RING, RL_EVT = 168, 20, 32, 136, 3
+RL_CLASSES = ("ack", "miss", "idle")
+
+
+def radiolog_decode(raw):
+    """(slots counted, {class: [17 counts for e2 = -8..+8]}, [(slot low 16 bits, e2, class)] oldest first, {class: sum of e1})
+    from radiolog_read()."""
+    slots = int.from_bytes(raw[4:8], "little")
+    sums = {name: int.from_bytes(raw[RL_SUM + 4 * cls:RL_SUM + 4 * cls + 4], "little", signed=True)
+            for cls, name in ((0, "idle"), (1, "ack"), (2, "miss"))}
+    hist = {}
+    for cls, name in ((1, "ack"), (2, "miss"), (0, "idle")):
+        o = RL_H0 + 34 * cls
+        hist[name] = [int.from_bytes(raw[o + 2 * i:o + 2 * i + 2], "little") for i in range(17)]
+    head = raw[1] & 7
+    ev = []
+    for k in range(8):
+        v = int.from_bytes(raw[RL_RING + 4 * ((head + k) & 7):RL_RING + 4 * ((head + k) & 7) + 4], "little")
+        if v:
+            e2 = (v >> 16) & 0xFF
+            ev.append((v & 0xFFFF, e2 - 256 if e2 > 127 else e2, ("idle", "ack", "miss")[min((v >> 24) & 3, 2)]))
+    return slots, hist, ev, sums
+
+
+def radiolog_text(raw, rate=1000):
+    slots, hist, ev, sums = radiolog_decode(raw)
+    if not slots:
+        return ["no slot ends logged: start the log, then move the mouse (the radio must be linked)"]
+    lines = [f"{slots} slot ends counted. e2 = change of the step between consecutive slot ends and the mouse's own read timer (us),",
+             "timed at the start of the slot-end interrupt. A slot grid that runs free against that timer keeps e2 at 0 or +-1",
+             "(clock drift plus interrupt jitter); a correction toward the dongle shows up as occasional larger values.",
+             "Counts by e2 (clipped at +-8), per outcome of the slot:", "",
+             "       " + " ".join(f"{v:>6d}" if v else f"{'0':>6s}" for v in range(-8, 9)).replace("     0", "     0")]
+    lines[-1] = f"{'e2':>6s} " + " ".join(f"{v:>+6d}" for v in range(-8, 9)) + "     total   |e2|<=1"
+    for name in RL_CLASSES:
+        h = hist[name]
+        tot = sum(h)
+        near = sum(h[7:10])
+        lines.append(f"{name:>6s} " + " ".join(f"{c:>6d}" for c in h) + f"  {tot:>8d}   {100.0 * near / tot:5.1f}%" if tot else f"{name:>6s} (none)")
+    half = 500000.0 / rate                                        # the grid advances half a read period per slot
+    lines += ["", f"net drift of the slot grid against the read timer (sum of the step minus {half:.0f} us, per slot; {rate} Hz assumed):"]
+    for name in RL_CLASSES:
+        n = sum(hist[name])
+        if n:
+            lines.append(f"  {name:>5s}: {sums[name] / n:+.3f} us per slot  ({sums[name] / n / half * 1e6:+.0f} ppm), over {n} slots")
+    if ev:
+        lines += ["", f"last {len(ev)} larger changes (|e2| > {RL_EVT}), oldest first:"]
+        lines += [f"  slot {sl:>5d} (low 16 bits)  e2 {e2:+d} us  after a slot with outcome {cls}" for sl, e2, cls in ev]
+    else:
+        lines += ["", f"no change larger than {RL_EVT} us was logged."]
+    return lines
 
 
 def pinlog_decode(raw, slot_us=1000.0):
@@ -1010,7 +1120,7 @@ def pincfg_text(cfg):
     return lines
 
 
-HD_SET = ("fps", "lock", "lock-lead", "lock-track", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -1046,6 +1156,11 @@ def do_set_hd(m, name, values, apply=True):
         on = parse_bool(one())
         new = m.lock_track(on)
         print(f"lock-track: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  ({'saved on the mouse' if m.lock_switches() is not None else 'live only: off after power-up'})")
+    elif name == "abs":
+        on = parse_bool(one())
+        new = m.abs_positions(on)
+        print(f"abs: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  (saved on the mouse)"
+              + ("\n  the receiver must be running patched_RXABS_RAD.hex: a stock receiver reads the totals as movement" if new else ""))
     elif name in ("click-mode", "click-left", "click-right"):
         v = one().lower()
         if v not in CLICK_MODES:
@@ -1058,10 +1173,12 @@ def do_set_hd(m, name, values, apply=True):
         try:
             us = int(one())
         except ValueError:
-            raise CfgError("lock-lead is a number of microseconds, 0..252 in steps of 4") from None
+            raise CfgError("lock-lead is a number of microseconds, 0..252 (every us up to 127 on the click build, "
+                           "else steps of 4)") from None
         old = m.lock_status()[1]
         new = m.lock_lead(us)
-        print(f"lock-lead: {old} us -> {new} us  {'OK' if new == us - us % 4 else 'MISMATCH'}  "
+        fine = us < 128 and m.lock_switches() is not None
+        print(f"lock-lead: {old} us -> {new} us  {'OK' if new == (us if fine else us - us % 4) else 'MISMATCH'}  "
               f"({m.lock_persistence()})")
     elif name == "debounce" or name.startswith("debounce-"):
         note = db_floor_note(values)
@@ -1104,6 +1221,8 @@ def hd_get(m, name):
         return f"{m.lock_status()[1]} us"
     if name == "lock-track":
         return "on" if m.lock_track() else "off"
+    if name == "abs":
+        return "on" if m.abs_positions() else "off"
     if name in ("click-mode", "click-left", "click-right"):
         l_, r_ = m.click_mode()
         return {"click-left": l_, "click-right": r_}.get(name, f"left {l_}, right {r_}")
@@ -1574,14 +1693,21 @@ def build_parser():
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
     lt.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    ab = sub.add_parser("abs", help="absolute positions (ABLODLOCKDBTRACKCLICK, saved, off by default): running totals instead of deltas; needs the receiver "
+                                    "patched with RXABS first")
+    ab.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    sub.add_parser("click-reset", help="click build: lead 80 us, idle tracking on, stock clicks (saved)")
     cm = sub.add_parser("click-mode", help="click mode of the two-contact switches (ABLODLOCKDBTRACKCLICK, saved on the mouse): stock, "
                                           "fast (on leaving the top contact) or safe (top left and bottom reached); per button")
     cm.add_argument("args", nargs="*", metavar="[left|right|both] [stock|fast|safe]", help="omit to show; a mode alone sets both buttons")
+    rlg = sub.add_parser("radiolog", help="radio-slot logger (ABLODLOCKDBRADIOLOG, diagnostic): start, stop, show")
+    rlg.add_argument("action", choices=("start", "stop", "show"), help="start: clear and log; show: stop and print the result")
+    rlg.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, for the drift in ppm (default 1000)")
     pl = sub.add_parser("pinlog", help="button-pin logger (ABLODLOCKDBPINLOG, diagnostic): start, stop, show, cfg")
     pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
                     help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
     pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
-    ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252, step 4)")
+    ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252; every us up to 127 on the click build, else steps of 4)")
     ll.add_argument("us", type=int)
     sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
                                            "ABLODLOCKDB, ABLODSTATSDB)")
@@ -1682,7 +1808,7 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = SET_ALIASES.get(a.name, a.name)
-            hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce", "click")) else None
+            hv = hd_get(m, n) if n in ("fps", "abs") or n.startswith(("lock", "debounce", "click")) else None
             if hv is not None:
                 print(hv)
                 return 0
@@ -1743,6 +1869,9 @@ def main(argv=None):
             print(f"phase lock {'on' if on else 'off'}, lead {lead} us")
         elif a.cmd == "lock-lead":
             print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
+        elif a.cmd == "click-reset":
+            m.click_reset()
+            print("click build settings reset: lead 80 us, idle tracking on, stock clicks")
         elif a.cmd == "click-mode":
             words = [w.lower() for w in a.args]
             btn = words.pop(0) if words and words[0] in ("left", "right", "both") else "both"
@@ -1750,6 +1879,17 @@ def main(argv=None):
                 raise CfgError("usage: click-mode [left|right|both] [stock|fast|safe]")
             l_, r_ = m.click_mode(btn, words[0] if words else None)
             print(f"click mode: left {l_}, right {r_}")
+        elif a.cmd == "radiolog":
+            if a.action == "start":
+                m.radiolog_start()
+                print("logging the slot grid: use the mouse normally for a minute or two, then run `ko1 cfg radiolog show`")
+            elif a.action == "stop":
+                m.radiolog_stop()
+                print("stopped")
+            else:
+                m.radiolog_stop()
+                for line in radiolog_text(m.radiolog_read(), a.rate):
+                    print(line)
         elif a.cmd == "pinlog":
             if a.action == "start":
                 m.pinlog_start()
@@ -1764,6 +1904,8 @@ def main(argv=None):
             else:
                 for line in pincfg_text(m.pinlog_dump_cfg()):
                     print(line)
+        elif a.cmd == "abs":
+            print(f"absolute positions {'on' if m.abs_positions(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "lock-track":
             print(f"idle tracking {'on' if m.lock_track(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "debounce-status":

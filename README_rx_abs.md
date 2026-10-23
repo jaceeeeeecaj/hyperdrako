@@ -1,0 +1,76 @@
+# Receiver radio-core hook for absolute positions (`RXHOOK0`, `RXABS`)
+
+**Status:** `RXHOOK0` and `RXABS` are flashed and working on the user's receiver (stock mouse). The mouse side (running totals, setting `abs`, default off) is in the click build
+(`ABLODLOCKDBTRACKCLICK[RX]`) and checked in emulation; **not yet flashed**. Design: `out/analysis/abs_position.md`. The Cpuapp (screen) image is not touched.
+
+## What is changed
+
+One 16-byte site in the receive dispatcher (`0x0E0C4A60`, where the dx and dy of a motion frame are copied into the report entry) calls a small function
+that sits **behind the end of the stock Cpurad image** (`0x0E0C8010`; the image ends 4 bytes into a 4 KiB page, and the probe `dump --start 0x0E0C8000` showed
+the rest of that page is erased flash, `0xFF`). The patched image is 30 (`RXHOOK0`) or 124 (`RXABS`) bytes longer than stock.
+
+| Profile | Function | Effect |
+|---|---|---|
+| `RXHOOK0` | does exactly what the 16 bytes did | none: **the first flash**, to prove on the hardware that bytes behind the image end are written, verified and executed |
+| `RXABS` | header bit 3 clear (every stock frame): the same copy, and the baseline is invalidated. Bit 3 set (a mouse sending running totals): `delta = total - baseline`, baseline = total; the first frame and any step of 16384 counts or more only set the baseline (delta 0) | a stock mouse behaves exactly as before; the totals frames are turned into deltas |
+
+The baseline is 6 bytes at `0x23007EE4`, in the unused entry area of ring queue 6 (queues 2..6 are initialised and never used by the Cpurad).
+
+## Keep the dock screen layout: use `RXLAYOUTABS`
+
+The two receiver cores are patched independently: `RXLAYOUT` changes the Cpuapp (the dock screen), `RXABS` / `RXHOOK0` change the Cpurad (radio, USB). Flashing the **stock** Cpuapp
+with a patched Cpurad puts the screen core back to stock, so if you use the dock screen layout flash the pair built by `RXLAYOUTABS`:
+
+```
+./ko1 patch RXLAYOUTABS official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+sudo ./ko1 fw --device receiver flash patched_RXLAYOUT_APP.hex patched_RXABS_RAD.hex
+```
+(The mouse still needs the status feed build, `ABLODLOCKDBTRACKCLICKRX`, for the screen to show the phase-lock lead and the signal.)
+
+## Build, back up, flash (Linux; use `.\ko1` on Windows)
+
+```
+./ko1 patch RXHOOK0 official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+sudo ./ko1 fw --device receiver dump -o receiver_backup --like official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex --like official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+sudo ./ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex patched_RXHOOK0_RAD.hex --dry-run
+sudo ./ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex patched_RXHOOK0_RAD.hex
+```
+(`flash` asks for both images; the Cpuapp one is the stock file.) `flash` verifies every byte it wrote, including the ones behind the stock end. If the verify fails, the
+bootloader did not take them: re-flash the stock pair (`receiver_backup_app.hex` and `receiver_backup_rad.hex` are byte-identical to the official files).
+
+After `RXHOOK0`: the receiver and mouse must work exactly as before. Then flash `RXABS` the same way; with the stock mouse it also behaves as before.
+
+## If something is wrong
+
+* The function only runs when a motion frame is processed. With the **mouse switched off** the receiver should still enumerate and accept `ko1 fw --device receiver ...`, so
+  switch the mouse off, plug in the receiver and flash the stock pair back.
+* If the receiver does not enumerate at all there is no known way back from the host (only the SoC's debug port). That is why the first flash is the do-nothing hook and why
+  the checker runs 2800 frames through the real dispatcher and ring queue, checks every write of the function and fails a deliberately wrong build.
+
+## Checks (`out/rx_abs_patch.py check`)
+
+The Unicorn harness `out/dongle_emu.py` runs the real dispatcher `0x0E0C49F0` and the real ring-queue code on the stock image. Checks: image bytes equal stock outside the hook and the
+appended function; the function stays inside the 4 KiB page and has no stray branch; `RXHOOK0` gives the stock entry for every frame and leaves RAM unchanged; `RXABS` gives the stock
+entry for stock-format frames and the reference model's `delta` for totals frames (wrap-around at 65536, lost frames, steps at the resync limit, a stock-format frame in between);
+every write is inside the dispatcher's frame, the stack or the 6 baseline bytes. The test suite also checks that the specs and hexes regenerate byte for byte, that a wrong function and
+the stock image fail, and that the longer image flashes and verifies on the simulated receiver.
+
+## The mouse side (click build, setting `abs`, off by default)
+
+* `ko1 cfg abs on|off` (also `set abs on`, `get abs`; saved on the mouse with the other settings; `click-reset` turns it off). **Turn it on only after the receiver runs `RXABS`**: a stock
+  receiver reads the totals as movement.
+* Two small hooks in the mouse image (functions in the freed CE-mode space): the two `sum += sample` accumulations of the motion callback `0x0E0705F8` also add to two running
+  16-bit totals (always, so the totals never miss a sample), and 16 bytes of the frame builder (`0x0E088B04`, RAM code) write the header `0x0A` instead of `0x02` and put the **live totals**
+  in the frame's dx / dy. With the setting off every byte on the air equals stock. The stock sums still decide *when* a frame is sent.
+* Why the frame builder and not the motion send: a frame is also built for a button or wheel event, with no motion queued (its dx / dy would be 0, 0). A receiver reads that as "the totals
+  are now 0", resets its baseline and the next frame teleports the cursor. The first version put the totals only in the motion queue entry and did exactly that on a double click
+  (found on the hardware, 2026-10-23); now every frame carries the totals, and `abs_e2e.py` has button frames in it and fails that version.
+* Why nothing is lost: a frame that never arrives only means the receiver's next delta is bigger; a refused send leaves the motion in the stock sums and the next frame carries
+  the totals anyway.
+
+Checks: `out/stats_patch.py check` (700 cases: the callback and the header bytes against stock, setting on and off, send refused, state 7, wrap-around; mutation-checked) and
+`out/abs_e2e.py` (the patched mouse callback feeding the patched receiver dispatcher, 12000 samples, up to 80 % of frames lost and up to 50 % of sends refused: the receiver's deltas add up
+to exactly the change of the totals between the first and the last frame that arrived; a receiver that subtracts the wrong way fails it).
+
+Flash order: receiver `RXABS` first (done), then the mouse: `./ko1 patch ABLODLOCKDBTRACKCLICKRX ...` and `./ko1 fw flash patched_ABLODLOCKDBTRACKCLICKRX.hex`, then
+`sudo ./ko1 cfg abs on`. If the cursor misbehaves: `sudo ./ko1 cfg abs off`.

@@ -59,15 +59,15 @@ FIXED = None                                         # name -> address when the 
 REGIONS = ((0x0E084BA8, 0x0E084CA4),)                # byte ranges the functions may use (the base build leaves them untouched)
 
 
-MASK, SHIFT = None, 2                                # lead mask and shift (lead = (byte & MASK) << SHIFT us) of the saved byte; the click build: 7 and 4
+HDLEAD = None                                        # RAM byte with the lead in us in the click build (its own settings block); else the stock image tail +1
 
 
 def configure(base):
-    global CAVE_AT, PROFILE, FIXED, REGIONS, CURRENT, MASK, SHIFT
+    global CAVE_AT, PROFILE, FIXED, REGIONS, CURRENT, HDLEAD
     CURRENT = base
     CAVE_AT, PROFILE, FIXED = BASES[base]
     REGIONS = ((CAVE_AT, CAVE_END),)
-    MASK, SHIFT = None, 2
+    HDLEAD = None
     if FIXED == "click":
         import stats_patch as sp
         dp = sp._dp()
@@ -76,24 +76,26 @@ def configure(base):
             blobs = sp.build_cave(("lock", "db", "track", "click"))[0]
         finally:
             sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, dp.CE_RETIRED = saved
-        end = max(a + len(c) for a, c in blobs if a == sp.CAVE)
+        end = max(a + len(c) for a, c in blobs if a == sp.CAVE2)          # (behind the radio wrapper in the copy3 body: copy1 is full with the click commands)
         xs = (end + 3) & ~3
-        MASK, SHIFT = sp.LEAD_MASK, sp.LEAD_SHIFT
+        HDLEAD = sp.STATS + sp.HD_LEAD
         FIXED = {"XS": xs, "PD": 0}
         xs_len = len(sp.assemble(functions()["XS"], xs))
         pd = xs + xs_len
         pd += 2 if pd % 4 == 0 else 0
         FIXED = {"XS": xs, "PD": pd}
-        REGIONS = ((xs, sp.CAVE_END),)
+        REGIONS = ((xs, sp.CAVE2_END),)
 
 
 def functions():
-    # the click build keeps its switches in the top three bits of the saved lead byte
-    mask = [f"and r2, r2, #{MASK:#x}"] if MASK else []
+    # the click build keeps its lead in its own settings block (a RAM byte), not in the stock image tail
+    click = bool(HDLEAD)
     return {
         # r1 = message buffer {len, pad, payload[0..7], ...}; r0 = 4. Clobbers r2 only.
         "XS": ["movs r2, #11", "strb r2, [r1]", f"movs r2, #{MAGIC:#x}", "strb r2, [r1, #10]",
-               f"ldr r2, [pc, #{28 + 4 * len(mask)}]", "ldrb r3, [r2]", "ldrb r2, [r2, #1]", *mask, f"lsls r2, r2, #{SHIFT}", "cbnz r2, keep",
+               f"ldr r2, [pc, #{36 if click else 28}]", "ldrb r3, [r2]"]
+              + ([f"movw r2, #{HDLEAD & 0xFFFF:#x}", f"movt r2, #{HDLEAD >> 16:#x}", "ldrb r2, [r2]"] if click else ["ldrb r2, [r2, #1]"])
+              + (["movs r2, r2"] if click else ["lsls r2, r2, #2"]) + ["cbnz r2, keep",
                f"movs r2, #{LEAD_DEFAULT}", "keep:", "tst r3, #2", "beq on", "movs r2, #0", "on:", "strb r2, [r1, #11]",
                "ldr r2, [pc, #12]", "ldrb r2, [r2]", "strb r2, [r1, #12]", f"b.w #{SEND_FN:#x}",
                f".word {FLAGS:#x}", f".word {HOPIDX:#x}"],
@@ -348,7 +350,9 @@ def _check(a):
                  0x2300AE83: b"\x01",                                   # report path enabled
                  0x230064F4: bytes([rng.randrange(0, 3)]),              # active profile
                  0x2300A974: bytes([rng.randrange(0, 2)]),
-                 FLAGS: bytes([rng.getrandbits(8)]), FLAGS + 1: bytes([rng.choice((0, 1, 5, 7) + ((0x08 | 5, 0x10 | 7, 0xC0, 0xF0 | 1, 0xFF) if MASK else (20, 63)))]), HOPIDX: bytes([rng.getrandbits(8)])}
+                 FLAGS: bytes([rng.getrandbits(8)]), FLAGS + 1: bytes([rng.choice((0, 1, 5, 7, 20, 63))]), HOPIDX: bytes([rng.getrandbits(8)])}
+        if HDLEAD:
+            fixed[HDLEAD] = bytes([rng.choice((0, 1, 20, 83, 252))])            # lead in us in the click build's own block
         res = []
         for img in (stock, pat):
             e = Emu(img)
@@ -365,7 +369,7 @@ def _check(a):
             bad.append(f"trial {trial}: sends {len(sent_s)}/{len(sent_p)}")
             continue
         bs, bp = sent_s[0][2], sent_p[0][2]
-        lock_us = 0 if fixed[FLAGS][0] & F_LOCK_OFF else ((fixed[FLAGS + 1][0] & (MASK or 0xFF)) << SHIFT or LEAD_DEFAULT)
+        lock_us = 0 if fixed[FLAGS][0] & F_LOCK_OFF else ((fixed[HDLEAD][0] if HDLEAD else fixed[FLAGS + 1][0] * 4) or LEAD_DEFAULT)
         if sent_s[0][1] != 4 or sent_p[0][1] != 4:
             bad.append(f"trial {trial}: message type {sent_s[0][1]}/{sent_p[0][1]}")
         if bs[0] != 8 or bp[0] != 11:

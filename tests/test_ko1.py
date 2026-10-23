@@ -509,6 +509,16 @@ def test_track_build_reproducible_and_checked():
     assert r.returncode == 0 and hashlib.sha256(open(hex4, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBPINLOG.hex"]
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hex4], capture_output=True, text=True)
     assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
+    # the radio-slot logger (diagnostic): spec, hex and full check
+    spec5 = os.path.join(d, "s5.json")
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
+                        "--features", "lock,db,radiolog", "-o", spec5], capture_output=True, text=True)
+    assert r.returncode == 0 and open(spec5, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBRADIOLOG.json"), "rb").read()
+    hex5 = os.path.join(d, "t5.hex")
+    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec5, hex5], capture_output=True, text=True)
+    assert r.returncode == 0 and hashlib.sha256(open(hex5, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBRADIOLOG.hex"]
+    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hex5], capture_output=True, text=True)
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
     # ABLODLOCKDB must still regenerate byte for byte
     spec2 = os.path.join(d, "s2.json")
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
@@ -600,37 +610,56 @@ def test_cfg_stats():
     assert code == 0 and "idle tracking on" in out and sim.stats[177] == 1, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-track", "off"])
     assert code == 0 and "lock-track: off  OK" in out and sim.stats[177] == 0, out
-    # click build (ABLODLOCKDBTRACKCLICK): absent on this simulated build, then present with the switches saved in the lead byte
+    # click build (ABLODLOCKDBTRACKCLICK): absent on this simulated build, then present with its own settings block
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])
     assert code != 0 and "ABLODLOCKDBTRACKCLICK" in out, out
     sim.track = False
     sim.click = True
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode"])
-    assert code == 0 and "left stock, right stock" in out and sim.lead_byte == 0, out                  # a fresh image: stock clicks, tracking on
+    assert code == 0 and "left stock, right stock" in out and sim.hd_flags == 0 and sim.hd_lead == 0, out    # a fresh block: stock clicks, tracking on
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
     assert code == 0 and "idle tracking on" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])               # a mode alone sets both buttons
-    assert code == 0 and "left fast, right fast" in out and sim.lead_byte == 0x50, out
+    assert code == 0 and "left fast, right fast" in out and sim.hd_flags == 0x0A, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])
-    assert code == 0 and "left safe, right fast" in out and sim.lead_byte == 0x60, out
+    assert code == 0 and "left safe, right fast" in out and sim.hd_flags == 0x0C, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "click-right", "stock"])
-    assert code == 0 and "left safe, right stock  OK" in out and "saved on the mouse" in out and sim.lead_byte == 0x20, out
+    assert code == 0 and "left safe, right stock  OK" in out and "saved on the mouse" in out and sim.hd_flags == 0x04, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "off"])
-    assert code == 0 and "idle tracking off" in out and sim.lead_byte == 0x28, out
+    assert code == 0 and "idle tracking off" in out and sim.hd_flags == 0x05, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-left"])
     assert code == 0 and "safe" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-mode"])
     assert code == 0 and "left safe, right stock" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "200"])
-    assert code != 0 and "0..112" in out and sim.lead_byte == 0x28, out                               # the click build's lead: 0..112 in steps of 16
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "40"])
-    assert code != 0 and "steps of 16" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "96"])
-    assert code == 0 and "lead 96 us" in out and sim.lead_byte == 0x2E, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "84"])                  # 0..252 us; every us up to 127, above that steps of 4
+    assert code == 0 and "lead 84 us" in out and sim.hd_lead == 84 and sim.hd_flags == 0x05, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "83"])
+    assert code == 0 and "lead 83 us" in out and sim.hd_lead == 83 and sim.hd_flags == 0x05, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "127"])
+    assert code == 0 and "lead 127 us" in out and sim.hd_lead == 127, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "129"])
+    assert code == 0 and "lead 128 us" in out and sim.hd_lead == 128, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "252"])
+    assert code == 0 and "lead 252 us" in out and sim.hd_lead == 252, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "both", "stock"])
-    assert code == 0 and "left stock, right stock" in out and sim.lead_byte == 0x0E, out
+    assert code == 0 and "left stock, right stock" in out and sim.hd_flags == 0x01 and sim.hd_lead == 252, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
-    assert code == 0 and "idle tracking on" in out and sim.lead_byte == 0x06, out
+    assert code == 0 and "idle tracking on" in out and sim.hd_flags == 0 and sim.hd_lead == 252, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "right", "fast"])
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "abs"])
+    assert code == 0 and "off" in out and sim.hd_flags & 0x40 == 0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "abs", "on"])
+    assert code == 0 and "absolute positions on" in out and sim.hd_flags & 0x40, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "off"])
+    assert code == 0 and "abs: off  OK" in out and sim.hd_flags & 0x40 == 0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "on"])
+    assert code == 0 and "abs: on  OK" in out and "RXABS" in out and sim.hd_flags & 0x40, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])          # the modes and the tracking switch keep working beside it
+    assert code == 0 and "left safe, right" in out and sim.hd_flags & 0x40, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
+    assert code == 0 and "absolute pos  : on" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-reset"])
+    assert code == 0 and "reset" in out and sim.hd_flags == 0 and sim.hd_lead == 0, out
     sim.click = False
     # button-pin logger (ABLODLOCKDBPINLOG, diagnostic)
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
@@ -655,6 +684,31 @@ def test_cfg_stats():
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "cfg"])
     assert code == 0 and "P0.08  0x000f000c" in out and "up" in out and "low" in out, out
     sim.pinlog = False
+    # radio-slot logger (ABLODLOCKDBRADIOLOG, diagnostic)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "start"])
+    assert code != 0 and "ABLODLOCKDBRADIOLOG" in out, out
+    sim.radiolog = True
+    sim.rl = bytearray(168)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "start"])
+    assert code == 0 and "logging" in out and sim.rl[0] == 1, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "show"])
+    assert code == 0 and "no slot ends logged" in out and sim.rl[0] == 0, out
+    sim.rl[4:8] = (1234).to_bytes(4, "little")
+    for cls, bins in ((1, {8: 900, 7: 40, 9: 35, 12: 3}), (2, {8: 10, 4: 1}), (0, {8: 200})):          # e2 bins (index = e2 + 8)
+        for i, c in bins.items():
+            o = 32 + 34 * cls + 2 * i
+            sim.rl[o:o + 2] = c.to_bytes(2, "little")
+    sim.rl[1] = 1                                                      # ring head 1: entry 1 is the oldest
+    sim.rl[136 + 4:136 + 8] = (77 | (0xF4 << 16) | (1 << 24)).to_bytes(4, "little")      # e2 = -12 after an ack, slot 77
+    sim.rl[136:136 + 4] = (400 | (9 << 16) | (2 << 24)).to_bytes(4, "little")             # e2 = +9 after a miss, slot 400 (newer)
+    sim.rl[20 + 4:20 + 8] = (-1180).to_bytes(4, "little", signed=True)                   # ack sum of e1: 978 samples -> -1.207 us/slot
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "show", "--rate", "2000"])
+    assert code == 0 and "1234 slot ends counted" in out, out
+    assert "ack" in out and "miss" in out and "idle" in out and "  900 " in out, out
+    assert "e2 -12 us  after a slot with outcome ack" in out and "e2 +9 us  after a slot with outcome miss" in out, out
+    assert out.index("slot    77") < out.index("slot   400"), out                             # oldest first
+    assert "ack: -1.207 us per slot  (-4826 ppm), over 978 slots" in out, out                 # (half a read period at 2 kHz = 250 us)
+    sim.radiolog = False
     # inline forms: set/get lock, lock-lead
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-lead", "96"])
     assert code == 0 and "lock-lead: 40 us -> 96 us  OK" in out, out
@@ -1122,6 +1176,89 @@ def test_soak_statistics_helpers():
                                 {"kind": "link_drop", "duration_s": 45.0},
                                 {"kind": "reboot"}], "link_drop")
     assert h["count"] == 2 and h["median_s"] == 45.0 and h["max_s"] == 45.0
+
+
+def test_rxabs_receiver_hook_builds_checked_and_flashable():
+    """RXHOOK0 / RXABS: the receiver's radio-core hook (out/rx_abs_patch.py). The specs and hexes regenerate byte for byte, the checker passes both
+    against the real dispatcher and ring queue, fails a deliberately wrong build, and the longer image flashes and verifies on the simulated receiver
+    when the flash behind the stock image end is erased (that is what the probe on the real receiver showed: 4092 bytes of 0xFF)."""
+    try:
+        import unicorn, capstone, keystone  # noqa: F401
+    except ImportError:
+        print("  (skipped: unicorn/capstone/keystone not installed; ./ko1 setup)")
+        return
+    import hashlib, subprocess
+    out = os.path.join(ROOT, "out")
+    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
+    d = tempfile.mkdtemp()
+
+    def run_(*a):
+        return subprocess.run([sys.executable, *a], capture_output=True, text=True)
+    built = {}
+    for mode, prof in (("pass", "RXHOOK0"), ("abs", "RXABS")):
+        spec = os.path.join(d, f"{prof}.json")
+        r = run_(os.path.join(out, "rx_abs_patch.py"), "spec", RX_RAD, "--mode", mode, "-o", spec)
+        assert r.returncode == 0 and open(spec, "rb").read() == open(os.path.join(out, f"patch_spec_{prof}_RAD.json"), "rb").read(), r.stdout + r.stderr
+        hexp = os.path.join(d, f"patched_{prof}_RAD.hex")
+        r = run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", mode, "-o", hexp)
+        assert r.returncode == 0 and hashlib.sha256(open(hexp, "rb").read()).hexdigest() == sums[f"patched_{prof}_RAD.hex"], r.stdout + r.stderr
+        r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, hexp, "--spec", spec)
+        assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]
+        built[mode] = hexp
+    # the whole link: the patched mouse callback feeding the patched receiver dispatcher, with lost frames and a full send queue
+    r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, built["abs"])
+    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]
+    badrx = os.path.join(d, "broken_rx.hex")
+    run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", "abs", "--broken", "-o", badrx)
+    r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, badrx)
+    assert r.returncode != 0 and "FAIL" in r.stdout, "the end-to-end check must fail a receiver that subtracts the wrong way"
+    # the checker must fail a wrong function and a stock image
+    bad = os.path.join(d, "broken.hex")
+    r = run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", "abs", "--broken", "-o", bad)
+    r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, bad)
+    assert r.returncode != 0 and "FAIL" in r.stdout, r.stdout[-800:]
+    r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, RX_RAD)
+    assert r.returncode != 0, "the stock image must not pass as a patched one"
+    # the ko1 command (writes next to the cwd)
+    import ko1
+    cwd = os.getcwd()
+    os.chdir(d)
+    try:
+        code, text = run(ko1.main, ["patch", "RXABS", RX_APP, RX_RAD])
+        assert code == 0 and "RESULT: PASS" in text and "first functional change" in text, text
+        assert hashlib.sha256(open("patched_RXABS_RAD.hex", "rb").read()).hexdigest() == sums["patched_RXABS_RAD.hex"]
+        code, text = run(ko1.main, ["patch", "RXABS", RX_APP])
+        assert code != 0, text
+    finally:
+        os.chdir(cwd)
+    # RXLAYOUTABS keeps the dock screen layout (Cpuapp) and adds the radio-core hook: the two outputs are the RXLAYOUT_APP and RXABS_RAD files
+    os.chdir(d)
+    try:
+        code, text = run(ko1.main, ["patch", "RXLAYOUTABS", RX_APP, RX_RAD])
+        assert code == 0 and "Cpuapp = RXLAYOUT" in text and "patched_RXLAYOUT_APP.hex patched_RXABS_RAD.hex" in text, text
+        assert hashlib.sha256(open("patched_RXLAYOUT_APP.hex", "rb").read()).hexdigest() == sums["patched_RXLAYOUT_APP.hex"]
+        assert hashlib.sha256(open("patched_RXABS_RAD.hex", "rb").read()).hexdigest() == sums["patched_RXABS_RAD.hex"]
+        layout_app = os.path.join(d, "patched_RXLAYOUT_APP.hex")
+    finally:
+        os.chdir(cwd)
+    # flash and verify on the simulated receiver: Cpurad flash is erased (0xFF) for 4 KiB behind the stock image
+    abase, aimg = ko1_flash.load_hex(RX_APP)
+    rbase, rimg = ko1_flash.load_hex(RX_RAD)
+    sim = fake_hid.SimMouse(abase, aimg, fake_hid.RX_PID, fake_hid.RX_BL_PID,
+                            regions={0: (abase, aimg), 1: (rbase, rimg + b"\xff" * 0xFFC)})
+    fake_hid.install(sim)
+    ko1_hid._HidapiBackend._mod = None
+    ko1_hid.set_backend("hidapi")
+    code, text = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", RX_APP, built["abs"]])
+    assert code == 0 and "[rad] verify OK" in text and "[app] verify OK" in text, text
+    pb, pimg = ko1_flash.load_hex(built["abs"])
+    assert bytes(sim.regions[1][1][:len(pimg)]) == pimg and bytes(sim.regions[1][1][len(pimg):]) == b"\xff" * (0x1000 - 4 - (len(pimg) - len(rimg))), "flash content"
+    assert bytes(sim.regions[0][1]) == aimg, "the Cpuapp image must stay stock"
+    # and the combination: the patched Cpuapp (screen layout) with the patched Cpurad
+    la_base, la_img = ko1_flash.load_hex(layout_app)
+    code, text = run(ko1_flash.main, ["--device", "receiver", "--yes", "flash", layout_app, built["abs"]])
+    assert code == 0 and "[rad] verify OK" in text and "[app] verify OK" in text, text
+    assert bytes(sim.regions[0][1][:len(la_img)]) == la_img and bytes(sim.regions[1][1][:len(pimg)]) == pimg
 
 
 def test_missing_backend_gives_clean_error():

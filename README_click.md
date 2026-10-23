@@ -48,9 +48,23 @@ reports a press about 0.5 ms after NO closes, and a release a few ms after NO op
 
 ## Settings and commands
 
-The saved lead byte (image tail `+5`) is now `right << 6 | left << 4 | tracking_off << 3 | lead / 16`: **the lead is 0..112 us in steps of
-16** (it was 0..252 in steps of 4; 0 still means the default 80). The left and right buttons each have their own mode, so for example
-the left can be `fast` and the right `safe`. A fresh image has stock clicks and tracking on.
+**The click settings have their own storage.** They do not share the stock settings image any more (that cramped the lead; see below).
+The build keeps one 16-byte block in MRAM, in the unused part of the page that holds the stock image (`0x1A7800`):
+
+```
+0 'H'  1 'D'  2 version 2  3 lead in us (0 = default 80)  4 flags  5..13 zero (room for more settings)  14..15 = sum of bytes 0..13 + 0x5A5A
+flags: bit 0 idle tracking OFF, bits 1-2 left click mode, bits 3-4 right click mode (0 stock, 1 fast, 2 safe; 3 counts as stock)
+```
+
+* **The lead is 0..252 us, saved in whole microseconds**: every 1 us step from 0 to 127 (`ko1 cfg lock-lead 83`), steps of 4 above that (rounded down); 0 = the default 80. Block version 2 (a version-1 block from an earlier build is ignored once, settings fall back to defaults).
+* **No run-time cost.** A boot hook (the one call of the firmware's settings load, `0x0E06CDFE`) copies a valid block into two RAM bytes;
+  the radio wrapper, the click poller and the report hook read only those bytes, as they read any other variable. A blank, damaged or
+  foreign block (wrong magic or version, bad checksum) leaves them zero = the defaults (lead 80, tracking on, stock clicks).
+* **Writes** go through the firmware's own storage driver (`0x0E070F88`: 16-byte aligned, no erase; nothing in the firmware erases MRAM)
+  at the moment you set something. A power cut during the 16-byte write can only damage this block, which then reads as defaults; the
+  stock image, the profiles and the other settings are not touched.
+* The stock `lock off` flag and the debounce / frame-rate settings stay where they were. A factory reset does not clear this block; use
+  `ko1 cfg click-reset` (all defaults).
 
 ```
 ko1 cfg click-mode                  # show both buttons
@@ -58,13 +72,14 @@ ko1 cfg click-mode fast             # both buttons
 ko1 cfg click-mode left safe        # one button (left, right or both)
 ko1 cfg set click-right fast        # the same through set / get: click-mode, click-left, click-right
 ko1 cfg lock-track on|off           # idle tracking, saved
-ko1 cfg lock-lead 96                # 0..112 us in steps of 16 on this build; keeps the other settings
+ko1 cfg lock-lead 83                # 0..252 us, 1 us steps up to 127 then 4 us steps, saved
+ko1 cfg click-reset                 # lead 80, tracking on, stock clicks
 ko1 cfg show                        # lists both click modes and tracking
 ```
 
 GET `0x96` `[7]`: `0xF9`/`0xF8` tracking on/off (reply 1/0); click mode stock/fast/safe (reply the mode) of the left button `0xE0..0xE2`, the
-right button `0xE4..0xE6`, both `0xF0..0xF2`; `0x80..0x87` the lead (x 16 us); `0xFA` status: `[7]` lead us, `[8]` = `(saved byte >> 3) + 0x20`
-(bit 0 tracking off, bits 1-2 left mode, bits 3-4 right mode, bit 5 = this build, which is how `ko1 cfg` recognises it).
+right button `0xE4..0xE6`, both `0xF0..0xF2`; `0x00..0x7F` the lead in us (every microsecond), `0x80..0xBF` the lead in 4 us steps up to 252; `0xEF` all defaults; `0xFA` status: `[7]` lead us,
+`[8]` = flags + `0x20` (bit 5 = this build, which is how `ko1 cfg` recognises it).
 
 ## What it costs
 
@@ -72,7 +87,7 @@ right button `0xE4..0xE6`, both `0xF0..0xF2`; `0x80..0x87` the lead (x 16 us); `
   code area now; the dispatch entry and the call site are retired the same way copy1/copy3 were, and its frame-rate presets go with it.
   Selecting CE in the panel does nothing.
 * **The dynamic lead is gone** (`out/lock_v2_report.md`).
-* **Lead range** 0..112 us in steps of 16 us (the settings byte had to share its bits with the two modes).
+* **Nothing else.** The lead range and its step are unchanged.
 
 ## Checks (`ko1 patch` runs them; `stats_patch.py check`)
 
@@ -85,7 +100,10 @@ right button `0xE4..0xE6`, both `0xF0..0xF2`; `0x80..0x87` the lead (x 16 us); `
 * **Whole chain:** 81 cases run the real debounce engine (every edge of both contacts), the hook and the poller on nine traces (clean and
   short clicks, NO bounce, NC bounce, lifts without NO, a slow press, a double click) at 8, 4 and 1 kHz: stock mode (even with the right button in another mode) equals the same build
   without the hook; fast and safe equal the model; presses and releases always pair up.
-* Mutation checks (a wrong mode compare, filter rounding, button range and latch each fail the checks); commands, saved bits and status;
+* **Settings block:** every command writes the exact 16 bytes (checked byte for byte, checksum included) and updates the two RAM bytes;
+  the boot hook loads 5 valid blocks correctly and rejects 8 hand-made bad blocks, every single-bit flip of a good block and 100 random
+  blocks; a block written by a command, loaded into a fresh emulator, gives the same RAM bytes.
+* Mutation checks (a wrong mode compare, filter rounding, button range, latch, loader version check and checksum each fail the checks); commands, saved bits and status;
   the independent verifier (retired scripts skipped); the older builds still pass.
 
 ## First flash and hardware test
@@ -101,3 +119,8 @@ sudo ./ko1 cfg click-mode left safe    # try safe first, then fast; each button 
 Test plan: click normally in `safe` and `fast` for a while at 4 kHz or more; look for missed or double clicks (the main risks are an
 untested interaction with sleep and wake, and fast mode on a switch that chatters). `ko1 cfg set click-mode stock` returns to the old
 behaviour at once. If a button misbehaves, flash `patched_ABLODLOCKDBTRACKRX.hex` (no click modes).
+
+## Absolute positions (setting `abs`, off by default)
+
+The same firmware can send running totals of dx and dy instead of per-frame sums, so a lost frame costs no counts; it needs the receiver patched with `RXABS`. See `README_rx_abs.md`.
+`ko1 cfg abs on|off` (command codes `0xEC` / `0xED`, flags bit 6 of the settings block; the status reply `0xFA` byte 8 shows it).

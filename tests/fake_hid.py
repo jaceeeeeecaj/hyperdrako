@@ -33,8 +33,9 @@ PATH_MOUSE, PATH_KBD, PATH_VENDOR_DECOY, PATH_VENDOR_CFG, PATH_BL = _paths(APP_P
 
 class SimMouse:
     pl = bytearray(168)                     # the button-pin logger block (control bytes + ring), see out/stats_patch.py PL_*
+    rl = bytearray(168)                     # the radio-slot logger block, see out/stats_patch.py RL_*
     pincnf = [0] * 12
-    lead_byte = 0                       # the dynamic-lead build: saved lead byte (bits 6/7 = tracking / dynamic lead off)
+    hd_lead = hd_flags = 0              # the click build's own settings block: lead in us, flags (bit 0 tracking off, bits 1-2 left mode, 3-4 right mode)
     """The wired mouse by default. With `regions` ({target: (base, image)}) and the receiver PIDs it is the
     8K receiver: one flash region per MCU, selected by the packet's target byte, as the panel drives it."""
 
@@ -176,18 +177,30 @@ class SimMouse:
             elif p[7] in (0xFC, 0xFB):
                 self.stats[176] = 0 if p[7] == 0xFC else 1; n[3] = 1; n[6] = 1 - self.stats[176]
             elif p[7] == 0xFA and getattr(self, "click", False):
-                n[3] = 3; n[6] = 1; n[7] = (self.lead_byte & 7) * 16 or 80; n[8] = (self.lead_byte >> 3) + 0x20
+                n[3] = 3; n[6] = 1; n[7] = self.hd_lead or 80; n[8] = self.hd_flags + 0x20
             elif p[7] == 0xFA:
                 lead = (self.stats[178] | self.stats[179] << 8) or 80
                 n[3] = 3; n[6] = 1 - self.stats[176]; n[7], n[8] = lead & 255, lead >> 8
-            elif getattr(self, "click", False) and 0x80 <= p[7] <= 0x87:
-                self.lead_byte = (self.lead_byte & ~7) | (p[7] - 0x80); n[3] = 1; n[6] = p[7] - 0x80
+            elif getattr(self, "click", False) and p[7] < 0x80:
+                self.hd_lead = p[7]; n[3] = 1; n[6] = self.hd_lead
+            elif getattr(self, "click", False) and 0x80 <= p[7] <= 0xBF:
+                self.hd_lead = (p[7] - 0x80) * 4; n[3] = 1; n[6] = p[7] - 0x80
             elif 0x80 <= p[7] <= 0xBF:
                 v = (p[7] - 0x80) * 4; self.stats[178], self.stats[179] = v & 255, v >> 8; n[3] = 1; n[6] = v // 4
             elif p[7] in (0xF9, 0xF8, 0xF7) and getattr(self, "track", False):
                 if p[7] != 0xF7:
                     self.stats[177] = 1 if p[7] == 0xF9 else 0
                 n[3] = 1; n[6] = self.stats[177]
+            elif p[7] in (0xD0, 0xD1, 0xD5, 0xD6) and getattr(self, "radiolog", False):          # the radio-slot logger
+                rl = self.rl
+                if p[7] == 0xD0:
+                    rl[:] = bytes(len(rl)); rl[0] = 1; n[3] = 1; n[6] = 1
+                elif p[7] == 0xD1:
+                    rl[0] = 0; n[3] = 1; n[6] = 0
+                elif p[7] == 0xD6:
+                    rl[2] = 0; n[3] = 1; n[6] = 0
+                else:
+                    q = rl[2]; n[3] = 3; n[6:9] = rl[q:q + 3]; rl[2] = q + 3
             elif p[7] in (0xD0, 0xD1, 0xD2, 0xD5, 0xD6) and getattr(self, "pinlog", False):          # the button-pin logger
                 pl = self.pl
                 if p[7] == 0xD0:
@@ -203,14 +216,19 @@ class SimMouse:
                     for i, v in enumerate(self.pincnf):
                         pl[12 + 4 * i:16 + 4 * i] = v.to_bytes(4, "little")
                     n[3] = 1; n[6] = 1
-            elif getattr(self, "click", False) and (p[7] in (0xF9, 0xF8) or p[7] in (0xE0, 0xE1, 0xE2, 0xE4, 0xE5, 0xE6, 0xF0, 0xF1, 0xF2)):     # the click build
-                if p[7] in (0xF9, 0xF8):
-                    self.lead_byte = (self.lead_byte & ~0x08) | (0 if p[7] == 0xF9 else 0x08)
+            elif getattr(self, "click", False) and p[7] in (0xEC, 0xED):                    # absolute positions on / off (flags bit 6)
+                self.hd_flags = (self.hd_flags & ~0x40) | (0x40 if p[7] == 0xEC else 0)
+                n[3] = 1; n[6] = 1 if p[7] == 0xEC else 0
+            elif getattr(self, "click", False) and (p[7] in (0xF9, 0xF8, 0xEF) or p[7] in (0xE0, 0xE1, 0xE2, 0xE4, 0xE5, 0xE6, 0xF0, 0xF1, 0xF2)):     # the click build
+                if p[7] == 0xEF:
+                    self.hd_lead = self.hd_flags = 0; n[3] = 1; n[6] = 1
+                elif p[7] in (0xF9, 0xF8):
+                    self.hd_flags = (self.hd_flags & ~0x01) | (0 if p[7] == 0xF9 else 0x01)
                     n[3] = 1; n[6] = 1 if p[7] == 0xF9 else 0
                 else:
                     base, m = p[7] & 0xFC, p[7] & 3
-                    mask, val = {0xE0: (0x30, m << 4), 0xE4: (0xC0, m << 6), 0xF0: (0xF0, m * 0x50)}[base]
-                    self.lead_byte = (self.lead_byte & ~mask) | val
+                    mask, val = {0xE0: (0x06, m << 1), 0xE4: (0x18, m << 3), 0xF0: (0x1E, m * 0x0A)}[base]
+                    self.hd_flags = (self.hd_flags & ~mask) | val
                     n[3] = 1; n[6] = m
             elif p[7] in (0xFE, 0xFD):
                 self.stats[124] = 1 if p[7] == 0xFE else 0; n[3] = 1; n[6] = self.stats[124]

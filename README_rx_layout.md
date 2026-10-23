@@ -50,7 +50,7 @@ every power-up) plus the same feed. The two feed functions sit behind the track 
 
 ## The one mouse firmware: `ABLODLOCKDBTRACKCLICKRX`
 
-Idle tracking, the two-contact click modes (`README_click.md`) and the dock status feed. Tracking and the click mode are saved mouse
+Idle tracking, the two-contact click modes (`README_click.md`) and the dock status feed. Tracking and the click modes are saved mouse
 settings (a fresh image: tracking on, stock clicks). The two feed functions sit behind the GET wrapper in the copy1 body. The dock side
 is the same `RXLAYOUT`; its PHASE LOCK number is the saved lead.
 

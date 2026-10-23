@@ -157,8 +157,10 @@ def _check(a):
     n_trials = 24
     for t in range(n_trials):
         fixed = {0x2300AE41: bytes([rng.randrange(0, 7)]), 0x2300AE83: b"\x01", 0x230064F4: bytes([rng.randrange(0, 3)]),
-                 0x2300A974: bytes([rng.randrange(0, 2)]), rl.FLAGS: bytes([rng.getrandbits(8)]), rl.FLAGS + 1: bytes([rng.choice((0, 1, 5, 7) + ((0x08 | 5, 0x10 | 7, 0xF0 | 1, 0xFF) if rl.MASK else (20, 63)))]),
+                 0x2300A974: bytes([rng.randrange(0, 2)]), rl.FLAGS: bytes([rng.getrandbits(8)]), rl.FLAGS + 1: bytes([rng.choice((0, 1, 5, 7, 20, 63))]),
                  rl.HOPIDX: bytes([rng.randrange(0, 40)]), 0x2300B395: bytes([rng.randrange(0, 101)])}
+        if rl.HDLEAD:
+            fixed[rl.HDLEAD] = bytes([rng.choice((0, 1, 20, 83, 252))])        # the click build keeps the lead in us in its own block (RAM copy)
         for idx in range(3):
             pb = 0x230064F0 + 0xD6 * idx
             for off in (0x54, 0x5B, 0x12, 0x13):
@@ -170,7 +172,7 @@ def _check(a):
     bad = []
     seen = {"stock": 0, "ext": 0}
     for t, fixed in statuses:
-        lock_us = 0 if fixed[rl.FLAGS][0] & rl.F_LOCK_OFF else ((fixed[rl.FLAGS + 1][0] & (rl.MASK or 0xFF)) << rl.SHIFT or rl.LEAD_DEFAULT)
+        lock_us = 0 if fixed[rl.FLAGS][0] & rl.F_LOCK_OFF else ((fixed[rl.HDLEAD][0] if rl.HDLEAD else fixed[rl.FLAGS + 1][0] * 4) or rl.LEAD_DEFAULT)
         res = {}
         for name, mouse in (("stock", a.stock_mouse), ("ext", a.patched_mouse)):
             n, payload = mouse_message(mouse, t, fixed)
