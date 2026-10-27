@@ -654,6 +654,29 @@ def test_cfg_stats():
     assert code == 0 and "abs: off  OK" in out and sim.hd_flags & 0x40 == 0, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "on"])
     assert code == 0 and "abs: on  OK" in out and "RXABS" in out and sim.hd_flags & 0x40, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down-smoothing"])
+    assert code == 0 and "stock" in out and sim.hd_flags & 0x80 == 0, out
+    sim.pokes = []
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000"])
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])        # 1 kHz: the script already writes 0x02, no poke
+    assert code == 0 and "set-down-smoothing: reduced  OK" in out and sim.hd_flags & 0x80 and sim.hd_flags & 0x40 and sim.pokes == [], (out, sim.pokes)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "2000"])
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])        # 2 kHz: also written to the running sensor
+    assert code == 0 and sim.pokes == [(0x0C, 0x4D, 0x02)], (out, sim.pokes)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down-smoothing"])
+    assert code == 0 and "reduced" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "stock"])
+    assert code == 0 and "set-down-smoothing: stock  OK" in out and sim.hd_flags & 0x80 == 0 and sim.hd_flags & 0x40, out
+    assert sim.pokes[-1] == (0x0C, 0x4D, 0x90), sim.pokes
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down", "stock"])                  # short name
+    assert code == 0 and "set-down-smoothing: stock  OK" in out and sim.hd_flags & 0x80 == 0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down"])
+    assert code == 0 and "stock" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down", "reduced"])
+    assert code == 0 and "set-down-smoothing: reduced  OK" in out and sim.hd_flags & 0x80, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "maybe"])
+    assert code != 0 and "stock or reduced" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])          # the modes and the tracking switch keep working beside it
     assert code == 0 and "left safe, right" in out and sim.hd_flags & 0x40, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])

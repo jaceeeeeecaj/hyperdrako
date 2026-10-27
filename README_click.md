@@ -124,3 +124,17 @@ behaviour at once. If a button misbehaves, flash `patched_ABLODLOCKDBTRACKRX.hex
 
 The same firmware can send running totals of dx and dy instead of per-frame sums, so a lost frame costs no counts; it needs the receiver patched with `RXABS`. See `README_rx_abs.md`.
 `ko1 cfg abs on|off` (command codes `0xEC` / `0xED`, flags bit 6 of the settings block; the status reply `0xFA` byte 8 shows it).
+
+## Interrupt-driven press (button edge hook) and code behind the image end
+
+* **Edge hook.** The first 8 bytes of the stock button edge handler (`0x0E086C6C`, RAM code `0x23000E10`) jump to `WEDG`, which runs the click core (`WCKR`, the same code as the tick poll)
+  with the edge flag set, executes the 8 displaced bytes and continues in the stock handler. In **safe** mode a press is therefore reported from the interrupt of the pin the stock engine arms,
+  not up to one read tick later (at 2 kHz: up to 500 us, 250 us on average). The release still comes from the tick poll (no interrupt is armed on the NC pin). In **fast** mode an edge acts
+  like safe (it reports only when both contacts agree), so the fast filter still rejects a short lift of the top contact; the poll does the rest. A try-lock keeps the poll and the interrupt from
+  reporting the same click twice. Stock mode is unchanged.
+* **Where the code lives.** `WEDG` and `WDSP` (the report hook) are appended behind the stock image end, at `0x0E08BCE0` (146 bytes; the probe of the user's mouse read 4908 bytes of `0xFF`
+  after the image). They first run on a click, never at start-up, so a mouse whose tail turned out not to be executable would fault on the first click, not at boot. The tick poll, the core, the
+  totals hooks and everything that runs at start-up stay in the caves in the stock image. `apply_patch.py` and `verify_patch.py` understand `"appended"` in a spec.
+* **Checks.** `click_edge_cases` (600 cases: registers and RAM at the end of the displaced bytes equal the stock handler's; the core's work equals the model; the lock and the edge flag are released),
+  mutation-checked; the click chain test runs the real stock engine with the edge hook and models every edge.
+* **First flash.** Click once with the mouse in `stock` mode and once in `safe` mode. If the mouse faults on the first click, flash the previous build or the stock file without clicking.

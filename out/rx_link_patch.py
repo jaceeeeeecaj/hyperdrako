@@ -301,6 +301,10 @@ def _check(a):
         nb = bytes.fromhex(e["new_bytes"])
         o = int(e["address"], 16) - IMAGE_BASE
         base_img[o:o + len(nb)] = nb
+    for ap in base_spec.get("appended", []):                    # code the base build appended behind the stock image end (0xFF fill in between)
+        at, code = int(ap["address"], 16) - IMAGE_BASE, bytes.fromhex(ap["bytes"])
+        base_img += b"\xff" * max(0, at - len(base_img))
+        base_img[at:at + len(code)] = code
     want = bytearray(base_img)
     for _, at, code in blobs + sites:
         want[at - IMAGE_BASE:at - IMAGE_BASE + len(code)] = code

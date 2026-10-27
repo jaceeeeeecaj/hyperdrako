@@ -59,12 +59,12 @@ the stock image fail, and that the longer image flashes and verifies on the simu
 
 * `ko1 cfg abs on|off` (also `set abs on`, `get abs`; saved on the mouse with the other settings; `click-reset` turns it off). **Turn it on only after the receiver runs `RXABS`**: a stock
   receiver reads the totals as movement.
-* Two small hooks in the mouse image (functions in the freed CE-mode space): the two `sum += sample` accumulations of the motion callback `0x0E0705F8` also add to two running
-  16-bit totals (always, so the totals never miss a sample), and 16 bytes of the frame builder (`0x0E088B04`, RAM code) write the header `0x0A` instead of `0x02` and put the **live totals**
-  in the frame's dx / dy. With the setting off every byte on the air equals stock. The stock sums still decide *when* a frame is sent.
-* Why the frame builder and not the motion send: a frame is also built for a button or wheel event, with no motion queued (its dx / dy would be 0, 0). A receiver reads that as "the totals
-  are now 0", resets its baseline and the next frame teleports the cursor. The first version put the totals only in the motion queue entry and did exactly that on a double click
-  (found on the hardware, 2026-10-23); now every frame carries the totals, and `abs_e2e.py` has button frames in it and fails that version.
+* Four small hooks in the mouse image (functions in the freed CE-mode space and the copy1 body): the two `sum += sample` accumulations of the motion callback `0x0E0705F8` also add to two running 16-bit
+  totals (always, so the totals never miss a sample); the motion send (`0x0E0706B6`) puts the totals as of that sample in the payload when the setting is on; 16 bytes of the frame builder (`0x0E088B04`, RAM
+  code) write the header `0x0A` instead of `0x02` and give a frame with no motion queued (a button or wheel event) the live totals; and 16 bytes of the slot-end handler (`0x0E088C0E`, RAM code) refresh the dx / dy of a
+  motion frame that is being RESENT (no ACK) with the newest totals, so the motion queued behind it needs no slot of its own. With the setting off every byte on the air equals stock. The stock sums still decide *when* a frame is sent.
+* Why a button frame gets the live totals: its queue entry is 0, 0, which a receiver reads as "the totals are now 0": the baseline resets and the next frame teleports the cursor. The first version did exactly that on a double click
+  (found on the hardware, 2026-10-23). Why a motion frame keeps its own sample's totals: giving every frame the live totals bunched the movement into the first of two queued frames (lumpier reports than stock).
 * Why nothing is lost: a frame that never arrives only means the receiver's next delta is bigger; a refused send leaves the motion in the stock sums and the next frame carries
   the totals anyway.
 

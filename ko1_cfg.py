@@ -346,6 +346,22 @@ class Mouse:
             raise CfgError("the mouse did not answer the status query")
         return bool(n[8] & 0x40)
 
+    def set_down_smoothing(self, reduced=None):
+        """Set-down smoothing (ABLODLOCKDBTRACKCLICK[RX], saved, stock by default): "reduced" makes the 2 kHz and up sensor scripts write 0x02 instead of
+        0x90 to sensor page 0x0C reg 0x4D, the shorter set-down window the 1 kHz script already uses. The new value is also written to the running
+        sensor (the scripts only run again on a mode or DPI change). reduced=None asks. Returns the state."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if reduced is not None:
+            if self._stats_req(0xEB if reduced else 0xEA, command=True)[6] != int(bool(reduced)):
+                raise CfgError("the mouse did not confirm the set-down smoothing setting")
+            if (self.polling() or 0) >= 2000:                  # (1 kHz and below: the script already writes 0x02, whatever the setting)
+                self.poke(0x0C, 0x4D, 0x02 if reduced else 0x90)
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 0x20:
+            raise CfgError("the mouse did not answer the status query")
+        return bool(n[8] & 0x80)
+
     def click_mode(self, button="both", mode=None):
         """Two-contact click mode of the left and right button (ABLODLOCKDBTRACKCLICK[RX]): "stock" (the firmware's own click, taken
         when the leaf reaches the bottom contact plus its debounce), "fast" (when the leaf leaves the top contact) or "safe" (when the
@@ -1006,6 +1022,7 @@ def show_hyperdrako(m):
             l_, r_ = m.click_mode()
             print(f"  {'click mode':<13s} : left {l_}, right {r_}")
             print(f"  {'absolute pos':<13s} : {'on' if m.abs_positions() else 'off'}")
+            print(f"  {'set-down':<13s} : {'reduced' if m.set_down_smoothing() else 'stock'} smoothing")
         except CfgError:
             pass
 
@@ -1120,7 +1137,7 @@ def pincfg_text(cfg):
     return lines
 
 
-HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "set-down-smoothing", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -1161,6 +1178,13 @@ def do_set_hd(m, name, values, apply=True):
         new = m.abs_positions(on)
         print(f"abs: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  (saved on the mouse)"
               + ("\n  the receiver must be running patched_RXABS_RAD.hex: a stock receiver reads the totals as movement" if new else ""))
+    elif name == "set-down-smoothing":
+        v = one().lower()
+        if v not in ("stock", "reduced"):
+            raise CfgError("set-down-smoothing is stock or reduced")
+        new = m.set_down_smoothing(v == "reduced")
+        print(f"set-down-smoothing: {'reduced' if new else 'stock'}  {'OK' if new == (v == 'reduced') else 'MISMATCH'}  (saved on the mouse; "
+              + ("2 kHz and up: sensor page 0x0C reg 0x4D = 0x02, as the 1 kHz script writes it)" if new else "2 kHz and up: the firmware's 0x90)"))
     elif name in ("click-mode", "click-left", "click-right"):
         v = one().lower()
         if v not in CLICK_MODES:
@@ -1223,6 +1247,8 @@ def hd_get(m, name):
         return "on" if m.lock_track() else "off"
     if name == "abs":
         return "on" if m.abs_positions() else "off"
+    if name == "set-down-smoothing":
+        return "reduced" if m.set_down_smoothing() else "stock"
     if name in ("click-mode", "click-left", "click-right"):
         l_, r_ = m.click_mode()
         return {"click-left": l_, "click-right": r_}.get(name, f"left {l_}, right {r_}")
@@ -1235,7 +1261,7 @@ def hd_get(m, name):
     return None
 
 
-SET_ALIASES = {"ce": "competition"}       # short names accepted by set/get
+SET_ALIASES = {"ce": "competition", "set-down": "set-down-smoothing"}       # short names accepted by set/get
 
 
 def do_set(m, name, value):
@@ -1659,7 +1685,7 @@ def build_parser():
     g.add_argument("name")
     s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
                                    "hyperdrako ones: (ce = competition) fps PRESET|stock, lock on|off, lock-lead US, "
-                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off")
+                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off, set-down-smoothing stock|reduced")
     s.add_argument("name"); s.add_argument("value", nargs="+")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
     d.add_argument("stages", nargs="+")
@@ -1808,7 +1834,7 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = SET_ALIASES.get(a.name, a.name)
-            hv = hd_get(m, n) if n in ("fps", "abs") or n.startswith(("lock", "debounce", "click")) else None
+            hv = hd_get(m, n) if n in ("fps", "abs", "set-down-smoothing") or n.startswith(("lock", "debounce", "click")) else None
             if hv is not None:
                 print(hv)
                 return 0

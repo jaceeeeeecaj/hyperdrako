@@ -216,6 +216,9 @@ class SimMouse:
                     for i, v in enumerate(self.pincnf):
                         pl[12 + 4 * i:16 + 4 * i] = v.to_bytes(4, "little")
                     n[3] = 1; n[6] = 1
+            elif getattr(self, "click", False) and p[7] in (0xEA, 0xEB):                    # reduced set-down smoothing off / on (flags bit 7)
+                self.hd_flags = (self.hd_flags & ~0x80) | (0x80 if p[7] == 0xEB else 0)
+                n[3] = 1; n[6] = 1 if p[7] == 0xEB else 0
             elif getattr(self, "click", False) and p[7] in (0xEC, 0xED):                    # absolute positions on / off (flags bit 6)
                 self.hd_flags = (self.hd_flags & ~0x40) | (0x40 if p[7] == 0xEC else 0)
                 n[3] = 1; n[6] = 1 if p[7] == 0xEC else 0
