@@ -52,7 +52,10 @@ PROFILE = "ABLODLOCKDBRX"
 # in the copy1 body: XS (52 bytes with the lead mask) and PD (18, at an address = 2 mod 4 so its literal needs no padding) go
 # behind it, back to back; the addresses follow the build's own cave sizes.
 BASES = {"ABLODLOCKDB": (0x0E084BA8, "ABLODLOCKDBRX", None), "ABLODLOCKDBTRACK": (0x0E084C34, "ABLODLOCKDBTRACKRX", None),
-         "ABLODLOCKDBTRACKCLICK": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKRX", "click")}
+         "ABLODLOCKDBTRACKCLICK": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKRX", "click"),
+         "ABLODLOCKDBTRACKCLICKSYNC": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKSYNCRX", "click"),
+         "ABLODLOCKDBTRACKCLICKLAT": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKLATRX", "click"),
+         "ABLODLOCKDBTRACKCLICKCHAN": (0x0E084BA8, "ABLODLOCKDBTRACKCLICKCHANRX", "click")}
 RX_TYPE4_DATA = 0x230083B1 - 0x230083A6      # receiver Cpurad: type-4 buffer 0x230083A5 (+1 data) .. next buffer 0x230083B1
 CURRENT = "ABLODLOCKDB"
 FIXED = None                                         # name -> address when the two functions live in different caves

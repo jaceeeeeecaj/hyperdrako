@@ -34,6 +34,11 @@ period in ms.
 Not done: the radio channel number; it is already carried in the extension (byte 10). A third number field is the same
 recipe as the two added here (`out/rx_layout_patch.py`).
 
+## Screen sleep (RXSCREEN_APP, part of RXLAYOUT_APP)
+
+The dock screen sleeps 300 s after the last dock button press (display off, 0xAE) and also runs that timer while the mouse is connected. A dock button press wakes it; the CE button (button 2) puts it to sleep at once.
+**Since 2026-10-28 nothing else wakes it.** Stock turned a sleeping screen back on in the handler of the two connection messages the radio core sends (0x08 mouse gone, 0x09 mouse connected; `0x0E03C474` is the only caller of `display_on` besides the button wrapper), so every link drop, reconnect or mouse sleep/wake lit the screen again and restarted the 300 s. The two `cbz r3` guards (`0x0E03C49A`, `0x0E03C4EA`) are now unconditional branches; the timer handling is unchanged. Checked in Unicorn (stock wakes it for both messages, patched never calls `display_on` and keeps the flag; the other calls are identical). Not yet seen on a dock. Side effect: after a long sleep the screen stays dark when the mouse comes back until a dock button is pressed.
+
 ## Mouse build with idle tracking and the dock feed: `ABLODLOCKDBTRACKRX`
 
 `ABLODLOCKDBRX` is `ABLODLOCKDB` plus the status feed. `ABLODLOCKDBTRACKRX` is `ABLODLOCKDBTRACK` (idle tracking, off after

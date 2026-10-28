@@ -5,8 +5,8 @@
  "stock_sha256": "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d",
  "sleep_seconds": 300,
  "sleep_ticks": 9375000,
- "edit_count": 25,
- "byte_count": 378,
+ "edit_count": 27,
+ "byte_count": 382,
  "layout": {
   "base": "RXSCREEN_APP",
   "line1": "CRDRAKO bitmap zeroed; signal bars no longer drawn",
@@ -39,6 +39,22 @@
    "offset": 7396,
    "expected_old_bytes": "06f030ff",
    "new_bytes": "fef796ff"
+  },
+  {
+   "profile": "RXLAYOUT_APP",
+   "fn": "IPC handler: no wake-up of a sleeping screen (cbz -> b 0xe03c4a4)",
+   "address": "0x0E03C49A",
+   "offset": 7322,
+   "expected_old_bytes": "1bb1",
+   "new_bytes": "03e0"
+  },
+  {
+   "profile": "RXLAYOUT_APP",
+   "fn": "IPC handler: no wake-up of a sleeping screen (cbz -> b 0xe03c4f4)",
+   "address": "0x0E03C4EA",
+   "offset": 7402,
+   "expected_old_bytes": "1bb1",
+   "new_bytes": "03e0"
   },
   {
    "profile": "RXLAYOUT_APP",

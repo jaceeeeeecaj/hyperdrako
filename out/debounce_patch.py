@@ -96,7 +96,8 @@ FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
     ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
-    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3),
+    ("13.3k-b", 60, 1, 1))   # "-b": both multipliers 1, the frame is 07:42 x 1.25 us (13.3k-b = the 75 us frame of 13.3k). A second one (20k-b) did not fit the PINLOG diagnostic build's cave
 FPS_REPLY_LEN = 28                    # + [19] = number of presets, [20..27] = values in effect, 100 us units
 # ---- fine debounce (same builds): the button timers count in us instead of ms. The kernel tick is 32 us; every
 # ms -> ticks conversion on the button path is ceil(v * 31250 / 1000), which becomes ceil(v * 1 / 32) for v in us
@@ -698,7 +699,7 @@ def db_checks(stock, pat, F, out=print):
                     F(f"frame-rate site {site:#x} ({script}) is not movs r1, #{FPS_STOCK[script][j]:#x}; "
                       f"movs r0, #{FPS_FIELDS[j][1]:#x}")
         for i, (name_, k_, slow, fast) in enumerate(FPS_PRESETS):
-            if not (2 <= fast <= slow and slow * k_ >= 40 and 10 <= k_ <= 40):
+            if not (1 <= fast <= slow and fast * k_ >= 40 and 10 <= k_ <= 60):     # shortest frame 50 us (20k); the -b presets are 1 x k
                 F(f"preset {name_}: frame times out of the allowed range")
         settings = [(0, None), (F_LOCK_OFF, None), (0xFC, None), (F_HF | len(FPS_PRESETS) << 2, None),
                     (F_HF | 63 << 2, None)]

@@ -16,8 +16,15 @@ Background (out/analysis/abs_position.md; V = disassembly of the receiver Cpurad
     mode abs : header bit 3 clear -> the frame carries deltas: copied as stock, and the baseline is invalidated. Bit 3 set -> the frame
                carries running totals: delta = total - baseline (16 bit, wrapping), baseline = total. The first totals frame after an
                invalid baseline, and a step of 16384 counts or more on either axis, only set the baseline and give delta 0 (a resync).
-  The baseline (valid byte, x, y: 6 bytes) lives at 0x23007EE4 in the unused entry area of ring queue 6 (queues 2..6 are initialised and never
-  used by the Cpurad: analysis/abs_position.md).
+  The baseline (valid byte, x, y: 6 bytes) lives at 0x23007F78, the first bytes of entry 31 of the 32-entry link table at 0x23007E04 (see
+  out/analysis/dongle_ram.md; it was at 0x23007EE4 before 2026-10-28). (Old text: queues 2..6 are initialised and never
+  used by the Cpurad: analysis/abs_position.md; that claim is in doubt, analysis/dongle_ram.md).
+    mode sof : everything of mode abs, plus the SOF phase fix (analysis/dongle_flow.md, "Candidate fix"; diagnostic profile RXABSSOF):
+               the stock host-clock servo takes its SOF phase in the `usbd` thread (HID `sof` callback 0x0E0C5624: a software capture of the SOF-sync timer
+               0x5F9A3000 and a read of CC0), after the USB interrupt -> message queue -> cooperative thread hop, and with a capture/read pair the slot interrupt can
+               split (it uses CC0 of the same timer). Here the USB interrupt itself captures the timer at each SOF (a `bl` replaces `movs r3, #5; ldr r2, [r4, #0x10]`
+               at 0x0E0B80CE in the dwc2 SOF branch): CC2 = the previous capture, then TASKS_CAPTURE[1] makes CC1 = now. The callback's state-3 block (18 bytes at
+               0x0E0C563C) then stores prev = CC2 and cur = CC1 (low bytes) instead of capturing CC0 itself. No RAM is used (the state is in timer registers).
 """
 import argparse
 import hashlib
@@ -37,11 +44,20 @@ HOOK = 0x0E0C4A60
 HOOK_OLD = bytes.fromhex("bdf81330" "adf80a30" "bdf81530" "adf80c30")   # ldrh.w r3,[sp,#0x13]; strh.w r3,[sp,#0xa]; ldrh.w r3,[sp,#0x15]; strh.w r3,[sp,#0xc]
 CAVE = 0x0E0C8010
 CAVE_END = 0x0E0C9000                       # the 4 KiB page that the image already ends in
-BASELINE = 0x23007EE4                       # +0 valid, +2 x total, +4 y total (ring queue 6, entry area)
+BASELINE = 0x23007EE4                       # +0 valid, +2 x total, +4 y total. TEMPORARY ROLLBACK (user, 2026-10-28): the build with the baseline at 0x23007F78 (entry 31 of the
+                                            # 32-entry link table at 0x23007E04, see out/analysis/dongle_ram.md) felt like more latency, so the original location is back; 0x23007EE4 is entry 18 of that table
 QUEUE6 = (0x23006FC4 + 6 * 0x280, 0x23006FC4 + 7 * 0x280)
 JUMP_LIMIT = 0x4000                         # |step| >= this on either axis: resync
-MODES = ("pass", "abs")
-PROFILE = {"pass": "RXHOOK0", "abs": "RXABS"}
+MODES = ("pass", "abs", "sof")
+PROFILE = {"pass": "RXHOOK0", "abs": "RXABS", "sof": "RXABSSOF"}
+SOF_TIMER = 0x5F9A3000                      # the SOF-sync timer (32 bit, 1 MHz, period 250 us in steady state)
+SOF_ISR_SITE = 0x0E0B80CE                   # dwc2 SOF branch of the USB interrupt 0x0E0B8034: movs r3, #5; ldr r2, [r4, #0x10]
+SOF_ISR_OLD = bytes.fromhex("0523" "2269")
+SOF_CB_SITE = 0x0E0C563C                    # HID sof callback 0x0E0C5624, state-3 block: capture CC0, prev = old cur, cur = CC0
+SOF_CB_OLD = bytes.fromhex("0364" "0b78" "284c" "dbb2" "2370" "d0f84035" "dbb2" "0b70")
+# new block (same 18 bytes): r3 = CC2 (previous SOF capture); r4 = &prev (the unchanged `ldr r4, [pc, #0xa0]`); prev = r3; r3 = CC1 (this SOF); cur = r3; two nops
+SOF_CB_NEW = bytes.fromhex("d0f84835" "284c" "2370" "d0f84435" "0b70" "00bf" "00bf")
+SOF_CC1, SOF_CC2, SOF_CAPTURE1 = 0x544, 0x548, 0x44
 
 
 def _ks():
@@ -52,6 +68,32 @@ def _ks():
 def asm(lines, addr):
     enc, _ = _ks().asm("\n".join(lines), addr)
     return bytes(enc)
+
+
+def bl_bytes(src, dst):
+    """Thumb-2 BL (T1) from the instruction at src to dst, as bytes (no assembler needed)."""
+    off = dst - (src + 4)
+    assert -(1 << 24) <= off < (1 << 24) and off % 2 == 0
+    s, i1, i2 = (off >> 24) & 1, (off >> 23) & 1, (off >> 22) & 1
+    j1, j2 = (~(i1 ^ s)) & 1, (~(i2 ^ s)) & 1
+    return struct.pack("<HH", 0xF000 | (s << 10) | ((off >> 12) & 0x3FF), 0xD000 | (j1 << 13) | (j2 << 11) | ((off >> 1) & 0x7FF))
+
+
+def sof_lines(broken=False):
+    """The function behind the bl at SOF_ISR_SITE (priority-1 USB interrupt context): CC2 = previous capture, capture the SOF timer into CC1 now, then the two
+    displaced instructions. Literal-free; clobbers ip only (r3 and r2 end as the stock instructions leave them)."""
+    cap = 0x40 if broken else SOF_CAPTURE1             # (broken: captures into CC0, the register the callback no longer reads: the mutation the checker must catch)
+    return [f"movw ip, #{SOF_TIMER & 0xFFFF:#x}", f"movt ip, #{SOF_TIMER >> 16:#x}", f"ldr r3, [ip, #{SOF_CC1:#x}]", f"str r3, [ip, #{SOF_CC2:#x}]",
+            "movs r3, #1", f"str r3, [ip, #{cap:#x}]", "movs r3, #5", "ldr r2, [r4, #0x10]", "bx lr"]
+
+
+def abs_len():
+    """Length of the abs function (the sof function follows it, 4-byte aligned)."""
+    return len(cave_bytes("abs"))
+
+
+def sof_addr():
+    return CAVE + ((abs_len() + 3) & ~3)
 
 
 def hook_bytes_asm():
@@ -71,6 +113,11 @@ def _prebuilt(mode):
     return bytes.fromhex(spec["edits"][0]["new_bytes"]), bytes.fromhex(spec["appended"][0]["bytes"])
 
 
+def sof_edit_bytes(broken=False):
+    """(ISR site bytes, callback block bytes) for mode sof; no assembler needed."""
+    return bl_bytes(SOF_ISR_SITE, sof_addr()), SOF_CB_NEW
+
+
 def hook_bytes(mode="abs"):
     pre = _prebuilt(mode)
     return pre[0] if pre is not None else hook_bytes_asm()
@@ -79,6 +126,8 @@ def hook_bytes(mode="abs"):
 def cave_lines(mode, broken=False):
     """Assembly of the function behind the hook. Entered with the dispatcher's sp (no frame of its own before the push):
     sp+0x11 = header byte of the frame, +0x13 = dx, +0x15 = dy; the 8-byte entry is at sp+8 (dx at +0xA, dy at +0xC)."""
+    if mode == "sof":
+        return cave_lines("abs", False)
     if mode == "pass":
         return ["ldrh.w r3, [sp, #0x13]", "strh.w r3, [sp, #0xa]", "ldrh.w r3, [sp, #0x15]", "strh.w r3, [sp, #0xc]", "bx lr"]
     sub = "subs r0, r2, r0" if broken else "subs r0, r0, r2"          # (broken: the mutation the checker must catch)
@@ -99,6 +148,13 @@ def cave_lines(mode, broken=False):
 
 
 def cave_bytes(mode, broken=False):
+    if mode == "sof":
+        a = cave_bytes("abs")
+        pad = b"\xff" * (((len(a) + 3) & ~3) - len(a))
+        pre = None if broken else _prebuilt("sof")
+        if pre is not None:
+            return pre[1]
+        return a + pad + asm(sof_lines(broken), CAVE + len(a) + len(pad))
     pre = None if broken else _prebuilt(mode)
     return pre[1] if pre is not None else asm(cave_lines(mode, broken), CAVE)
 
@@ -115,16 +171,35 @@ def build_image(stock, mode, broken=False):
         sys.exit(f"cave overflow: {len(cave)} bytes")
     img = bytearray(stock)
     img[o:o + 16] = hook_bytes(mode)
+    if mode == "sof":
+        for site, old in ((SOF_ISR_SITE, SOF_ISR_OLD), (SOF_CB_SITE, SOF_CB_OLD)):
+            if stock[site - IMAGE_BASE:site - IMAGE_BASE + len(old)] != old:
+                sys.exit(f"the edit site {site:#x} does not hold the expected instructions")
+        isr, cb = sof_edit_bytes()
+        img[SOF_ISR_SITE - IMAGE_BASE:SOF_ISR_SITE - IMAGE_BASE + 4] = isr
+        img[SOF_CB_SITE - IMAGE_BASE:SOF_CB_SITE - IMAGE_BASE + len(cb)] = cb
     img += b"\xff" * (CAVE - IMAGE_BASE - len(img))
     img += cave
     return bytes(img)
 
 
 def spec_for(stock, mode):
-    cave = asm(cave_lines(mode), CAVE)
+    if mode == "sof":
+        a = asm(cave_lines("abs"), CAVE)
+        pad = b"\xff" * (((len(a) + 3) & ~3) - len(a))
+        cave = a + pad + asm(sof_lines(), CAVE + len(a) + len(pad))
+    else:
+        cave = asm(cave_lines(mode), CAVE)
+    edits = [{"address": f"0x{HOOK:08X}", "expected_old_bytes": HOOK_OLD.hex(), "new_bytes": hook_bytes_asm().hex(),
+              "reason": "call the delta function instead of copying dx and dy"}]
+    if mode == "sof":
+        isr, cb = bl_bytes(SOF_ISR_SITE, CAVE + len(a) + len(pad)), SOF_CB_NEW
+        edits += [{"address": f"0x{SOF_ISR_SITE:08X}", "expected_old_bytes": SOF_ISR_OLD.hex(), "new_bytes": isr.hex(),
+                   "reason": "USB SOF interrupt: capture the SOF-sync timer into CC1 (CC2 = previous), then the displaced movs r3, #5; ldr r2, [r4, #0x10]"},
+                  {"address": f"0x{SOF_CB_SITE:08X}", "expected_old_bytes": SOF_CB_OLD.hex(), "new_bytes": cb.hex(),
+                   "reason": "HID sof callback, state 3: prev = CC2 low byte, cur = CC1 low byte (the interrupt's captures) instead of a software capture of CC0"}]
     return {"profile": PROFILE[mode] + "_RAD", "image_base": f"0x{IMAGE_BASE:08X}", "stock_sha256": STOCK_SHA, "mode": mode,
-            "edits": [{"address": f"0x{HOOK:08X}", "expected_old_bytes": HOOK_OLD.hex(), "new_bytes": hook_bytes_asm().hex(),
-                       "reason": "call the delta function instead of copying dx and dy"}],
+            "edits": edits,
             "appended": [{"address": f"0x{CAVE:08X}", "bytes": cave.hex(), "length": len(cave)}],
             "baseline": f"0x{BASELINE:08X}", "image_length": CAVE - IMAGE_BASE + len(cave)}
 
@@ -176,6 +251,111 @@ def run_frames(d, frames_in):
     return res
 
 
+def sof_checks(args, patched, stock, base, F):
+    """Emulation of the two SOF changes on the real image (Unicorn); returns the number of cases.
+    (a) the interrupt function: the displaced instructions leave r2, r3, r4 as stock does, nothing else changes except ip, CC2 = the old CC1 and TASKS_CAPTURE[1] = 1,
+        and no other write happens;
+    (b) the bl at SOF_ISR_SITE reaches that function;
+    (c) the HID sof callback: for every state but 3 the whole RAM and timer window equal stock's; in state 3 prev = CC2 and cur = CC1 (low bytes), no software capture of
+        CC0 any more, and everything else equals stock's."""
+    import random
+    from unicorn import UC_HOOK_MEM_WRITE
+    import unicorn.arm_const as C
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    from dongle_emu import Dongle
+    rng = random.Random(23)
+    n = 0
+    cave = patched[CAVE - base:]
+    pmap = {HOOK: patched[HOOK - base:HOOK - base + 16], CAVE: cave,
+            SOF_ISR_SITE: patched[SOF_ISR_SITE - base:SOF_ISR_SITE - base + 4], SOF_CB_SITE: patched[SOF_CB_SITE - base:SOF_CB_SITE - base + len(SOF_CB_OLD)]}
+    sofa = sof_addr()
+    stop = 0x23038000
+    rd = lambda uc, a: struct.unpack("<I", bytes(uc.mem_read(a, 4)))[0]
+    # (b) the site
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    sd = list(cs.disasm(patched[SOF_ISR_SITE - base:SOF_ISR_SITE - base + 4], SOF_ISR_SITE))
+    if len(sd) != 1 or sd[0].mnemonic != "bl" or int(sd[0].op_str[1:], 16) != sofa:
+        F(f"the SOF interrupt site does not hold a bl to {sofa:#x}: {[(i.mnemonic, i.op_str) for i in sd]}")
+    # (a) the function
+    regnames = ["r0", "r1", "r5", "r6", "r7", "r8", "sb", "sl", "fp"]
+    for case in range(40):
+        d = Dongle(args.stock_hex, patched=pmap)
+        uc = d.uc
+        old_cc1, old_cc2 = rng.getrandbits(32), rng.getrandbits(32)
+        uc.mem_write(SOF_TIMER + SOF_CC1, struct.pack("<I", old_cc1))
+        uc.mem_write(SOF_TIMER + SOF_CC2, struct.pack("<I", old_cc2))
+        dev, ptr = 0x23020000, rng.getrandbits(32)
+        uc.mem_write(dev + 0x10, struct.pack("<I", ptr))
+        regs = {r: rng.getrandbits(32) for r in regnames}
+        for r, v in regs.items():
+            uc.reg_write(getattr(C, "UC_ARM_REG_" + r.upper()), v)
+        uc.reg_write(C.UC_ARM_REG_R4, dev)
+        uc.reg_write(C.UC_ARM_REG_R2, rng.getrandbits(32)); uc.reg_write(C.UC_ARM_REG_R3, rng.getrandbits(32))
+        uc.reg_write(C.UC_ARM_REG_SP, 0x23030000); uc.reg_write(C.UC_ARM_REG_LR, stop | 1)
+        wr = []
+        h = uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, a, ad, sz, v, _: wr.append((ad, sz, v & 0xFFFFFFFF)))
+        uc.emu_start(sofa | 1, stop, count=60)
+        uc.hook_del(h)
+        got = {r: uc.reg_read(getattr(C, "UC_ARM_REG_" + r.upper())) for r in regnames}
+        n += 1
+        if uc.reg_read(C.UC_ARM_REG_R3) != 5 or uc.reg_read(C.UC_ARM_REG_R2) != ptr or uc.reg_read(C.UC_ARM_REG_R4) != dev or got != regs:
+            F(f"SOF function: registers r2={uc.reg_read(C.UC_ARM_REG_R2):#x} (want {ptr:#x}) r3={uc.reg_read(C.UC_ARM_REG_R3):#x} (want 5), others changed: {got != regs}")
+        if rd(uc, SOF_TIMER + SOF_CC2) != old_cc1:
+            F(f"SOF function: CC2 {rd(uc, SOF_TIMER + SOF_CC2):#x}, want the old CC1 {old_cc1:#x}")
+        if rd(uc, SOF_TIMER + SOF_CAPTURE1) != 1 or rd(uc, SOF_TIMER + 0x40) != 0:
+            F(f"SOF function: TASKS_CAPTURE[1] = {rd(uc, SOF_TIMER + SOF_CAPTURE1):#x} (want 1), TASKS_CAPTURE[0] = {rd(uc, SOF_TIMER + 0x40):#x} (want 0)")
+        if sorted(a for a, _, _ in wr) != sorted((SOF_TIMER + SOF_CC2, SOF_TIMER + SOF_CAPTURE1)):
+            F(f"SOF function: writes {[(hex(a), z) for a, z, _ in wr]}")
+    # (c) the callback
+    CB, FLAG, STATE, CUR, PREV, VAR, CNT = 0x0E0C5624, 0x230083C5, 0x230083C2, 0x230083C1, 0x230083C0, 0x230083C4, 0x23008004
+    TW = (SOF_TIMER, 0x1000)
+    for case in range(120):
+        state = rng.choice((0, 1, 2, 3, 3, 3, 4, 5))
+        v0, v1, v2 = (rng.getrandbits(32) for _ in range(3))
+        runs = []
+        for tag, hexmap in (("stock", None), ("patched", pmap)):
+            d = Dongle(args.stock_hex, patched=hexmap) if hexmap else Dongle(args.stock_hex)
+            uc = d.uc
+            ram = {FLAG: bytes([rng.getrandbits(1) | 1 if case % 7 else 0]), STATE: bytes([state]), VAR: bytes([1]), CUR: bytes([0x55]), PREV: bytes([0xAA])}
+            rng2 = random.Random(1000 + case)
+            ram[CNT] = struct.pack("<H", rng2.choice((0, 5, 0x3F, 0x40, 0x41)))
+            ram[0x230083C5] = bytes([1 if case % 7 else 0])
+            for a, b in ram.items():
+                uc.mem_write(a, b)
+            for off, v in ((0x540, v0), (SOF_CC1, v1), (SOF_CC2, v2)):
+                uc.mem_write(SOF_TIMER + off, struct.pack("<I", v))
+            uc.reg_write(C.UC_ARM_REG_SP, 0x23030000); uc.reg_write(C.UC_ARM_REG_LR, stop | 1)
+            try:
+                uc.emu_start(CB | 1, stop, count=400)
+            except Exception as e:
+                F(f"HID sof callback ({tag}, state {state}): emulation stopped: {e}")
+                break
+            runs.append((bytes(uc.mem_read(0x23000000, 0x3D000)), bytes(uc.mem_read(TW[0], TW[1]))))
+        if len(runs) != 2:
+            continue
+        n += 1
+        (ram_s, tim_s), (ram_p, tim_p) = runs
+        if state != 3 or not ram_s[FLAG - 0x23000000]:
+            if ram_s != ram_p or tim_s != tim_p:
+                F(f"HID sof callback state {state}: differs from stock (RAM {ram_s != ram_p}, timer {tim_s != tim_p})")
+            continue
+        # state 3 with the callback enabled: only prev, cur and the software capture of CC0 differ from stock
+        cur_p, prev_p = ram_p[CUR - 0x23000000], ram_p[PREV - 0x23000000]
+        cur_s, prev_s = ram_s[CUR - 0x23000000], ram_s[PREV - 0x23000000]
+        if (cur_p, prev_p) != (v1 & 0xFF, v2 & 0xFF):
+            F(f"HID sof callback state 3: cur {cur_p:#x} prev {prev_p:#x}, want CC1 {v1 & 0xFF:#x} and CC2 {v2 & 0xFF:#x}")
+        if (cur_s, prev_s) != (v0 & 0xFF, 0x55):
+            F(f"HID sof callback state 3 (stock): cur {cur_s:#x} prev {prev_s:#x} (the reference run is not what the model expects)")
+        mask = lambda r: r[:PREV - 0x23000000] + b"\0\0" + r[CUR - 0x23000000 + 1:]
+        if mask(ram_s) != mask(ram_p):
+            F("HID sof callback state 3: RAM differs from stock outside prev and cur")
+        if tim_p[0x40:0x44] != b"\0\0\0\0" or tim_s[0x40:0x44] != b"\1\0\0\0":
+            F(f"HID sof callback state 3: TASKS_CAPTURE[0] patched {tim_p[0x40:0x44].hex()} stock {tim_s[0x40:0x44].hex()} (want 0 and 1)")
+        if tim_p[:0x40] != tim_s[:0x40] or tim_p[0x44:] != tim_s[0x44:]:
+            F("HID sof callback state 3: timer registers differ from stock beyond TASKS_CAPTURE[0]")
+    return n
+
+
 def cmd_check(args):
     import random
     from unicorn import UC_HOOK_MEM_WRITE
@@ -186,11 +366,22 @@ def cmd_check(args):
     base, stock = load(args.stock)
     pbase, patched = load(args.patched)
     spec = json.load(open(args.spec)) if args.spec else None
-    mode = spec["mode"] if spec else ("abs" if len(patched) > len(stock) + 40 else "pass")
-    # 1. bytes: stock up to the hook, the 16 hook bytes, stock after, then padding and the function
+    sof_edited = patched[SOF_ISR_SITE - base:SOF_ISR_SITE - base + 4] != stock[SOF_ISR_SITE - base:SOF_ISR_SITE - base + 4]
+    mode = spec["mode"] if spec else ("sof" if sof_edited else "abs" if len(patched) > len(stock) + 40 else "pass")
+    absish = mode in ("abs", "sof")
+    # 1. bytes: stock up to the hook, the 16 hook bytes, stock after, then padding and the function (mode sof: also the two SOF edits, compared as a whole)
     if pbase != base:
         F(f"image base {pbase:#x}, stock {base:#x}")
-    if patched[:HOOK - base] != stock[:HOOK - base] or patched[HOOK - base + 16:len(stock)] != stock[HOOK - base + 16:]:
+    if mode == "sof":
+        want_img = build_image(stock, "sof")
+        if patched != want_img:
+            at = next((i for i in range(min(len(patched), len(want_img))) if patched[i] != want_img[i]), None)
+            F(f"the image differs from the generator's (first difference at {base + at:#x})" if at is not None else "the image length differs from the generator's")
+        keep = [(HOOK, 16), (SOF_ISR_SITE, 4), (SOF_CB_SITE, len(SOF_CB_OLD))]
+        diff = [i for i in range(len(stock)) if patched[i] != stock[i]]
+        if any(not any(a - base <= i < a - base + n for a, n in keep) for i in diff):
+            F("the image differs from stock outside the three edit sites")
+    elif patched[:HOOK - base] != stock[:HOOK - base] or patched[HOOK - base + 16:len(stock)] != stock[HOOK - base + 16:]:
         F("the image differs from stock outside the 16 hook bytes")
     if patched[HOOK - base:HOOK - base + 16] != hook_bytes(mode):
         F("hook bytes differ from the generator's")
@@ -204,15 +395,20 @@ def cmd_check(args):
     # 2. the function's calls and branches stay inside it (no stray absolute target), literal-free
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
-    for i in cs.disasm(cave, CAVE):
-        if i.mnemonic in ("bl", "blx", "bx") and i.op_str not in ("lr",) or i.mnemonic in ("ldr", "adr") and "pc" in i.op_str:
-            F(f"unexpected {i.mnemonic} {i.op_str} in the function")
-        if i.mnemonic in ("b", "b.w", "beq", "bne", "bge", "blt", "ble", "beq.w", "bne.w", "bge.w", "blt.w", "ble.w") and i.op_str.startswith("#"):
-            t = int(i.op_str[1:], 16)
-            if not CAVE <= t < CAVE + len(cave):
-                F(f"branch at {i.address:#x} leaves the function: {t:#x}")
+    parts = [(CAVE, cave)] if mode != "sof" else [(CAVE, cave[:abs_len()]), (sof_addr(), cave[sof_addr() - CAVE:])]
+    for fa, fb in parts:
+        for i in cs.disasm(fb, fa):
+            if i.mnemonic in ("bl", "blx", "bx") and i.op_str not in ("lr",) or i.mnemonic in ("ldr", "adr") and "pc" in i.op_str:
+                F(f"unexpected {i.mnemonic} {i.op_str} in the function")
+            if i.mnemonic in ("b", "b.w", "beq", "bne", "bge", "blt", "ble", "beq.w", "bne.w", "bge.w", "blt.w", "ble.w") and i.op_str.startswith("#"):
+                t = int(i.op_str[1:], 16)
+                if not fa <= t < fa + len(fb):
+                    F(f"branch at {i.address:#x} leaves the function: {t:#x}")
     # 3. emulation
     patched_map = {HOOK: patched[HOOK - base:HOOK - base + 16], CAVE: cave}
+    if mode == "sof":
+        patched_map[SOF_ISR_SITE] = patched[SOF_ISR_SITE - base:SOF_ISR_SITE - base + 4]
+        patched_map[SOF_CB_SITE] = patched[SOF_CB_SITE - base:SOF_CB_SITE - base + len(SOF_CB_OLD)]
     ref = Dongle(args.stock_hex)
     dut = Dongle(args.stock_hex, patched=patched_map)
     writes = []
@@ -222,7 +418,10 @@ def cmd_check(args):
         if not (CAVE <= pc < CAVE + len(cave)):
             return
         sp0 = STACK_TOP - 0x14 - 0x2C                    # the dispatcher's frame
-        ok = sp0 <= addr < STACK_TOP or sp0 - 0x40 <= addr < sp0 or BASELINE <= addr and addr + size <= BASELINE + 6
+        if mode == "sof" and pc >= sof_addr():             # the SOF function: only CC2 and TASKS_CAPTURE[1] of the SOF-sync timer
+            ok = size == 4 and addr in (SOF_TIMER + SOF_CAPTURE1, SOF_TIMER + SOF_CC2)
+        else:
+            ok = sp0 <= addr < STACK_TOP or sp0 - 0x40 <= addr < sp0 or BASELINE <= addr and addr + size <= BASELINE + 6
         if not ok:
             writes.append((pc, addr, size))
     dut.uc.hook_add(UC_HOOK_MEM_WRITE, guard)
@@ -232,7 +431,7 @@ def cmd_check(args):
     seqs = []
     for k in range(60):
         seq = frames(rng, rng.randrange(1, 12))
-        if mode == "abs":
+        if absish:
             seq = [bytes([f[0], 0x02, *f[2:]]) for f in seq]            # stock header: deltas
         seqs.append(seq)
     for seq in seqs:
@@ -243,7 +442,7 @@ def cmd_check(args):
         if ref.uc.mem_read(0x23000000, 0x3D000) != dut.uc.mem_read(0x23000000, 0x3D000) and mode == "pass":
             F("pass mode changed RAM")
     # 3b. totals frames against the model; the flags and mode bytes of the entry stay the stock ones
-    if mode == "abs":
+    if absish:
         for trial in range(120):
             seq = []
             x, y = rng.getrandbits(16), rng.getrandbits(16)
@@ -272,12 +471,15 @@ def cmd_check(args):
                 if e1[:2] != e2[:2] or e1[6:] != e2[6:] or struct.unpack_from("<HH", e1, 2) != (wx, wy):
                     F(f"frame {f.hex()}: entry {e1.hex()} want dx {wx:04x} dy {wy:04x} (flags/mode {e2[:2].hex()})")
                     break
+    if mode == "sof":
+        n += sof_checks(args, patched, stock, base, F)
     if writes:
         F(f"stray writes by the function: {[(hex(p), hex(a), s) for p, a, s in writes[:4]]}")
-    # 4. the baseline stays inside the unused area of queue 6, away from the queue header
+    # 4. the baseline stays inside the (assumed unused, see dongle_ram.md) entry area of queue 6, away from the queue header
     if not (QUEUE6[0] + 0x0C <= BASELINE and BASELINE + 6 <= QUEUE6[0] + 0x0C + 25 * 25):
         F("the baseline is not in the entry area of queue 6")
-    print(f"receiver Cpurad hook ({mode}): {n} frames through the real dispatcher and ring queue; function {len(cave)} bytes at {CAVE:#x}")
+    print(f"receiver Cpurad hook ({mode}): {n} cases through the real dispatcher and ring queue" + (", the SOF interrupt function and the HID sof callback" if mode == "sof" else "")
+          + f"; code {len(cave)} bytes at {CAVE:#x}")
     print("stray-write guard: every write of the function checked against the dispatcher's frame, the stack and the 6 baseline bytes")
     for f in fails[:20]:
         print("FAIL:", f)

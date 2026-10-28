@@ -16,8 +16,8 @@ Labels: V = read in the code or measured on the user's hardware, H = inferred, U
 | 7 | USB | host polls every 125 us (high speed, bInterval 1); the report waits for the next poll | avg ~62, 0..125 us | H |
 | 8 | Retry tail | unacknowledged send is resent a slot later: 2.3 % of frames at 2 kHz, 3.5 % at 4 kHz | +1 slot | V |
 
-Clocks: the read timer (own clock), the mouse radio grid (Timer020, never retimed from what the mouse receives: the dongle follows the mouse), the host's USB frames. The measured drift read timer vs radio
-grid is about 1.1..1.3 permille (idle slots). The lock aligns only the first two. Nothing aligns the dongle's USB submit to the host's poll (hypothesis, to be tested).
+Clocks: the read timer (own clock), the mouse radio grid (Timer020; not retimed by ordinary ACKs, but the dongle can send a correction frame, `0xAA` in the ACK payload, that moves it toward the host's USB microframe: `sync_map.md`), the host's USB frames. The measured drift read timer vs radio
+grid is about 1.1..1.3 permille (idle slots). The lock aligns only the first two. Whether anything aligns the dongle's USB submit to the host's poll is still open (the dongle does measure the SOF phase and steers the mouse's grid with it).
 
 ## Click path (stock, with the safe/fast modes of this firmware)
 
@@ -40,7 +40,7 @@ cost up to one read tick of click latency in exchange for the two-contact logic.
 * With absolute positions a frame can be completed late: the totals can be refreshed at transmit time. That removes the hard deadline "the entry must be in the queue before the build" and lets us trade
   reads against slots (read more often than slots, or let the last read before the slot win) instead of pinning one read to one slot.
 * A single master clock (the host's USB frames) with a servo per stage is the clean model; it needs the dongle to report phases in the listen slots, and the mouse grid to be nudged from them
-  (today the mouse never retimes its grid from what it hears).
+  (today the mouse's grid is moved only by the dongle's `0xAA` correction frame, see `sync_map.md`).
 * The sensor frame phase is a fourth free-running clock. Choosing a frame rate whose period divides the read period does not help unless the sensor can be synchronised; a read timed right after a frame boundary has
   age ~0 instead of ~37 us on average.
 * Objective: minimise mean latency plus a weight on the tail, with the loss rate as a constraint; the two knobs that change the tail are channel health and redundancy, not phase.

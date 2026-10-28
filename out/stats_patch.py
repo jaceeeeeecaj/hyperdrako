@@ -74,9 +74,51 @@ HD_F_ABS = 0x40                              # HD_FLAGS bit 6: send totals
 # script copy2 writes 0x02: the shorter set-down window). With HD_FLAGS bit 7 set the helper WSDS hands those two writes 0x02 instead. The sites are
 # `movs r1, #0x90; movs r0, #0x4d` (4 bytes) in front of the register-write call; they become `bl WSDS`. (Script D, the third 0x90 writer, is CE mode: retired here.)
 HD_F_SDS = 0x80                              # HD_FLAGS bit 7: reduced set-down smoothing
+HD_F_PATH = 0x20                             # HD_FLAGS bit 5: the motion callback runs in the read-timer interrupt ("direct") instead of in its thread (default 0).
+                                             # (The status reply marks this build with `flags | 0x20`; it used to be `flags + 0x20`, which bit 5 would carry into bit 6.)
 SDS_SITES = {"B": 0x0E083ADC, "C": 0x0E083DDA}
 SDS_OLD = bytes.fromhex("9021" "4d20")
 SDS_REG, SDS_STOCK, SDS_REDUCED = 0x4D, 0x90, 0x02       # sensor page 0x0C
+# sync-correction counters (click build): the stock ACK handler (RAM code, flash copy at 0x0E087CB4) accepts a dongle frame `0xAA, byte` as a slot-grid
+# correction (analysis/sync_map.md, result 2) and sets Timer020 CC3 = nominal period + byte. SYN_SITE is the instruction after the duplicate filter and the
+# 0xAA test: 12 bytes (eor r3, r3, #1; strb r3, [r5]; ldrh r2, [r2]; ldrb.w r3, [r4, #0x149]) become `movw ip / movt ip / blx ip / nop`, and the function WSYN
+# counts the correction and runs those four instructions. Counters (u16, wrapping) in the unused counters region: total, byte 0x28, byte 0x32, byte >= 100,
+# other bytes, last byte. Read with GET 0x96 of request length 4 ([7] = 0..5 the counter, 6 = reset; reply [6..7] = value, [8] = index).
+SYN_SITE = 0x0E087FF6
+SYN_OLD = bytes.fromhex("83f00103" "2b70" "1288" "94f84931")
+SY_TOTAL, SY_C28, SY_C32, SY_BIG, SY_OTHER, SY_LAST = 16, 18, 20, 22, 24, 26
+SYN_BIG = 100                                 # 0xC8 - d for d in 75..94 gives 106..125
+# per-channel send / miss counters (diagnostic profile ABLODLOCKDBTRACKCLICKCHAN[RX]; plan/04): the ACK decision of the stock handler (RAM code, flash copy at
+# 0x0E087E90) goes to state 8 (acked) at CH_ACK_SITE or state 6 (no ACK) at CH_MISS_SITE. Both 10-byte blocks become `movw ip / movt ip / blx ip`, and the functions WCHA /
+# WCHM run the displaced instructions, then count: the channel in use is RADIO FREQUENCY (+0x708, written by the slot setup from the 4-byte hop list at 0x23004768);
+# its index in the list picks the counter (index 4 = not in the list). u16, wrapping, in the unused counters region: sent[5] at CH_SENT, unacked[5] after it, a copy
+# of the list at CH_LIST. Read with GET 0x96 of request length 4 ([7] = 0..11 the u16 at CH_SENT + 2 x [7], 12 = reset; reply [6..7] = value, [8] = index).
+# Speed Click on by default (click builds): the factory settings image (flash 0x0E085890, 656 bytes: used on a factory reset and when the saved image is invalid) holds the two
+# Speed Click flags of each profile at profile * 0xD6 + 0x12 / 0x13 (the handler at 0x0E07007A stores them at 0x230064F0 + (profile - 1) * 0xD6 + 0x12 / 0x13); stock has all six 0.
+# Without them clicks did not work for the user. A saved image is not touched: `set speed-click on` once.
+FACTORY_IMAGE = 0x0E085890
+SPEED_DEFAULT_OFFS = tuple(0xD6 * p + o for p in range(3) for o in (0x12, 0x13))
+CH_ACK_SITE, CH_MISS_SITE = 0x0E087EA4, 0x0E087EB0
+CH_ACK_OLD = bytes.fromhex("0823" "84f88631" "0023" "1370")      # movs r3, #8; strb.w r3, [r4, #0x186]; movs r3, #0; strb r3, [r2]
+CH_MISS_OLD = bytes.fromhex("0623" "84f88631" "084b" "1b78")     # movs r3, #6; strb.w r3, [r4, #0x186]; ldr r3, [pc, #0x20] (= 0x2300B399); ldrb r3, [r3]
+CH_FLAG_ADDR = 0x2300B399
+CH_SENT, CH_LIST = 16, 36
+RADIO_FREQ, HOP_LIST = 0x5302C708, 0x23004768
+# read-to-queue latency log and the direct-call switch (diagnostic profile ABLODLOCKDBTRACKCLICKLAT[RX]; analysis/mouse_flow.md, "Read tick to motion callback").
+# Four timestamps of the read timer (REPORT_TIMER, 1 us ticks, cleared by COMPARE0 every period; a software capture into CC2 reads the count): t0 at the read-timer
+# interrupt's call of the sensor driver (0x0E06C0C2), tD when the decode op is about to give the semaphore (0x0E07CA50), t1 when the motion callback starts and t2
+# when it returns (inside the thread loop 0x0E07C9EE, or inside the direct call). Histograms (10 us bins, 12 bins, the last is >= 110 us, u16 counters, wrapping) of
+# A = tD - t0 (SPI read + decode, in the interrupt), B = t1 - tD (semaphore to callback: the thread hop), C = t2 - t1 (the callback's own work), T = t2 - t0.
+# STATS+LAT_PATH = 1 (RAM only, 0 after power-up) makes the decode op call the motion callback itself instead of giving the semaphore (wireless only: transport 1).
+LAT_ISR_SITE, LAT_ISR_OLD = 0x0E06C0C2, bytes.fromhex("04f077fc")           # bl 0x0E0709B4 (the read timer interrupt calls the sensor driver)
+LAT_DEC_SITE, LAT_DEC_OLD = 0x0E07CA50, bytes.fromhex("fef78ebc")           # b.w 0x0E07B370 (k_sem_give; r0 = the semaphore 0x23005C34)
+LAT_THR_SITE, LAT_THR_OLD = 0x0E07C9EE, bytes.fromhex("2046" "2b68" "9847")  # mov r0, r4; ldr r3, [r5]; blx r3 (the thread calls the motion callback)
+LAT_SEM_GIVE, LAT_DRIVER_TICK, LAT_TRANSPORT = 0x0E07B370, 0x0E0709B4, 0x0E06E448
+LAT_SAMPLE, LAT_CBPTR = 0x2300A966, 0x2300A868                                # the decoded sample, and the pointer to the registered motion callback
+LAT_CAP, LAT_CC2, LAT_CC0 = 0x48, 0x548, 0x540
+LAT_T0, LAT_TD, LAT_T1, LAT_T2, LAT_PATH = 128, 130, 132, 134, 136            # STATS bytes: timestamps (u16) and the path switch
+LAT_HIST, LAT_BINS, LAT_W = 28, 12, 10                                        # histograms A, B, C, T at STATS + 28 + 24 x n
+LAT_OFF = {"A": LAT_HIST, "B": LAT_HIST + 24, "C": LAT_HIST + 48, "T": LAT_HIST + 72}
 ABS_ACC_SITE, ABS_SEND_SITE, ABS_HDR_SITE, ABS_RTX_SITE = 0x0E070604, 0x0E0706B6, 0x0E088B04, 0x0E088C0E
 ABS_ACC_OLD = bytes.fromhex("714a" "4388" "1188" "0b44" "1380" "704a" "8388" "1188" "0b44" "1380")   # the two `A94E += dx`, `A94C += dy` accumulations (20 bytes)
 ABS_SEND_OLD = bytes.fromhex("14f0f3fb")                                                                # bl 0x0E084EA0 (report 9: the motion send)
@@ -119,7 +161,7 @@ CAVE2, CAVE2_END = 0x0E084978, 0x0E084CA4        # copy3 body (unused, retired t
 CAVE3, CAVE3_END = 0x0E083F4E, 0x0E084324        # sensor script D (CE mode); a cave only in the click build, which retires CE mode
 STOCK_END = 0x0E08BCD4                           # the stock mouse image ends here; the rest of its 4 KiB page reads as erased flash (probe, 2026-10-23: 4908 bytes of 0xFF)
 TAIL, TAIL_END = 0x0E08BCE0, 0x0E08C000          # code APPENDED behind the stock image (click build): inside the page the image already ends in
-TAIL_FUNCS = ("WDSP", "WEDG")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
+TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHA", "WCHM", "WCHC", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
 TAILADDR = {}                                    # name -> address of the functions placed in the tail (filled by _place, for calls between them)
 
 # original targets
@@ -334,15 +376,14 @@ def _lock_cmds_persist():
     else:
         modes = [(0xE0, "l", 0x06, 0x02), (0xE4, "r", 0x18, 0x08), (0xF0, "b", 0x1E, 0x0A)]      # left, right, both: command base, name, field mask, mode multiplier
         track_cmds = ["cmp r0, #0xf9", "beq ltrk1", "cmp r0, #0xf8", "beq ltrk0", "cmp r0, #0xef", "beq lhdz",
-                      "cmp r0, #0xec", "beq labs1", "cmp r0, #0xed", "beq labs0",
-                      "subs r3, r0, #0xea", "cmp r3, #1", "bls lsds"] + [
+                      "subs r3, r0, #0xe7", "cmp r3, #6", "it ls", f"bls.w #{_FLG_ADDR:#x}"] + [          # 0xE7..0xED: the flag-bit commands (WFLG, tail)
             x for base, nm, _, _ in modes for m in range(3) for x in (f"cmp r0, #{base + m:#x}", f"beq lck{nm}{m}")]
         top = 0xbf
         # the lead (us) and the switches are the click build's own RAM bytes, saved by `lhd` to their own MRAM block. 0x00..0x7F set the
         # lead to that many us; 0x80..0xBF set it to 4 us steps up to 252 (the codes every build has had), reply code - 0x80.
         setlead = ["subs r6, r0, #0x80", "lsls r2, r6, #2", f"strb r2, [r1, #{HD_LEAD}]", "b lhd",
                    "lfine:", f"strb r0, [r1, #{HD_LEAD}]", "mov r6, r0", "b lhd"]
-        lead_of_tail = [f"ldrb r2, [r1, #{HD_LEAD}]", f"ldrb r3, [r1, #{HD_FLAGS}]", "adds r3, #0x20"]
+        lead_of_tail = [f"ldrb r2, [r1, #{HD_LEAD}]", f"ldrb r3, [r1, #{HD_FLAGS}]", "orr r3, r3, #0x20"]
         lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "orr r2, r2, r3, lsl #8", "b rep3"]
         flag_cmds = ["ltrk1:", f"movs r2, #{HD_F_TRACK_OFF}", "movs r3, #0", "b lflg",
                      "ltrk0:", f"movs r2, #{HD_F_TRACK_OFF}", "movs r3, #1", "b lflg",
@@ -353,12 +394,6 @@ def _lock_cmds_persist():
         for base, nm, mask, mult in modes:
             for m in range(3):
                 flag_cmds += [f"lck{nm}{m}:", f"movs r3, #{m * mult}", f"movs r2, #{mask}", f"movs r6, #{m}", "b lckm"]
-        # 0xEC / 0xED: absolute positions on / off (flag bit 6), saved, reply 1 / 0
-        flag_cmds += ["labs1:", f"ldrb r0, [r1, #{HD_FLAGS}]", f"orr r0, r0, #{HD_F_ABS}", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd",
-                      "labs0:", f"ldrb r0, [r1, #{HD_FLAGS}]", f"bic r0, r0, #{HD_F_ABS}", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #0", "b lhd"]
-        # 0xEA / 0xEB: reduced set-down smoothing off / on (flag bit 7; r3 = code - 0xEA = the new value), saved, reply 0 / 1
-        flag_cmds += ["lsds:", f"ldrb r0, [r1, #{HD_FLAGS}]", f"bic r0, r0, #{HD_F_SDS}", "orr r0, r0, r3, lsl #7", f"strb r0, [r1, #{HD_FLAGS}]",
-                      "mov r6, r3", "b lhd"]
         flag_cmds += ["lckm:", f"ldrb r0, [r1, #{HD_FLAGS}]", "bics r0, r2", "orrs r0, r3", f"strb r0, [r1, #{HD_FLAGS}]", "b lhd",
                       # 0xEF: back to the defaults (lead 80, tracking on, stock clicks), saved; reply 1
                       "lhdz:", "movs r0, #0", f"strb r0, [r1, #{HD_LEAD}]", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd"]
@@ -388,17 +423,22 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG
+    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG, _SYNC, _LAT, _CHAN
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     _TRACK = "track" in features
     _CLICK = "click" in features
     _dp().CE_RETIRED = _CLICK
     _PINLOG = "pinlog" in features
     _RADIOLOG = "radiolog" in features
+    _LAT = "lat" in features                  # diagnostic: read-to-queue latency log and the direct-call switch (profile ABLODLOCKDBTRACKCLICKLAT)
+    _CHAN = "chan" in features              # diagnostic: per-channel send / unacked counters (profile ABLODLOCKDBTRACKCLICKCHAN)
+    _SYNC = "sync" in features                # diagnostic: counts the dongle's 0xAA grid corrections (profile ABLODLOCKDBTRACKCLICKSYNC), not in the main click build
     addrs = addrs or {}
 
     f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
-    f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2))
+    global _FLG_ADDR
+    _FLG_ADDR = addrs.get("WFLG", TAIL)
+    f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2), addrs.get("WLTC" if "lat" in features else "WSYC", TAIL))
     if _PINLOG:
         f["WPL"] = _pinlog_sample()
     if _CLICK:
@@ -412,6 +452,23 @@ def cave_functions(features=("stats", "lock"), addrs=None):
         f["WHDR"] = _abs_hdr()
         f["WRTX"] = _abs_retx()
         f["WSDS"] = _sds_val()
+        f["WFLG"] = _flag_cmds                    # (callable: needs _LHD_ADDR)
+        if not _LAT:
+            f["WPTH"] = _path_dec()
+        if _SYNC:
+            f["WSYN"] = _sync_count()
+            f["WSYC"] = _sync_reply()
+        if _CHAN:
+            f["WCHA"] = _chan_ack(addrs)
+            f["WCHM"] = _chan_miss(addrs)
+            f["WCHC"] = _chan_core()
+            f["WSYC"] = _chan_reply()
+        if _LAT:
+            f["WLTB"] = _lat_bin()
+            f["WLT0"] = _lat_t0(addrs)
+            f["WLD"] = _lat_dec(addrs)
+            f["WLTH"] = _lat_thread(addrs)
+            f["WLTC"] = _lat_reply()
     if "db" in features:
         import debounce_patch as dp
         f["DBGET"] = dp.dbget_fine_lines(DB_DEFAULTS) if _PERSIST else dp.dbget_lines(DB_DEFAULTS)
@@ -424,13 +481,17 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     return f
 
 
-def _wget(features, dbget):
+def _wget(features, dbget, syc=None):
     """GET 0x96 wrapper. r4 = request/reply packet; returns the reply length in r3.
     length 1: stock. length 2: stats pages/reset/switch and lock commands. length 3: debounce settings."""
     st, lk, db = "stats" in features, "lock" in features, "db" in features
     L = ["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]"]
     if db:
         L += ["cmp r0, #3", "beq.w dbcmd"]
+    if _CLICK and (_SYNC or _CHAN):               # request length 4: the sync-correction or channel counters (WSYC, tail)
+        L += ["cmp r0, #4", "it eq", f"beq.w #{(syc or TAIL):#x}"]       # (IT block: keystone reads `#address` of a conditional branch outside one as an offset)
+    if _CLICK and _LAT:                           # request length 5: the latency log (WLTC, tail)
+        L += ["cmp r0, #5", "it eq", f"beq.w #{(syc or TAIL):#x}"]
     if st or lk:
         L += ["cmp r0, #2", "bne stock", "ldrb r0, [r4, #7]"] + _stats("r1")
         if st:
@@ -705,6 +766,159 @@ def _click_hook():
          "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _addr("ip", (DISPATCH + 8) | 1) + ["bx ip"]
 
 
+def _sync_count():
+    """Cave function WSYN (tail), called (movw / movt / blx ip: it is RAM code) in place of 12 bytes of the stock ACK handler at SYN_SITE, reached only for a
+    dongle correction frame `0xAA, byte` that passed the duplicate filter. Counts it, then does what the 12 bytes did (r3 = r3 ^ 1; [r5] = r3; r2 = [r2];
+    r3 = byte). r0 and r1 are live in the handler (r0 = 0 is stored to timer registers later) and are saved; ip and the flags are free."""
+    return (["push {r0, r1}", "ldrb.w r0, [r4, #0x149]"] + _stats("ip")
+            + [f"strh r0, [ip, #{SY_LAST}]", f"ldrh r1, [ip, #{SY_TOTAL}]", "adds r1, #1", f"strh r1, [ip, #{SY_TOTAL}]",
+               f"movs r1, #{SY_C28}", "cmp r0, #0x28", "beq sin",
+               f"movs r1, #{SY_C32}", "cmp r0, #0x32", "beq sin",
+               f"movs r1, #{SY_BIG}", f"cmp r0, #{SYN_BIG}", "bhs sin",
+               f"movs r1, #{SY_OTHER}",
+               "sin:", "ldrh r0, [ip, r1]", "adds r0, #1", "strh r0, [ip, r1]", "pop {r0, r1}",
+               "eor r3, r3, #1", "strb r3, [r5]", "ldrh r2, [r2]", "ldrb.w r3, [r4, #0x149]", "bx lr"])
+
+
+def _sync_reply():
+    """Cave function WSYC (tail): the GET 0x96 wrapper WGET branches here for request length 4 with its frame still on the stack (push {r4, r5, r6, lr}, r4 =
+    the packet). [7] = counter 0..5 (SY_TOTAL + 2 x index): reply [6..7] = value, [8] = index, length 3; [7] = 6 zeroes the counters (reply value 0);
+    anything else replies 0."""
+    return (["ldrb r0, [r4, #7]"] + _stats("r1")
+            + ["cmp r0, #6", "beq syr", "cmp r0, #5", "bhi syo", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{SY_TOTAL}]", "b syd",
+               "syr:", "movs r2, #0", f"str r2, [r1, #{SY_TOTAL}]", f"str r2, [r1, #{SY_TOTAL + 4}]", f"str r2, [r1, #{SY_TOTAL + 8}]", "b syd",
+               "syo:", "movs r2, #0",
+               "syd:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
+
+
+def _chan_ack(addrs):
+    """Cave function WCHA (tail), called (movw / movt / blx ip) in place of the 10 bytes at CH_ACK_SITE: runs them, counts one send (acked), returns with r3 = 0 as they left it."""
+    wchc = addrs.get("WCHC", TAIL)
+    return (["movs r3, #8", "strb.w r3, [r4, #0x186]", "movs r3, #0", "strb r3, [r2]", "push {r0, r1, r2, lr}", "movs r2, #0", f"bl #{wchc:#x}",
+             "pop {r0, r1, r2, lr}", "movs r3, #0", "bx lr"])
+
+
+def _chan_miss(addrs):
+    """Cave function WCHM (tail), called in place of the 10 bytes at CH_MISS_SITE: runs them (r3 = the flag byte at CH_FLAG_ADDR afterwards), counts one send and one miss."""
+    wchc = addrs.get("WCHC", TAIL)
+    return (["movs r3, #6", "strb.w r3, [r4, #0x186]", f"movw r3, #{CH_FLAG_ADDR & 0xFFFF:#x}", f"movt r3, #{CH_FLAG_ADDR >> 16:#x}", "ldrb r3, [r3]",
+             "push {r0, r1, r2, r3, lr}", "movs r2, #1", f"bl #{wchc:#x}", "pop {r0, r1, r2, r3, lr}", "bx lr"])
+
+
+def _chan_core():
+    """Cave function WCHC (tail): r2 = 0 acked / 1 missed. Reads RADIO FREQUENCY, copies the hop list to CH_LIST, finds the channel's index (0..3, 4 = not in the list)
+    and counts. Clobbers r0-r3 and ip (the callers saved r0-r3)."""
+    return (["push {r4, lr}", f"movw r0, #{RADIO_FREQ & 0xFFFF:#x}", f"movt r0, #{RADIO_FREQ >> 16:#x}", "ldr r0, [r0]",
+             f"movw r1, #{HOP_LIST & 0xFFFF:#x}", f"movt r1, #{HOP_LIST >> 16:#x}", "ldr r3, [r1]"] + _stats("ip")
+            + [f"str r3, [ip, #{CH_LIST}]", "movs r1, #0",
+               "chl:", "uxtb r4, r3", "cmp r4, r0", "beq chf", "lsrs r3, r3, #8", "adds r1, #1", "cmp r1, #4", "bne chl",
+               "chf:", "add.w r3, ip, r1, lsl #1", f"ldrh r0, [r3, #{CH_SENT}]", "adds r0, #1", f"strh r0, [r3, #{CH_SENT}]", "cbz r2, chd",
+               f"ldrh r0, [r3, #{CH_SENT + 10}]", "adds r0, #1", f"strh r0, [r3, #{CH_SENT + 10}]", "chd:", "pop {r4, pc}"])
+
+
+def _chan_reply():
+    """Cave function WSYC for the CHAN build: the GET 0x96 wrapper WGET branches here for request length 4 with its frame still on the stack (push {r4, r5, r6, lr}, r4 =
+    the packet). [7] = 0..11: reply [6..7] = the u16 at CH_SENT + 2 x [7] (sent[5], unacked[5], list bytes 0-1, 2-3), [8] = index, length 3; [7] = 12 zeroes the
+    counters and the list copy (reply value 0); anything else replies 0."""
+    return (["ldrb r0, [r4, #7]"] + _stats("r1")
+            + ["cmp r0, #12", "beq chr", "cmp r0, #11", "bhi cho", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{CH_SENT}]", "b chd2",
+               "chr:", "movs r2, #0"] + [f"str r2, [r1, #{CH_SENT + 4 * k}]" for k in range(6)] + ["b chd2",
+               "cho:", "movs r2, #0",
+               "chd2:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
+
+
+def _lat_now(dst):
+    """dst = the read timer's count now (software capture into CC2); leaves ip = the timer base."""
+    return [f"movw ip, #{REPORT_TIMER & 0xFFFF:#x}", f"movt ip, #{REPORT_TIMER >> 16:#x}", "movs r0, #1", f"str r0, [ip, #{LAT_CAP:#x}]",
+            f"ldr {dst}, [ip, #{LAT_CC2:#x}]"]
+
+
+def _lat_sub(end, start, tag):
+    """r0 = end - start, plus the period (CC0) when the count wrapped between the two (ip = the timer base; clobbers r3 and the flags)."""
+    return [f"subs r0, {end}, {start}", f"bge.w {tag}", f"ldr r3, [ip, #{LAT_CC0:#x}]", "adds r0, r0, r3", f"{tag}:"]
+
+
+def _lat_bin():
+    """Cave function WLTB: r0 = a time in us (below about 1000), r1 = a histogram's offset in STATS: count it in its 10 us bin (the last bin is >= 110 us; x / 10 is
+    (x * 205) >> 11, exact below 1029). Clobbers r0-r3, keeps ip."""
+    return ["movs r2, #205", "muls r0, r2, r0", "lsrs r0, r0, #11", f"cmp r0, #{LAT_BINS - 1}", "it hi", f"movhi r0, #{LAT_BINS - 1}"] + _stats("r3") \
+        + ["add r3, r3, r1", "add.w r3, r3, r0, lsl #1", "ldrh r2, [r3]", "adds r2, #1", "strh r2, [r3]", "bx lr"]
+
+
+def _lat_t0(addrs):
+    """Cave function WLT0, called (bl) in place of the read timer interrupt's `bl 0x0E0709B4`: stores t0, then tail-calls the driver. Clobbers r0, r1, ip."""
+    return _lat_now("r0") + _stats("r1") + [f"strh r0, [r1, #{LAT_T0}]", f"b.w #{LAT_DRIVER_TICK:#x}"]
+
+
+def _lat_dec(addrs):
+    """Cave function WLD, the target of the decode op's `b.w k_sem_give` (r0 = the semaphore, lr = the decode op's caller). Stores tD and bins A. Then: path 1 (direct),
+    callback registered and transport 1 (wireless): calls the motion callback itself (t1, t2, bins C and T) and returns, without giving the semaphore; otherwise
+    restores r0 and lr and gives it (stock)."""
+    wlb = addrs.get("WLTB", TAIL)
+    return (["push {r0, r4, lr}"] + _lat_now("r4") + _stats("r1")
+            + [f"strh r4, [r1, #{LAT_TD}]", f"ldrh r2, [r1, #{LAT_T0}]"] + _lat_sub("r4", "r2", "dA")
+            + [f"movs r1, #{LAT_OFF['A']}", f"bl #{wlb:#x}"] + _stats("r1")
+            + [f"ldrb r2, [r1, #{LAT_PATH}]", "cmp r2, #1", "bne.w dthr"] + _addr("r2", LAT_CBPTR)
+            + ["ldr r3, [r2]", "cmp r3, #0", "beq.w dthr", f"bl #{LAT_TRANSPORT:#x}", "cmp r0, #1", "bne.w dthr"]
+            + _lat_now("r0") + _stats("r1") + [f"strh r0, [r1, #{LAT_T1}]"] + _addr("r2", LAT_CBPTR)
+            + ["ldr r3, [r2]"] + _addr("r0", LAT_SAMPLE) + ["blx r3"]
+            + _lat_now("r4") + _stats("r1") + [f"ldrh r2, [r1, #{LAT_T1}]"] + _lat_sub("r4", "r2", "dC")
+            + [f"movs r1, #{LAT_OFF['C']}", f"bl #{wlb:#x}"] + _stats("r1") + [f"ldrh r2, [r1, #{LAT_T0}]"] + _lat_sub("r4", "r2", "dT")
+            + [f"movs r1, #{LAT_OFF['T']}", f"bl #{wlb:#x}", "pop {r0, r4, pc}",
+               "dthr:", "pop {r0, r4, lr}", f"b.w #{LAT_SEM_GIVE:#x}"])
+
+
+def _lat_thread(addrs):
+    """Cave function WLTH, called (bl) in the thread loop in place of `mov r0, r4; ldr r3, [r5]; blx r3`: t1, bins B, then the same call of the motion callback,
+    then t2, bins C and T. r4 (the sample) and r5 (the callback pointer's address) are kept; the nop behind the bl fills the old blx."""
+    wlb = addrs.get("WLTB", TAIL)
+    return (["push {r4, r5, lr}"] + _lat_now("r0") + _stats("r1")
+            + [f"strh r0, [r1, #{LAT_T1}]", f"ldrh r2, [r1, #{LAT_TD}]"] + _lat_sub("r0", "r2", "tB")
+            + [f"movs r1, #{LAT_OFF['B']}", f"bl #{wlb:#x}", "mov r0, r4", "ldr r3, [r5]", "blx r3"]
+            + _lat_now("r0") + _stats("r1") + [f"strh r0, [r1, #{LAT_T2}]", f"ldrh r2, [r1, #{LAT_T1}]"] + _lat_sub("r0", "r2", "tC")
+            + [f"movs r1, #{LAT_OFF['C']}", f"bl #{wlb:#x}"] + _stats("r1") + [f"ldrh r0, [r1, #{LAT_T2}]", f"ldrh r2, [r1, #{LAT_T0}]"]
+            + _lat_sub("r0", "r2", "tT") + [f"movs r1, #{LAT_OFF['T']}", f"bl #{wlb:#x}", "pop {r4, r5, pc}"])
+
+
+def _lat_reply():
+    """Cave function WLTC (tail): WGET branches here for request length 5 with its frame on the stack (push {r4, r5, r6, lr}, r4 = the packet). [7] = k:
+    0..47 = a histogram bin (A, B, C, T x 12), 48 = zero the histograms, 49 = read the path switch, 50 / 51 = set it to thread / direct, anything else = 0.
+    Reply [6..7] = the value, [8] = k, length 3."""
+    return (["ldrb r0, [r4, #7]"] + _stats("r1")
+            + ["cmp r0, #48", "blo.w lrd", "beq.w lrs", "cmp r0, #49", "beq.w lgp", "cmp r0, #50", "beq.w lst", "cmp r0, #51", "beq.w lsd", "movs r2, #0", "b.w ldn",
+               "lrd:", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{LAT_HIST}]", "b.w ldn",
+               "lrs:", f"add.w r1, r1, #{LAT_HIST}", "movs r2, #0", f"movs r3, #{4 * LAT_BINS * 2 // 4}", "lcl:", "str r2, [r1], #4", "subs r3, #1", "bne.w lcl", "b.w ldn",
+               "lgp:", f"ldrb r2, [r1, #{LAT_PATH}]", "b.w ldn",
+               "lst:", "movs r2, #0", f"strb r2, [r1, #{LAT_PATH}]", "b.w ldn",
+               "lsd:", "movs r2, #1", f"strb r2, [r1, #{LAT_PATH}]",
+               "ldn:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
+
+
+def _flag_cmds():
+    """Cave function WFLG (tail): GET 0x96 request length 2 with a code 0xE7..0xED; WGET branches here with its frame on the stack (push {r4, r5, r6, lr}, r4 = the packet,
+    r1 = STATS). Saved flag bits of HD_FLAGS, each pair of codes = off / on:
+      0xE7 ask the path (reply 1 = direct), no save   0xE8 / 0xE9 path thread / direct (bit 5)   0xEA / 0xEB set-down smoothing stock / reduced (bit 7)
+      0xEC / 0xED absolute positions ON / OFF (bit 6; the old polarity)
+    Same effect and reply as the code that lived in WGET before (the command tests are the same): update the bit, set r6 = the reply, and continue in WGET's `lhd`
+    (save the block, reply r6)."""
+    return (["subs r3, r0, #0xe7", "cmp r3, #0", "beq.w fq",
+             "movs r2, #0x20", "cmp r3, #2", "bls.w fm", "movs r2, #0x80", "cmp r3, #4", "bls.w fm", "movs r2, #0x40",
+             "fm:", "subs r5, r3, #1", "and r5, r5, #1", "cmp r3, #5", "it hs", "eorhs r5, r5, #1",
+             f"ldrb r0, [r1, #{HD_FLAGS}]", "bics r0, r0, r2", "cmp r5, #0", "it ne", "orrne r0, r0, r2", f"strb r0, [r1, #{HD_FLAGS}]", "mov r6, r5",
+             f"b.w #{_LHD_ADDR or CAVE:#x}",
+             "fq:", f"ldrb r0, [r1, #{HD_FLAGS}]", "ubfx r0, r0, #5, #1", "strb r0, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
+
+
+def _path_dec():
+    """Cave function WPTH (tail), the target of the decode op's `b.w k_sem_give` (r0 = the semaphore, lr = the decode op's caller). With HD_F_PATH set, a registered
+    motion callback and the transport state 1 (wireless: `0x0E06E448`), it calls the callback itself with the decoded sample (the same call the thread makes) and returns,
+    without giving the semaphore; in every other case it gives the semaphore with r0 and lr as they were (stock). Measured with the LAT build: the read-to-callback time
+    falls from a mean of 65 us with a long tail to 46 us within 30..60 us (analysis/mouse_flow.md)."""
+    return (_stats("r1") + [f"ldrb r2, [r1, #{HD_FLAGS}]", f"tst r2, #{HD_F_PATH}", "beq.w pgv"] + _addr("r2", LAT_CBPTR)
+            + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, lr}", f"bl #{LAT_TRANSPORT:#x}", "cmp r0, #1", "bne.w ppop"] + _addr("r2", LAT_CBPTR)
+            + ["ldr r3, [r2]"] + _addr("r0", LAT_SAMPLE) + ["blx r3", "pop {r0, pc}", "ppop:", "pop {r0, lr}", "pgv:", f"b.w #{LAT_SEM_GIVE:#x}"])
+
+
 def _sds_val():
     """Cave function WSDS, called (bl) in place of `movs r1, #0x90; movs r0, #0x4d` in the sensor scripts B and C: returns r0 = register 0x4D
     and r1 = 0x90 (stock) or 0x02 (HD_FLAGS bit 7). Clobbers ip and the flags only; the scripts reload r0 and r1 for every write."""
@@ -849,7 +1063,7 @@ def build_cave(features=("stats", "lock")):
 
 def _cave_of(name):
     if _CLICK:                       # copy1: the GET wrapper; copy3: the radio wrapper and the debounce getters; the rest in CE's script D
-        return TAIL if name in TAIL_FUNCS else CAVE if name == "WGET" else CAVE2 if name in ("WRAD", "DBGET", "WSND") else CAVE3
+        return TAIL if name in TAIL_FUNCS else CAVE if name in ("WGET", "WLIFT") else CAVE2 if name in ("WRAD", "DBGET", "WSND") else CAVE3
     return CAVE2 if name in CAVE2_FUNCS + (("WFPS", "WLIFT") if _PINLOG else ()) else CAVE
 
 
@@ -859,13 +1073,20 @@ def _place(features, known):
         blobs[CAVE3] = bytearray()
         blobs[TAIL] = bytearray()
     addrs = {}
+    global _LHD_ADDR
     for name, lines in cave_functions(features, known).items():
+        if callable(lines):                       # (assembled late: WFLG needs the address of `lhd`, which exists once WGET is placed)
+            lines = lines()
         base = _cave_of(name)
         out = blobs[base]
         a = (base + len(out) + 3) & ~3
         out += b"\x00\xbf" * ((a - base - len(out)) // 2)
         addrs[name] = a
         out += lines if isinstance(lines, (bytes, bytearray)) else assemble(lines, a)
+        if name == "WGET" and _CLICK:
+            k = bytes(out).find(LHD_HEAD, a - base)
+            assert k >= 0 and bytes(out).find(LHD_HEAD, k + 1) < 0, "lhd was not found (or not unique) in WGET"
+            _LHD_ADDR = base + k
     TAILADDR.update({k: v for k, v in addrs.items() if k in TAIL_FUNCS or k == "WCKR"})
     return blobs, addrs
 
@@ -898,6 +1119,21 @@ def site_edits(addrs, features=("stats", "lock")):
         e.append(("click_edge", EDGE_SITE, bytes.fromhex("dff800f0") + struct.pack("<I", addrs["WEDG"] | 1)))
         for site in SDS_SITES.values():
             e.append(("sds_site", site, bl(site, addrs["WSDS"])))
+        if "lat" not in features:
+            e.append(("path_dec", LAT_DEC_SITE, assemble([f"b.w #{addrs['WPTH']:#x}"], LAT_DEC_SITE)))
+        if "lat" in features:
+            e.append(("lat_isr", LAT_ISR_SITE, bl(LAT_ISR_SITE, addrs["WLT0"])))
+            e.append(("lat_dec", LAT_DEC_SITE, assemble([f"b.w #{addrs['WLD']:#x}"], LAT_DEC_SITE)))
+            e.append(("lat_thr", LAT_THR_SITE, bl(LAT_THR_SITE, addrs["WLTH"]) + assemble(["nop"], LAT_THR_SITE + 4)))
+        for off_ in SPEED_DEFAULT_OFFS:
+            e.append(("speed_click_default", FACTORY_IMAGE + off_, b"\x01"))
+        if "chan" in features:
+            for name_, site_ in (("WCHA", CH_ACK_SITE), ("WCHM", CH_MISS_SITE)):
+                t = addrs[name_] | 1
+                e.append(("chan_hook", site_, assemble([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip"], site_)))
+        if "sync" in features:
+            t = addrs["WSYN"] | 1
+            e.append(("sync_hook", SYN_SITE, assemble([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip", "nop"], SYN_SITE)))
         e.append(("abs_acc", ABS_ACC_SITE, bl(ABS_ACC_SITE, addrs["WTOT"]) + assemble(["nop"] * 8, ABS_ACC_SITE + 4)))
         t = addrs["WHDR"] | 1
         e.append(("abs_send", ABS_SEND_SITE, bl(ABS_SEND_SITE, addrs["WSND"])))
@@ -938,6 +1174,12 @@ def _dp():
 
 
 _APPENDED = []
+_SYNC = False
+_CHAN = False
+_LAT = False
+_FLG_ADDR = 0                                  # address of WFLG (the 0xE7..0xED flag commands live in the tail), set by cave_functions
+_LHD_ADDR = 0                                  # address of `lhd` (the settings-block save) inside WGET, found by _place from its first bytes; WFLG branches to it
+LHD_HEAD = bytes.fromhex("84b0" "0020" "0090" "0190" "0290" "0390")      # sub sp, #16; movs r0, #0; str r0, [sp]; str r0, [sp, #4]; [sp, #8]; [sp, #12]
 
 
 def make_edits(stock, features=("stats", "lock")):
@@ -959,7 +1201,7 @@ def make_edits(stock, features=("stats", "lock")):
     edits = []
     for region, a, nb in regions:
         ob = stock[a - IMAGE_BASE:a - IMAGE_BASE + len(nb)]
-        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table", "lift_lit", "click_hook", "click_edge")
+        data = region in ("ops_tick", "ops_decode", "motion_cb_lit", "retire_modes", "radio_isr_lit", "fps_table", "lift_lit", "click_hook", "click_edge", "speed_click_default")
         if data:
             insns = [(a, len(nb), None)]
         else:
@@ -996,7 +1238,9 @@ def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog"} or ("stats" in features and "lock" not in features) \
+    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog", "sync", "lat", "chan"} or ("sync" in features and "click" not in features) \
+            or ("chan" in features and ("click" not in features or {"sync", "lat"} & set(features))) \
+            or ("lat" in features and ("click" not in features or "sync" in features)) or ("stats" in features and "lock" not in features) \
             or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
                                                           or "track" in features and "stats" in features) \
             or ("click" in features and "track" not in features) \
@@ -1016,7 +1260,7 @@ def cmd_spec(a):
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
             "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
-            + ("CLICK" if "click" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
+            + ("CLICK" if "click" in features else "") + ("SYNC" if "sync" in features else "") + ("LAT" if "lat" in features else "") + ("CHAN" if "chan" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
@@ -2061,6 +2305,228 @@ def abs_cases(stock, pat, F):
     return n
 
 
+def path_checks(pat, feats, F):
+    """Emulation of WPTH (the decode op's tail: direct call of the motion callback when HD_F_PATH is set); returns the number of cases. The hook site must be a b.w to it."""
+    import random
+    import unicorn.arm_const as C
+    rng = random.Random(53)
+    addrs = build_cave(feats)[1]
+    CB = 0x0E0705F8
+    stop = 0x23038000
+    n = 0
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    sd = list(Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS).disasm(bytes(pat[LAT_DEC_SITE - IMAGE_BASE:LAT_DEC_SITE - IMAGE_BASE + 4]), LAT_DEC_SITE))
+    if len(sd) != 1 or sd[0].mnemonic != "b.w" or int(sd[0].op_str[1:], 16) != addrs["WPTH"]:
+        F(f"the decode site does not hold a b.w to WPTH {addrs['WPTH']:#x}: {[(i.mnemonic, i.op_str) for i in sd]}")
+
+    def suite(img, tag):
+        fails = []
+        cases = 0
+
+        def run(flags, cbptr=CB | 1, transport=1):
+            e = Emu(img, 0)
+            e.end(LAT_SEM_GIVE)
+            e.stub(CB, 0)
+            e.stub(LAT_TRANSPORT, transport)
+            e.uc.mem_write(STATS + HD_FLAGS, bytes([flags]))
+            e.uc.mem_write(LAT_CBPTR, struct.pack("<I", cbptr))
+            regs = {f"r{i}": rng.getrandbits(32) for i in range(4, 12)}
+            e.run(addrs["WPTH"], regs=dict(regs, r0=0x23005C34))
+            return e, regs
+        for case in range(60):
+            flags = rng.getrandbits(8)
+            for variant, kw in (("direct", {}), ("no callback", dict(cbptr=0)), ("wired", dict(transport=0)), ("other transport", dict(transport=2))):
+                e, regs = run(flags, **kw)
+                cases += 1
+                calls = [(c[0], c[1]) for c in e.calls]
+                keep = all(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{i}")) == regs[f"r{i}"] for i in range(4, 12))
+                if flags & HD_F_PATH and variant == "direct":
+                    ok = calls == [(LAT_TRANSPORT, calls[0][1]), (CB, LAT_SAMPLE)] and e.uc.reg_read(C.UC_ARM_REG_PC) == stop and keep
+                else:                                    # the stock semaphore give, r0 and lr untouched, nothing called but (maybe) the transport test
+                    ok = [c[0] for c in e.calls][-1:] == [LAT_SEM_GIVE] and CB not in [c[0] for c in e.calls] and e.uc.reg_read(C.UC_ARM_REG_R0) == 0x23005C34 \
+                        and e.uc.reg_read(C.UC_ARM_REG_LR) & ~1 == 0x23038001 & ~1 and keep
+                if not ok:
+                    fails.append(f"{tag} WPTH flags={flags:#04x} {variant}: calls {[(hex(a), hex(b)) for a, b in calls]} pc {e.uc.reg_read(C.UC_ARM_REG_PC):#x}")
+        return fails, cases
+    f_ok, c_ok = suite(pat, "PATH")
+    for x in f_ok[:6]:
+        F(x)
+    n += c_ok
+    wp = addrs["WPTH"] - IMAGE_BASE
+    k = bytes(pat[wp:wp + 0x20]).find(bytes.fromhex("12f0" "200f"))          # tst.w r2, #0x20 (the path bit test)
+    if k < 0:
+        F("path mutation: the bit test was not found in WPTH")
+    else:
+        mut = bytearray(pat)
+        mut[wp + k + 2:wp + k + 4] = bytes.fromhex("400f")                      # tst.w r2, #0x40 (the abs bit)
+        f_bad, _ = suite(bytes(mut), "MUT")
+        n += 1
+        if not f_bad:
+            F("path mutation check: a build that tests the wrong flag bit passed the checker")
+    return n
+
+
+def lat_checks(pat, stock, feats, get, F):
+    """Emulation of the latency log (WLT0, WLD, WLTH, WLTC) with a scripted read timer; returns the number of cases. A deliberately wrong build must fail the same suite."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_MEM_WRITE
+    rng = random.Random(41)
+    addrs = build_cave(feats)[1]
+    n = 0
+    CB = 0x0E0705F8
+    stop = 0x23038000
+
+    def bins(d):
+        return min(d // LAT_W, LAT_BINS - 1)
+
+    def suite(img, tag):
+        """All cases on one image; returns (failures, cases)."""
+        fails = []
+        cases = 0
+
+        def mk(script, period, t0=0, td=0, t1=0, t2=0, path=0, cbptr=CB | 1, transport=1, hist=None):
+            e = Emu(img, 0)
+            e.stub(LAT_DRIVER_TICK); e.end(LAT_DRIVER_TICK)
+            e.end(LAT_SEM_GIVE)
+            e.stub(CB, 0)
+            e.stub(LAT_TRANSPORT, transport)
+            e.uc.mem_write(REPORT_TIMER + LAT_CC0, struct.pack("<I", period))
+            e.uc.mem_write(LAT_CBPTR, struct.pack("<I", cbptr))
+            for off, v in ((LAT_T0, t0), (LAT_TD, td), (LAT_T1, t1), (LAT_T2, t2)):
+                e.uc.mem_write(STATS + off, struct.pack("<H", v))
+            e.uc.mem_write(STATS + LAT_PATH, bytes([path]))
+            if hist:
+                e.uc.mem_write(STATS + LAT_HIST, hist)
+            seq = list(script)
+            caps = []
+
+            def cap(uc, acc, addr, size, val, _):
+                caps.append(val)
+                uc.mem_write(REPORT_TIMER + LAT_CC2, struct.pack("<I", seq.pop(0) if seq else 0))
+            e.uc.hook_add(UC_HOOK_MEM_WRITE, cap, begin=REPORT_TIMER + LAT_CAP, end=REPORT_TIMER + LAT_CAP + 3)
+            e.caps = caps
+            return e
+
+        def hist_of(e):
+            return list(struct.unpack_from("<48H", e.ram(STATS + LAT_HIST, 96)))
+
+        def want_hist(*adds):
+            h = [0] * 48
+            for name, d in adds:
+                h[LAT_OFF[name] // 2 - LAT_HIST // 2 + bins(d)] += 1
+            return h
+        deltas = (0, 1, 9, 10, 11, 39, 74, 95, 109, 110, 111, 250, 999)
+        for case in range(120):
+            period = rng.choice((125, 250, 500, 1000))
+            t0, a, b, c = rng.randrange(period), rng.choice(deltas), rng.choice(deltas), rng.choice(deltas)
+            # the scripted counter: values below the period; a wrap adds the period back
+            td = (t0 + a) % period
+            tdd = (td - t0) % period          # what the firmware must compute
+            regs = {f"r{i}": rng.getrandbits(32) for i in range(4, 12)}
+            lr = 0x23038001
+            # --- WLT0
+            e = mk([t0], period)
+            e.run(addrs["WLT0"], regs=dict(regs, r0=1, r1=2))
+            cases += 1
+            if [c[0] for c in e.calls] != [LAT_DRIVER_TICK] or e.ram(STATS + LAT_T0, 2) != struct.pack("<H", t0 & 0xFFFF) or e.caps != [1] \
+                    or any(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{i}")) != regs[f"r{i}"] for i in range(4, 12)) or hist_of(e) != [0] * 48:
+                fails.append(f"{tag} WLT0 case {case}: calls {[hex(c[0]) for c in e.calls]} t0 {e.ram(STATS + LAT_T0, 2).hex()} caps {e.caps}")
+            # --- WLD, stock path (path 0), and the three fallbacks of the direct path
+            for variant, kw in (("thread", dict(path=0)), ("no callback", dict(path=1, cbptr=0)), ("wired", dict(path=1, transport=0)), ("other transport", dict(path=1, transport=2))):
+                e = mk([td], period, t0=t0, **kw)
+                e.run(addrs["WLD"], regs=dict(regs, r0=0x23005C34))
+                cases += 1
+                ok = [c[0] for c in e.calls][-1:] == [LAT_SEM_GIVE] and e.uc.reg_read(C.UC_ARM_REG_R0) == 0x23005C34 \
+                    and e.uc.reg_read(C.UC_ARM_REG_LR) & ~1 == lr & ~1 and e.ram(STATS + LAT_TD, 2) == struct.pack("<H", td) \
+                    and all(CB != c[0] for c in e.calls) and hist_of(e) == want_hist(("A", tdd)) \
+                    and all(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{i}")) == regs[f"r{i}"] for i in range(4, 12))
+                if not ok:
+                    fails.append(f"{tag} WLD {variant} case {case}: calls {[hex(c[0]) for c in e.calls]} hist A {hist_of(e)[:12]} want {want_hist(('A', tdd))[:12]} r0 {e.uc.reg_read(C.UC_ARM_REG_R0):#x}")
+            # --- WLD, direct path: the callback runs here, the semaphore is not given
+            t1 = (td + rng.choice((0, 1, 3))) % period
+            t2 = (t1 + b) % period
+            e = mk([td, t1, t2], period, t0=t0, path=1)
+            e.run(addrs["WLD"], regs=dict(regs, r0=0x23005C34))
+            cases += 1
+            c1, ct = (t1 - td) % period, (t2 - t0) % period
+            cc = (t2 - t1) % period
+            calls = [(c[0], c[1]) for c in e.calls]
+            ok = calls == [(LAT_TRANSPORT, calls[0][1]), (CB, LAT_SAMPLE)] and hist_of(e) == want_hist(("A", tdd), ("C", cc), ("T", ct)) \
+                and all(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{i}")) == regs[f"r{i}"] for i in range(4, 12)) and e.uc.reg_read(C.UC_ARM_REG_PC) == stop
+            if not ok:
+                fails.append(f"{tag} WLD direct case {case}: calls {[(hex(a), hex(b_)) for a, b_ in calls]} hist {hist_of(e)} want {want_hist(('A', tdd), ('C', cc), ('T', ct))}")
+            # --- WLTH, the thread side
+            t1 = (td + a) % period
+            t2 = (t1 + c) % period
+            e = mk([t1, t2], period, t0=t0, td=td, path=0)
+            e.run(addrs["WLTH"], regs=dict(regs, r4=LAT_SAMPLE, r5=LAT_CBPTR))
+            cases += 1
+            B, Cc, T = (t1 - td) % period, (t2 - t1) % period, (t2 - t0) % period
+            ok = [(c_[0], c_[1]) for c_ in e.calls] == [(CB, LAT_SAMPLE)] and hist_of(e) == want_hist(("B", B), ("C", Cc), ("T", T)) \
+                and e.uc.reg_read(C.UC_ARM_REG_R4) == LAT_SAMPLE and e.uc.reg_read(C.UC_ARM_REG_R5) == LAT_CBPTR \
+                and e.uc.reg_read(C.UC_ARM_REG_R6) == regs["r6"] and e.uc.reg_read(C.UC_ARM_REG_PC) == stop
+            if not ok:
+                fails.append(f"{tag} WLTH case {case}: calls {[(hex(a_), hex(b_)) for a_, b_ in [(c_[0], c_[1]) for c_ in e.calls]]} hist {hist_of(e)} want {want_hist(('B', B), ('C', Cc), ('T', T))}")
+        return fails, cases
+
+    f_ok, c_ok = suite(pat, "LAT")
+    for x in f_ok[:6]:
+        F(x)
+    n += c_ok
+    # the cfg replies (GET 0x96, request length 5)
+    blob = bytearray(STATS_LEN)
+    for i in range(48):
+        struct.pack_into("<H", blob, LAT_HIST + 2 * i, (i * 7 + 3) & 0xFFFF)
+    blob[LAT_PATH] = 1
+    for k in list(range(48)) + [49, 60, 255]:
+        e, rep, r3 = get(pat, 5, k, bytes(blob))
+        want = ((k * 7 + 3) & 0xFFFF) if k < 48 else 1 if k == 49 else 0
+        n += 1
+        if rep[6] | rep[7] << 8 != want or rep[8] != k or r3 != 3 or e.ram(STATS, STATS_LEN) != bytes(blob):
+            F(f"latency read {k}: value {rep[6] | rep[7] << 8} want {want}, reply index {rep[8]}, length {r3}")
+    e, rep, r3 = get(pat, 5, 48, bytes(blob))                       # zero the histograms only
+    want_ram = bytearray(blob)
+    want_ram[LAT_HIST:LAT_HIST + 96] = bytes(96)
+    n += 1
+    if e.ram(STATS, STATS_LEN) != bytes(want_ram) or rep[8] != 48 or r3 != 3:
+        F("latency reset: it must zero exactly the 96 histogram bytes")
+    for k, want in ((50, 0), (51, 1)):
+        e, rep, r3 = get(pat, 5, k, bytes(blob))
+        n += 1
+        if e.ram(STATS + LAT_PATH, 1)[0] != want or rep[8] != k:
+            F(f"latency path switch {k}: byte {e.ram(STATS + LAT_PATH, 1)[0]} want {want}")
+    e, rep, r3 = get(stock, 5, 1)                                   # the stock image answers a length-5 request as before
+    if rep[6] != 0x5A or r3 != 1:
+        F(f"stock GET 0x96 length 5: {rep[6:9].hex()} len {r3}")
+    # mutations: each wrong build must fail the same suite (the direct path running when the switch is 0; the bin shift; a histogram offset; the callback's
+    # argument; the semaphore also given in direct mode)
+    def at(fn, pat_, size):
+        o = addrs[fn] - IMAGE_BASE
+        return o, bytes(pat[o:o + size]).find(pat_)
+    muts = (("direct path in thread mode", "WLD", b"\x01\x2a", 0x80, lambda m, o: m.__setitem__(o, 0x00)),                 # cmp r2, #1 -> #0
+            ("bin shift", "WLTB", b"\xc0\x0a", 0x30, lambda m, o: m.__setitem__(slice(o, o + 2), b"\x80\x0a")),                # lsrs #11 -> #10
+            ("histogram B in A's slot", "WLTH", bytes([LAT_OFF["B"], 0x21]), 0x90, lambda m, o: m.__setitem__(o, LAT_OFF["A"])),
+            ("wrong clear size", "WLTC", bytes([4 * LAT_BINS * 2 // 4, 0x23]), 0x90, lambda m, o: m.__setitem__(o, 4 * LAT_BINS * 2 // 4 - 1)))
+    for name, fn, pat_, size, edit in muts:
+        o, k = at(fn, pat_, size)
+        if k < 0:
+            F(f"latency mutation '{name}': the pattern was not found in {fn}")
+            continue
+        mut = bytearray(pat)
+        edit(mut, o + k)
+        f_bad, _ = suite(bytes(mut), "MUT")
+        n += 1
+        if name == "wrong clear size":                   # (the cfg reply is not part of suite(): check it directly)
+            e, rep, r3 = get(bytes(mut), 5, 48, bytes(blob))
+            if e.ram(STATS, STATS_LEN) == bytes(want_ram):
+                F(f"latency mutation check: '{name}' passed the checker")
+            continue
+        if not f_bad:
+            F(f"latency mutation check: '{name}' passed the checker")
+    return n
+
+
 def cmd_check(a):
     stock, pat = load_image(a.stock), load_image(a.patched)
     fails = []
@@ -2086,16 +2552,17 @@ def cmd_check(a):
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
     _CHK_PERSIST[0] = persist
     feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
-    track = click = pinlog = radiolog = False
+    track = click = pinlog = radiolog = sync = lat = chan = False
     found = ()
     if lock and db and not stats:
-        for extra in (("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
+        for extra in (("track", "click", "lat"), ("track", "click", "sync"), ("track", "click", "chan"), ("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
             want_cave = build_cave(feats + extra)[0]
             if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
                 track, click, pinlog, radiolog = "track" in extra, "click" in extra, "pinlog" in extra, "radiolog" in extra
+                sync, lat, chan = "sync" in extra, "lat" in extra, "chan" in extra
                 found = extra
                 break
-        build_cave(feats + (("click",) if click else ()))     # leave the module state matching the image (the click build retires CE mode)
+        build_cave(feats + (("click",) if click else ()) + (("sync",) if sync else ()) + (("lat",) if lat else ()) + (("chan",) if chan else ()))     # leave the module state matching the image (the click build retires CE mode)
     _CHK_CLICK[0] = click
 
     def stats_checks():
@@ -2514,6 +2981,202 @@ def cmd_check(a):
             for site in ([SDS_SITES[name]] if name in SDS_SITES else []):
                 if stock[site - IMAGE_BASE:site - IMAGE_BASE + 4] != SDS_OLD:
                     F(f"set-down smoothing site {site:#x} is not movs r1, #0x90; movs r0, #0x4d in stock")
+        if sync:
+            # sync-correction counters: the 12 bytes at SYN_SITE in the RAM-resident ACK handler, stock vs patched
+            import unicorn.arm_const as _UC
+            syn_ram = SYN_SITE - RAMCODE_SRC + RAMCODE_RUN
+            syn_addrs = build_cave(feats + found)[1]
+
+            def syn_case(pat_img, bytes_seq, rng_):
+                """Run the site once per byte on a stock and a patched emulator (same inputs); returns the failure strings and the patched emulator."""
+                out_f = []
+                ep = Emu(pat_img, 0)
+                ep.uc.mem_write(RAMCODE_RUN, pat_img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
+                ep.end(syn_ram + 12)
+                cnt = [0] * 6
+                for b in bytes_seq:
+                    regs = {"r0": 0, "r1": rng_.getrandbits(32), "r2": 0x23020500, "r3": rng_.getrandbits(32), "r4": 0x23020000, "r5": 0x23020400,
+                            "r6": rng_.getrandbits(32), "r7": rng_.getrandbits(32), "r8": rng_.getrandbits(32), "sb": rng_.getrandbits(32), "sl": rng_.getrandbits(32),
+                            "fp": rng_.getrandbits(32)}
+                    ram_in = {0x23020149: bytes([b]), 0x23020500: struct.pack("<H", rng_.getrandbits(16)), 0x23020400: bytes([rng_.getrandbits(8)])}
+                    res = []
+                    for tag, img, e in (("stock", stock, None), ("patched", pat_img, ep)):
+                        if e is None:
+                            e = Emu(img, 0)
+                            e.uc.mem_write(RAMCODE_RUN, img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
+                            e.end(syn_ram + 12)
+                            e.uc.mem_write(STATS + SY_TOTAL, bytes(12))
+                        e.calls.clear()
+                        e.run(syn_ram, regs=regs, ram=ram_in)
+                        rr = [e.uc.reg_read(getattr(_UC, f"UC_ARM_REG_{n.upper()}")) for n in ("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl", "fp")]
+                        mem = bytearray(e.ram(0x23020000, 0x1000))
+                        res.append((rr, bytes(mem), e.calls[:]))
+                    (rs, ms, cs_), (rp, mp, cp) = res
+                    if rs != rp or ms != mp or [c[0] for c in cs_] != [c[0] for c in cp] or [c[0] for c in cp] != [syn_ram + 12]:
+                        out_f.append(f"sync hook byte {b:#04x}: registers {'differ' if rs != rp else 'same'}, memory {'differs' if ms != mp else 'same'}, stops {[hex(c[0]) for c in cp]}")
+                    cnt[0] += 1
+                    cnt[1 if b == 0x28 else 2 if b == 0x32 else 3 if b >= SYN_BIG else 4] += 1
+                    cnt[5] = b
+                    got = list(struct.unpack_from("<6H", ep.ram(STATS + SY_TOTAL, 12)))
+                    if got != cnt:
+                        out_f.append(f"sync counters after byte {b:#04x}: {got} want {cnt}")
+                        break
+                return out_f, ep
+
+            import random as _rnd
+            rng_s = _rnd.Random(77)
+            seq = [0x28, 0x32, 0x00, 0xFF, 99, 100, 106, 125, 0x27, 0x29, 0x31, 0x33] + [rng_s.getrandbits(8) for _ in range(60)]
+            f_ok, ep_ok = syn_case(pat, seq, rng_s)
+            for x in f_ok[:6]:
+                F(x)
+            n += len(seq)
+            # the counters wrap at 16 bits and the reset/read command (GET 0x96, request length 4) answers; a wrong build must fail (mutation)
+            wsyn = syn_addrs["WSYN"]
+            mut = bytearray(pat)
+            o = wsyn - IMAGE_BASE
+            k = bytes(mut[o:o + 0x60]).find(b"\x28\x28")
+            if k < 0:
+                F("sync mutation: the byte compare was not found in WSYN")
+            else:
+                mut[o + k] = 0x29                                           # cmp r0, #0x28 -> #0x29
+                f_bad, _ = syn_case(bytes(mut), seq, _rnd.Random(77))
+                n += 1
+                if not f_bad:
+                    F("sync mutation check: a build that counts byte 0x28 as 'other' passed the checker")
+            blob_s = bytearray(range(1, STATS_LEN + 1))
+            struct.pack_into("<6H", blob_s, SY_TOTAL, 3, 1, 2, 4, 5, 0x2A)
+            for k_, v_ in ((0, 3), (1, 1), (2, 2), (3, 4), (4, 5), (5, 0x2A), (7, 0), (0xFF, 0)):
+                e_, rep_s, r3_s = get(pat, 4, k_, bytes(blob_s))
+                n += 1
+                if rep_s[6] | rep_s[7] << 8 != v_ or rep_s[8] != k_ or r3_s != 3 or [c[0] for c in e_.calls] != [REPLY_DONE] or e_.ram(STATS, STATS_LEN) != bytes(blob_s):
+                    F(f"sync counters read {k_}: reply {rep_s[6:9].hex()} len {r3_s} calls {[hex(c[0]) for c in e_.calls]} (want value {v_})")
+            e_, rep_s, r3_s = get(pat, 4, 6, bytes(blob_s))                 # reset
+            want_ram = bytearray(blob_s)
+            want_ram[SY_TOTAL:SY_TOTAL + 12] = bytes(12)
+            if e_.ram(STATS, STATS_LEN) != bytes(want_ram) or rep_s[6:9] != bytes([0, 0, 6]) or r3_s != 3:
+                F(f"sync counters reset: reply {rep_s[6:9].hex()} len {r3_s}, RAM differs {e_.ram(STATS, STATS_LEN) != bytes(want_ram)}")
+            e_, rep_s, r3_s = get(stock, 4, 1)                              # the stock image answers a length-4 request as before
+            if rep_s[6] != 0x5A or r3_s != 1:
+                F(f"stock GET 0x96 length 4: {rep_s[6:9].hex()} len {r3_s}")
+        elif pat[SYN_SITE - IMAGE_BASE:SYN_SITE - IMAGE_BASE + 12] != SYN_OLD:
+            F("the main click build must leave the 12 bytes of the stock ACK handler at SYN_SITE alone (only the SYNC diagnostic build hooks them)")
+        else:
+            n += 1
+        # Speed Click on by default: only these six bytes of the factory settings image change (stock 0), in click builds only
+        fi = FACTORY_IMAGE - IMAGE_BASE
+        want_fi = bytearray(stock[fi:fi + 656])
+        if click:
+            for off_ in SPEED_DEFAULT_OFFS:
+                if want_fi[off_] != 0:
+                    F(f"factory image byte {off_:#x} is not 0 in stock")
+                want_fi[off_] = 1
+        n += 1
+        if bytes(pat[fi:fi + 656]) != bytes(want_fi):
+            F("factory settings image: not stock plus the six Speed Click defaults" if click else "factory settings image differs from stock in a build without the click feature")
+        # per-channel send / unacked counters (diagnostic build CHAN): the two 10-byte blocks of the stock ACK decision, stock vs patched
+        if chan:
+            import unicorn.arm_const as _UC
+            import random as _rnd
+            chan_addrs = build_cave(feats + found)[1]
+            ch_sites = ((CH_ACK_SITE, 0, CH_ACK_OLD), (CH_MISS_SITE, 1, CH_MISS_OLD))
+            for site_, _, old_ in ch_sites:
+                if stock[site_ - IMAGE_BASE:site_ - IMAGE_BASE + 10] != old_:
+                    F(f"channel counters: the stock bytes at {site_:#x} are not the expected 10")
+
+            def chan_case(pat_img, rng_, rounds=120):
+                """Run the ACK / miss blocks on a stock and a patched emulator with the same inputs; the patched one keeps its counters across rounds and is checked
+                against a model. Returns the failure strings."""
+                out_f = []
+                ep = Emu(pat_img, 0)
+                ep.uc.mem_write(RAMCODE_RUN, pat_img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
+                for site_, _, _ in ch_sites:
+                    ep.end(site_ - RAMCODE_SRC + RAMCODE_RUN + 10)
+                sent, miss = [0] * 5, [0] * 5
+                names = ("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl", "fp")
+                for k in range(rounds):
+                    site_, is_miss, _ = ch_sites[k & 1] if k >= 8 else ch_sites[(k >> 1) & 1]
+                    lst = bytes(rng_.randrange(256) for _ in range(4)) if k % 5 else bytes([11, 41, 62, 11])
+                    freq = lst[rng_.randrange(4)] if rng_.random() < 0.8 else rng_.randrange(256)
+                    regs = {n: rng_.getrandbits(32) for n in names}
+                    regs["r2"], regs["r4"] = 0x23020500, 0x23020000
+                    ram_in = {0x23020500: bytes([rng_.getrandbits(8)]), CH_FLAG_ADDR: bytes([rng_.randrange(4)]), HOP_LIST: lst, RADIO_FREQ: struct.pack("<I", freq)}
+                    run_ = site_ - RAMCODE_SRC + RAMCODE_RUN
+                    res = []
+                    for tag, e in (("stock", None), ("patched", ep)):
+                        if e is None:
+                            e = Emu(stock, 0)
+                            e.uc.mem_write(RAMCODE_RUN, stock[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
+                            e.end(run_ + 10)
+                        e.calls.clear()
+                        e.run(run_, regs=regs, ram=ram_in)
+                        rr = [e.uc.reg_read(getattr(_UC, f"UC_ARM_REG_{n.upper()}")) for n in names]
+                        st = e.ram(STATS, STATS_LEN)
+                        res.append((rr, bytes(e.ram(0x23020000, 0x1000)), st[:CH_SENT] + st[CH_LIST + 4:], [c[0] for c in e.calls]))
+                    (rs, ms, ss, cs_), (rp, mp, sp_, cp) = res
+                    if rs != rp or ms != mp or ss != sp_ or cs_ != [run_ + 10] or cp != [run_ + 10]:
+                        out_f.append(f"channel hook round {k} ({'miss' if is_miss else 'ack'} site): registers {'differ' if rs != rp else 'same'}, memory {'differs' if ms != mp else 'same'}, "
+                                     f"stats {'differ' if ss != sp_ else 'same'}, stops {[hex(c) for c in cp]}")
+                        break
+                    i_ = lst.index(freq) if freq in lst else 4
+                    sent[i_] += 1
+                    miss[i_] += is_miss
+                    got = list(struct.unpack_from("<10H", ep.ram(STATS + CH_SENT, 20))) + [ep.ram(STATS + CH_LIST, 4)]
+                    if got != sent + miss + [lst]:
+                        out_f.append(f"channel counters after round {k}: {got} want {sent + miss + [lst]}")
+                        break
+                return out_f
+
+            rng_c = _rnd.Random(5)
+            f_ok = chan_case(pat, rng_c)
+            for x in f_ok[:6]:
+                F(x)
+            n += 120
+            wchc = chan_addrs["WCHC"]
+            for what, old_b, new_b in (("count", b"\x01\x30", b"\x02\x30"), ("index compare", b"\x84\x42", b"\x8c\x42")):
+                mut = bytearray(pat)
+                o = wchc - IMAGE_BASE
+                k = bytes(mut[o:o + 0x80]).find(old_b)
+                if k < 0:
+                    F(f"channel mutation: the {what} instruction was not found in WCHC")
+                    continue
+                mut[o + k:o + k + 2] = new_b
+                n += 1
+                if not chan_case(bytes(mut), _rnd.Random(5)):
+                    F(f"channel mutation check: a build with a wrong {what} passed the checker")
+            blob_c = bytearray(range(1, STATS_LEN + 1))
+            struct.pack_into("<10H", blob_c, CH_SENT, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+            blob_c[CH_LIST:CH_LIST + 4] = bytes([11, 41, 62, 71])
+            for k_, v_ in ((0, 1), (4, 5), (5, 6), (9, 10), (10, 41 << 8 | 11), (11, 71 << 8 | 62), (13, 0), (0xFF, 0)):
+                e_, rep_c, r3_c = get(pat, 4, k_, bytes(blob_c))
+                n += 1
+                if rep_c[6] | rep_c[7] << 8 != v_ or rep_c[8] != k_ or r3_c != 3 or [c[0] for c in e_.calls] != [REPLY_DONE] or e_.ram(STATS, STATS_LEN) != bytes(blob_c):
+                    F(f"channel counters read {k_}: reply {rep_c[6:9].hex()} len {r3_c} (want value {v_})")
+            e_, rep_c, r3_c = get(pat, 4, 12, bytes(blob_c))                  # reset
+            want_ram = bytearray(blob_c)
+            want_ram[CH_SENT:CH_LIST + 4] = bytes(24)
+            if e_.ram(STATS, STATS_LEN) != bytes(want_ram) or rep_c[6:9] != bytes([0, 0, 12]) or r3_c != 3:
+                F(f"channel counters reset: reply {rep_c[6:9].hex()} len {r3_c}, RAM differs {e_.ram(STATS, STATS_LEN) != bytes(want_ram)}")
+        elif pat[CH_ACK_SITE - IMAGE_BASE:CH_ACK_SITE - IMAGE_BASE + 10] != CH_ACK_OLD or pat[CH_MISS_SITE - IMAGE_BASE:CH_MISS_SITE - IMAGE_BASE + 10] != CH_MISS_OLD:
+            F("only the CHAN diagnostic build may hook the stock ACK decision at CH_ACK_SITE / CH_MISS_SITE")
+        else:
+            n += 1
+        # read-to-queue latency log and the direct-call switch (diagnostic build LAT)
+        if lat:
+            n += lat_checks(pat, stock, feats + found, get, F)
+        else:
+            for site, old in ((LAT_ISR_SITE, LAT_ISR_OLD), (LAT_THR_SITE, LAT_THR_OLD)):
+                if pat[site - IMAGE_BASE:site - IMAGE_BASE + len(old)] != old:
+                    F(f"the main click build must leave {site:#x} alone (only the LAT diagnostic build hooks those parts of the read tick path)")
+            n += 1 + path_checks(pat, feats + found, F)
+        # the flag commands moved to WFLG: ask the path (0xE7, no save), and the status reply's marker (flags | 0x20) must not disturb the other bits
+        for fl in (0x00, 0x20, 0x1F, 0xDF, 0xFF):
+            e_, rep_f, r3_f = get(pat, 2, 0xE7, bytes(STATS_LEN), lock_state=(True, 0), hd=(20, fl))
+            n += 1
+            if rep_f[6] != (fl >> 5) & 1 or r3_f != 1 or e_.hd_writes or saves(e_):
+                F(f"path query flags={fl:#04x}: reply {rep_f[6]} length {r3_f}, writes {e_.hd_writes}")
+            e_, rep_f, r3_f = get(pat, 2, 0xFA, bytes(STATS_LEN), lock_state=(True, 0), hd=(20, fl))
+            if rep_f[8] != (fl | 0x20) or rep_f[7] != 20 or r3_f != 3:
+                F(f"status reply flags={fl:#04x}: bytes {rep_f[6:9].hex()} length {r3_f}, want marker {(fl | 0x20):#04x}")
         from unicorn.arm_const import UC_ARM_REG_R0 as _R0
         # (command, (lead/4, flags) before, (lead/4, flags) after, reply)
         for page, before, after, want_rep in (
@@ -2523,6 +3186,9 @@ def cmd_check(a):
                 (0x80 + 21, (0, 0x1E), (84, 0x1E), 21), (0x80, (63, 0x1F), (0, 0x1F), 0), (0xBF, (0, 0x00), (252, 0x00), 63), (0x80 + 62, (3, 0x0A), (248, 0x0A), 62),
                 (0x54, (0, 0x1E), (84, 0x1E), 84), (0x00, (99, 0x0A), (0, 0x0A), 0), (0x7F, (0, 0x00), (127, 0x00), 127), (0x01, (80, 0x1F), (1, 0x1F), 1), (0x53, (7, 0x03), (83, 0x03), 83),
                 (0xEC, (20, 0x1E), (20, 0x5E), 1), (0xED, (20, 0x5E), (20, 0x1E), 0), (0xEC, (0, 0x00), (0, 0x40), 1), (0xED, (63, 0x1F), (63, 0x1F), 0),
+                (0xE9, (20, 0x1E), (20, 0x3E), 1), (0xE8, (20, 0x3E), (20, 0x1E), 0), (0xE9, (0, 0x00), (0, 0x20), 1), (0xE8, (63, 0xFF), (63, 0xDF), 0),
+                (0xE9, (7, 0xDF), (7, 0xFF), 1), (0xE8, (7, 0x00), (7, 0x00), 0), (0xEC, (20, 0x3E), (20, 0x7E), 1), (0xED, (20, 0x7E), (20, 0x3E), 0),
+                (0xEB, (20, 0x20), (20, 0xA0), 1), (0xEA, (20, 0xFF), (20, 0x7F), 0),
                 (0xEB, (20, 0x1E), (20, 0x9E), 1), (0xEA, (20, 0x9E), (20, 0x1E), 0), (0xEB, (0, 0x00), (0, 0x80), 1), (0xEA, (63, 0xDF), (63, 0x5F), 0),
                 (0xEB, (7, 0xDF), (7, 0xDF), 1), (0xEA, (7, 0x00), (7, 0x00), 0), (0xEC, (20, 0x9E), (20, 0xDE), 1), (0xED, (20, 0xDE), (20, 0x9E), 0),
                 (0xEF, (33, 0xDF), (0, 0), 1),
@@ -2536,7 +3202,7 @@ def cmd_check(a):
                 F(f"click command {page:#x} from {before}: RAM {ram} want {after}, reply {rep_[6]} want {want_rep}, len {r3}, "
                   f"stock saves {len(saves(e))}, block writes {[(hex(a_), b_.hex(), n_) for a_, b_, n_ in e.hd_writes]} want {hd_block(*after).hex()}")
         # commands that are not ours (the unused mode codes) get the stock reply and write nothing
-        for page in (0xE3, 0xE7, 0xF3):
+        for page in (0xE3, 0xEE, 0xF3):                      # (0xE7..0xED are the flag commands)
             e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), hd=(9, 0x0F))
             if rep_[6] != 0x5A or r3 != 1 or saves(e) or e.hd_writes or (e.ram(STATS + HD_LEAD, 1)[0], e.ram(STATS + HD_FLAGS, 1)[0]) != (9, 0x0F):
                 F(f"click build: command {page:#x} must get the stock reply, reply {rep_[6]:#x} len {r3} writes {len(e.hd_writes)}")
@@ -2697,7 +3363,7 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set()) | ({HD_LOAD_CALL, ABS_ACC_SITE, ABS_SEND_SITE, *SDS_SITES.values()} if click else set())) | ({g + 2 for g in dp.GETTERS}
+                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set()) | ({HD_LOAD_CALL, ABS_ACC_SITE, ABS_SEND_SITE, *SDS_SITES.values()} if click else set()) | ({LAT_DEC_SITE} if click else set()) | ({LAT_ISR_SITE, LAT_THR_SITE} if lat else set())) | ({g + 2 for g in dp.GETTERS}
                      | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
     import rx_link_patch as rxl                  # the receiver-screen feed adds two call sites into the copy3 tail
     if rxl.present(stock, pat):

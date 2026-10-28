@@ -14,7 +14,7 @@ the rest of that page is erased flash, `0xFF`). The patched image is 30 (`RXHOOK
 | `RXHOOK0` | does exactly what the 16 bytes did | none: **the first flash**, to prove on the hardware that bytes behind the image end are written, verified and executed |
 | `RXABS` | header bit 3 clear (every stock frame): the same copy, and the baseline is invalidated. Bit 3 set (a mouse sending running totals): `delta = total - baseline`, baseline = total; the first frame and any step of 16384 counts or more only set the baseline (delta 0) | a stock mouse behaves exactly as before; the totals frames are turned into deltas |
 
-The baseline is 6 bytes at `0x23007EE4`, in the unused entry area of ring queue 6 (queues 2..6 are initialised and never used by the Cpurad).
+The baseline is 6 bytes at `0x23007EE4`. **Analysis 2026-10-28:** this is not unused queue memory as first assumed: it is inside a 32-entry link table at `0x23007E04` (12-byte entries; `0x23007EE4` is entry 18, see `out/analysis/dongle_ram.md`), unproven either way. A build with the baseline moved to entry 31 (`0x23007F78`) was made and **rolled back at the user's request** (it felt like more latency; the code difference was under a microsecond, so this is unexplained). The code for it is in git history of this session only; the constants are described in `dongle_ram.md`.
 
 ## Keep the dock screen layout: use `RXLAYOUTABS`
 
@@ -78,3 +78,21 @@ Flash order: receiver `RXABS` first (done), then the mouse: `./ko1 patch ABLODLO
 Building and checking the receiver files needs only `unicorn` and `capstone` (what `ko1`'s Windows setup installs): the assembled bytes of the hook and the function are stored in
 `out/patch_spec_RXHOOK0_RAD.json` / `out/patch_spec_RXABS_RAD.json` (the tests regenerate them with the assembler and require them to be identical). Files that matter on a copy of the repo:
 `ko1.py`, `out/rx_abs_patch.py`, `out/dongle_emu.py`, those two spec files, and the prebuilt `patched_RXLAYOUT_APP.hex` / `patched_RXABS_RAD.hex` in the repo root (flash those directly if you do not want to build).
+
+## Diagnostic profile `RXABSSOF` (RXABS + the SOF phase fix)
+
+`ko1 patch RXLAYOUTABSSOF CPUAPP.hex CPURAD.hex` writes `patched_RXLAYOUT_APP.hex` (the same dock screen layout as `RXLAYOUTABS`, byte for byte) and `patched_RXABSSOF_RAD.hex`: the radio core of `RXABS` (nothing of it changes) plus two
+edits and 28 more bytes behind it. Why: the stock host-clock servo takes the SOF phase in the `usbd` thread after a queue hop (analysis in `out/analysis/dongle_flow.md`, "USB event path" and "Candidate fix"), so its reference includes thread latency and
+can be corrupted by the slot interrupt using the same capture register. Here the USB interrupt captures the SOF-sync timer itself:
+
+* `0x0E0B80CE` (the dwc2 SOF branch of the USB interrupt `0x0E0B8034`): `movs r3, #5; ldr r2, [r4, #0x10]` become `bl` to a 28-byte function behind the abs function (`0x0E0C8080`): CC2 = previous capture, then TASKS_CAPTURE[1] (CC1 = now), then the two
+  displaced instructions. It touches only `ip`, CC2 and TASKS_CAPTURE[1] of the timer `0x5F9A3000`; no RAM.
+* `0x0E0C563C` (HID `sof` callback, state 3, 18 bytes): `prev = CC2` and `cur = CC1` (low bytes) instead of a software capture of CC0.
+
+Checks (`out/rx_abs_patch.py check`, mode `sof`): the whole image equals the generator's; the dispatcher / ring queue / totals-model tests of `RXABS` re-run on the combined image; the interrupt function in Unicorn (registers as stock leaves them, CC2 = the old CC1,
+only the two allowed writes); the callback in Unicorn for every state (states other than 3: the whole RAM and the timer window equal stock's; state 3: prev/cur from CC2/CC1, no software capture, everything else equal); the mouse-to-receiver link test
+`out/abs_e2e.py` passes with this image. Four deliberately wrong builds are rejected (wrong capture register, prev/cur swapped, the old software capture kept, the bl pointing at the wrong function).
+
+Flashing: the same rules as `RXABS` (back up the receiver first; always the pair `patched_RXLAYOUT_APP.hex` + `patched_RXABSSOF_RAD.hex`, never a patched Cpurad with the stock Cpuapp). It replaces `RXABS` on the receiver; to go back, flash `patched_RXLAYOUT_APP.hex` + `patched_RXABS_RAD.hex`
+(or the stock pair from the backup). Not verified on hardware: that nothing else on the dongle uses CC1 or CC2 of that timer (static: five code references, all CC0/CC3), and the effect on the mouse's slot-grid corrections. A fault in the new interrupt function would stop the receiver
+enumerating on USB, and there is no known host-side recovery for that (SoC debug port only); the stock-image tail is proven executable by `RXHOOK0` / `RXABS`.

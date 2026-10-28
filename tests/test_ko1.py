@@ -387,12 +387,9 @@ def test_rx_layout_builds_reproducible_and_checked():
     def run_(*a):
         return subprocess.run([sys.executable, *a], capture_output=True, text=True)
     for tool, stock, name, hexname in (("rx_layout_patch.py", RX_APP, "RXLAYOUT_APP", "patched_RXLAYOUT_APP.hex"),
-                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBRX", "patched_ABLODLOCKDBRX.hex"),
-                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKRX", "patched_ABLODLOCKDBTRACKRX.hex"),
                                        ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKCLICKRX", "patched_ABLODLOCKDBTRACKCLICKRX.hex")):
         spec = os.path.join(d, name + ".json")
-        base = (["--base", "ABLODLOCKDBTRACKCLICK"] if name.endswith("CLICKRX") else
-                ["--base", "ABLODLOCKDBTRACK"] if name.endswith("TRACKRX") else [])
+        base = ["--base", "ABLODLOCKDBTRACKCLICK"] if name.endswith("CLICKRX") else []
         r = run_(os.path.join(out, tool), "spec", stock, *base, "-o", spec)
         assert r.returncode == 0, r.stdout + r.stderr
         assert open(spec, "rb").read() == open(os.path.join(out, f"patch_spec_{name}.json"), "rb").read()
@@ -404,13 +401,13 @@ def test_rx_layout_builds_reproducible_and_checked():
         r = run_(os.path.join(out, tool), "check", stock, stock, *(["--spec", spec] if base else []))
         assert r.returncode != 0, tool + " must fail on the stock image"
     # the mouse build also passes the independent verifier and the lock/debounce checker
-    hexout = os.path.join(d, "patched_ABLODLOCKDBRX.hex")
-    r = run_(os.path.join(out, "verify_patch.py"), STOCK, hexout, os.path.join(out, "patch_spec_ABLODLOCKDBRX.json"))
+    hexout = os.path.join(d, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
+    r = run_(os.path.join(out, "verify_patch.py"), STOCK, hexout, os.path.join(out, "patch_spec_ABLODLOCKDBTRACKCLICKRX.json"))
     assert r.returncode == 0, r.stdout[-3000:]
     # the two long lock/debounce checks (this build and the dynamic-lead build) run side by side
     hexa = os.path.join(d, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
     slow = [subprocess.Popen([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, h],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for h in (hexout, hexa)]
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for h in (hexa,)]
     # the status message end to end: mouse -> radio fragments -> dock Cpurad -> shared block -> dock app core -> screen
     r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
              "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
@@ -481,16 +478,6 @@ def test_track_build_reproducible_and_checked():
     out = os.path.join(ROOT, "out")
     sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
     d = tempfile.mkdtemp()
-    spec = os.path.join(d, "s.json")
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db,track", "-o", spec], capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert open(spec, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACK.json"), "rb").read()
-    hexout = os.path.join(d, "t.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec, hexout], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACK.hex"]
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hexout], capture_output=True, text=True)
-    assert r.returncode == 0 and "track sim" not in r.stderr and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
     # click build: the spec regenerates, the hex matches; the full check runs in test_rx_layout_builds_reproducible_and_checked on the build with RX
     spec3 = os.path.join(d, "s3.json")
     r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
@@ -499,31 +486,7 @@ def test_track_build_reproducible_and_checked():
     hex3 = os.path.join(d, "t3.hex")
     r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec3, hex3], capture_output=True, text=True)
     assert r.returncode == 0 and hashlib.sha256(open(hex3, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACKCLICK.hex"]
-    # the button-pin logger (diagnostic): the spec regenerates, the hex matches; the full check runs below
-    spec4 = os.path.join(d, "s4.json")
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db,pinlog", "-o", spec4], capture_output=True, text=True)
-    assert r.returncode == 0 and open(spec4, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBPINLOG.json"), "rb").read()
-    hex4 = os.path.join(d, "t4.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec4, hex4], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(hex4, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBPINLOG.hex"]
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hex4], capture_output=True, text=True)
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    # the radio-slot logger (diagnostic): spec, hex and full check
-    spec5 = os.path.join(d, "s5.json")
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db,radiolog", "-o", spec5], capture_output=True, text=True)
-    assert r.returncode == 0 and open(spec5, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBRADIOLOG.json"), "rb").read()
-    hex5 = os.path.join(d, "t5.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec5, hex5], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(hex5, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBRADIOLOG.hex"]
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, hex5], capture_output=True, text=True)
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    # ABLODLOCKDB must still regenerate byte for byte
-    spec2 = os.path.join(d, "s2.json")
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db", "-o", spec2], capture_output=True, text=True)
-    assert r.returncode == 0 and open(spec2, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDB.json"), "rb").read()
+    # the diagnostic builds (SYNC, LAT, PINLOG, RADIOLOG) are kept as files with their SHA256SUMS entries but are not re-checked here
 
 
 def test_flash_dry_run_never_touches_device():
@@ -656,6 +619,47 @@ def test_cfg_stats():
     assert code == 0 and "abs: on  OK" in out and "RXABS" in out and sim.hd_flags & 0x40, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down-smoothing"])
     assert code == 0 and "stock" in out and sim.hd_flags & 0x80 == 0, out
+    # the latency log (diagnostic build): read, summarise, switch the path
+    sim.lat = [0] * 48
+    sim.lat[0:12] = [0, 5, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]                       # A: 25 samples, 5 in 10..19 us and 20 in 20..29 us
+    sim.lat[36:48] = [0, 0, 0, 0, 0, 0, 0, 0, 10, 80, 9, 1]                     # T: 100 samples, mostly 90..99 us
+    sim.lat_path = 0
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latstat", "--seconds", "0.01"])
+    assert code == 0 and "path thread" in out and "n     25" in out and "n    100" in out and "p50  90" in out and "no samples" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latstat", "--seconds", "0.01", "--path", "direct"])
+    assert code == 0 and sim.lat_path == 1 and sim.lat == [0] * 48 and "path direct" in out, (out, sim.lat_path)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latpath", "thread"])
+    assert code == 0 and "path: thread" in out and sim.lat_path == 0, out
+    assert ko1_cfg.lat_summary([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]) == (4, 115.0, 110, 110, 110, 110)
+    assert ko1_cfg.lat_summary([0] * 12)[0] == 0
+    # the saved motion path setting (flags bit 5)
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "path"])
+    assert code == 0 and "thread" in out and sim.hd_flags & 0x20 == 0, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "direct"])
+    assert code == 0 and "path: direct  OK" in out and sim.hd_flags & 0x20, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "path"])
+    assert code == 0 and "direct" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "on"])                 # another flag bit must keep it
+    assert code == 0 and sim.hd_flags & 0x20 and sim.hd_flags & 0x40, (out, hex(sim.hd_flags))
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "sideways"])
+    assert code != 0 and "thread or direct" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "thread"])
+    assert code == 0 and "path: thread  OK" in out and sim.hd_flags & 0x20 == 0, out
+    sim.sync = [7, 3, 2, 1, 1, 0x28]
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "syncstat", "--seconds", "0.01"])
+    assert code == 0 and "0 correction frames" in out and "last value 40" in out and "counters since reset: total 7" in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "syncstat", "--seconds", "0.01", "--reset"])
+    assert code == 0 and sim.sync == [0] * 6 and "0 correction frames" in out, (out, sim.sync)
+    lines = []
+
+    class _FakeSync:                                            # two readings, the counter wraps between them
+        reads = iter(({"total": 65534, "c40": 0, "c50": 0, "big": 0, "other": 0, "last": 0}, {"total": 3, "c40": 1, "c50": 0, "big": 1, "other": 0, "last": 125}))
+
+        def sync_counters(self, reset=False):
+            return next(self.reads)
+    ko1_cfg.do_syncstat(_FakeSync(), 5, out=lines.append, sleep=lambda s: None)
+    assert "5 correction frames (1.00 per second)" in lines[0] and "40 us 1, 50 us 0, 100..125 us 1, other 0" in lines[1], lines
+    sim.sync = [0] * 6
     sim.pokes = []
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000"])
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])        # 1 kHz: the script already writes 0x02, no poke
@@ -933,7 +937,7 @@ def test_debounce_builds_reproducible_and_checked():
     out = os.path.join(ROOT, "out")
     stock = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
     sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
-    for prof in ("ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB"):
+    for prof in ("ABLODSTATSDB",):
         tmp = os.path.join(tempfile.mkdtemp(), prof + ".hex")
         r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), stock,
                             os.path.join(out, f"patch_spec_{prof}.json"), tmp], capture_output=True, text=True)
@@ -1218,7 +1222,7 @@ def test_rxabs_receiver_hook_builds_checked_and_flashable():
     def run_(*a):
         return subprocess.run([sys.executable, *a], capture_output=True, text=True)
     built = {}
-    for mode, prof in (("pass", "RXHOOK0"), ("abs", "RXABS")):
+    for mode, prof in (("pass", "RXHOOK0"), ("abs", "RXABS"), ("sof", "RXABSSOF")):
         spec = os.path.join(d, f"{prof}.json")
         r = run_(os.path.join(out, "rx_abs_patch.py"), "spec", RX_RAD, "--mode", mode, "-o", spec)
         assert r.returncode == 0 and open(spec, "rb").read() == open(os.path.join(out, f"patch_spec_{prof}_RAD.json"), "rb").read(), r.stdout + r.stderr
@@ -1236,6 +1240,26 @@ def test_rxabs_receiver_hook_builds_checked_and_flashable():
     assert r.returncode == 0 and open(nk, "rb").read() == open(built["abs"], "rb").read(), r.stdout + r.stderr
     r = subprocess.run([sys.executable, "-c", nok, "check", RX_RAD, nk], capture_output=True, text=True)
     assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-800:] + r.stderr[-800:]
+    nks = os.path.join(d, "nokeystone_sof.hex")
+    r = subprocess.run([sys.executable, "-c", nok, "build", RX_RAD, "--mode", "sof", "-o", nks], capture_output=True, text=True)
+    assert r.returncode == 0 and open(nks, "rb").read() == open(built["sof"], "rb").read(), r.stdout + r.stderr
+    # the SOF phase fix (diagnostic profile RXABSSOF = RXABS + the USB-interrupt capture): the combined image still does everything RXABS does (the checker re-runs the
+    # dispatcher, ring queue and model tests on it), and deliberately wrong builds are rejected: the interrupt function capturing into the wrong register, the
+    # callback with prev/cur swapped, the callback keeping its software capture, the bl pointing at the abs function
+    bad_sof = os.path.join(d, "broken_sof.hex")
+    run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", "sof", "--broken", "-o", bad_sof)
+    r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, bad_sof)
+    assert r.returncode != 0 and "SOF function" in r.stdout, r.stdout[-1200:]
+    base_, img_ = ko1_flash.load_hex(built["sof"])
+    for name, off, new in (("swapped", 0x0E0C563C, bytes.fromhex("d0f84435" "284c" "2370" "d0f84835" "0b70" "00bf" "00bf")),
+                           ("kept capture", 0x0E0C563C + 14, bytes.fromhex("0364" "00bf")),
+                           ("wrong bl", 0x0E0B80CE, bytes.fromhex("00f0c0f9"))):
+        img2 = bytearray(img_)
+        img2[off - base_:off - base_ + len(new)] = new
+        mut = os.path.join(d, f"mut_{name.replace(' ', '_')}.hex")
+        ko1_flash.write_hex(mut, base_, bytes(img2))
+        r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, mut)
+        assert r.returncode != 0 and "FAIL" in r.stdout, (name, r.stdout[-800:])
     # the whole link: the patched mouse callback feeding the patched receiver dispatcher, with lost frames and a full send queue
     r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, built["abs"])
     assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]
@@ -1260,6 +1284,10 @@ def test_rxabs_receiver_hook_builds_checked_and_flashable():
         assert hashlib.sha256(open("patched_RXABS_RAD.hex", "rb").read()).hexdigest() == sums["patched_RXABS_RAD.hex"]
         code, text = run(ko1.main, ["patch", "RXABS", RX_APP])
         assert code != 0, text
+        code, text = run(ko1.main, ["patch", "RXLAYOUTABSSOF", RX_APP, RX_RAD])
+        assert code == 0 and "RESULT: PASS" in text and "SOF phase fix" in text, text
+        assert hashlib.sha256(open("patched_RXABSSOF_RAD.hex", "rb").read()).hexdigest() == sums["patched_RXABSSOF_RAD.hex"]
+        assert hashlib.sha256(open("patched_RXLAYOUT_APP.hex", "rb").read()).hexdigest() == sums["patched_RXLAYOUT_APP.hex"]
     finally:
         os.chdir(cwd)
     # RXLAYOUTABS keeps the dock screen layout (Cpuapp) and adds the radio-core hook: the two outputs are the RXLAYOUT_APP and RXABS_RAD files

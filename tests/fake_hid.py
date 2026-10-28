@@ -171,13 +171,39 @@ class SimMouse:
                 n[3] = 28
                 for i, x in enumerate(eff):
                     n[20 + 2 * i], n[21 + 2 * i] = (x // 100) & 0xFF, (x // 100) >> 8
+        elif (group, cmd) == (1, 0x96) and p[3] == 5 and getattr(self, "click", False):          # the click build's latency log (48 u16 bins, a path byte)
+            lt = getattr(self, "lat", None)
+            if lt is None:
+                lt = self.lat = [0] * 48
+            if not hasattr(self, "lat_path"):
+                self.lat_path = 0
+            k = p[7]
+            if k == 48:
+                self.lat[:] = [0] * 48; v = 0
+            elif k == 50 or k == 51:
+                self.lat_path = k - 50; v = 0
+            elif k == 49:
+                v = self.lat_path
+            else:
+                v = lt[k] if k < 48 else 0
+            n[3] = 3; n[6], n[7], n[8] = v & 255, v >> 8, k
+        elif (group, cmd) == (1, 0x96) and p[3] == 4 and getattr(self, "click", False):          # the click build's sync-correction counters (u16 x 6)
+            sy = getattr(self, "sync", None)
+            if sy is None:
+                sy = self.sync = [0] * 6
+            k = p[7]
+            if k == 6:
+                self.sync[:] = [0] * 6; v = 0
+            else:
+                v = sy[k] if k < 6 else 0
+            n[3] = 3; n[6], n[7], n[8] = v & 255, v >> 8, k
         elif (group, cmd) == (1, 0x96) and p[3] == 2 and getattr(self, "stats", None) is not None:
             if p[7] == 0xFF:
                 self.stats[:124] = bytes(124); self.stats[128:176] = bytes(48); self.stats[180:188] = bytes(8); self.stats[190] = 0; n[3] = 1; n[6] = self.stats[124]
             elif p[7] in (0xFC, 0xFB):
                 self.stats[176] = 0 if p[7] == 0xFC else 1; n[3] = 1; n[6] = 1 - self.stats[176]
             elif p[7] == 0xFA and getattr(self, "click", False):
-                n[3] = 3; n[6] = 1; n[7] = self.hd_lead or 80; n[8] = self.hd_flags + 0x20
+                n[3] = 3; n[6] = 1; n[7] = self.hd_lead or 80; n[8] = self.hd_flags | 0x20
             elif p[7] == 0xFA:
                 lead = (self.stats[178] | self.stats[179] << 8) or 80
                 n[3] = 3; n[6] = 1 - self.stats[176]; n[7], n[8] = lead & 255, lead >> 8
@@ -216,6 +242,12 @@ class SimMouse:
                     for i, v in enumerate(self.pincnf):
                         pl[12 + 4 * i:16 + 4 * i] = v.to_bytes(4, "little")
                     n[3] = 1; n[6] = 1
+            elif getattr(self, "click", False) and p[7] in (0xE7, 0xE8, 0xE9):                    # the motion path: ask / thread / direct (flags bit 5)
+                if p[7] == 0xE7:
+                    n[3] = 1; n[6] = (self.hd_flags >> 5) & 1
+                else:
+                    self.hd_flags = (self.hd_flags & ~0x20) | (0x20 if p[7] == 0xE9 else 0)
+                    n[3] = 1; n[6] = 1 if p[7] == 0xE9 else 0
             elif getattr(self, "click", False) and p[7] in (0xEA, 0xEB):                    # reduced set-down smoothing off / on (flags bit 7)
                 self.hd_flags = (self.hd_flags & ~0x80) | (0x80 if p[7] == 0xEB else 0)
                 n[3] = 1; n[6] = 1 if p[7] == 0xEB else 0

@@ -2,3 +2,4 @@ dist/*
 !dist/ko1.exe
 .ko1-env
 build
+out/archive/*

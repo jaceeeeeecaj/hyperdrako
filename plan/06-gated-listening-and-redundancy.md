@@ -9,7 +9,7 @@ Radio wakes just before its TX slot, quickly checks the channels, re-syncs, send
 * The receive window is opened and closed by DPPI channels set up around `0x0E088D4C..78` and `0x0E087D2A..40` (not mapped yet): the part that needs care.
 
 ## Plan
-1. **Forced ACK on skip slots**: set the state to 8 before the slot-end ISR runs (easy). Needs the button edge counter (piece 2) so a click edge is not lost.
+1. **Forced ACK on skip slots**: set the state to 8 before the slot-end ISR runs (easy). A click edge must not be lost: use the **edge-pending rule** from plan/02 item 3 (no skip slot while a button change waits for its ACK; no counter, no frame change).
 2. **Receive window off** on skip slots: map the DPPI channels and the radio shortcut that start RX after TX; prove in emulation that nothing else depends on them.
 3. **Listen slot every N**: feeds the miss counters, carries the downlink data, the dongle reports its miss counts and phase in that slot. N set by drift and by how fast a bad channel must be detected.
 4. **Repeat send**: the dongle has **one radio**: it cannot hear two channels in the same slot. A backup channel therefore needs a shared hop schedule that both ends compute (time diversity: main in slot n, backup in slot n+1) -- this is a link-layer redesign, not a patch. Alternative cheap redundancy: send the same totals frame twice on the same channel in consecutive slots when the miss rate is high.

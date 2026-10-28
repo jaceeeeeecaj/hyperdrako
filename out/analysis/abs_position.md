@@ -137,6 +137,9 @@ stats numbers; the sync question is settled by a short diagnostic build if readi
 
 ## Result: the mouse's slot grid is not retimed from anything it receives (V from the code, consistent with `ko1 cfg radiolog`)
 
+> **Correction (2026-10-27):** this holds for ordinary ACKs only. The ACK handler also accepts a dedicated correction frame (`0xAA` in the payload, handler `0x0E087FEA`, RAM-resident code that `stock.asm` marks as data) that rewrites the slot timer's CC3 and the other compare values; the dongle sends it from its host-SOF phase measurement. See `sync_map.md`, result 2. README_latency's "slots follow the receiver" was closer to the truth than this section.
+
+
 * The slot grid is Timer020 (`0x53028000`): CC3 (`+0x54C`) is the period (from `0x2300A962`), CC0..CC2 and CC4..CC6 are offsets in it.
   Every write to `+0x540..+0x558` in the RAM-code block was listed (`0x0E087B66..7E`, `0x0E087DB8..DC0`, `0x0E087E44..4C`,
   `0x0E088006..36`, `0x0E08808C`, `0x0E08817C..84`, `0x0E08841C..50`, `0x0E0884E8..504`, `0x0E0888xx`, `0x0E088E30..34`): they belong to

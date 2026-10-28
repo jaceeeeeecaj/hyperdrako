@@ -1,0 +1,35 @@
+{
+ "profile": "RXABSSOF_RAD",
+ "image_base": "0x0E0B1000",
+ "stock_sha256": "925ce5288590ddd19a54d6192dcb390aff430c3fe524e3dc1980ca4b31337dcc",
+ "mode": "sof",
+ "edits": [
+  {
+   "address": "0x0E0C4A60",
+   "expected_old_bytes": "bdf81330adf80a30bdf81530adf80c30",
+   "new_bytes": "48f2110cc0f60c6ce04700bf00bf00bf",
+   "reason": "call the delta function instead of copying dx and dy"
+  },
+  {
+   "address": "0x0E0B80CE",
+   "expected_old_bytes": "05232269",
+   "new_bytes": "0ff0d7ff",
+   "reason": "USB SOF interrupt: capture the SOF-sync timer into CC1 (CC2 = previous), then the displaced movs r3, #5; ldr r2, [r4, #0x10]"
+  },
+  {
+   "address": "0x0E0C563C",
+   "expected_old_bytes": "03640b78284cdbb22370d0f84035dbb20b70",
+   "new_bytes": "d0f84835284c2370d0f844350b7000bf00bf",
+   "reason": "HID sof callback, state 3: prev = CC2 low byte, cur = CC1 low byte (the interrupt's captures) instead of a software capture of CC0"
+  }
+ ],
+ "appended": [
+  {
+   "address": "0x0E0C8010",
+   "bytes": "10b5bdf81b00bdf81d109df8192047f6e464c2f2003412f0080f22d02278002a18d06288a3886080a180801a80b2c91a89b202b2b2f5804f10da02f58043002b0cdd0ab2b2f5804f08da02f58043002b04dd08e0012222706080a1800020002101e000222270adf81200adf8141010bd43f2000cc5f69a7cdcf84435ccf848350123ccf84430052322697047",
+   "length": 140
+  }
+ ],
+ "baseline": "0x23007EE4",
+ "image_length": 94364
+}

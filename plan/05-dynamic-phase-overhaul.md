@@ -9,7 +9,7 @@ the user found worse than staying at 84..96 us on his PC). After absolute positi
 * The read timer and the radio grid differ by about **1.1 to 1.3 permille** (idle-only radiolog figures; busy slots are biased 2 to 3x for a reason not understood). Crystals would differ by tens of ppm. Both the lock and the idle tracker are chasing this constant drift with
   retimes; the idle tracker has a 4 us dead band, so the phase saw-tooths by a few us.
 * The slot-end timestamp has about +-5 us of software jitter (radiolog), the same size as the 84 to 96 us sweet spot.
-* The mouse never retimes its grid from what it hears; the dongle follows the mouse. There are at least four free-running clocks: sensor frame (75 us at 13.3k fps), read timer, mouse radio grid, host USB frames (plus the dongle's own).
+* The mouse does not retime its grid from ordinary ACKs, but the stock firmware has a dongle -> mouse correction frame (`0xAA` in the ACK payload) that moves the mouse's whole slot grid toward the host's USB microframe, and the dongle re-measures and nudges its own grid by about 19 us per slot from each received frame (`out/analysis/sync_map.md`, results 1 and 2; 2026-10-27). Treat "host as master clock" as refining that loop, not as a new one. There are at least four free-running clocks: sensor frame (75 us at 13.3k fps), read timer, mouse radio grid, host USB frames (plus the dongle's own).
 
 ## Ideas to evaluate
 1. **Settable min / max lead** (user request): a floor and ceiling (e.g. 84 and 96); an adaptive lead moves only inside it, tracking a quantile of the measured software latency. Small, mouse-only, can be done early.

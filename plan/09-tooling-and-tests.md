@@ -8,6 +8,8 @@
 * Diagnostic builds: `ABLODLOCKDBPINLOG` (button pins), `ABLODLOCKDBRADIOLOG` (slot grid vs read timer; no phase lock in that build), `ko1 cfg pinlog|radiolog`.
 * `tests/test_ko1.py` (about 40 tests, ~3 minutes) with a fake device (`tests/fake_hid.py`); every spec and hex regenerates byte for byte and is listed in `out/SHA256SUMS`.
 
+* `work/flow_map.py` -- static flow map (functions, call edges incl. veneers / RAM-code addresses / function-pointer literals, interrupt roots, peripherals per function) for the mouse and dongle images; `out/analysis/dongle_flow.md` has the first results.
+
 ## Rules for new work
 1. A reference model and a mutation check for every new function (a deliberately wrong build must fail); check the stock-equivalence of everything that is not meant to change.
 2. A write guard: new code writes only the allowed RAM.

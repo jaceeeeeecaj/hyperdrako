@@ -8,7 +8,7 @@
 | Mouse cave CE script D (`0x0E083F4E..0x0E084324`) | 952 | 30 | click core and hooks, totals hooks |
 | **Mouse tail** (`0x0E08BCE0..0x0E08C000`, inside the page the image ends in) | 146 | ~654 | the probe read 4908 bytes of 0xFF after the image end (to `0x0E08D000`); only the first page's worth is used so far |
 | **Dongle tail** (`0x0E0C8010..0x0E0C9000`) | up to 112 | ~3900 | flashed and executed (RXHOOK0, RXABS) |
-| Dongle RAM | 6 bytes at `0x23007EE4` | 5 unused ring queues (2..6), 0x280 bytes each | statically unused by the radio core |
+| Dongle RAM | 6 bytes at `0x23007EE4` | entry 18 of the 32-entry link table `0x23007E04` (not proven unused; entry 31 was tried and rolled back) | see `out/analysis/dongle_ram.md` |
 
 ## Rules
 * Boot-time code (start-up hooks, the tick poll, the totals hooks, the settings loader) stays inside the stock image. Tail code only runs on a user action until the tail is proven executable on that device. (Dongle tail: proven.)

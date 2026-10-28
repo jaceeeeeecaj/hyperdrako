@@ -14,7 +14,7 @@ void your warranty. You do this at your own risk. The current builds do not modi
 - [Pick a build](#pick-a-build)
   - [Before you start](#before-you-start)
   - [Quick start per build](#quick-start-per-build):
-    [ABLODLOCKDB](#ablodlockdb-quick-start) (recommended) ·
+    [ABLODLOCKDBTRACKCLICKRX](#what-hyperdrako-changes) (recommended) ·
     [ABLODDB](#abloddb-quick-start) ·
     [ABLODSTATSDB](#ablodstatsdb-quick-start) ·
     [ABLODSTATS](#ablodstats-quick-start) ·
@@ -63,8 +63,9 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDB** | **Recommended.** Downshift fix, LOD, phase lock, click debounce, frame-rate presets, everything saved on the mouse | [ABLODLOCKDB](#ablodlockdb-quick-start) | `2de9aaa2…` |
-| ABLODDB | Same without the phase lock | [ABLODDB](#abloddb-quick-start) | `79160f09…` |
+| **ABLODLOCKDBTRACKCLICKRX** | **Recommended (mouse).** Everything saved on the mouse: downshift fix, LOD, phase lock with idle tracking, click modes, debounce, frame-rate presets (including `13.3k-b`), Speed Click on by default after a factory reset, set-down smoothing, direct motion path, absolute positions, dock status feed. `ABLODLOCKDBTRACKCLICK` is the same without the dock feed. See [README_click.md](README_click.md) and [README_ko1_cfg.md](README_ko1_cfg.md) | `ko1 patch ABLODLOCKDBTRACKCLICKRX …` | `81cab8b7…` (non-RX `a81170fb…`) |
+| *Diagnostic builds* | `ABLODLOCKDBPINLOG` (button pins), `ABLODLOCKDBRADIOLOG` (radio slots), `ABLODLOCKDBTRACKCLICKSYNC[RX]` (sync counter), `ABLODLOCKDBTRACKCLICKLAT[RX]` (software-delay histograms), `ABLODLOCKDBTRACKCLICKCHAN[RX]` (sends and unacked sends per hop-list channel, `ko1 cfg channels`). Kept as files; the test suite no longer re-checks them | see their READMEs | `70f8cc56…`, `36ca6502…`, `719f56fb…`, `72bed56b…`, `4c02ea69…` |
+| *Archived* | `ABLODDB`, `ABLODLOCKDB`, `ABLODLOCKDBRX`, `ABLODLOCKDBTRACK`, `ABLODLOCKDBTRACKRX` (superseded by the click builds) were moved to `out/archive/` and are no longer built or tested; their quick-start sections below are historical | | |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
 | ABLODLOCK | ABLOD + phase lock (live settings) | [ABLODLOCK](#ablodlock-quick-start) | `d7df8776…` |
@@ -458,7 +459,7 @@ applied now to the active mode (Hyper)
 * **What it is:** the sensor takes one picture per frame and may vary the frame length between two limits. Stock
   Hyper allows 50–75 µs (about 13.3k–20k fps); CE and Hyper above 6999 DPI are fixed at 20k; Hyper off
   allows about 6.7k–20k.
-* **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step) plus `13.3k` (stock Hyper's slowest frame, fixed), and variable ranges `13-20k`,
+* **Presets** (`fps-list`): fixed `20k` `19k` `18k` … `5k` `4k` (every 1k step) plus `13.3k` (stock Hyper's slowest frame, fixed) and `13.3k-b` (the same 75 µs frame built with multipliers of 1, untested), and variable ranges `13-20k`,
   `10-20k`, `8-20k`, `6.7-20k`, `5-20k`, `8-16k`, `8-13k`, `8-12k`, `4-8k`; and on the `14k` preset's unit (frames n × 36.25 µs): fixed `9.2k`,
   `6.9k`, `5.5k`, `4.6k` and ranges `9.2-13.8k`, `6.9-13.8k`, `5.5-13.8k`. A preset applies in every mode (Hyper, CE, Hyper off); `stock` gives each
   mode its own.

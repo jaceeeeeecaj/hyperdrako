@@ -346,6 +346,19 @@ class Mouse:
             raise CfgError("the mouse did not answer the status query")
         return bool(n[8] & 0x40)
 
+    def motion_path(self, direct=None):
+        """The motion callback's path (click builds with the path setting, saved with the other settings, `thread` by default): "thread" = stock, the read-timer interrupt
+        gives a semaphore and a thread runs the callback; "direct" = the interrupt runs the callback itself (wireless only; wired mode keeps the thread). Measured with the
+        LAT build: the read-to-callback time falls from a mean of 65 us with a long tail to 46 us. direct=None asks. Returns "thread" or "direct"."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if direct is not None and self._stats_req(0xE9 if direct else 0xE8, command=True)[6] != int(bool(direct)):
+            raise CfgError("the mouse did not confirm the path setting: it is not running a build that has it (flash the current patched_ABLODLOCKDBTRACKCLICK[RX].hex)")
+        r = self._stats_req(0xE7, command=True)[6]
+        if r not in (0, 1):
+            raise CfgError("the mouse did not answer the path query: it is not running a build that has the path setting")
+        return "direct" if r else "thread"
+
     def set_down_smoothing(self, reduced=None):
         """Set-down smoothing (ABLODLOCKDBTRACKCLICK[RX], saved, stock by default): "reduced" makes the 2 kHz and up sensor scripts write 0x02 instead of
         0x90 to sensor page 0x0C reg 0x4D, the shorter set-down window the 1 kHz script already uses. The new value is also written to the running
@@ -361,6 +374,63 @@ class Mouse:
         if n[3] != 3 or not n[8] & 0x20:
             raise CfgError("the mouse did not answer the status query")
         return bool(n[8] & 0x80)
+
+    def sync_counters(self, reset=False):
+        """The dongle's slot-grid correction frames (`0xAA` in the ACK) as the mouse received them (diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX]): {total, c40, c50, big, other, last}
+        (16-bit, wrapping; `big` is a byte of 100 or more, the stock 200 - d corrections). reset=True zeroes the counters first."""
+        def one(k):
+            for _ in range(4):                 # over the radio a stale/odd reply can slip through (as with the other requests)
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the sync counters. Either it is not running a build that has them (the diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX]; the "
+                           "main click build does not count), or it has gone to sleep or low-rate idle: move it and retry.")
+        if reset:
+            one(6)
+        return dict(zip(SYNC_FIELDS, (one(k) for k in range(6))))
+
+    def chan_counters(self, reset=False):
+        """Per-channel send / unacked counters of the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]: {list: [4 channel values], sent: [5], unacked: [5]} (16-bit, wrapping;
+        index 0..3 = the hop-list slots, 4 = a channel that was not in the list; a channel value is MHz above 2400). reset=True zeroes them first."""
+        def one(k):
+            for _ in range(4):
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the channel counters. Either it is not running a build that has them (the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]; "
+                           "the main click build does not count), or it has gone to sleep or low-rate idle: move it and retry.")
+        if reset:
+            one(12)
+        v = [one(k) for k in range(12)]
+        lst = [v[10] & 0xFF, v[10] >> 8, v[11] & 0xFF, v[11] >> 8]
+        return {"list": lst, "sent": v[:5], "unacked": v[5:10]}
+
+    def _lat(self, k):
+        for _ in range(4):                 # over the radio a stale/odd reply can slip through
+            n = self.l.xfer(pkt(self.t, 5, 1, 0x96, self.profile, k, 0, 0, 0))
+            if n[3] == 3 and n[8] == k:
+                return n[6] | n[7] << 8
+            time.sleep(0.05)
+        raise CfgError("the mouse did not return the latency log. Either it is not running the diagnostic build ABLODLOCKDBTRACKCLICKLAT[RX], "
+                       "or it has gone to sleep or low-rate idle: move it and retry.")
+
+    def lat_hist(self, reset=False):
+        """The read-to-queue latency histograms of the diagnostic build ABLODLOCKDBTRACKCLICKLAT[RX]: {A, B, C, T: [12 counts of 10 us, the last >= 110 us]}.
+        A = the SPI read and decode in the read-timer interrupt, B = the semaphore to the motion callback (the thread hop), C = the callback's own work, T = all of it.
+        reset=True zeroes them first."""
+        if reset:
+            self._lat(48)
+        v = [self._lat(k) for k in range(48)]
+        return {name: v[12 * i:12 * i + 12] for i, name in enumerate("ABCT")}
+
+    def lat_path(self, path=None):
+        """The motion callback's path (diagnostic build only, RAM only, `thread` after every power-up): "thread" = stock (the semaphore wakes the thread), "direct" =
+        the decode step in the read-timer interrupt calls the callback itself (wireless only). path=None asks. Returns the path now."""
+        if path is not None:
+            self._lat(51 if path == "direct" else 50)
+        return "direct" if self._lat(49) == 1 else "thread"
 
     def click_mode(self, button="both", mode=None):
         """Two-contact click mode of the left and right button (ABLODLOCKDBTRACKCLICK[RX]): "stock" (the firmware's own click, taken
@@ -505,7 +575,7 @@ class Mouse:
             return self._stats_req(us, command=True)[6]
         return self._stats_req(0x80 + us // 4)[6] * 4
 
-    # ---- click debounce (ABLODDB / ABLODLOCKDB / ABLODSTATSDB): GET 0x96 with request length 3
+    # ---- click debounce (click builds / ABLODSTATSDB): GET 0x96 with request length 3
     def _db_req(self, action, value=0, tries=3):
         for _ in range(tries):
             n = self.l.xfer(pkt(self.t, 3, 1, 0x96, self.profile, action, value))
@@ -524,7 +594,7 @@ class Mouse:
                 return d
             time.sleep(0.05)
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
-                       "(flash out/patched_ABLODDB.hex, ABLODLOCKDB or ABLODSTATSDB).")
+                       "(flash a click build (ABLODLOCKDBTRACKCLICK[RX]) or ABLODSTATSDB).")
 
     def click_debounce(self, tries=3):
         """hyperdrako DB builds: {name: {raw, ms, stock_ms}} for pre, post, plock, relock (values in effect),
@@ -533,13 +603,13 @@ class Mouse:
 
     def debounce_set(self, name, code, fine=None):
         """Set one value. code: 0 = build default, 255 = stock, else a db_code() byte. Codes for 0.1 ms steps
-        need a fine build (ABLODDB / ABLODLOCKDB): refused on others, which would read them as whole ms."""
+        need a fine build (the click builds): refused on others, which would read them as whole ms."""
         if FINE_BASE <= code < 255:
             if fine is None:
                 fine = self.click_debounce()["fine"]
             if not fine:
                 raise CfgError("this build takes whole ms only (ABLODSTATSDB or an older DB build); "
-                               "flash ABLODDB / ABLODLOCKDB for 0.1 ms steps")
+                               "flash a click build (ABLODLOCKDBTRACKCLICK) for 0.1 ms steps")
         return self._db_req(0xC0 + DB_NAMES.index(name), code)
 
     def hyperfps_set(self, on):
@@ -557,7 +627,7 @@ class Mouse:
         if d["fps_presets"] is None:
             if idx not in (None, 0):
                 raise CfgError("this build (ABLODSTATSDB or an older DB build) only has hyper-fps on/off: "
-                               "use 'stock' or '20k', or flash ABLODDB / ABLODLOCKDB for the other presets")
+                               "use 'stock' or '20k', or flash a click build (ABLODLOCKDBTRACKCLICK) for the other presets")
             return self._db_req(0xC4, 0 if idx is None else 1)
         if idx is not None and idx >= d["fps_presets"]:
             raise CfgError(f"preset {FPS_PRESETS[idx][0]} is not in this build (it has {d['fps_presets']} presets)")
@@ -727,9 +797,10 @@ def script_pokes(name, pages=None):
 
 
 STATS_PAGE = 16
+SYNC_FIELDS = ("total", "c40", "c50", "big", "other", "last")
 DB_NAMES = ("pre", "post", "plock", "relock")
 HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # page 6: (Hyper stock, 20k)
-# Sensor frame-rate presets (ABLODDB / ABLODLOCKDB). Mirrors out/debounce_patch.FPS_PRESETS (a test checks it):
+# Sensor frame-rate presets (click builds). Mirrors out/debounce_patch.FPS_PRESETS (a test checks it):
 # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units). The index is saved on the mouse.
 FPS_FIELDS = ((6, 0x53), (6, 0x62), (6, 0x6D), (6, 0x6E), (7, 0x42))
 FPS_PRESETS = (
@@ -741,7 +812,8 @@ FPS_PRESETS = (
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
     ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
-    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3),
+    ("13.3k-b", 60, 1, 1))   # "-b": both multipliers 1, the frame is 07:42 x 1.25 us (13.3k-b = the 75 us frame of 13.3k). A second one (20k-b) did not fit the PINLOG diagnostic build's cave
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 SCRIPT_TEXT = {"B": "Hyper", "C": "Hyper above 6999 DPI", "D": "CE", "copy2": "Hyper off"}
@@ -1023,6 +1095,7 @@ def show_hyperdrako(m):
             print(f"  {'click mode':<13s} : left {l_}, right {r_}")
             print(f"  {'absolute pos':<13s} : {'on' if m.abs_positions() else 'off'}")
             print(f"  {'set-down':<13s} : {'reduced' if m.set_down_smoothing() else 'stock'} smoothing")
+            print(f"  {'motion path':<13s} : {m.motion_path()}")
         except CfgError:
             pass
 
@@ -1137,7 +1210,7 @@ def pincfg_text(cfg):
     return lines
 
 
-HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "set-down-smoothing", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "set-down-smoothing", "path", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -1178,6 +1251,13 @@ def do_set_hd(m, name, values, apply=True):
         new = m.abs_positions(on)
         print(f"abs: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  (saved on the mouse)"
               + ("\n  the receiver must be running patched_RXABS_RAD.hex: a stock receiver reads the totals as movement" if new else ""))
+    elif name == "path":
+        v = one().lower()
+        if v not in ("thread", "direct"):
+            raise CfgError("path is thread or direct")
+        new = m.motion_path(v == "direct")
+        print(f"path: {new}  {'OK' if new == v else 'MISMATCH'}  (saved on the mouse; "
+              + ("the read-timer interrupt runs the motion callback itself, wireless only)" if new == "direct" else "stock: a thread runs the motion callback)"))
     elif name == "set-down-smoothing":
         v = one().lower()
         if v not in ("stock", "reduced"):
@@ -1249,6 +1329,8 @@ def hd_get(m, name):
         return "on" if m.abs_positions() else "off"
     if name == "set-down-smoothing":
         return "reduced" if m.set_down_smoothing() else "stock"
+    if name == "path":
+        return m.motion_path()
     if name in ("click-mode", "click-left", "click-right"):
         l_, r_ = m.click_mode()
         return {"click-left": l_, "click-right": r_}.get(name, f"left {l_}, right {r_}")
@@ -1500,6 +1582,79 @@ def _cursor_source():
     return pos
 
 
+LAT_NAMES = {"A": "SPI read + decode (in the interrupt)", "B": "semaphore -> callback (the thread hop)", "C": "the callback's own work", "T": "read tick -> callback done"}
+
+
+def lat_summary(h):
+    """(count, mean us, p50, p90, p99, max bin) of a 12-bin histogram of 10 us bins; percentiles are bin lower edges, the last bin means >= 110 us."""
+    n = sum(h)
+    if not n:
+        return 0, None, None, None, None, None
+    mean = sum(c * (10 * i + 5) for i, c in enumerate(h)) / n
+    def pct(q):
+        acc = 0
+        for i, c in enumerate(h):
+            acc += c
+            if acc >= q * n:
+                return 10 * i
+    return n, mean, pct(0.5), pct(0.9), pct(0.99), max(i for i, c in enumerate(h) if c) * 10
+
+
+def do_latstat(m, seconds, reset=False, path=None, out=print, sleep=time.sleep):
+    """Zero the histograms (with --reset or when a path is given), collect for `seconds`, read them and print count, mean and percentiles of the four stages. Move the mouse
+    the way you play during the window. Use polling rates of 4 kHz and below: at 8 kHz the period is shorter than the longest delays and the stage timestamps overlap."""
+    if path is not None:
+        out(f"path: {m.lat_path(path)}")
+    cur = m.lat_path()
+    if reset or path is not None:
+        m.lat_hist(reset=True)
+    sleep(seconds)
+    h = m.lat_hist()
+    out(f"path {cur}, window {seconds:g} s (10 us bins; percentiles are bin edges; the last bin is >= 110 us)")
+    for name in "ABCT":
+        n, mean, p50, p90, p99, mx = lat_summary(h[name])
+        if not n:
+            out(f"  {name}  {LAT_NAMES[name]:44s} no samples")
+            continue
+        out(f"  {name}  {LAT_NAMES[name]:44s} n {n:6d}  mean {mean:5.1f} us  p50 {p50:3d}  p90 {p90:3d}  p99 {p99:3d}  max bin {mx}")
+    out("  T bins: " + " ".join(f"{c}" for c in h["T"]))
+    return h
+
+
+def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
+    """Read the sync-correction counters twice, `seconds` apart, and report the count and rate in the window. Keep the mouse moving the way you normally play
+    for part of it: the dongle only corrects when the frame arrival drifts out of its band."""
+    a = m.sync_counters(reset)
+    sleep(seconds)
+    b = m.sync_counters()
+    d = {k: (b[k] - a[k]) & 0xFFFF for k in SYNC_FIELDS if k != "last"}
+    rate = d["total"] / seconds if seconds > 0 else 0.0
+    out(f"window {seconds:g} s: {d['total']} correction frames ({rate:.2f} per second)")
+    out(f"  by value : 40 us {d['c40']}, 50 us {d['c50']}, 100..125 us {d['big']}, other {d['other']}")
+    out(f"  last value {b['last']}   counters since reset: total {b['total']}")
+    if d["total"] == 0:
+        out("  no corrections in the window: the dongle's arrival phase stayed inside its band (or the link/SOF capture was not active)")
+    return d
+
+
+def do_channels(m, seconds, reset=False, out=print, sleep=time.sleep):
+    """Read the per-channel counters twice, `seconds` apart, and report each hop-list channel's sends and unacked sends in the window (move the mouse the way you play)."""
+    a = m.chan_counters(reset)
+    sleep(seconds)
+    b = m.chan_counters()
+    out(f"window {seconds:g} s; hop list {b['list']} (MHz above 2400)")
+    tot_s = tot_u = 0
+    for i in range(5):
+        s_, u_ = (b["sent"][i] - a["sent"][i]) & 0xFFFF, (b["unacked"][i] - a["unacked"][i]) & 0xFFFF
+        tot_s += s_
+        tot_u += u_
+        name = f"{2400 + b['list'][i]} MHz (slot {i})" if i < 4 else "not in the list"
+        if s_ or i < 4:
+            out(f"  {name:22s} sends {s_:7d}  unacked {u_:6d}  ({100.0 * u_ / s_:5.2f} %)" if s_ else f"  {name:22s} no sends")
+    out(f"  all                    sends {tot_s:7d}  unacked {tot_u:6d}  ({100.0 * tot_u / tot_s:5.2f} %)" if tot_s else "  no sends in the window (the radio was idle: move the mouse)")
+    return {"sent": tot_s, "unacked": tot_u}
+
+
 def setdown_events(samples, moves):
     """samples: [(t, lift_bool)] sensor polls; moves: sorted [t] cursor-change times.
     Returns [(t_land, delay_s or None, landed_for_s)] for every lifted->landed transition."""
@@ -1685,7 +1840,7 @@ def build_parser():
     g.add_argument("name")
     s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
                                    "hyperdrako ones: (ce = competition) fps PRESET|stock, lock on|off, lock-lead US, "
-                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off, set-down-smoothing stock|reduced")
+                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off, set-down-smoothing stock|reduced, path thread|direct")
     s.add_argument("name"); s.add_argument("value", nargs="+")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
     d.add_argument("stages", nargs="+")
@@ -1735,8 +1890,8 @@ def build_parser():
     pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
     ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252; every us up to 127 on the click build, else steps of 4)")
     ll.add_argument("us", type=int)
-    sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
-                                           "ABLODLOCKDB, ABLODSTATSDB)")
+    sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: the click builds, "
+                                           "ABLODSTATSDB)")
     dbs = sub.add_parser("debounce-set", help="set click debounce (saved on the mouse): --pre/--post/--plock/--relock "
                                               "MS (0..100) | stock | default")
     for k in DB_NAMES:
@@ -1744,7 +1899,7 @@ def build_parser():
     sub.add_parser("debounce-stock", help="all four debounce values back to the firmware's own (stock behaviour)")
     sub.add_parser("debounce-default", help="all four debounce values back to the build defaults "
                                             "(eager press, post = the panel's debounce)")
-    sub.add_parser("fps-list", help="the sensor frame-rate presets (ABLODDB / ABLODLOCKDB)")
+    sub.add_parser("fps-list", help="the sensor frame-rate presets (click builds)")
     sub.add_parser("fps-status", help="the frame-rate setting saved on the mouse")
     fs = sub.add_parser("fps-set", help="sensor frame rate, saved on the mouse: 'stock' or a preset from fps-list "
                                         "(e.g. 16k, 10k, 10-20k); also writes the registers now")
@@ -1768,6 +1923,20 @@ def build_parser():
     wa.add_argument("regs", nargs="*", default=["0x07"])
     wa.add_argument("--interval", type=float, default=0.1)
     wa.add_argument("--count", type=int)
+    sy = sub.add_parser("syncstat", help="how often the dongle corrects the mouse's radio slot grid (the stock `0xAA` ACK frames), over a time window "
+                                         "(diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX])")
+    sy.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    sy.add_argument("--reset", action="store_true", help="zero the counters first")
+    ch = sub.add_parser("channels", help="sends and unacked sends per hop-list channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX])")
+    ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    ch.add_argument("--reset", action="store_true", help="zero the counters first")
+    ls = sub.add_parser("latstat", help="where the mouse's software delay goes: read tick -> SPI read -> thread hop -> motion callback (diagnostic build "
+                                         "ABLODLOCKDBTRACKCLICKLAT[RX])")
+    ls.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    ls.add_argument("--reset", action="store_true", help="zero the histograms first")
+    ls.add_argument("--path", choices=("thread", "direct"), help="set the callback path first (and zero the histograms); RAM only, thread after power-up")
+    lp = sub.add_parser("latpath", help="show or set the motion callback path of the diagnostic build: thread (stock) or direct (called from the read-timer interrupt)")
+    lp.add_argument("path", nargs="?", choices=("thread", "direct"))
     sd = sub.add_parser("setdown", help="measure the delay between landing and first cursor movement "
                                          "(Windows; research build)")
     sd.add_argument("--seconds", type=float, default=20)
@@ -1834,7 +2003,7 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = SET_ALIASES.get(a.name, a.name)
-            hv = hd_get(m, n) if n in ("fps", "abs", "set-down-smoothing") or n.startswith(("lock", "debounce", "click")) else None
+            hv = hd_get(m, n) if n in ("fps", "abs", "set-down-smoothing", "path") or n.startswith(("lock", "debounce", "click")) else None
             if hv is not None:
                 print(hv)
                 return 0
@@ -2003,6 +2172,14 @@ def main(argv=None):
             if any(r > 0x7F for r in regs):
                 raise CfgError("watch reads page-0 registers 0x00..0x7F")
             do_watch(m, regs, a.interval, a.count)
+        elif a.cmd == "latstat":
+            do_latstat(m, a.seconds, a.reset, a.path)
+        elif a.cmd == "latpath":
+            print(f"path: {m.lat_path(a.path)}")
+        elif a.cmd == "syncstat":
+            do_syncstat(m, a.seconds, a.reset)
+        elif a.cmd == "channels":
+            do_channels(m, a.seconds, a.reset)
         elif a.cmd == "setdown":
             do_setdown(m, a.seconds)
         elif a.cmd == "lod-sweep":

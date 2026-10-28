@@ -24,6 +24,10 @@ The patch (three same-size edits, no new RAM):
        * restart_timer: k_timer_start(&timer, SLEEP, K_NO_WAIT).
   2. 0x0E03B4E0: `bl btn_handler` -> `bl btn_wrap`.
   3. 0x0E03C4E4 (IPC 0x09): `bl k_timer_stop` -> `bl restart_timer`: the sleep timer also runs while connected.
+  4. 0x0E03C49A / 0x0E03C4EA: in the IPC handler (0x0E03C474), the only caller of display_on besides btn_wrap, the
+     `cbz r3, skip` that guards `display_on; screen_off = 0` becomes `b skip`: a sleeping screen is no longer woken by
+     "mouse gone" (0x08) / "mouse connected" (0x09) messages, which come with every link drop, reconnect and mouse
+     sleep. Only a dock button press wakes it. (Same size; the timer handling in those handlers is unchanged.)
 """
 import argparse
 import hashlib
@@ -41,6 +45,8 @@ TICKS_PER_S = 31250
 REGION, REGION_END = 0x0E03B3DE, 0x0E03B454          # old CE branch; its literal pool starts at REGION_END
 CALL_SITE, CMD9_SITE = 0x0E03B4E0, 0x0E03C4E4
 BTN_HANDLER, DISPLAY_ON, ENTER_SLEEP = 0x0E03B2E4, 0x0E041680, 0x0E03C1E0
+IPC_HANDLER, IPC_PUT = 0x0E03C474, 0x0E03FD98
+WAKE_SITES = ((0x0E03C49A, 0x0E03C4A4), (0x0E03C4EA, 0x0E03C4F4))      # (cbz r3 guarding display_on, where it skips to)
 K_TIMER_START, K_TIMER_STOP = 0x0E041040, 0x0E043348
 TIMER, SCREEN_OFF, MOUSE_GONE = 0x2F000F48, 0x2F003D05, 0x2F000E92
 
@@ -103,6 +109,13 @@ def bl(at, target):
     return bytes(Ks(KS_ARCH_ARM, KS_MODE_THUMB).asm(f"bl #{target:#x}", at)[0])
 
 
+def b_narrow(at, target):
+    from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
+    code = bytes(Ks(KS_ARCH_ARM, KS_MODE_THUMB).asm(f"b #{target:#x}", at)[0])
+    assert len(code) == 2, (hex(at), code.hex())
+    return code
+
+
 def load(path):
     import hexload
     base, buf, *_ = hexload.load_hex(path)
@@ -121,13 +134,18 @@ def build_edits(img, sleep_ticks):
               bl(CALL_SITE, labels["btn_wrap"])),
              ("IPC 0x09: k_timer_stop -> restart_timer", CMD9_SITE, img[CMD9_SITE - BASE:CMD9_SITE - BASE + 4],
               bl(CMD9_SITE, labels["restart_timer"]))]
+    for site, skip in WAKE_SITES:
+        old = img[site - BASE:site - BASE + 2]
+        assert old == bytes.fromhex("1bb1"), (hex(site), old.hex())           # cbz r3, skip
+        edits.append((f"IPC handler: no wake-up of a sleeping screen (cbz -> b {skip:#x})", site, old,
+                      b_narrow(site, skip)))
     return edits, labels, len(code), pad, new_region
 
 
 # ------------------------------------------------------------------------------------ checker
 class Emu:
     STUBS = {BTN_HANDLER: "btn_handler", DISPLAY_ON: "display_on", ENTER_SLEEP: "enter_sleep",
-             K_TIMER_START: "k_timer_start", K_TIMER_STOP: "k_timer_stop"}
+             K_TIMER_START: "k_timer_start", K_TIMER_STOP: "k_timer_stop", IPC_PUT: "ipc_put"}
     RAM, STACK_TOP = 0x2F000000, 0x2F008000
 
     def __init__(self, img):
@@ -164,6 +182,8 @@ class Emu:
             pass
         for i in (0, 1, 2, 3, 12):                       # caller-saved registers are clobbered by any call
             u.reg_write(self.reg(f"r{i}"), 0xDEAD0000 | i)
+        if name == "ipc_put":                            # k_msgq-style put: success
+            u.reg_write(self.reg("r0"), 0)
         u.reg_write(self.PC, u.reg_read(self.reg("lr")) | 1)
 
     def _write(self, u, access, addr, size, value, _):
@@ -223,7 +243,8 @@ def check(stock_path, patched_path, sleep_ticks, spec_path):
     expect(sb == pb and len(stock) == len(patched), "same base and size")
     expect(bytes(expected) == patched, f"patched image = stock + spec ({len(got)} bytes changed)")
     expect(all(REGION <= a < REGION_END or CALL_SITE <= a < CALL_SITE + 4 or CMD9_SITE <= a < CMD9_SITE + 4
-               for a in want), "spec only touches the old CE branch and the two call sites")
+               or any(w <= a < w + 2 for w, _ in WAKE_SITES) for a in want),
+           "spec only touches the old CE branch, the two call sites and the two wake-up guards")
     expect(labels["restart_timer"] > 0, "restart_timer found in the region")
 
     # the stock facts the patch relies on
@@ -237,6 +258,12 @@ def check(stock_path, patched_path, sleep_ticks, spec_path):
     expect(one(patched, CMD9_SITE).op_str == f"#{labels['restart_timer']:#x}", "patched: IPC 0x09 -> restart_timer")
     expect(one(patched, REGION).mnemonic == "pop" and "pc" in one(patched, REGION).op_str,
            "patched: old CE entry is a safe return")
+
+    for site, skip in WAKE_SITES:
+        expect(stock[site - BASE:site - BASE + 2] == bytes.fromhex("1bb1") and one(stock, site).mnemonic == "cbz"
+               and one(stock, site).op_str == f"r3, #{skip:#x}", f"stock: {site:#x} is cbz r3, {skip:#x} (guards display_on)")
+        expect(one(patched, site).mnemonic.startswith("b") and one(patched, site).op_str == f"#{skip:#x}"
+               and one(patched, site).mnemonic in ("b", "b.n"), f"patched: {site:#x} is an unconditional b {skip:#x}")
 
     e = Emu(patched)
     names = lambda r: [c[0] for c in r["calls"]]
@@ -265,6 +292,23 @@ def check(stock_path, patched_path, sleep_ticks, spec_path):
     st = start(r)
     expect(names(r) == ["k_timer_start"] and st[0][1][0] == TIMER and st[0][1][2:] == [sleep_ticks, 0]
            and st[0][2] == (0, 0) and clean(r), "restart_timer: k_timer_start(&timer, SLEEP, K_NO_WAIT)")
+    # the IPC handler: messages 0x08 (mouse gone) and 0x09 (mouse connected), screen off and on, stock against patched
+    MSG = Emu.RAM + 0x7000
+    es = Emu(stock)
+    for cmd in (8, 9):
+        for off in (0, 1):
+            outs = []
+            for em in (es, e):
+                em.u.mem_write(MSG, bytes([0x55, 0xAA, cmd, 0]))
+                outs.append(em.call(IPC_HANDLER, r0=MSG, screen_off=off))
+            rs, rp = outs
+            timer = "k_timer_stop" if cmd == 9 else None
+            exp_p = [("k_timer_start" if (cmd == 9 and c == "k_timer_stop") else c) for c in names(rs) if c != "display_on"]
+            expect(("display_on" in names(rs)) == bool(off) and "display_on" not in names(rp)
+                   and names(rp) == exp_p and rp["screen_off"] == off and rp["saved_ok"] and rp["sp_ok"]
+                   and rs["screen_off"] == 0,
+                   f"IPC {cmd:#04x}, screen {'off' if off else 'on'}: stock {'wakes it' if off else 'leaves it on'}; "
+                   f"patched never calls display_on and keeps screen_off = {off}, same other calls")
     # the old CE entry, reached with btn_handler's frame (push {r3, r4, r5, lr})
     u = e.u
     sp = Emu.STACK_TOP - 0x100

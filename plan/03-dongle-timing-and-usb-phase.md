@@ -3,7 +3,7 @@
 ## Why
 The model (out/analysis/pipeline_model.md) has one stage nothing synchronises: the wait between a frame arriving at the dongle and the host's next USB poll (high speed, every 125 us). Estimated 0 to 125 us, average ~62 us, with a slow
 sweep if the mouse's slot clock and the host's USB clock differ. Plus the dongle's own thread chain (radio ISR -> ring queue -> dispatcher -> protocol thread -> forwarding thread -> USB submit), estimated 10 to 30 us.
-Both are hypotheses (H). Old notes claimed the dongle's radio cycle is locked to the USB frame; the mouse never retimes its grid from what it hears, so the dongle follows the mouse -- to be confirmed by the log.
+Both are hypotheses (H). Old notes claimed the dongle's radio cycle is locked to the USB frame. Reading the dongle (2026-10-27, `out/analysis/sync_map.md`): it measures the host SOF phase and sends the mouse a grid correction (`0xAA` in the ACK payload) when out of bounds, and nudges its own slot timer about 19 us per slot from each received frame. So some SOF-to-radio locking exists; what is missing is whether the USB submit is aligned, which the log is to show.
 
 ## Step 1: timing log (measurement only, no behaviour change)
 * Same pattern as `radiolog` and `pinlog`: a ring in the unused ring-queue area (queues 2..6, 5 x 0x280 bytes), a few cave commands to start / stop / dump, `ko1 cfg rxlog start|show`.
