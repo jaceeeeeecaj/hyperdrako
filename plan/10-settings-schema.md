@@ -29,4 +29,4 @@ A new setting then costs one registry entry plus its firmware command; front end
 * Steps 1 and 2 for the existing settings, no behaviour change.
 * Then the generated README table (step 3).
 
-Status: idea only, nothing built.
+Status (2026-10-28): steps 1 and 2 built for the existing settings: `registry()`, `schema [--json]`, `options`, `dump`, `apply`, `preset ...` in `ko1_cfg.py`, with tests. Not built yet: `get/set --json`, `info --json`, `serve`, generated argparse and README table (step 3).

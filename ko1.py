@@ -7,6 +7,8 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
+  ko1 install [mouse|dongle|all]    guided update: fetch stock, build + check, back up, flash (the main builds; --dry-run, --yes)
+  ko1 e2e    smoke|compare ...      fast host-only end-to-end check of mouse + dongle + PC (about 10 s), and run-to-run comparison
   ko1 fw     <command> ...          flasher: list | info | flash | verify | dump | enter-bl | exit-bl
                                     (receiver: ko1 fw --device receiver ...)
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
@@ -77,6 +79,23 @@ def spec_path(profile):
     sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
 
 
+def check_deps():
+    """The checks need unicorn, capstone and keystone; say so before building, not in a traceback after."""
+    missing = []
+    for mod in ("unicorn", "capstone", "keystone"):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(mod)
+    if missing:
+        print(f"The checks need the {', '.join(missing)} package(s), which are not installed.\n"
+              "  Windows:      .\\setup.ps1   (or: python ko1_setup.py), then run this again\n"
+              "  Linux/macOS:  pip install unicorn capstone keystone-engine\n"
+              "Nothing was sent to any device. (--no-check skips the checks; not recommended.)", file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_patch(argv):
     import argparse
     ap = argparse.ArgumentParser(
@@ -89,6 +108,8 @@ def cmd_patch(argv):
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",
                     help="skip the independent verification step (the emulation checks; the patch is still applied)")
     a = ap.parse_args(argv)
+    if not a.no_check and not check_deps():
+        return 1
     if a.items[0].upper() in RX_PROFILES:
         if len(a.items) != 3 or a.output:
             ap.error(f"receiver profile: ko1 patch {a.items[0].upper()} CPUAPP.hex CPURAD.hex  (no -o; writes "
@@ -395,6 +416,136 @@ def cmd_build_exe(argv):
     return 0
 
 
+MAIN_MOUSE = "ABLODLOCKDBTRACKCLICKRX"          # what `ko1 install` builds: the recommended pair, one place to change
+MAIN_DONGLE = "RXLAYOUTABSSOF"                  # writes patched_RXLAYOUT_APP.hex + patched_RXABSSOF_RAD.hex
+
+
+def stock_dir():
+    return os.path.join(os.getcwd() if getattr(sys, "frozen", False) else base_dir(), "official-firmware")
+
+
+def _sha(path):
+    import hashlib
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def ensure_stock(files):
+    """files: [(name, sha256)]. Download what is missing; refuse a file whose hash is wrong. Returns the paths."""
+    d, paths = stock_dir(), []
+    missing = [(n, h) for n, h in files if not os.path.exists(os.path.join(d, n))]
+    if missing:
+        print(f"fetching the official firmware ({', '.join(n for n, _ in missing)})...")
+        rc = cmd_fetch(["--receiver", "-o", d] if any("dongle" in n for n, _ in missing) else ["-o", os.path.join(d, missing[0][0])])
+        if rc:
+            sys.exit(rc)
+    for n, h in files:
+        p = os.path.join(d, n)
+        if _sha(p) != h:
+            sys.exit(f"{p} is not the official file (SHA-256 differs); delete it and run again to fetch it.")
+        paths.append(p)
+    return paths
+
+
+def _fw(args):
+    """ko1_flash.main with its SystemExit turned into False (its message is printed)."""
+    import ko1_flash
+    try:
+        ko1_flash.main(args)
+        return True
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            print(e.code if isinstance(e.code, str) else f"flash tool exited with {e.code}", file=sys.stderr)
+            return False
+        return True
+
+
+def install_target(name, dry_run, yes, backup, ask=None):
+    ask = ask or input
+    import time
+    import ko1_flash
+    mouse = name == "mouse"
+    dev = [] if mouse else ["--device", "receiver"]
+    print(f"\n=== {name}: {MAIN_MOUSE if mouse else MAIN_DONGLE} ===")
+    print("[1/5] official firmware")
+    stocks = ensure_stock([(STOCK_NAME, STOCK_SHA256)] if mouse else [RX_STOCK["APP"], RX_STOCK["RAD"]])
+    print("[2/5] build and check the patched firmware")
+    if not check_deps():
+        return False
+    if mouse:
+        outs = [f"patched_{MAIN_MOUSE}.hex"]
+        rc = cmd_patch([MAIN_MOUSE, stocks[0], "-o", outs[0]])
+    else:
+        outs = ["patched_RXLAYOUT_APP.hex", "patched_RXABSSOF_RAD.hex"]
+        rc = cmd_patch([MAIN_DONGLE] + stocks)
+    if rc:
+        print(f"{name}: the build or its checks failed; nothing was sent to the device.", file=sys.stderr)
+        return False
+    for o in outs:
+        print(f"  {o}  sha256 {_sha(o)[:8]}")
+    print("[3/5] device check (read only)")
+    if dry_run:
+        print("  dry run: skipping the device")
+        return _fw(dev + ["flash"] + outs + ["--dry-run"])
+    if not _fw(dev + ["info"]):
+        print(f"{name}: not found or not answering; nothing was changed.", file=sys.stderr)
+        return False
+    stop = ("The mouse stops working (the pointer is dead) for about a minute; keep a keyboard handy."
+            if mouse else "The dongle, and with it the wireless mouse, stops working for about a minute.")
+    print(f"\nNext: {'back up the current firmware, then ' if backup else ''}erase and flash {name}. {stop}"
+          "\nDo not unplug anything until it says Done.")
+    if not yes and ask("Type YES to continue: ") != "YES":
+        print("aborted; nothing was changed.")
+        return False
+    if backup:
+        print("[4/5] backup")
+        stem = os.path.join("backups", f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
+        os.makedirs("backups", exist_ok=True)
+        likes = sum((["--like", p] for p in stocks), [])
+        if not _fw(dev + ["--yes", "dump", "-o", stem + ".hex" if mouse else stem] + likes):
+            print("backup failed; nothing was flashed.", file=sys.stderr)
+            return False
+        saved = [stem + ".hex"] if mouse else [stem + "_app.hex", stem + "_rad.hex"]
+        for b, st in zip(saved, stocks):
+            same = ko1_flash.load_hex(b)[1] == ko1_flash.load_hex(st)[1]
+            print(f"  {b}: {'identical to the official firmware' if same else 'differs from the official firmware (patched firmware was on it)'}")
+    else:
+        print("[4/5] backup skipped (--no-backup)")
+    print("[5/5] flash and verify")
+    if not _fw(dev + ["--yes", "flash"] + outs):
+        print(f"\n!! {name} did not finish. If it is dead or stuck in the bootloader do NOT unplug it: "
+              f"run `ko1 install {name}` again.", file=sys.stderr)
+        return False
+    print(f"{name}: done.")
+    return True
+
+
+def cmd_install(argv):
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="ko1 install",
+        description=f"Guided update with the main builds (mouse {MAIN_MOUSE}, dongle {MAIN_DONGLE}): fetches the official "
+                    "firmware, builds and checks the patch, backs up what is on the device, flashes and verifies. "
+                    "Asks for YES before anything is changed.")
+    ap.add_argument("target", nargs="?", choices=("mouse", "dongle", "all"), help="default: ask")
+    ap.add_argument("--dry-run", action="store_true", help="fetch, build and check, validate the images; touch no device")
+    ap.add_argument("--yes", action="store_true", help="do not ask for YES (unattended)")
+    ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
+    a = ap.parse_args(argv)
+    target = a.target
+    if not target:
+        print("What to update?\n  1  mouse\n  2  dongle (receiver)\n  3  both (mouse first, then the dongle)")
+        target = {"1": "mouse", "2": "dongle", "3": "all"}.get(input("Choice [1/2/3]: ").strip())
+        if not target:
+            print("no choice made.")
+            return 2
+    for name in ("mouse", "dongle") if target == "all" else (target,):
+        if not install_target(name, a.dry_run, a.yes, not a.no_backup):
+            return 1
+    if not a.dry_run:
+        print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
+    return 0
+
+
 def usage():
     print(__doc__)
 
@@ -415,11 +566,14 @@ def main(argv=None):
         import ko1_cfg
         ko1_cfg.main(rest)
         return 0
+    if cmd == "e2e":
+        import ko1_e2e
+        return ko1_e2e.main(rest) or 0
     if cmd == "soak":
         import ko1_soak
         return ko1_soak.main(rest) or 0
     table = {"patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
-             "fetch": cmd_fetch, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
+             "fetch": cmd_fetch, "install": cmd_install, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
     if cmd in table:
         return table[cmd](rest)
     print(f"unknown command {cmd!r}\n", file=sys.stderr)

@@ -1,6 +1,6 @@
 # Receiver radio-core hook for absolute positions (`RXHOOK0`, `RXABS`)
 
-**Status:** `RXHOOK0` and `RXABS` are flashed and working on the user's receiver (stock mouse). The mouse side (running totals, setting `abs`, default off) is in the click build
+**Status:** `RXHOOK0` and `RXABS` are flashed and working on the user's receiver (stock mouse). The mouse side (running totals, setting `abs`, on by default in a fresh settings block) is in the click build
 (`ABLODLOCKDBTRACKCLICK[RX]`) and checked in emulation; **not yet flashed**. Design: `out/analysis/abs_position.md`. The Cpuapp (screen) image is not touched.
 
 ## What is changed
@@ -55,7 +55,7 @@ entry for stock-format frames and the reference model's `delta` for totals frame
 every write is inside the dispatcher's frame, the stack or the 6 baseline bytes. The test suite also checks that the specs and hexes regenerate byte for byte, that a wrong function and
 the stock image fail, and that the longer image flashes and verifies on the simulated receiver.
 
-## The mouse side (click build, setting `abs`, off by default)
+## The mouse side (click build, setting `abs`, on by default in a fresh settings block)
 
 * `ko1 cfg abs on|off` (also `set abs on`, `get abs`; saved on the mouse with the other settings; `click-reset` turns it off). **Turn it on only after the receiver runs `RXABS`**: a stock
   receiver reads the totals as movement.

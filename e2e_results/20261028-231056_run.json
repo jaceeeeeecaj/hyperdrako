@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "time": "2026-10-28T23:10:56",
+  "label": "",
+  "host": {
+    "platform": "linux"
+  },
+  "device": {
+    "profile": 1,
+    "mouse_fw": "1.9.2.5",
+    "battery_pct": 41,
+    "polling": 2000,
+    "dpi_now": 800,
+    "sensor": 2,
+    "receiver_fw": "1.9.2.5",
+    "settings": {
+      "polling": 2000,
+      "dpi": [
+        "400",
+        "800",
+        "1600",
+        "3200",
+        "6400"
+      ],
+      "dpi-active": 2,
+      "lod-raw": 138,
+      "angle-snap": false,
+      "motion-sync": false,
+      "ripple": false,
+      "hyper": false,
+      "competition": false,
+      "dpi-xy": false,
+      "angle-tune": 0,
+      "sleep": 5,
+      "speed-click": [
+        true,
+        true
+      ],
+      "debounce": {
+        "pre": "0",
+        "post": "2",
+        "plock": "0",
+        "relock": "10"
+      },
+      "fps": "13.3k",
+      "lock": true,
+      "lock-lead": 86,
+      "lock-track": true,
+      "click-mode": {
+        "left": "safe",
+        "right": "safe"
+      },
+      "abs": true,
+      "set-down-smoothing": "reduced",
+      "path": "direct"
+    },
+    "features": [
+      "debounce",
+      "lock",
+      "click",
+      "sync",
+      "chan"
+    ]
+  },
+  "after": {
+    "battery_pct": 41
+  },
+  "capture": {
+    "wanted_seconds": 8,
+    "seconds_seen": 29,
+    "min_speed_cm_s": 25.0
+  },
+  "metrics": {
+    "intervals": 0
+  },
+  "verdict": "FAIL",
+  "reasons": [
+    "not enough fast, steady motion to judge (0 s of 8 s): move in fast circles; the capture ignores slow seconds"
+  ]
+}

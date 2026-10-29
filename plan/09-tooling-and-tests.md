@@ -10,6 +10,8 @@
 
 * `work/flow_map.py` -- static flow map (functions, call edges incl. veneers / RAM-code addresses / function-pointer literals, interrupt roots, peripherals per function) for the mouse and dongle images; `out/analysis/dongle_flow.md` has the first results.
 
+* `ko1 e2e smoke|compare` (`ko1_e2e.py`, `README_e2e.md`): host-only end-to-end check (~10 s) of the report stream plus the device state, results as JSON, run-to-run comparison with noise allowances. Tests: synthetic streams and the fake device.
+
 ## Rules for new work
 1. A reference model and a mutation check for every new function (a deliberately wrong build must fail); check the stock-equivalence of everything that is not meant to change.
 2. A write guard: new code writes only the allowed RAM.

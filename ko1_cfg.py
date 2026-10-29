@@ -334,7 +334,7 @@ class Mouse:
         return bool(r)
 
     def abs_positions(self, on=None):
-        """Absolute positions (ABLODLOCKDBTRACKCLICK[RX], saved with the other settings, off by default): the mouse sends running totals of dx and dy
+        """Absolute positions (ABLODLOCKDBTRACKCLICK[RX], saved with the other settings, on by default in a fresh settings block): the mouse sends running totals of dx and dy
         (header bit 3 set) and the receiver (RXABS) turns them into deltas, so a lost frame costs no counts. **Only turn it on after flashing
         patched_RXABS_RAD.hex to the receiver**: a stock receiver reads the totals as deltas. on=None asks. Returns the state."""
         if self.lock_switches() is None:
@@ -360,7 +360,7 @@ class Mouse:
         return "direct" if r else "thread"
 
     def set_down_smoothing(self, reduced=None):
-        """Set-down smoothing (ABLODLOCKDBTRACKCLICK[RX], saved, stock by default): "reduced" makes the 2 kHz and up sensor scripts write 0x02 instead of
+        """Set-down smoothing (ABLODLOCKDBTRACKCLICK[RX], saved, reduced by default in a fresh settings block): "reduced" makes the 2 kHz and up sensor scripts write 0x02 instead of
         0x90 to sensor page 0x0C reg 0x4D, the shorter set-down window the 1 kHz script already uses. The new value is also written to the running
         sensor (the scripts only run again on a mode or DPI change). reduced=None asks. Returns the state."""
         if self.lock_switches() is None:
@@ -449,7 +449,7 @@ class Mouse:
         return CLICK_MODES[sw[1]], CLICK_MODES[sw[2]]
 
     def click_reset(self):
-        """Back to the click build's defaults: lead 80 us, idle tracking on, stock clicks (saved)."""
+        """Back to the click build's defaults (saved): lead 80 us, idle tracking on, stock clicks, reduced set-down smoothing, direct motion path, absolute positions on."""
         if self.lock_switches() is None:
             raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
         if self._stats_req(0xEF)[6] != 1:
@@ -751,7 +751,7 @@ def row(label, fn):
         v = fn()
     except CfgError as e:
         v = "n/a (" + str(e).split(" (last")[0] + ")"
-    print(f"  {label:<13s} : {v}")
+    print(f"  {label:<18s} : {v}")
 
 
 def fmt_dpi_now(m):
@@ -1044,22 +1044,64 @@ def fmt_lod(v):
             "treats it as 1 mm or ignores it)")
 
 
+def click_speed_note(m):
+    """A warning line when the fast or safe click mode is on while a Speed Click slot is off (clicks have not worked on a mouse in that
+    combination: plan/01-click-path.md), else None. Never raises: a firmware without the click modes simply has nothing to warn about."""
+    try:
+        l_, r_ = m.click_mode()
+        sc = m.speed_click()
+    except CfgError:
+        return None
+    if (l_ != "stock" or r_ != "stock") and not all(sc):
+        return ("WARNING: click mode " + (f"left {l_}, right {r_}") + " with Speed Click off: clicks do not work in this combination. "
+                "Run `ko1 cfg set speed-click on` or `ko1 cfg set click-mode stock` (setting either one fixes the other from now on).")
+    return None
+
+
+def couple_after_speed_click(m, out=print):
+    """Speed Click off with a fast or safe click mode does not work (plan/01-click-path.md): put the click modes back to stock."""
+    try:
+        l_, r_ = m.click_mode()
+    except CfgError:
+        return                                   # no click modes in this firmware
+    if (l_ != "stock" or r_ != "stock") and not all(m.speed_click()):
+        m.click_mode("both", "stock")
+        out(f"click-mode: left {l_}, right {r_} -> stock  (fast and safe do not work with Speed Click off)")
+
+
+def couple_after_click_mode(m, out=print):
+    """A fast or safe click mode needs Speed Click on: turn it on if it is not."""
+    try:
+        l_, r_ = m.click_mode()
+        sc = m.speed_click()
+    except CfgError:
+        return
+    if (l_ != "stock" or r_ != "stock") and not all(sc):
+        m.set_speed_click(True, True)
+        out("speed-click: " + " ".join("on" if x else "off" for x in sc) + " -> on  (fast and safe need Speed Click)")
+
+
 def show(m):
+    """Every row is labelled with the exact name `get`/`set` take (`ko1 cfg options` lists the values)."""
     # The first query is allowed to raise: if it gets no reply at all the link is down
     # (mouse asleep / out of range) and there is no point retrying every row.
     print(f"profile {m.profile} of {m.profile_count()}")
-    row("current dpi", lambda: fmt_dpi_now(m))
+    row("dpi-now", lambda: fmt_dpi_now(m))
     row("polling", lambda: f"{m.polling()} Hz")
-    row("dpi stages", lambda: fmt_stages(m) + "   ([ ] = active)")
+    row("dpi", lambda: fmt_stages(m) + "   ([ ] = active)")
     row("lod", lambda: fmt_lod(m.lod_raw()))
     for name in BOOLS:
         row(name, lambda name=name: "on" if m.flag(name) else "off")
     row("angle-tune", m.angle_tune)
     row("sleep", lambda: fmt_sleep(m))
-    row("speed click", lambda: (lambda t: ("on" if t[0] else "off") if t[0] == t[1] else
+    row("speed-click", lambda: (lambda t: ("on" if t[0] else "off") if t[0] == t[1] else
                                 f"slot 1 {'on' if t[0] else 'off'}, slot 2 {'on' if t[1] else 'off'}")(m.speed_click()))
-    row("debounce", lambda: f"{m.debounce()} ms (panel setting)")
+    row("panel-debounce", lambda: f"{m.debounce()} ms (panel setting)")
     show_hyperdrako(m)
+    note = click_speed_note(m)
+    if note:
+        print(note)
+    print("(the left column is the name for `ko1 cfg get|set NAME`; `ko1 cfg options` lists what each takes)")
 
 
 def show_hyperdrako(m):
@@ -1077,27 +1119,434 @@ def show_hyperdrako(m):
     print("hyperdrako")
     if d is not None:
         tag = lambda k: {255: " (stock)", 0: " (default)"}.get(d[k]["raw"], "")
-        print(f"  {'click timing':<13s} : " + ", ".join(f"{k} {fmt_ms(d[k]['us'])}{tag(k)}" for k in DB_NAMES))
+        row("debounce", lambda: ", ".join(f"{k} {fmt_ms(d[k]['us'])}{tag(k)}" for k in DB_NAMES))
         if d.get("fps") is not None:
             f = d["fps"]
-            print(f"  {'frame rate':<13s} : " + ("stock (each mode's own)" if f == "stock"
-                                               else f"{FPS_PRESETS[f][0]}: {fps_text(f)}"))
+            row("fps", lambda: "stock (each mode's own)" if f == "stock" else f"{FPS_PRESETS[f][0]}: {fps_text(f)}")
         elif d.get("hyperfps") is not None:
-            print(f"  {'hyper-fps':<13s} : {'on' if d['hyperfps'] else 'off'}")
+            row("fps", lambda: "20k (hyper-fps on)" if d["hyperfps"] else "stock (hyper-fps off)")
     if lock is not None:
-        print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
+        row("lock", lambda: "on" if lock[0] else "off")
+        row("lock-lead", lambda: f"{lock[1]} us")
         try:
-            print(f"  {'idle tracking':<13s} : {'on' if m.lock_track() else 'off'}")
+            row("lock-track", lambda: "on" if m.lock_track() else "off")
         except CfgError:
             pass
         try:
             l_, r_ = m.click_mode()
-            print(f"  {'click mode':<13s} : left {l_}, right {r_}")
-            print(f"  {'absolute pos':<13s} : {'on' if m.abs_positions() else 'off'}")
-            print(f"  {'set-down':<13s} : {'reduced' if m.set_down_smoothing() else 'stock'} smoothing")
-            print(f"  {'motion path':<13s} : {m.motion_path()}")
+            row("click-mode", lambda: f"left {l_}, right {r_}")
+            row("abs", lambda: "on" if m.abs_positions() else "off")
+            row("set-down-smoothing", lambda: "reduced" if m.set_down_smoothing() else "stock")
+            row("path", m.motion_path)
         except CfgError:
             pass
+
+
+# ---------------------------------------------------------------- the settings registry
+# One entry per setting: the single source for `options`, `schema`, and the dump/apply/preset commands.
+# Fields: name, aliases, parts (names that set a piece of it), group, label, help, type
+#   (bool | enum | int | stages | multi | pair), the type's own fields (values, min, max, unit, fields),
+#   get (readable with `get`), set ("set" = `set NAME VALUE`, else the command that changes it, None = read only),
+#   saved (persists on the mouse), requires (what the firmware must have), default (None = unknown), preset
+#   (part of dump/apply), risk (a note for settings not yet tried on a mouse).
+SCHEMA_VERSION = 1
+
+
+def _e(name, group, label, type_, help="", get=True, set="set", saved=True, requires=(), default=None,
+       aliases=(), parts=(), preset=True, risk=None, **kw):
+    d = dict(name=name, aliases=list(aliases), parts=list(parts), group=group, label=label, help=help, type=type_,
+             get=get, set=set, saved=saved, requires=list(requires), default=default, preset=preset, risk=risk)
+    d.update(kw)
+    return d
+
+
+def registry():
+    """The settings, in the order `show` prints them and `apply` writes them (a function: the fps list is read late)."""
+    P, H = "panel", "hyperdrako"
+    onoff = dict(values=["on", "off"])
+    R = [
+        _e("polling", P, "Polling rate", "enum", "report rate", values=[str(h) for h in sorted(POLL_CODE)], unit="Hz"),
+        _e("dpi", P, "DPI stages", "stages", "the stage list; XxY for separate axes",
+           set="ko1 cfg dpi 800 1600 6400x3200", min=1, max=MAX_STAGES),
+        _e("dpi-active", P, "Active DPI stage", "int", "which stage is in use", set="ko1 cfg dpi-active N", min=1, max=MAX_STAGES),
+        _e("dpi-now", P, "DPI in use", "text", "the DPI in use right now", set=None, saved=False, preset=False),
+        _e("lod", P, "Lift-off distance", "enum", "the three firmware presets", values=["0.7", "1", "2"], unit="mm", preset=False),
+        _e("lod-mm", P, "Lift-off distance (estimate)", "number", "an estimate in mm", requires=["lod_research"], preset=False, unit="mm"),
+        _e("lod-raw", P, "Lift-off code", "int", "the saved byte, as the sensor register 0x18:0x7A gets it; below 0x80 needs the research build",
+           min=0, max=255),
+        _e("angle-snap", P, "Angle snapping", "bool"),
+        _e("motion-sync", P, "Motion sync", "bool"),
+        _e("ripple", P, "Ripple control", "bool"),
+        _e("hyper", P, "Hyper mode", "bool", "the sensor's Hyper mode"),
+        _e("competition", P, "Competition mode", "bool", aliases=["ce"]),
+        _e("dpi-xy", P, "Separate X/Y DPI", "bool"),
+        _e("angle-tune", P, "Angle tuning", "int", min=-30, max=30),
+        _e("sleep", P, "Sleep timeout", "int", "idle time before the mouse sleeps", min=1, max=30, unit="min"),
+        _e("speed-click", P, "Speed Click", "pair", "per button slot; on by default in the click builds. Setting it off also sets click-mode stock (fast and safe do not work without it)",
+           default=[True, True], fields=["slot 1", "slot 2"]),
+        _e("panel-debounce", P, "Panel debounce", "int", "the web panel's own debounce", set=None, preset=False, unit="ms"),
+        _e("profile", P, "Active profile", "int", "which profile is active", set="ko1 cfg profile N", saved=True,
+           min=1, max=3, preset=False),
+        _e("battery", P, "Battery", "int", "percent", set=None, saved=False, preset=False, unit="%"),
+        _e("debounce", H, "Click debounce", "multi", "pre, post, plock, relock; each ms 0..100, 'stock' or 'default'",
+           parts=["debounce-pre", "debounce-post", "debounce-plock", "debounce-relock"],
+           requires=["debounce"], default="default", fields=list(DB_NAMES), unit="ms"),
+        _e("fps", H, "Sensor frame rate", "enum", "`ko1 cfg fps-list` explains the presets", requires=["debounce"],
+           default="stock", values=["stock"] + [p[0] for p in FPS_PRESETS]),
+        _e("lock", H, "Phase lock", "bool", "the sensor read timed just before each radio frame", requires=["lock"], default=True,
+           saved=True),
+        _e("lock-lead", H, "Phase lock lead", "int", "how early the read starts; every us up to 127 on the click build",
+           requires=["lock"], default=LOCK_LEAD_DEFAULT, min=0, max=252, unit="us"),
+        _e("lock-track", H, "Idle tracking", "bool", "idle tracking of the read phase", requires=["lock", "click"], default=True),
+        _e("click-mode", H, "Click mode", "pair", "per button; fast or safe also turns Speed Click on (they need it)", requires=["click"], default=["stock", "stock"],
+           parts=["click-left", "click-right"], fields=["left", "right"], values=list(CLICK_MODES)),
+        _e("abs", H, "Absolute positions", "bool", "running totals instead of deltas; the dongle needs the matching radio core",
+           requires=["click"], default=False),
+        _e("set-down-smoothing", H, "Set-down smoothing", "enum", "reduced = the shorter set-down window", requires=["click"],
+           default="stock", values=["stock", "reduced"], aliases=["set-down"]),
+        _e("path", H, "Motion path", "enum", "direct = the read-timer interrupt runs the motion callback itself (wireless only)",
+           requires=["click"], default="thread", values=["thread", "direct"]),
+        _e("stats", H, "Telemetry counting", "bool", "stats builds only; off after power-up", get=False, saved=False,
+           requires=["stats"], preset=False),
+    ]
+    return R
+
+
+def schema():
+    """The registry as a JSON-ready dict: schema_version, a content hash, and the settings."""
+    import hashlib, json
+    R = registry()
+    h = hashlib.sha256(json.dumps(R, sort_keys=True).encode()).hexdigest()[:16]
+    return {"schema_version": SCHEMA_VERSION, "hash": h, "settings": R}
+
+
+def find_setting(name):
+    name = SET_ALIASES.get(name, name)
+    for r in registry():
+        if name == r["name"] or name in r["aliases"] or name in r["parts"]:
+            return r
+    return None
+
+
+def value_text(r):
+    """Accepted values as one line for `options`."""
+    t = r["type"]
+    unit = f" ({r['unit']})" if r.get("unit") else ""
+    if t == "bool":
+        return "on off"
+    if t == "enum":
+        return " ".join(r["values"]) + (unit if r.get("unit") else "")
+    if t == "int":
+        return f"{r['min']}..{r['max']}{unit}" if "min" in r else ""
+    if t == "stages":
+        return f"{r['min']} to {r['max']} stages, XxY for separate axes"
+    if t == "pair":
+        vals = " ".join(r["values"]) if r.get("values") else "on off"
+        return vals + (f" (for {' and '.join(r['fields'])}, or one value for both)" if r.get("values") else ", or two values: 'on off'")
+    if t == "multi":
+        return "PRE POST PLOCK RELOCK (ms 0..100, or stock / default for each) | stock | default"
+    return ""
+
+
+def do_options(name=None, out=print):
+    """`options` lists every setting; `options NAME` (or `set NAME` with no value) shows one."""
+    import shutil, textwrap
+    if name:
+        r = find_setting(name)
+        if r is None:
+            raise CfgError(f"no setting {name!r}; `ko1 cfg options` lists them")
+        out(name)
+        part = name in r["parts"]
+        out(f"  values : {('ms 0..100, stock or default' if r['type'] == 'multi' else 'stock fast safe') if part else value_text(r) or '(none, read only)'}")
+        out(f"  read   : {'ko1 cfg get ' + name if r['get'] else '-'}")
+        out(f"  change : {('ko1 cfg set ' + name + ' VALUE') if r['set'] == 'set' else r['set'] or '-'}")
+        out(f"  saved  : {'on the mouse' if r['saved'] else 'no (live only / read only)'}")
+        if r["default"] is not None:
+            out(f"  default: {r['default']}")
+        if r["requires"]:
+            out(f"  needs  : {', '.join(r['requires'])}")
+        notes = [r["help"]] + ([f"also {' '.join(r['parts'])}"] if r["parts"] else []) + \
+                ([f"alias {' '.join(r['aliases'])}"] if r["aliases"] else [])
+        out(f"  note   : {'; '.join(n for n in notes if n)}")
+        return
+    rows = registry()
+    w = max(len(r["name"]) for r in rows)
+    width = max(shutil.get_terminal_size((100, 24)).columns, 60)
+    group = None
+    for r in rows:
+        if r["group"] != group:
+            group = r["group"]
+            out("panel settings (any firmware):" if group == "panel" else "hyperdrako settings (patched mouse firmware):")
+        flag = "w" if not r["get"] else "rw" if r["set"] == "set" else "r"
+        tail = value_text(r) or r["help"]
+        if r["set"] not in ("set", None):
+            tail += f"   [change with: {r['set']}]"
+        lines = textwrap.wrap(tail, max(width - w - 8, 30)) or [""]
+        out(f"  {r['name']:<{w}s}  {flag:<2s}  {lines[0]}")
+        for extra in lines[1:]:
+            out(f"  {'':<{w}s}      {extra}")
+    out("rw = get and set; r = get only (its own command changes it, if any); w = set only. "
+        "`ko1 cfg options NAME` for details; `ko1 cfg schema --json` for front ends.")
+
+
+# ---------------------------------------------------------------- dump / apply / presets
+PRESET_FORMAT = 1
+
+
+def _db_text(x):
+    raw = x["raw"]
+    return "stock" if raw == 255 else "default" if raw == 0 else f"{code_us(raw) / 1000:g}"
+
+
+def read_typed(m, name):
+    """The setting as a JSON-ready value, in the form apply_typed() takes back."""
+    if name == "polling":
+        return m.polling()
+    if name == "dpi":
+        return [fmt_stage(s) for s in m.stages()]
+    if name == "dpi-active":
+        return m.active_stage()
+    if name == "lod-raw":
+        return m.lod_raw()
+    if name in BOOLS:
+        return bool(m.flag(name))
+    if name == "angle-tune":
+        return m.angle_tune()
+    if name == "sleep":
+        s = m.sleep_seconds()
+        return s // 60 if s not in (0, 0xFFFF, 0xFF00) else None
+    if name == "speed-click":
+        return [bool(x) for x in m.speed_click()]
+    if name == "debounce":
+        d = m.click_debounce()
+        return {k: _db_text(d[k]) for k in DB_NAMES}
+    if name == "fps":
+        return fps_short(m.click_debounce())
+    if name == "lock":
+        return bool(m.lock_status()[0])
+    if name == "lock-lead":
+        return m.lock_status()[1]
+    if name == "lock-track":
+        return bool(m.lock_track())
+    if name == "click-mode":
+        l_, r_ = m.click_mode()
+        return {"left": l_, "right": r_}
+    if name == "abs":
+        return bool(m.abs_positions())
+    if name == "set-down-smoothing":
+        return "reduced" if m.set_down_smoothing() else "stock"
+    if name == "path":
+        return m.motion_path()
+    raise CfgError(f"{name} is not part of a preset")
+
+
+def dump_settings(m, features=None):
+    """{name: value} of every preset setting this firmware has. A query that gets no answer is left out.
+    features: the firmware features known to be present ("debounce", "lock", "click"); settings that need
+    another one are not asked for at all (a failed query on the radio link costs seconds). None asks for everything."""
+    out = {}
+    for r in registry():
+        if not r["preset"]:
+            continue
+        if features is not None and any(q not in features for q in r["requires"]):
+            continue
+        try:
+            v = read_typed(m, r["name"])
+        except CfgError:
+            continue
+        if v is not None:
+            out[r["name"]] = v
+    return out
+
+
+def validate_typed(name, v):
+    """Check a preset value against the registry before anything is written; returns it normalised."""
+    r = find_setting(name)
+    if r is None or not r["preset"]:
+        raise CfgError(f"{name!r} is not a preset setting")
+    t, bad = r["type"], lambda why: CfgError(f"{name}: {why}")
+    if t == "bool":
+        if not isinstance(v, bool):
+            raise bad("expected true or false")
+    elif t == "int":
+        if isinstance(v, bool) or not isinstance(v, int) or not r["min"] <= v <= r["max"]:
+            raise bad(f"expected a whole number {r['min']}..{r['max']}")
+    elif t == "enum":
+        v = str(v).lower()
+        if v not in r["values"]:
+            raise bad(f"expected one of {' '.join(r['values'])}")
+        if name == "polling":
+            v = int(v)
+    elif t == "stages":
+        if not isinstance(v, list) or not r["min"] <= len(v) <= r["max"]:
+            raise bad(f"expected a list of {r['min']}..{r['max']} stages")
+        try:
+            v = [fmt_stage(parse_stage(str(x))) for x in v]
+        except ValueError:
+            raise bad("stages look like 800 or 6400x3200") from None
+    elif t == "multi":
+        if not isinstance(v, dict) or set(v) != set(DB_NAMES):
+            raise bad(f"expected an object with {', '.join(DB_NAMES)}")
+        v = {k: str(v[k]) for k in DB_NAMES}
+        for x in v.values():
+            db_code(x)
+    elif name == "speed-click":
+        if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, bool) for x in v)):
+            raise bad("expected [true, false] style pair")
+    elif name == "click-mode":
+        if not (isinstance(v, dict) and set(v) == {"left", "right"} and all(x in CLICK_MODES for x in v.values())):
+            raise bad(f"expected {{left, right}} each one of {' '.join(CLICK_MODES)}")
+    return v
+
+
+def apply_typed(m, name, v):
+    """Write one validated preset value with the same code path as `set`."""
+    s = lambda x: [x if isinstance(x, str) else str(x)]
+    onoff = lambda b: "on" if b else "off"
+    if name == "dpi":
+        do_dpi(m, v)
+    elif name == "dpi-active":
+        if not 1 <= v <= len(m.stages()):
+            raise CfgError(f"dpi-active {v}: this profile has {len(m.stages())} stage(s)")
+        m.set_active_stage(v)
+    elif name == "speed-click":
+        do_set(m, name, [onoff(v[0]), onoff(v[1])])
+    elif name == "debounce":
+        do_set(m, name, [v[k] for k in DB_NAMES])
+    elif name == "click-mode":
+        do_set(m, "click-left", [v["left"]])
+        do_set(m, "click-right", [v["right"]])
+    elif isinstance(v, bool):
+        do_set(m, name, [onoff(v)])
+    else:
+        do_set(m, name, s(v))
+
+
+def text_of(v):
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, dict):
+        return ", ".join(f"{k} {x}" for k, x in v.items())
+    if isinstance(v, list):
+        return " ".join(("on" if x else "off") if isinstance(x, bool) else str(x) for x in v)
+    return str(v)
+
+
+def preset_dir():
+    import os
+    if os.environ.get("KO1_PRESETS"):
+        return os.environ["KO1_PRESETS"]
+    base = os.environ.get("APPDATA") if os.name == "nt" else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base or ".", "ko1", "presets")
+
+
+def preset_path(arg, must_exist=True):
+    """A preset name (looked up in the presets folder) or a path to a .json file."""
+    import os, re
+    if os.sep in arg or "/" in arg or arg.lower().endswith(".json"):
+        path = arg
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", arg):
+            raise CfgError("a preset name is letters, digits, . _ - only (or give a path to a .json file)")
+        path = os.path.join(preset_dir(), arg + ".json")
+    if must_exist and not os.path.exists(path):
+        raise CfgError(f"no preset {arg!r} (looked for {path}); `ko1 cfg preset list` shows the saved ones")
+    return path
+
+
+def make_preset(m, name=None):
+    cfg = schema()
+    d = {"ko1_preset": PRESET_FORMAT, "schema_version": cfg["schema_version"], "schema": cfg["hash"]}
+    if name:
+        d["name"] = name
+    d["settings"] = dump_settings(m)
+    return d
+
+
+def load_preset_file(path):
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        raise CfgError(f"cannot read preset {path}: {e}") from None
+    if not isinstance(d, dict) or d.get("ko1_preset") != PRESET_FORMAT or not isinstance(d.get("settings"), dict):
+        raise CfgError(f"{path} is not a ko1 preset (format {PRESET_FORMAT})")
+    return d
+
+
+def do_apply(m, preset, dry_run=False, only=(), skip=(), out=print):
+    """Write a preset's settings to the selected profile. Settings already equal are not written (no needless
+    flash writes); settings this firmware does not have are skipped; nothing is written if any value is invalid.
+    Returns the number of failures."""
+    import contextlib, io
+    todo, notes = {}, []
+    for name, v in preset["settings"].items():
+        r = find_setting(name)
+        if r is None or not r["preset"]:
+            notes.append((name, "skipped: unknown setting (a newer preset?)"))
+            continue
+        if (only and r["name"] not in only) or r["name"] in skip:
+            continue
+        todo[r["name"]] = validate_typed(name, v)      # raises before any write
+    sc, cm = todo.get("speed-click"), todo.get("click-mode")
+    if sc is not None and not all(sc) and cm is not None and (cm["left"] != "stock" or cm["right"] != "stock"):
+        raise CfgError("this preset has Speed Click off and a fast or safe click mode, which does not work: "
+                       "set speed-click on or click-mode stock in it")
+    now = dump_settings(m)
+    fail = 0
+    for r in registry():
+        n = r["name"]
+        if n not in todo:
+            continue
+        if n not in now:
+            notes.append((n, "skipped: this firmware does not have it"))
+        elif now[n] == todo[n]:
+            notes.append((n, f"unchanged ({text_of(now[n])})"))
+        elif dry_run:
+            notes.append((n, f"would change {text_of(now[n])} -> {text_of(todo[n])}"))
+        else:
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    apply_typed(m, n, todo[n])
+                notes.append((n, f"{text_of(now[n])} -> {text_of(todo[n])}  OK"))
+            except (CfgError, SystemExit) as e:
+                fail += 1
+                notes.append((n, f"FAILED: {e if isinstance(e, CfgError) else buf.getvalue().strip().splitlines()[-1:]}"))
+    w = max((len(n) for n, _ in notes), default=0)
+    for n, t in notes:
+        out(f"  {n:<{w}s} : {t}")
+    if dry_run:
+        out("(dry run: nothing was written)")
+    return fail
+
+
+def do_preset(m, action, name, out=print):
+    import json, os
+    if action == "list":
+        d = preset_dir()
+        names = sorted(f[:-5] for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []
+        out(f"presets in {d}:" if names else f"no presets yet in {d}; `ko1 cfg preset save NAME` makes one")
+        for n in names:
+            out(f"  {n}")
+        return
+    if not name:
+        raise CfgError(f"preset {action} needs a name")
+    if action == "save":
+        path = preset_path(name, must_exist=False)
+        d = make_preset(m, name if os.sep not in name and not name.endswith(".json") else None)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+            f.write("\n")
+        out(f"saved profile {m.profile} ({len(d['settings'])} settings) to {path}")
+    elif action == "show":
+        out(json.dumps(load_preset_file(preset_path(name)), indent=2))
+    elif action == "delete":
+        path = preset_path(name)
+        os.remove(path)
+        out(f"deleted {path}")
 
 
 CLICK_MODES = ("stock", "fast", "safe")
@@ -1273,6 +1722,7 @@ def do_set_hd(m, name, values, apply=True):
         l_, r_ = m.click_mode(btn, v)
         ok = (l_ == v or btn == "right") and (r_ == v or btn == "left")
         print(f"{name}: left {l_}, right {r_}  {'OK' if ok else 'MISMATCH'}  (saved on the mouse)")
+        couple_after_click_mode(m)
     elif name == "lock-lead":
         try:
             us = int(one())
@@ -1402,6 +1852,8 @@ def do_set(m, name, value):
         print(f"speed-click: {f2(old)} -> {f2(new)}  {status}")
         if new != want:
             sys.exit(2)
+        if not all(new):
+            couple_after_speed_click(m)
         return
     elif name == "angle-tune":
         v = int(value)
@@ -1415,7 +1867,7 @@ def do_set(m, name, value):
         want = minutes * 60; old = m.sleep_seconds(); m.set_sleep(want); new = settle(m.sleep_seconds, want)
     else:
         raise CfgError(f"unknown setting {name!r}; choose from polling lod lod-raw lod-mm angle-tune sleep "
-                       + " ".join(BOOLS) + " | hyperdrako: " + " ".join(HD_SET))
+                       + " ".join(BOOLS) + " | hyperdrako: " + " ".join(HD_SET) + "   (ko1 cfg options)")
     fmt = lambda v: ("on" if v else "off") if isinstance(v, bool) else v
     status = "OK" if new == want else f"MISMATCH (asked {fmt(want)})"
     print(f"{name}: {fmt(old)} -> {fmt(new)}  {status}")
@@ -1834,14 +2286,33 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     sub.add_parser("info")
-    sub.add_parser("show")
+    sub.add_parser("show", help="every setting with its current value; the left column is the name for get/set")
+    o = sub.add_parser("options", help="list every setting name with the values it accepts (no mouse needed); "
+                                       "options NAME for one. `set NAME` with no value does the same")
+    o.add_argument("name", nargs="?")
+    sc = sub.add_parser("schema", help="the settings registry (names, types, ranges, defaults, what each needs) for front ends; "
+                                       "--json for the machine-readable form. No mouse needed")
+    sc.add_argument("--json", action="store_true")
+    du = sub.add_parser("dump", help="the whole profile's settings as one JSON document (to a file, or to the screen)")
+    du.add_argument("file", nargs="?")
+    ap_ = sub.add_parser("apply", help="write a preset (a saved name or a .json file) to the selected profile; "
+                                       "unchanged settings are not written")
+    ap_.add_argument("preset_arg", metavar="PRESET"); ap_.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+    ap_.add_argument("--only", help="comma-separated setting names: apply just these")
+    ap_.add_argument("--skip", help="comma-separated setting names: leave these alone")
+    pr = sub.add_parser("preset", help="named presets of a profile, saved as JSON in the presets folder "
+                                       "(KO1_PRESETS, else ~/.config/ko1/presets): save NAME | load NAME | list | show NAME | delete NAME")
+    pr.add_argument("action", choices=("save", "load", "list", "show", "delete"))
+    pr.add_argument("name", nargs="?")
+    pr.add_argument("--dry-run", action="store_true", help="load: show what would change, write nothing")
+    pr.add_argument("--only"); pr.add_argument("--skip")
     g = sub.add_parser("get", help="read one setting (panel ones, plus fps, lock, lock-lead, debounce, "
                                    "debounce-pre/-post/-plock/-relock, panel-debounce)")
     g.add_argument("name")
     s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
                                    "hyperdrako ones: (ce = competition) fps PRESET|stock, lock on|off, lock-lead US, "
                                    "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off, set-down-smoothing stock|reduced, path thread|direct")
-    s.add_argument("name"); s.add_argument("value", nargs="+")
+    s.add_argument("name"); s.add_argument("value", nargs="*", help="omit it to see what the setting accepts")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
     d.add_argument("stages", nargs="+")
     ds = sub.add_parser("dpi-set", help="change ONE stage, e.g. dpi-set 30000 [--stage N] [--activate]")
@@ -1874,7 +2345,7 @@ def build_parser():
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
     lt.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
-    ab = sub.add_parser("abs", help="absolute positions (ABLODLOCKDBTRACKCLICK, saved, off by default): running totals instead of deltas; needs the receiver "
+    ab = sub.add_parser("abs", help="absolute positions (ABLODLOCKDBTRACKCLICK, saved, on by default in a fresh settings block): running totals instead of deltas; needs the receiver "
                                     "patched with RXABS first")
     ab.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
     sub.add_parser("click-reset", help="click build: lead 80 us, idle tracking on, stock clicks (saved)")
@@ -1969,6 +2440,21 @@ def main(argv=None):
         if a.cmd == "gaps":
             do_gaps(a.seconds)
             return
+        if a.cmd == "options" or (a.cmd == "set" and not a.value):
+            do_options(a.name)
+            return
+        if a.cmd == "schema":
+            import json
+            if a.json:
+                print(json.dumps(schema(), indent=2))
+            else:
+                sc_ = schema()
+                print(f"schema version {sc_['schema_version']}, hash {sc_['hash']}, {len(sc_['settings'])} settings")
+                do_options()
+            return
+        if a.cmd == "preset" and a.action in ("list", "show", "delete"):
+            do_preset(None, a.action, a.name)
+            return
         if a.cmd == "link" and a.rate:
             import ko1_link
             try:
@@ -2017,10 +2503,30 @@ def main(argv=None):
                     "speed-click": lambda: " ".join("on" if x else "off" for x in m.speed_click())}
             vals.update({k: (lambda k=k: "on" if m.flag(k) else "off") for k in BOOLS})
             if n not in vals:
-                raise CfgError("unknown name; choose from " + " ".join(sorted(vals)))
+                raise CfgError("unknown name; choose from " + " ".join(sorted(vals)) + " (ko1 cfg options lists them all)")
             print(vals[n]())
         elif a.cmd == "set":
             do_set(m, a.name, a.value)
+        elif a.cmd == "dump":
+            import json
+            text = json.dumps(make_preset(m), indent=2) + "\n"
+            if a.file:
+                with open(a.file, "w", encoding="utf-8") as f:
+                    f.write(text)
+                print(f"wrote profile {m.profile} to {a.file}")
+            else:
+                print(text, end="")
+        elif a.cmd in ("apply", "preset") and (a.cmd == "apply" or a.action in ("load", "save")):
+            if a.cmd == "preset" and a.action == "save":
+                do_preset(m, "save", a.name)
+            else:
+                which = a.preset_arg if a.cmd == "apply" else a.name
+                if not which:
+                    raise CfgError("preset load needs a name")
+                split = lambda x: tuple(SET_ALIASES.get(n.strip(), n.strip()) for n in x.split(",")) if x else ()
+                print(f"applying {which} to profile {m.profile}:")
+                if do_apply(m, load_preset_file(preset_path(which)), a.dry_run, split(a.only), split(a.skip)):
+                    sys.exit(2)
         elif a.cmd == "dpi":
             do_dpi(m, a.stages)
         elif a.cmd == "dpi-set":

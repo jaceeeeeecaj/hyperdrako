@@ -74,7 +74,7 @@ Limits (U): the static graph does not follow table-driven calls, and the callbac
 
 **Gate before building it:** there is no measurement of where the 70..95 us go. `radiolog` measures the slot grid against the read timer, not the read-to-queue time. A diagnostic that timestamps the read tick (the existing `burst_call` hook at `0x0E07CCF2`, in the interrupt) and the moment the motion entry is queued (the existing send hook `WSND` at `0x0E0706B6`) and keeps a histogram would show whether the thread hop is the big part.
 
-## The direct path in the main click build: `ko1 cfg set path thread|direct` (built 2026-10-27, default thread, not yet flashed)
+## The direct path in the main click build: `ko1 cfg set path thread|direct` (built 2026-10-27; thread unless the settings block is fresh: then direct, since 2026-10-29)
 
 Measured with the LAT build (below) on a mouse, 7 s windows, 10 us bins, wireless: the read tick to callback done (T) was a mean of 65.3 us with 19.8 % of samples at 90 us or more on the thread path, and a mean of 46.3 us with 99.6 % in 30..59 us (0.03 % at 90 us or more) on the direct path; the thread hop (B) alone averaged 15.9 us (p99 80 us), and the callback's own work (C) fell from a mean of 13.4 us (p99 60) to 10.2 us (p99 20). The SPI read and decode in the interrupt (A, about 30 us median) is now the largest fixed part.
 The main click build now has the switch as a saved setting, with no logging:

@@ -45,3 +45,9 @@ Hop-list lookup at `0x0E0B4B64` (table literal `0x23002E80` = flash `0x0E0C6B9C`
 2. `ko1 cfg channels`: table of the 4 channels (MHz = 2400 + value, per `0x0E0B3CA0`), sends, unacked, rate, and the totals; `--seconds` to watch a window.
 3. Measure over a normal day at 2k and 4k. If one channel carries most misses, choose a better set (stage A: replace the 4-channel derivation on both ends so the list is the best 4 of 39); if the rate is the same everywhere, interference is not the cause and channel selection will not help.
 Not possible without the radio spec or a scan: ranking the other 35 channels. The first deliverable only judges the 4 in use.
+
+## Hardware result (2026-10-28): the CHAN counters do not measure what they claim
+First run on a mouse (`ko1 cfg channels --seconds 20`, mouse moving, link otherwise at ~2 kHz per `ko1 cfg link`): all 35609 sends landed in "not in the list" and unacked was 35792 (> sends only because the 12 counter reads are taken apart). Two assumptions are wrong:
+* The branch at `0x0E087E90` is not acked vs. missed. The flag at `0x2300B208` set -> state 8; clear -> state 6. On a healthy link the clear branch runs about once per slot, so state 6 is the normal path and the flag means something else.
+* RADIO `FREQUENCY` read at the ACK decision never equalled a hop-list entry (register form or time of the read differs from what the slot setup writes).
+Do not use `channels` output until a redesign: record the raw low bits of `FREQUENCY` per send (a small histogram) and count both branches separately, then work out the flag's meaning from that.

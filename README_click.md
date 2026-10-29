@@ -120,7 +120,9 @@ Test plan: click normally in `safe` and `fast` for a while at 4 kHz or more; loo
 untested interaction with sleep and wake, and fast mode on a switch that chatters). `ko1 cfg set click-mode stock` returns to the old
 behaviour at once. If a button misbehaves, flash `patched_ABLODLOCKDBTRACKRX.hex` (no click modes).
 
-## Absolute positions (setting `abs`, off by default)
+## Absolute positions (setting `abs`)
+
+**Defaults:** a mouse with no saved click-build settings (new, or after `ko1 cfg click-reset`) starts with absolute positions **on**, set-down smoothing **reduced** and the motion path **direct**; a mouse that already has saved settings keeps them. Absolute positions need the dongle on `RXABS`/`RXABSSOF` (`ko1 install` flashes the right pair); with a stock dongle the totals are read as movement, so `ko1 cfg set abs off` first.
 
 The same firmware can send running totals of dx and dy instead of per-frame sums, so a lost frame costs no counts; it needs the receiver patched with `RXABS`. See `README_rx_abs.md`.
 `ko1 cfg abs on|off` (command codes `0xEC` / `0xED`, flags bit 6 of the settings block; the status reply `0xFA` byte 8 shows it).

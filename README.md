@@ -8,6 +8,21 @@ without the web panel.
 Unofficial and unaffiliated with CRDRAKO, WLmouse, PixArt or Nordic. Flashing firmware can brick a device and may
 void your warranty. You do this at your own risk. The current builds do not modify the receiver (dongle) firmware.
 
+
+## Guided update (`ko1 install`)
+
+One command updates the mouse, the dongle or both with the main builds (mouse `ABLODLOCKDBTRACKCLICKRX`, dongle `RXLAYOUTABSSOF`); there is nothing to pick:
+
+```
+ko1 install            # asks: mouse, dongle or both
+ko1 install mouse
+ko1 install dongle
+ko1 install all        # mouse first, then the dongle; stops at the first problem
+ko1 install all --dry-run   # fetch, build and check everything, touch no device
+```
+
+For each device it fetches the official firmware if it is missing (SHA-256 checked), builds and checks the patch, reads the device's version (read only), then asks for `YES`, backs up what is on the device into `backups/<device>-<time>` (and says whether the backup is identical to the official firmware), flashes and verifies. The pointer is dead while the mouse is in the bootloader; keep a keyboard handy. `--yes` skips the question, `--no-backup` skips the backup. The builds `install` uses are `MAIN_MOUSE` and `MAIN_DONGLE` at the top of the install section of `ko1.py`.
+
 ## Contents
 
 - [What hyperdrako changes](#what-hyperdrako-changes)
@@ -63,8 +78,8 @@ then open that build's quick start below: build, flash and configure, nothing el
 
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
-| **ABLODLOCKDBTRACKCLICKRX** | **Recommended (mouse).** Everything saved on the mouse: downshift fix, LOD, phase lock with idle tracking, click modes, debounce, frame-rate presets (including `13.3k-b`), Speed Click on by default after a factory reset, set-down smoothing, direct motion path, absolute positions, dock status feed. `ABLODLOCKDBTRACKCLICK` is the same without the dock feed. See [README_click.md](README_click.md) and [README_ko1_cfg.md](README_ko1_cfg.md) | `ko1 patch ABLODLOCKDBTRACKCLICKRX …` | `81cab8b7…` (non-RX `a81170fb…`) |
-| *Diagnostic builds* | `ABLODLOCKDBPINLOG` (button pins), `ABLODLOCKDBRADIOLOG` (radio slots), `ABLODLOCKDBTRACKCLICKSYNC[RX]` (sync counter), `ABLODLOCKDBTRACKCLICKLAT[RX]` (software-delay histograms), `ABLODLOCKDBTRACKCLICKCHAN[RX]` (sends and unacked sends per hop-list channel, `ko1 cfg channels`). Kept as files; the test suite no longer re-checks them | see their READMEs | `70f8cc56…`, `36ca6502…`, `719f56fb…`, `72bed56b…`, `4c02ea69…` |
+| **ABLODLOCKDBTRACKCLICKRX** | **Recommended (mouse).** Everything saved on the mouse: downshift fix, LOD, phase lock with idle tracking, click modes, debounce, frame-rate presets (including `13.3k-b`), Speed Click on by default after a factory reset, set-down smoothing, direct motion path, absolute positions, dock status feed. `ABLODLOCKDBTRACKCLICK` is the same without the dock feed. See [README_click.md](README_click.md) and [README_ko1_cfg.md](README_ko1_cfg.md) | `ko1 patch ABLODLOCKDBTRACKCLICKRX …` | `4a3ea3ad…` (non-RX `5bf708fa…`) |
+| *Diagnostic builds* | `ABLODLOCKDBPINLOG` (button pins), `ABLODLOCKDBRADIOLOG` (radio slots), `ABLODLOCKDBTRACKCLICKSYNC[RX]` (sync counter), `ABLODLOCKDBTRACKCLICKLAT[RX]` (software-delay histograms), `ABLODLOCKDBTRACKCLICKCHAN[RX]` (sends and unacked sends per hop-list channel, `ko1 cfg channels`). Kept as files; the test suite no longer re-checks them | see their READMEs | `70f8cc56…`, `36ca6502…`, `6c4b5707…`, `848f2851…`, `b417cba0…` |
 | *Archived* | `ABLODDB`, `ABLODLOCKDB`, `ABLODLOCKDBRX`, `ABLODLOCKDBTRACK`, `ABLODLOCKDBTRACKRX` (superseded by the click builds) were moved to `out/archive/` and are no longer built or tested; their quick-start sections below are historical | | |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
 | ABLODSTATS | ABLODLOCK + telemetry | [ABLODSTATS](#ablodstats-quick-start) | `b586de31…` |
@@ -549,9 +564,9 @@ Don't press **Update** in the CRDRAKO web panel: it puts the stock firmware back
 | Python 3, Linux | Python 3, no extra packages | `sudo python3 ko1.py` |
 | Python 3, Windows / macOS | Python 3 and `pip install hidapi` | `python ko1.py` |
 
-* **Building (`ko1 patch`):** applying and checking a build needs `unicorn` and `capstone` (the Windows setup
+* **Building (`ko1 patch`):** applying and checking a build needs `unicorn`, `capstone` and `keystone-engine` (the checks re-assemble the patch code to compare it; `ko1 setup` / `setup.ps1` install all three; `ko1 patch` now says so up front instead of failing with a traceback) (the Windows setup
   installs them; on Linux/macOS `./ko1 setup` puts them in `.ko1-venv`). Regenerating a spec
-  (`out/stats_patch.py spec …`, e.g. other default debounce values) also needs `pip install keystone-engine`.
+  (`out/stats_patch.py spec …`, e.g. other default debounce values) uses it too.
 * **Linux:** use `sudo ./ko1 ...`, or install the rule from `./ko1 fw udev-rule` into `/etc/udev/rules.d/` and
   replug. The rule matches vendor `373e`, so it covers the mouse, the receiver and both bootloaders.
 * **macOS:** allow your terminal under *Privacy & Security > Input Monitoring*.

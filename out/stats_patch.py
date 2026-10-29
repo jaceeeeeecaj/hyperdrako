@@ -66,16 +66,19 @@ EDGE_OBJ = 0x230084A8
 EDGE_RESUME = EDGE_SITE + 8 - 0x0E086AB4 + 0x23000C58          # RAM address of the instruction behind the 8 displaced bytes
 CK_INJ, CK_S, CK_C = 0, 1, 3                  # RAM: 1 while our own click report runs; logical state (left, right); filter count (left, right)
 CK_PINS = ((0x5F938000, 8, 5), (0x5F938400, 10, 9))     # per button: (port base, NC pin, NO pin): left P0.08/P0.05, right P2.10/P2.09
-# absolute positions (click build, default off): the mouse keeps running 16-bit totals of dx and dy and, when the setting is on, sends the totals
+# absolute positions (click build, default on in a fresh block, see HD_DEFAULT_FLAGS): the mouse keeps running 16-bit totals of dx and dy and, when the setting is on, sends the totals
 # instead of the per-frame sums, in every motion frame the builder makes (button and wheel frames too), and marks the frame (header bit 3). The receiver (out/rx_abs_patch.py) turns totals into deltas.
 ABS_TX, ABS_TY = 8, 10                       # RAM (STATS+): total x, total y (u16, wrap)
 HD_F_ABS = 0x40                              # HD_FLAGS bit 6: send totals
-# reduced set-down smoothing (click build, default off): the 2 kHz and up sensor scripts B and C write 0x90 to sensor page 0x0C reg 0x4D (the 1 kHz
+# reduced set-down smoothing (click build, default on in a fresh block): the 2 kHz and up sensor scripts B and C write 0x90 to sensor page 0x0C reg 0x4D (the 1 kHz
 # script copy2 writes 0x02: the shorter set-down window). With HD_FLAGS bit 7 set the helper WSDS hands those two writes 0x02 instead. The sites are
 # `movs r1, #0x90; movs r0, #0x4d` (4 bytes) in front of the register-write call; they become `bl WSDS`. (Script D, the third 0x90 writer, is CE mode: retired here.)
 HD_F_SDS = 0x80                              # HD_FLAGS bit 7: reduced set-down smoothing
-HD_F_PATH = 0x20                             # HD_FLAGS bit 5: the motion callback runs in the read-timer interrupt ("direct") instead of in its thread (default 0).
+HD_F_PATH = 0x20                             # HD_FLAGS bit 5: the motion callback runs in the read-timer interrupt ("direct") instead of in its thread (default 1 in a fresh block).
                                              # (The status reply marks this build with `flags | 0x20`; it used to be `flags + 0x20`, which bit 5 would carry into bit 6.)
+# Defaults of a fresh or damaged settings block, and of the 0xEF "all defaults" command (click builds): reduced set-down smoothing, the direct motion path
+# and absolute positions on. A valid saved block keeps its own flags, so a mouse that already has settings is not changed by flashing.
+HD_DEFAULT_FLAGS = HD_F_SDS | HD_F_PATH | HD_F_ABS       # 0xE0
 SDS_SITES = {"B": 0x0E083ADC, "C": 0x0E083DDA}
 SDS_OLD = bytes.fromhex("9021" "4d20")
 SDS_REG, SDS_STOCK, SDS_REDUCED = 0x4D, 0x90, 0x02       # sensor page 0x0C
@@ -395,8 +398,8 @@ def _lock_cmds_persist():
             for m in range(3):
                 flag_cmds += [f"lck{nm}{m}:", f"movs r3, #{m * mult}", f"movs r2, #{mask}", f"movs r6, #{m}", "b lckm"]
         flag_cmds += ["lckm:", f"ldrb r0, [r1, #{HD_FLAGS}]", "bics r0, r2", "orrs r0, r3", f"strb r0, [r1, #{HD_FLAGS}]", "b lhd",
-                      # 0xEF: back to the defaults (lead 80, tracking on, stock clicks), saved; reply 1
-                      "lhdz:", "movs r0, #0", f"strb r0, [r1, #{HD_LEAD}]", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd"]
+                      # 0xEF: back to the defaults (lead 80, tracking on, stock clicks, reduced set-down smoothing, direct path, absolute positions), saved; reply 1
+                      "lhdz:", "movs r0, #0", f"strb r0, [r1, #{HD_LEAD}]", f"movs r0, #{HD_DEFAULT_FLAGS:#x}", f"strb r0, [r1, #{HD_FLAGS}]", "movs r6, #1", "b lhd"]
         flag_cmds += _hd_save()
     return (_addr("r5", dp.IMG_DB) + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa",
              "beq lq3"] + track_cmds + [
@@ -929,8 +932,9 @@ def _sds_val():
 def _hd_load():
     """Cave function WHD: the boot hook. The firmware's settings load (HD_LOAD_FN) has one caller (HD_LOAD_CALL); that call now comes
     here, runs the original, then copies the click build's MRAM block into RAM if it is valid (magic 'HD', version 2, checksum): the lead
-    and flags bytes. A missing or damaged block leaves the RAM bytes zero = the defaults. Callee-saved registers are kept."""
+    and flags bytes. A missing or damaged block leaves the lead zero (= 80 us) and the flags at HD_DEFAULT_FLAGS. Callee-saved registers are kept."""
     return ["push {r4, r5, r6, lr}"] + _addr("ip", HD_LOAD_FN | 1) + ["blx ip"] + _addr("r4", HD_MRAM) + _stats("r5") + [
+            f"movs r0, #{HD_DEFAULT_FLAGS:#x}", f"strb r0, [r5, #{HD_FLAGS}]",
             "ldrh r0, [r4]", "movw r1, #0x4448", "cmp r0, r1", "bne hdn", "ldrb r0, [r4, #2]", f"cmp r0, #{HD_VERSION}", "bne hdn",
             "movs r2, #0", "movs r3, #0", "hdl:", "ldrb r0, [r4, r2]", "add r3, r0", "adds r2, #1", "cmp r2, #14", "bne hdl",
             "movw r0, #0x5a5a", "add r3, r0", "uxth r3, r3", "ldrh r0, [r4, #14]", "cmp r0, r3", "bne hdn",
@@ -1680,7 +1684,7 @@ def hd_load_run(pat, block, extra=None):
 
 def hd_load_cases(pat, F):
     """The boot hook: the original settings load runs once, a valid block (magic, version, checksum) sets the two RAM bytes, anything else
-    (erased, zeros, wrong magic or version, a bad checksum, one flipped bit anywhere) leaves them zero = the defaults."""
+    (erased, zeros, wrong magic or version, a bad checksum, one flipped bit anywhere) gives lead 0 and the default flags (HD_DEFAULT_FLAGS)."""
     import random
     rng = random.Random(3)
     n = 0
@@ -1697,12 +1701,12 @@ def hd_load_cases(pat, F):
             bad.append(bytes(b))
     for blk in bad:
         got = hd_load_run(pat, blk); n += 1
-        if got != (0, 0):
+        if got != (0, HD_DEFAULT_FLAGS):
             F(f"boot hook: damaged block {blk.hex()} loaded as {got}")
     for _ in range(100):
         blk = bytes(rng.getrandbits(8) for _ in range(16)); n += 1
         got = hd_load_run(pat, blk)
-        if got != (0, 0):
+        if got != (0, HD_DEFAULT_FLAGS):
             F(f"boot hook: random block {blk.hex()} loaded as {got}")
     return n
 
@@ -3191,8 +3195,8 @@ def cmd_check(a):
                 (0xEB, (20, 0x20), (20, 0xA0), 1), (0xEA, (20, 0xFF), (20, 0x7F), 0),
                 (0xEB, (20, 0x1E), (20, 0x9E), 1), (0xEA, (20, 0x9E), (20, 0x1E), 0), (0xEB, (0, 0x00), (0, 0x80), 1), (0xEA, (63, 0xDF), (63, 0x5F), 0),
                 (0xEB, (7, 0xDF), (7, 0xDF), 1), (0xEA, (7, 0x00), (7, 0x00), 0), (0xEC, (20, 0x9E), (20, 0xDE), 1), (0xED, (20, 0xDE), (20, 0x9E), 0),
-                (0xEF, (33, 0xDF), (0, 0), 1),
-                (0xEF, (33, 0x5F), (0, 0), 1)):
+                (0xEF, (33, 0xDF), (0, HD_DEFAULT_FLAGS), 1),
+                (0xEF, (33, 0x5F), (0, HD_DEFAULT_FLAGS), 1), (0xEF, (33, 0x00), (0, HD_DEFAULT_FLAGS), 1)):
             e, rep_, r3 = get(pat, 2, page, bytes(STATS_LEN), lock_state=(True, 0), hd=before)
             ram = (e.ram(STATS + HD_LEAD, 1)[0], e.ram(STATS + HD_FLAGS, 1)[0])
             other = bytearray(e.ram(STATS, STATS_LEN)); other[HD_LEAD] = other[HD_FLAGS] = 0

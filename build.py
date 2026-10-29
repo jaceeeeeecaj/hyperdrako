@@ -41,7 +41,7 @@ def main():
     if have("hid"):
         cmd += ["--hidden-import", "hid"]
     # ko1.py imports these by name at run time, so PyInstaller can't see them on its own
-    for mod in ("ko1_flash", "ko1_cfg", "ko1_hid", "ko1_link", "ko1_soak", "apply_patch", "verify_patch", "emulate",
+    for mod in ("ko1_flash", "ko1_cfg", "ko1_hid", "ko1_link", "ko1_e2e", "ko1_soak", "apply_patch", "verify_patch", "emulate",
                 "lod_patch", "stats_patch", "debounce_patch", "rx_screen_patch", "rx_abs_patch", "dongle_emu"):
         cmd += ["--hidden-import", mod]
     cmd.append(os.path.join(HERE, "ko1.py"))

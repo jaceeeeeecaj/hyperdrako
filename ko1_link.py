@@ -12,9 +12,11 @@ some scheduling jitter (the tool prints it). A report that never arrives cannot 
 sensor tick with no motion, so the statistics only use intervals inside steady motion: keep the mouse
 moving (circles) while it runs.
 
-Windows only for the capture; link_stats() is pure and tested offline.
+The capture is Windows raw input or Linux evdev (kernel timestamps, so less jitter than Windows; run it with sudo to read
+/dev/input/event*); link_stats() is pure and tested offline.
 """
 import ctypes
+import struct
 import sys
 import time
 
@@ -191,9 +193,87 @@ class RawCapture:
             u32.MsgWaitForMultipleObjects(0, None, False, 5, 0x04FF)
 
 
+# ------------------------------------------------------------------ Linux evdev capture
+EVENT = "@llHHi"                       # struct input_event: timeval, type, code, value
+EV_SYN, EV_REL, REL_X, REL_Y, SYN_DROPPED = 0, 2, 0, 1, 3
+
+
+def evdev_nodes(devices_text, vid=KO1_VID, all_mice=False):
+    """/dev/input/eventN paths of the pointer devices in a /proc/bus/input/devices listing: the KO-ONE's
+    (vendor 373E), or every device with relative axes and a mouse handler when all_mice."""
+    paths = []
+    for block in devices_text.strip().split("\n\n"):
+        lines = block.splitlines()
+        info = next((l for l in lines if l.startswith("I:")), "")
+        handlers = next((l for l in lines if l.startswith("H:")), "")
+        rel = next((l.split("=", 1)[1].strip() for l in lines if l.startswith("B: REL=")), "0")
+        ev = next((w for w in handlers.split() if w.startswith("event")), None)
+        mine = f"vendor={vid.lower()}" in info.lower()
+        if ev and "mouse" in handlers and int(rel.split()[-1] or "0", 16) and (mine or all_mice):
+            paths.append("/dev/input/" + ev)
+    return paths
+
+
+class EvdevCapture:
+    """Collects (t, dx, dy) per input report (one SYN_REPORT each) from the KO-ONE's evdev nodes."""
+
+    def __init__(self, vid=KO1_VID, all_mice=False, paths=None):
+        import fcntl
+        import os
+        if paths is None:
+            if not sys.platform.startswith("linux"):
+                raise RuntimeError("link capture needs Windows (raw input) or Linux (evdev)")
+            with open("/proc/bus/input/devices") as f:
+                paths = evdev_nodes(f.read(), vid, all_mice)
+            if not paths:
+                raise RuntimeError(f"no mouse input device with vendor {vid} found (is it connected? --all watches every mouse)")
+        self.events, self.fds, self.acc, self.dropped = [], {}, {}, 0
+        for p in paths:
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+            except PermissionError:
+                raise RuntimeError(f"cannot read {p}: run with sudo") from None
+            try:
+                fcntl.ioctl(fd, 0x400445A0, struct.pack("i", 1))        # EVIOCSCLOCKID: CLOCK_MONOTONIC
+            except OSError:
+                pass                                                     # a pipe in the tests; intervals work either way
+            self.fds[fd] = p
+            self.acc[fd] = [0, 0]
+
+    def pump(self, seconds):
+        import os
+        import select
+        size, end = struct.calcsize(EVENT), time.perf_counter() + seconds
+        while True:
+            left = end - time.perf_counter()
+            if left <= 0:
+                break
+            ready, _, _ = select.select(list(self.fds), [], [], left)
+            for fd in ready:
+                data = os.read(fd, size * 256)
+                for off in range(0, len(data) - size + 1, size):
+                    sec, usec, typ, code, val = struct.unpack_from(EVENT, data, off)
+                    a = self.acc[fd]
+                    if typ == EV_REL and code == REL_X:
+                        a[0] += val
+                    elif typ == EV_REL and code == REL_Y:
+                        a[1] += val
+                    elif typ == EV_SYN and code == SYN_DROPPED:
+                        a[0] = a[1] = 0
+                        self.dropped += 1
+                    elif typ == EV_SYN:
+                        self.events.append((sec + usec * 1e-6, a[0], a[1]))
+                        a[0] = a[1] = 0
+
+    def close(self):
+        import os
+        for fd in self.fds:
+            os.close(fd)
+
+
 def do_link(seconds, rate_hz, out=print, capture=None, every=1.0, all_mice=False):
     """Live link monitor. Prints one line per `every` seconds, then a total."""
-    cap = capture or RawCapture(all_mice=all_mice)
+    cap = capture or (EvdevCapture(all_mice=all_mice) if sys.platform.startswith("linux") else RawCapture(all_mice=all_mice))
     period = 1.0 / rate_hz
     if hasattr(cap, "wait_focus") and not cap.wait_focus(15, out):
         out("warning: the window never got focus; results will show Windows' background limit, not the mouse")
@@ -216,6 +296,11 @@ def do_link(seconds, rate_hz, out=print, capture=None, every=1.0, all_mice=False
         pass
     st = link_stats(cap.events, period)
     out(format_stats(st, label="total: "))
+    if getattr(cap, "dropped", 0):
+        out(f"WARNING: the kernel dropped reports {cap.dropped} time(s) because this tool read too slowly; "
+            "missed/stalls above include those. Re-run (close other programs) before trusting them.")
+    elif hasattr(cap, "dropped"):
+        out("capture check: no reports were dropped by the kernel, so the gaps above are real gaps in the stream.")
     if st["intervals"] and period <= 0.002 and st["p50_us"] > 6000:
         out("note: reports arrived about every 8 ms. That is Windows limiting raw input to a background "
             "window, not the mouse. Keep the 'ko1 link' window focused while moving.")
