@@ -86,23 +86,36 @@ def steady_seconds(events, counts_per_s_min, period):
     return kept, last
 
 
+HOLE_LOOKBACK = 0.1            # seconds of motion before a hole used to estimate how far the mouse should have moved during it
+HOLE_DELIVERED = 0.5           # the first report after a hole carries at least this fraction of the expected motion: the motion was held up and delivered late
+
+
 def intervals(chunks):
-    """(intervals, stalls) over the chunks: only between two reports that both carry motion."""
-    iv, stalls = [], []
+    """(intervals, stalls, holes) over the chunks, only between two reports that both carry motion. A gap of 20..300 ms is a **stall** when the first report after it carries the
+    motion that should have happened during it (the link held it up and delivered it late: with absolute positions on, the lost counts are recovered, so the report is a jump), and a
+    **hole** when it does not (the hand paused or turned, or the counts were lost: indistinguishable from the host)."""
+    iv, stalls, holes = [], [], []
     for chunk in chunks:
-        for (t0, x0, y0), (t1, x1, y1) in zip(chunk, chunk[1:]):
+        for k in range(len(chunk) - 1):
+            (t0, x0, y0), (t1, x1, y1) = chunk[k], chunk[k + 1]
             d = t1 - t0
             if not ((x0 or y0) and (x1 or y1)):
                 continue
             if 0 <= d < MOTION_GAP:
                 iv.append(d)
             elif STALL_MIN <= d < STALL_MAX:
-                stalls.append(d)
-    return iv, stalls
+                j = k
+                while j > 0 and t0 - chunk[j - 1][0] <= HOLE_LOOKBACK:
+                    j -= 1
+                span = t0 - chunk[j][0]
+                before = sum(math.hypot(dx, dy) for _, dx, dy in chunk[j + 1:k + 1]) / span if span > 0 else 0.0
+                expected = before * d
+                (stalls if expected > 0 and math.hypot(x1, y1) >= HOLE_DELIVERED * expected else holes).append(d)
+    return iv, stalls, holes
 
 
 def metrics(chunks, period):
-    iv, stalls = intervals(chunks)
+    iv, stalls, holes = intervals(chunks)
     n = len(iv)
     if not n:
         return {"intervals": 0}
@@ -114,7 +127,8 @@ def metrics(chunks, period):
     return {"intervals": n, "seconds": len(chunks), "rate_hz": n / sum(iv),
             "late_pct": 100.0 * late / n, "early_pct": 100.0 * early / n, "missed_pct": 100.0 * missed / ticks,
             "p50_us": s[n // 2] * 1e6, "p99_us": pct(s, 0.99) * 1e6, "p999_us": pct(s, 0.999) * 1e6,
-            "max_us": s[-1] * 1e6, "stalls": len(stalls), "stall_max_ms": max(stalls) * 1e3 if stalls else 0.0}
+            "max_us": s[-1] * 1e6, "stalls": len(stalls), "stall_max_ms": max(stalls) * 1e3 if stalls else 0.0,
+            "holes": len(holes), "hole_max_ms": max(holes) * 1e3 if holes else 0.0}
 
 
 def verdict(m, polling, wanted_seconds):
@@ -126,7 +140,7 @@ def verdict(m, polling, wanted_seconds):
     if m["rate_hz"] < FAIL_RATE * polling:
         fail.append(f"report rate {m['rate_hz']:.0f} Hz is under {FAIL_RATE:.0%} of {polling} Hz")
     if m["stalls"]:
-        fail.append(f"{m['stalls']} stall(s) in steady motion (longest {m['stall_max_ms']:.0f} ms)")
+        fail.append(f"{m['stalls']} stall(s) in steady motion: motion held up for up to {m['stall_max_ms']:.0f} ms and delivered late")
     if m["late_pct"] > FAIL_LATE_PCT:
         fail.append(f"{m['late_pct']:.1f}% of reports late")
     elif m["late_pct"] > WARN_LATE_PCT:
@@ -237,6 +251,7 @@ def aggregate(windows):
     out = {k: statistics.median(m[k] for m in ms) for k in ("rate_hz", "late_pct", "early_pct", "missed_pct", "p50_us", "p99_us")}
     out.update(intervals=sum(m["intervals"] for m in ms), seconds=sum(m["seconds"] for m in ms), windows=len(ms),
                stalls=sum(m["stalls"] for m in ms) / len(ms), stall_max_ms=max(m["stall_max_ms"] for m in ms),
+               holes=sum(m.get("holes", 0) for m in ms) / len(ms), hole_max_ms=max(m.get("hole_max_ms", 0.0) for m in ms),
                p999_us=max(m["p999_us"] for m in ms), max_us=max(m["max_us"] for m in ms))
     return out
 
@@ -344,11 +359,11 @@ def print_result(r, out=print):
         f"battery {d.get('battery_pct')}%, features: {', '.join(d.get('features', [])) or 'none (stock-like)'}")
     for i, w in enumerate(r.get("windows", [])):
         out(f"  sample {i + 1} [{r['window_verdicts'][i]}]: {w['rate_hz']:.0f} Hz | late {w['late_pct']:.2f}% | bunched {w['early_pct']:.2f}% | "
-            f"p99 {w['p99_us']:.0f} us | max {w['max_us']:.0f} us | stalls {w['stalls']}")
+            f"p99 {w['p99_us']:.0f} us | max {w['max_us']:.0f} us | stalls {w['stalls']}" + (f" | pauses {w['holes']} (longest {w['hole_max_ms']:.0f} ms)" if w.get("holes") else ""))
     if m.get("intervals"):
         out(f"all {m['windows']} samples ({m['seconds']} s): {m['rate_hz']:.0f} Hz | late {m['late_pct']:.2f}% | bunched {m['early_pct']:.2f}% | "
             f"missed {m['missed_pct']:.2f}% | p50 {m['p50_us']:.0f} us p99 {m['p99_us']:.0f} us worst p99.9 {m['p999_us']:.0f} us worst max {m['max_us']:.0f} us | "
-            f"stalls/sample {m['stalls']:g}")
+            f"stalls/sample {m['stalls']:g}" + (f" | pauses/sample {m['holes']:g} (not judged: the hand stopped, or counts were lost)" if m.get("holes") else ""))
     out(f"{r['verdict']}" + (": " + "; ".join(r["reasons"]) if r["reasons"] else ""))
 
 

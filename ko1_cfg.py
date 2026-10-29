@@ -391,8 +391,9 @@ class Mouse:
         return dict(zip(SYNC_FIELDS, (one(k) for k in range(6))))
 
     def chan_counters(self, reset=False):
-        """Per-channel send / unacked counters of the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]: {list: [4 channel values], sent: [5], unacked: [5]} (16-bit, wrapping;
-        index 0..3 = the hop-list slots, 4 = a channel that was not in the list; a channel value is MHz above 2400). reset=True zeroes them first."""
+        """Per-channel counters of the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]: {ack: [5], miss: [5], table: [5 channel values], freq: low byte of the radio's
+        FREQUENCY register}. ack / miss count slots (16-bit, wrapping) against the position 0..4 in the hop table the dongle gave the mouse; a channel value is MHz above 2400.
+        reset=True zeroes the counters first."""
         def one(k):
             for _ in range(4):
                 n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
@@ -402,10 +403,9 @@ class Mouse:
             raise CfgError("the mouse did not return the channel counters. Either it is not running a build that has them (the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]; "
                            "the main click build does not count), or it has gone to sleep or low-rate idle: move it and retry.")
         if reset:
-            one(12)
-        v = [one(k) for k in range(12)]
-        lst = [v[10] & 0xFF, v[10] >> 8, v[11] & 0xFF, v[11] >> 8]
-        return {"list": lst, "sent": v[:5], "unacked": v[5:10]}
+            one(13)
+        v = [one(k) for k in range(13)]
+        return {"ack": v[:5], "miss": v[5:10], "table": [v[10] & 0xFF, v[10] >> 8, v[11] & 0xFF, v[11] >> 8, v[12] & 0xFF], "freq": v[12] >> 8}
 
     def _lat(self, k):
         for _ in range(4):                 # over the radio a stale/odd reply can slip through
@@ -2090,21 +2090,24 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
 
 
 def do_channels(m, seconds, reset=False, out=print, sleep=time.sleep):
-    """Read the per-channel counters twice, `seconds` apart, and report each hop-list channel's sends and unacked sends in the window (move the mouse the way you play)."""
+    """Read the per-channel counters twice, `seconds` apart, and report acked and missed slots of each hop-table entry in the window (move the mouse the way you play).
+    Only slots in which a frame was exchanged are counted; an idle slot is neither."""
     a = m.chan_counters(reset)
     sleep(seconds)
     b = m.chan_counters()
-    out(f"window {seconds:g} s; hop list {b['list']} (MHz above 2400)")
-    tot_s = tot_u = 0
+    out(f"window {seconds:g} s; hop table {b['table']} (MHz above 2400), radio FREQUENCY now {b['freq']}")
+    tot_a = tot_m = 0
     for i in range(5):
-        s_, u_ = (b["sent"][i] - a["sent"][i]) & 0xFFFF, (b["unacked"][i] - a["unacked"][i]) & 0xFFFF
-        tot_s += s_
-        tot_u += u_
-        name = f"{2400 + b['list'][i]} MHz (slot {i})" if i < 4 else "not in the list"
-        if s_ or i < 4:
-            out(f"  {name:22s} sends {s_:7d}  unacked {u_:6d}  ({100.0 * u_ / s_:5.2f} %)" if s_ else f"  {name:22s} no sends")
-    out(f"  all                    sends {tot_s:7d}  unacked {tot_u:6d}  ({100.0 * tot_u / tot_s:5.2f} %)" if tot_s else "  no sends in the window (the radio was idle: move the mouse)")
-    return {"sent": tot_s, "unacked": tot_u}
+        ack, miss = (b["ack"][i] - a["ack"][i]) & 0xFFFF, (b["miss"][i] - a["miss"][i]) & 0xFFFF
+        tot_a += ack
+        tot_m += miss
+        name = f"{2400 + b['table'][i]} MHz (entry {i})"
+        n_ = ack + miss
+        out(f"  {name:22s} slots {n_:7d}  acked {ack:7d}  missed {miss:6d}  ({100.0 * miss / n_:5.2f} % missed)" if n_ else f"  {name:22s} no slots")
+    n_ = tot_a + tot_m
+    out(f"  {'all':22s} slots {n_:7d}  acked {tot_a:7d}  missed {tot_m:6d}  ({100.0 * tot_m / n_:5.2f} % missed)" if n_ else
+        "  no slots with a frame in the window (the radio was idle: move the mouse; the diagnostic needs the phase lock on, its default)")
+    return {"acked": tot_a, "missed": tot_m}
 
 
 def setdown_events(samples, moves):

@@ -12,7 +12,7 @@ sudo ./ko1 e2e smoke --label after-change
 
 How many samples: it stops after `--min-windows` (default 2) clean samples, about 15 s. If any sample is not clean it keeps going up to `--max-windows` (default 5) to tell a one-off from the usual state. `--windows N` takes exactly N.
 
-Verdict: the pooled numbers (median per metric; worst case for max and p99.9; mean stalls per sample) decide PASS / WARN / FAIL, and a bad sample among good ones gives **WARN: intermittent** with the sample listed, which is the stutter that comes and goes. A majority of failing samples is FAIL. Alone, a sample FAILs on a rate under 90% of the polling rate, any stall (a hole of 20 to 300 ms inside steady motion) or over 5% late reports, and WARNs over 2% late. The result goes to `e2e_results/<time>_<label>.json`; exit code 1 on FAIL.
+Verdict: the pooled numbers (median per metric; worst case for max and p99.9; mean stalls per sample) decide PASS / WARN / FAIL, and a bad sample among good ones gives **WARN: intermittent** with the sample listed, which is the stutter that comes and goes. A majority of failing samples is FAIL. Alone, a sample FAILs on a rate under 90% of the polling rate, any stall (a gap of 20 to 300 ms inside steady motion whose first report afterwards carries the motion that was held up: the link delivered it late) or over 5% late reports, and WARNs over 2% late. The result goes to `e2e_results/<time>_<label>.json`; exit code 1 on FAIL.
 
 **Live feedback.** `smoke` shows one line that updates while it samples, and `ko1 e2e live` shows the same line until Ctrl+C. It covers the last second:
 
@@ -23,6 +23,8 @@ Verdict: the pooled numbers (median per metric; worst case for max and p99.9; me
 ```
 
 Use `live` when you need to move the dongle, a cable or the mouse and watch what changes; it asks the device nothing after the first read, so it does not disturb the link. On a terminal the line rewrites itself; in a log or pipe it prints one line a second. When you stop it, it prints a summary of everything it judged.
+
+A gap of 20 to 300 ms whose next report does *not* carry that motion is reported as a **pause** and is not judged: the hand stopped or turned, or the counts were lost (with absolute positions on, lost counts are recovered, so a real link stall shows as a jump; a stop shows as nothing).
 
 **compare** takes several runs per side and compares the medians, metric by metric, with a noise allowance per metric, and prints which settings or firmware versions differ. Samples inside a file count, and it warns below 4 samples a side: your own link has bad patches of a few seconds that come and go, so one sample is not a measurement.
 

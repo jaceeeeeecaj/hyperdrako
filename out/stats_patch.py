@@ -91,22 +91,19 @@ SYN_SITE = 0x0E087FF6
 SYN_OLD = bytes.fromhex("83f00103" "2b70" "1288" "94f84931")
 SY_TOTAL, SY_C28, SY_C32, SY_BIG, SY_OTHER, SY_LAST = 16, 18, 20, 22, 24, 26
 SYN_BIG = 100                                 # 0xC8 - d for d in 75..94 gives 106..125
-# per-channel send / miss counters (diagnostic profile ABLODLOCKDBTRACKCLICKCHAN[RX]; plan/04): the ACK decision of the stock handler (RAM code, flash copy at
-# 0x0E087E90) goes to state 8 (acked) at CH_ACK_SITE or state 6 (no ACK) at CH_MISS_SITE. Both 10-byte blocks become `movw ip / movt ip / blx ip`, and the functions WCHA /
-# WCHM run the displaced instructions, then count: the channel in use is RADIO FREQUENCY (+0x708, written by the slot setup from the 4-byte hop list at 0x23004768);
-# its index in the list picks the counter (index 4 = not in the list). u16, wrapping, in the unused counters region: sent[5] at CH_SENT, unacked[5] after it, a copy
-# of the list at CH_LIST. Read with GET 0x96 of request length 4 ([7] = 0..11 the u16 at CH_SENT + 2 x [7], 12 = reset; reply [6..7] = value, [8] = index).
+# per-channel ack / miss counters (diagnostic profile ABLODLOCKDBTRACKCLICKCHAN[RX]; plan/04): WCHS runs inside the slot-end wrapper WRAD, after the stock handler, and classes each
+# slot with the rule the statistics build used on hardware (state before the slot-end handler 8 and the previous slot's state afterwards 4 = acked; state 6 or 4 before = missed; anything
+# else idle), counting it against the hop index HOPIDX (0..4: the position in the 5-entry hop table that the dongle's connect packet puts at HOP_TABLE; the stock code advances it after
+# a run of misses). u16 ack[5] at CH_ACK, miss[5] at CH_MISS; the hop table (5 bytes) and the low byte of RADIO FREQUENCY (+0x708, written by the set-channel function 0x23001CA8)
+# at CH_LIST, the previous slot's end state at CH_LASTPOST. Read with GET 0x96 of request length 4 ([7] = 0..12 the u16 at CH_ACK + 2 x [7], 13 = reset; reply [6..7] = value, [8] = [7]).
+# (The first design hooked the stock ACK decision at 0x0E087E90 and looked the channel up in the 4-byte list at 0x23004768: wrong on both counts, see plan/04.)
+CH_ACK, CH_MISS, CH_LIST, CH_LASTPOST = 16, 26, 36, 42
+HOP_TABLE, RADIO_FREQ = 0x2300B3A0, 0x5302C708
 # Speed Click on by default (click builds): the factory settings image (flash 0x0E085890, 656 bytes: used on a factory reset and when the saved image is invalid) holds the two
 # Speed Click flags of each profile at profile * 0xD6 + 0x12 / 0x13 (the handler at 0x0E07007A stores them at 0x230064F0 + (profile - 1) * 0xD6 + 0x12 / 0x13); stock has all six 0.
 # Without them clicks did not work for the user. A saved image is not touched: `set speed-click on` once.
 FACTORY_IMAGE = 0x0E085890
 SPEED_DEFAULT_OFFS = tuple(0xD6 * p + o for p in range(3) for o in (0x12, 0x13))
-CH_ACK_SITE, CH_MISS_SITE = 0x0E087EA4, 0x0E087EB0
-CH_ACK_OLD = bytes.fromhex("0823" "84f88631" "0023" "1370")      # movs r3, #8; strb.w r3, [r4, #0x186]; movs r3, #0; strb r3, [r2]
-CH_MISS_OLD = bytes.fromhex("0623" "84f88631" "084b" "1b78")     # movs r3, #6; strb.w r3, [r4, #0x186]; ldr r3, [pc, #0x20] (= 0x2300B399); ldrb r3, [r3]
-CH_FLAG_ADDR = 0x2300B399
-CH_SENT, CH_LIST = 16, 36
-RADIO_FREQ, HOP_LIST = 0x5302C708, 0x23004768
 # read-to-queue latency log and the direct-call switch (diagnostic profile ABLODLOCKDBTRACKCLICKLAT[RX]; analysis/mouse_flow.md, "Read tick to motion callback").
 # Four timestamps of the read timer (REPORT_TIMER, 1 us ticks, cleared by COMPARE0 every period; a software capture into CC2 reads the count): t0 at the read-timer
 # interrupt's call of the sensor driver (0x0E06C0C2), tD when the decode op is about to give the semaphore (0x0E07CA50), t1 when the motion callback starts and t2
@@ -164,7 +161,7 @@ CAVE2, CAVE2_END = 0x0E084978, 0x0E084CA4        # copy3 body (unused, retired t
 CAVE3, CAVE3_END = 0x0E083F4E, 0x0E084324        # sensor script D (CE mode); a cave only in the click build, which retires CE mode
 STOCK_END = 0x0E08BCD4                           # the stock mouse image ends here; the rest of its 4 KiB page reads as erased flash (probe, 2026-10-23: 4908 bytes of 0xFF)
 TAIL, TAIL_END = 0x0E08BCE0, 0x0E08C000          # code APPENDED behind the stock image (click build): inside the page the image already ends in
-TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHA", "WCHM", "WCHC", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
+TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHS", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
 TAILADDR = {}                                    # name -> address of the functions placed in the tail (filled by _place, for calls between them)
 
 # original targets
@@ -438,7 +435,7 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     _SYNC = "sync" in features                # diagnostic: counts the dongle's 0xAA grid corrections (profile ABLODLOCKDBTRACKCLICKSYNC), not in the main click build
     addrs = addrs or {}
 
-    f = _stats_functions() if "stats" in features else (_lock_only_functions() if "lock" in features else {})
+    f = _stats_functions() if "stats" in features else (_lock_only_functions(addrs) if "lock" in features else {})
     global _FLG_ADDR
     _FLG_ADDR = addrs.get("WFLG", TAIL)
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2), addrs.get("WLTC" if "lat" in features else "WSYC", TAIL))
@@ -462,9 +459,7 @@ def cave_functions(features=("stats", "lock"), addrs=None):
             f["WSYN"] = _sync_count()
             f["WSYC"] = _sync_reply()
         if _CHAN:
-            f["WCHA"] = _chan_ack(addrs)
-            f["WCHM"] = _chan_miss(addrs)
-            f["WCHC"] = _chan_core()
+            f["WCHS"] = _chan_slot()
             f["WSYC"] = _chan_reply()
         if _LAT:
             f["WLTB"] = _lat_bin()
@@ -541,7 +536,7 @@ def _wget(features, dbget, syc=None):
     return L
 
 
-def _lock_only_functions():
+def _lock_only_functions(addrs=None):
     f = {}
     regs = "r4, r5, r6"
     if _RADIOLOG:                    # the logger runs at every slot end; this diagnostic build has no phase lock (a clean phase, and no room)
@@ -553,6 +548,7 @@ def _lock_only_functions():
         return f
     f["WRAD"] = ([f"push {{{regs}, lr}}"] + _stats("r4") + _lock_is_off("r0", "passthru")
                  + _snapshot() + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "blx r3"]
+                 + (_addr("ip", (addrs or {}).get("WCHS", TAIL) | 1) + ["blx ip"] if _CHAN else [])   # (CHAN diagnostic: count the slot against its hop index)
                  + _lock_block("done") + ["done:", f"pop {{{regs}, pc}}",
                     "passthru:", f"pop.w {{{regs}, lr}}"] + _addr("r3", RADIO_TIMER_ISR) + ["movs r0, #0", "bx r3"]
                  )
@@ -794,38 +790,29 @@ def _sync_reply():
                "syd:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
 
 
-def _chan_ack(addrs):
-    """Cave function WCHA (tail), called (movw / movt / blx ip) in place of the 10 bytes at CH_ACK_SITE: runs them, counts one send (acked), returns with r3 = 0 as they left it."""
-    wchc = addrs.get("WCHC", TAIL)
-    return (["movs r3, #8", "strb.w r3, [r4, #0x186]", "movs r3, #0", "strb r3, [r2]", "push {r0, r1, r2, lr}", "movs r2, #0", f"bl #{wchc:#x}",
-             "pop {r0, r1, r2, lr}", "movs r3, #0", "bx lr"])
-
-
-def _chan_miss(addrs):
-    """Cave function WCHM (tail), called in place of the 10 bytes at CH_MISS_SITE: runs them (r3 = the flag byte at CH_FLAG_ADDR afterwards), counts one send and one miss."""
-    wchc = addrs.get("WCHC", TAIL)
-    return (["movs r3, #6", "strb.w r3, [r4, #0x186]", f"movw r3, #{CH_FLAG_ADDR & 0xFFFF:#x}", f"movt r3, #{CH_FLAG_ADDR >> 16:#x}", "ldrb r3, [r3]",
-             "push {r0, r1, r2, r3, lr}", "movs r2, #1", f"bl #{wchc:#x}", "pop {r0, r1, r2, r3, lr}", "bx lr"])
-
-
-def _chan_core():
-    """Cave function WCHC (tail): r2 = 0 acked / 1 missed. Reads RADIO FREQUENCY, copies the hop list to CH_LIST, finds the channel's index (0..3, 4 = not in the list)
-    and counts. Clobbers r0-r3 and ip (the callers saved r0-r3)."""
-    return (["push {r4, lr}", f"movw r0, #{RADIO_FREQ & 0xFFFF:#x}", f"movt r0, #{RADIO_FREQ >> 16:#x}", "ldr r0, [r0]",
-             f"movw r1, #{HOP_LIST & 0xFFFF:#x}", f"movt r1, #{HOP_LIST >> 16:#x}", "ldr r3, [r1]"] + _stats("ip")
-            + [f"str r3, [ip, #{CH_LIST}]", "movs r1, #0",
-               "chl:", "uxtb r4, r3", "cmp r4, r0", "beq chf", "lsrs r3, r3, #8", "adds r1, #1", "cmp r1, #4", "bne chl",
-               "chf:", "add.w r3, ip, r1, lsl #1", f"ldrh r0, [r3, #{CH_SENT}]", "adds r0, #1", f"strh r0, [r3, #{CH_SENT}]", "cbz r2, chd",
-               f"ldrh r0, [r3, #{CH_SENT + 10}]", "adds r0, #1", f"strh r0, [r3, #{CH_SENT + 10}]", "chd:", "pop {r4, pc}"])
+def _chan_slot():
+    """Cave function WCHS (tail), called with `bl` by the slot-end wrapper WRAD right after the stock slot-end handler ran (r4 = STATS, r5 = RSTATE, r6 = the flags WRAD took before the
+    handler: state | 0x100 slot end pending | hop index << 16; r4-r6 are kept). When a slot end was pending and the radio is active it classes the slot with the rule of the statistics build
+    (acked: state 8 before and the previous slot's end state 4; missed: state 6 or 4 before; else idle), counts acked and missed slots against the hop index (0..4), and keeps the hop
+    table (5 bytes) and the low byte of RADIO FREQUENCY beside the counters. The previous end state is remembered whenever the slot counted at all."""
+    return (["push {lr}", "tst r6, #0x100", "beq cdone", "ldrb r0, [r5, #2]", "cmp r0, #0", "beq cdone",
+             "and r3, r6, #0xff", f"ldrb r1, [r4, #{CH_LASTPOST}]", "ldrb r2, [r5, #0x186]", f"strb r2, [r4, #{CH_LASTPOST}]",
+             "cmp r3, #8", "bne cnot8", "cmp r1, #4", "bne cdone", "movs r0, #0", "b ccount",
+             "cnot8:", "cmp r3, #6", "beq cmiss", "cmp r3, #4", "bne cdone",
+             "cmiss:", "movs r0, #5",
+             "ccount:", "ubfx r1, r6, #16, #8", "cmp r1, #5", "bhs cdone", "add r1, r0", "add.w ip, r4, r1, lsl #1",
+             f"ldrh r0, [ip, #{CH_ACK}]", "adds r0, #1", f"strh r0, [ip, #{CH_ACK}]"]
+            + _addr("r0", HOP_TABLE) + ["ldr r1, [r0]", f"str r1, [r4, #{CH_LIST}]", "ldrb r1, [r0, #4]", f"strb r1, [r4, #{CH_LIST + 4}]"]
+            + _addr("r0", RADIO_FREQ) + ["ldr r1, [r0]", f"strb r1, [r4, #{CH_LIST + 5}]", "cdone:", "pop {pc}"])
 
 
 def _chan_reply():
     """Cave function WSYC for the CHAN build: the GET 0x96 wrapper WGET branches here for request length 4 with its frame still on the stack (push {r4, r5, r6, lr}, r4 =
-    the packet). [7] = 0..11: reply [6..7] = the u16 at CH_SENT + 2 x [7] (sent[5], unacked[5], list bytes 0-1, 2-3), [8] = index, length 3; [7] = 12 zeroes the
-    counters and the list copy (reply value 0); anything else replies 0."""
+    the packet). [7] = 0..12: reply [6..7] = the u16 at CH_ACK + 2 x [7] (ack[5], miss[5], hop table bytes 0-1, 2-3, 4 + RADIO FREQUENCY low byte), [8] = [7], length 3;
+    [7] = 13 zeroes the counters, the table copy and the end-state byte (reply value 0); anything else replies 0."""
     return (["ldrb r0, [r4, #7]"] + _stats("r1")
-            + ["cmp r0, #12", "beq chr", "cmp r0, #11", "bhi cho", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{CH_SENT}]", "b chd2",
-               "chr:", "movs r2, #0"] + [f"str r2, [r1, #{CH_SENT + 4 * k}]" for k in range(6)] + ["b chd2",
+            + ["cmp r0, #13", "beq chr", "cmp r0, #12", "bhi cho", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{CH_ACK}]", "b chd2",
+               "chr:", "movs r2, #0"] + [f"str r2, [r1, #{CH_ACK + 4 * k}]" for k in range(7)] + ["b chd2",
                "cho:", "movs r2, #0",
                "chd2:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
 
@@ -1131,10 +1118,6 @@ def site_edits(addrs, features=("stats", "lock")):
             e.append(("lat_thr", LAT_THR_SITE, bl(LAT_THR_SITE, addrs["WLTH"]) + assemble(["nop"], LAT_THR_SITE + 4)))
         for off_ in SPEED_DEFAULT_OFFS:
             e.append(("speed_click_default", FACTORY_IMAGE + off_, b"\x01"))
-        if "chan" in features:
-            for name_, site_ in (("WCHA", CH_ACK_SITE), ("WCHM", CH_MISS_SITE)):
-                t = addrs[name_] | 1
-                e.append(("chan_hook", site_, assemble([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip"], site_)))
         if "sync" in features:
             t = addrs["WSYN"] | 1
             e.append(("sync_hook", SYN_SITE, assemble([f"movw ip, #{t & 0xFFFF:#x}", f"movt ip, #{t >> 16:#x}", "blx ip", "nop"], SYN_SITE)))
@@ -1703,6 +1686,7 @@ def hd_load_cases(pat, F):
         got = hd_load_run(pat, blk); n += 1
         if got != (0, HD_DEFAULT_FLAGS):
             F(f"boot hook: damaged block {blk.hex()} loaded as {got}")
+
     for _ in range(100):
         blk = bytes(rng.getrandbits(8) for _ in range(16)); n += 1
         got = hd_load_run(pat, blk)
@@ -3077,91 +3061,85 @@ def cmd_check(a):
         n += 1
         if bytes(pat[fi:fi + 656]) != bytes(want_fi):
             F("factory settings image: not stock plus the six Speed Click defaults" if click else "factory settings image differs from stock in a build without the click feature")
-        # per-channel send / unacked counters (diagnostic build CHAN): the two 10-byte blocks of the stock ACK decision, stock vs patched
+        # per-channel ack / miss counters (diagnostic build CHAN): WCHS against a model on random slot sequences, two mutations, the reply and reset commands
         if chan:
             import unicorn.arm_const as _UC
             import random as _rnd
             chan_addrs = build_cave(feats + found)[1]
-            ch_sites = ((CH_ACK_SITE, 0, CH_ACK_OLD), (CH_MISS_SITE, 1, CH_MISS_OLD))
-            for site_, _, old_ in ch_sites:
-                if stock[site_ - IMAGE_BASE:site_ - IMAGE_BASE + 10] != old_:
-                    F(f"channel counters: the stock bytes at {site_:#x} are not the expected 10")
+            RSTATE_ = RSTATE
 
-            def chan_case(pat_img, rng_, rounds=120):
-                """Run the ACK / miss blocks on a stock and a patched emulator with the same inputs; the patched one keeps its counters across rounds and is checked
-                against a model. Returns the failure strings."""
+            def chan_case(pat_img, rng_, rounds=400):
+                """Run WCHS slot after slot (the counters persist) and compare STATS + 16..43 with the model after every slot. Returns the failure strings."""
                 out_f = []
-                ep = Emu(pat_img, 0)
-                ep.uc.mem_write(RAMCODE_RUN, pat_img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
-                for site_, _, _ in ch_sites:
-                    ep.end(site_ - RAMCODE_SRC + RAMCODE_RUN + 10)
-                sent, miss = [0] * 5, [0] * 5
-                names = ("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl", "fp")
+                e = Emu(pat_img, 0)
+                ack, miss, lst, last = [0] * 5, [0] * 5, bytes(5), 0
+                fnow = 0
                 for k in range(rounds):
-                    site_, is_miss, _ = ch_sites[k & 1] if k >= 8 else ch_sites[(k >> 1) & 1]
-                    lst = bytes(rng_.randrange(256) for _ in range(4)) if k % 5 else bytes([11, 41, 62, 11])
-                    freq = lst[rng_.randrange(4)] if rng_.random() < 0.8 else rng_.randrange(256)
-                    regs = {n: rng_.getrandbits(32) for n in names}
-                    regs["r2"], regs["r4"] = 0x23020500, 0x23020000
-                    ram_in = {0x23020500: bytes([rng_.getrandbits(8)]), CH_FLAG_ADDR: bytes([rng_.randrange(4)]), HOP_LIST: lst, RADIO_FREQ: struct.pack("<I", freq)}
-                    run_ = site_ - RAMCODE_SRC + RAMCODE_RUN
-                    res = []
-                    for tag, e in (("stock", None), ("patched", ep)):
-                        if e is None:
-                            e = Emu(stock, 0)
-                            e.uc.mem_write(RAMCODE_RUN, stock[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN])
-                            e.end(run_ + 10)
-                        e.calls.clear()
-                        e.run(run_, regs=regs, ram=ram_in)
-                        rr = [e.uc.reg_read(getattr(_UC, f"UC_ARM_REG_{n.upper()}")) for n in names]
-                        st = e.ram(STATS, STATS_LEN)
-                        res.append((rr, bytes(e.ram(0x23020000, 0x1000)), st[:CH_SENT] + st[CH_LIST + 4:], [c[0] for c in e.calls]))
-                    (rs, ms, ss, cs_), (rp, mp, sp_, cp) = res
-                    if rs != rp or ms != mp or ss != sp_ or cs_ != [run_ + 10] or cp != [run_ + 10]:
-                        out_f.append(f"channel hook round {k} ({'miss' if is_miss else 'ack'} site): registers {'differ' if rs != rp else 'same'}, memory {'differs' if ms != mp else 'same'}, "
-                                     f"stats {'differ' if ss != sp_ else 'same'}, stops {[hex(c) for c in cp]}")
-                        break
-                    i_ = lst.index(freq) if freq in lst else 4
-                    sent[i_] += 1
-                    miss[i_] += is_miss
-                    got = list(struct.unpack_from("<10H", ep.ram(STATS + CH_SENT, 20))) + [ep.ram(STATS + CH_LIST, 4)]
-                    if got != sent + miss + [lst]:
-                        out_f.append(f"channel counters after round {k}: {got} want {sent + miss + [lst]}")
+                    pre = rng_.choice((8, 8, 8, 6, 4, 4, 7, 3, 1, 0))
+                    pending = rng_.random() < 0.85
+                    hop = rng_.choice((0, 1, 2, 3, 4, 4, 5, 9))
+                    post = rng_.choice((8, 4, 6, 3, 8))
+                    active = rng_.random() < 0.9
+                    flags = pre | (0x100 if pending else 0) | (0x200 if rng_.random() < 0.9 else 0) | (0x400 if rng_.random() < 0.5 else 0) | hop << 16
+                    table = bytes(rng_.randrange(256) for _ in range(5))
+                    freq = rng_.getrandbits(32)
+                    e.uc.mem_write(RSTATE_ + 0x186, bytes([post]))
+                    e.uc.mem_write(RSTATE_ + 2, bytes([1 if active else 0]))
+                    e.uc.mem_write(HOP_TABLE, table)
+                    e.uc.mem_write(RADIO_FREQ, struct.pack("<I", freq))
+                    regs = {"r0": rng_.getrandbits(32), "r1": rng_.getrandbits(32), "r2": rng_.getrandbits(32), "r3": rng_.getrandbits(32),
+                            "r4": STATS, "r5": RSTATE_, "r6": flags, "r7": rng_.getrandbits(32), "r8": rng_.getrandbits(32)}
+                    e.run(chan_addrs["WCHS"], regs=regs)
+                    kept = all(e.uc.reg_read(getattr(_UC, f"UC_ARM_REG_R{i}")) == regs[f"r{i}"] for i in (4, 5, 6, 7, 8))
+                    if pending and active:
+                        cls = ("ack" if last == 4 else None) if pre == 8 else ("miss" if pre in (6, 4) else None)
+                        last = post
+                        if cls and hop < 5:
+                            (ack if cls == "ack" else miss)[hop] += 1
+                            lst, fnow = table, freq & 0xFF
+                    want = struct.pack("<5H5H", *ack, *miss) + lst + bytes([fnow]) + bytes([last])
+                    got = e.ram(STATS + CH_ACK, 28)
+                    if got != want or not kept:
+                        out_f.append(f"WCHS slot {k} (pre {pre} post {post} pending {pending} active {active} hop {hop}): counters {'ok' if got == want else got.hex() + ' want ' + want.hex()}, registers kept {kept}")
                         break
                 return out_f
 
-            rng_c = _rnd.Random(5)
-            f_ok = chan_case(pat, rng_c)
+            f_ok = chan_case(pat, _rnd.Random(5))
             for x in f_ok[:6]:
                 F(x)
-            n += 120
-            wchc = chan_addrs["WCHC"]
-            for what, old_b, new_b in (("count", b"\x01\x30", b"\x02\x30"), ("index compare", b"\x84\x42", b"\x8c\x42")):
+            n += 400
+            wch = chan_addrs["WCHS"] - IMAGE_BASE
+            for what, old_b, new_b in (("the ack test (previous state 4)", b"\x04\x29", b"\x05\x29"), ("the miss array offset", b"\x05\x20", b"\x04\x20")):
                 mut = bytearray(pat)
-                o = wchc - IMAGE_BASE
-                k = bytes(mut[o:o + 0x80]).find(old_b)
+                k = bytes(mut[wch:wch + 0x60]).find(old_b)
                 if k < 0:
-                    F(f"channel mutation: the {what} instruction was not found in WCHC")
+                    F(f"channel mutation: {what} was not found in WCHS")
                     continue
-                mut[o + k:o + k + 2] = new_b
+                mut[wch + k:wch + k + 2] = new_b
                 n += 1
                 if not chan_case(bytes(mut), _rnd.Random(5)):
                     F(f"channel mutation check: a build with a wrong {what} passed the checker")
+            # the wrapper calls WCHS right after the stock slot-end handler (blx ip with ip = WCHS)
+            wrad = chan_addrs["WRAD"] - IMAGE_BASE
+            tgt = chan_addrs["WCHS"] | 1
+            calls = bytes(pat[wrad:wrad + 0x90]).find(assemble([f"movw ip, #{tgt & 0xFFFF:#x}", f"movt ip, #{tgt >> 16:#x}", "blx ip"], 0))
+            n += 1
+            if calls < 0:
+                F("the radio wrapper does not call WCHS")
             blob_c = bytearray(range(1, STATS_LEN + 1))
-            struct.pack_into("<10H", blob_c, CH_SENT, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-            blob_c[CH_LIST:CH_LIST + 4] = bytes([11, 41, 62, 71])
-            for k_, v_ in ((0, 1), (4, 5), (5, 6), (9, 10), (10, 41 << 8 | 11), (11, 71 << 8 | 62), (13, 0), (0xFF, 0)):
+            vals = list(range(100, 100 + 13))
+            for k_, v_ in enumerate(vals):
+                struct.pack_into("<H", blob_c, CH_ACK + 2 * k_, v_ * 3)
+            for k_, v_ in ((0, 300), (4, 312), (5, 315), (9, 327), (10, 330), (12, 336), (14, 0), (0xFF, 0)):
                 e_, rep_c, r3_c = get(pat, 4, k_, bytes(blob_c))
                 n += 1
                 if rep_c[6] | rep_c[7] << 8 != v_ or rep_c[8] != k_ or r3_c != 3 or [c[0] for c in e_.calls] != [REPLY_DONE] or e_.ram(STATS, STATS_LEN) != bytes(blob_c):
                     F(f"channel counters read {k_}: reply {rep_c[6:9].hex()} len {r3_c} (want value {v_})")
-            e_, rep_c, r3_c = get(pat, 4, 12, bytes(blob_c))                  # reset
+            e_, rep_c, r3_c = get(pat, 4, 13, bytes(blob_c))                  # reset
             want_ram = bytearray(blob_c)
-            want_ram[CH_SENT:CH_LIST + 4] = bytes(24)
-            if e_.ram(STATS, STATS_LEN) != bytes(want_ram) or rep_c[6:9] != bytes([0, 0, 12]) or r3_c != 3:
+            want_ram[CH_ACK:CH_ACK + 28] = bytes(28)
+            if e_.ram(STATS, STATS_LEN) != bytes(want_ram) or rep_c[6:9] != bytes([0, 0, 13]) or r3_c != 3:
                 F(f"channel counters reset: reply {rep_c[6:9].hex()} len {r3_c}, RAM differs {e_.ram(STATS, STATS_LEN) != bytes(want_ram)}")
-        elif pat[CH_ACK_SITE - IMAGE_BASE:CH_ACK_SITE - IMAGE_BASE + 10] != CH_ACK_OLD or pat[CH_MISS_SITE - IMAGE_BASE:CH_MISS_SITE - IMAGE_BASE + 10] != CH_MISS_OLD:
-            F("only the CHAN diagnostic build may hook the stock ACK decision at CH_ACK_SITE / CH_MISS_SITE")
         else:
             n += 1
         # read-to-queue latency log and the direct-call switch (diagnostic build LAT)

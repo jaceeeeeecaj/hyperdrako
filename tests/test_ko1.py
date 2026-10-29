@@ -706,7 +706,7 @@ def test_cfg_stats():
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
     assert code == 0 and "abs                : on" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-reset"])
-    assert code == 0 and "reset" in out and sim.hd_flags == 0 and sim.hd_lead == 0, out
+    assert code == 0 and "reset" in out and sim.hd_flags == 0xE0 and sim.hd_lead == 0, out       # (the defaults: path direct, abs on, reduced set-down)
     sim.click = False
     # button-pin logger (ABLODLOCKDBPINLOG, diagnostic)
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
@@ -1057,12 +1057,16 @@ def test_link_evdev_capture():
     os.close(r); os.close(w)
 
 
-def _stream(seconds, period=0.0005, speed=20.0, delays=(), t0=100.0):
-    """Synthetic (t, dx, dy) reports: steady circular motion; `delays` = {index: extra seconds} before that report."""
+def _stream(seconds, period=0.0005, speed=20.0, delays=(), t0=100.0, recover=True):
+    """Synthetic (t, dx, dy) reports: steady circular motion; `delays` = {index: extra seconds} before that report. With recover the delayed report carries the motion it was
+    held up for (a link stall with absolute positions); without it the motion simply stops for that time (a pause)."""
     ev, t = [], t0
+    delays = dict(delays)
     for i in range(int(seconds / period)):
-        t += period + dict(delays).get(i, 0.0)
-        ev.append((t, int(speed), int(speed)))
+        extra = delays.get(i, 0.0)
+        t += period + extra
+        k = 1 + extra / period if recover else 1
+        ev.append((t, int(speed * k), int(speed * k)))
     return ev
 
 
@@ -1082,6 +1086,12 @@ def test_e2e_metrics_and_verdicts():
     assert mb["late_pct"] > 2 and mb["stalls"] >= 1, mb
     v, why = ko1_e2e.verdict(mb, 2000, 8)
     assert v == "FAIL" and any("stall" in w for w in why), (v, why)
+    # a pause (the hand stops: nothing is delivered late) is a hole, not a stall, and does not fail the run
+    pause = _stream(12, delays={5000: 0.12}, recover=False)
+    kp, _ = ko1_e2e.steady_seconds(pause, need, period)
+    mp = ko1_e2e.metrics(kp[:8], period)
+    assert mp["stalls"] == 0 and mp["holes"] == 1 and abs(mp["hole_max_ms"] - 120) < 1, mp
+    assert ko1_e2e.verdict(mp, 2000, 8)[0] == "PASS"
     # slow motion is not judged (it would look like lost reports); too little steady motion is a FAIL with advice
     slow = _stream(12, speed=0.2)
     assert ko1_e2e.steady_seconds(slow, need, period)[0] == []
@@ -1196,6 +1206,60 @@ def test_cfg_couples_speed_click_and_click_mode():
     f = os.path.join(tempfile.mkdtemp(), "bad.json"); open(f, "w").write(json.dumps(pre))
     code, out = run(ko1_cfg.main, base + ["apply", f])
     assert code != 0 and "does not work" in out and sim.speed_click == (0, 0), out
+
+
+def test_clock_patch_builds_reproducible_and_checked(tmp_path):
+    import hashlib, subprocess, shutil, ko1
+    out = os.path.join(ROOT, "out")
+    run_ = lambda *a: subprocess.run([sys.executable, *a], capture_output=True, text=True)
+    tool = os.path.join(out, "clock_patch.py")
+    names = {128: "medlow", 256: "medhigh", 320: "high"}
+    cwd = os.getcwd(); os.chdir(tmp_path)
+    try:
+        # `ko1 install --clock N` builds the variant of the mouse build and of the dongle's radio core with the same one-byte tool
+        for src in ("patched_ABLODLOCKDBTRACKCLICKRX.hex", "patched_RXABSSOF_RAD.hex"):
+            shutil.copyfile(os.path.join(ROOT, src), src)
+            for mhz, freq in names.items():
+                v = ko1.build_clock_variant(src, mhz)
+                assert v == src[:-4] + f"_G{mhz}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json"), v
+                r = run_(tool, "check", src, v, "--freq", freq)
+                assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout
+                # a wrong setting, and the unchanged file, must fail
+                other = next(f for f in names.values() if f != freq)
+                assert run_(tool, "check", src, v, "--freq", other).returncode != 0
+                assert run_(tool, "check", src, src, "--freq", freq).returncode != 0
+                a, b = open(src, "rb").read(), open(v, "rb").read()
+                assert len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 4                  # a few characters of one record line (the byte and its checksum)
+    finally:
+        os.chdir(cwd)
+    # a file that is not a radio-core image is refused
+    assert run_(tool, "spec", RX_APP, "-o", str(tmp_path / "x.json")).returncode != 0
+    # both stock images have the same boot request (GDFS setting 3, 64 MHz): the tool finds it from the device structure in each
+    for stock in (STOCK, RX_RAD):
+        r = run_(tool, "spec", stock, "-o", str(tmp_path / "s.json"))
+        assert r.returncode == 0 and "(320 MHz) instead of 3 (64 MHz)" in r.stdout, r.stdout + r.stderr
+
+
+def test_cfg_channels_report():
+    class Fake:
+        reads = iter((
+            {"ack": [65530, 100, 0, 7, 0], "miss": [2, 0, 0, 3, 0], "table": [51, 18, 67, 37, 9], "freq": 51},
+            {"ack": [14, 300, 0, 207, 0], "miss": [4, 50, 0, 3, 0], "table": [51, 18, 67, 37, 9], "freq": 18}))
+
+        def chan_counters(self, reset=False):
+            return next(self.reads)
+    lines = []
+    r = ko1_cfg.do_channels(Fake(), 10, out=lines.append, sleep=lambda s: None)
+    assert r == {"acked": 20 + 200 + 200, "missed": 2 + 50}, (r, lines)                      # (the first counter wrapped: 65530 -> 14 is 20)
+    text = "\n".join(lines)
+    assert "2451 MHz (entry 0)" in text and "slots      22  acked      20  missed      2  ( 9.09 % missed)" in text, text
+    assert "2418 MHz (entry 1)" in text and "(20.00 % missed)" in text and "no slots" in text and "radio FREQUENCY now 18" in text, text
+    class Idle:
+        def chan_counters(self, reset=False):
+            return {"ack": [0] * 5, "miss": [0] * 5, "table": [0] * 5, "freq": 0}
+    lines.clear()
+    ko1_cfg.do_channels(Idle(), 1, out=lines.append, sleep=lambda s: None)
+    assert "no slots with a frame in the window" in lines[-1], lines
 
 
 def test_cfg_resets():

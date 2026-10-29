@@ -459,7 +459,26 @@ def _fw(args):
         return True
 
 
-def install_target(name, dry_run, yes, backup, ask=None):
+DEFAULT_CLOCK = 64                                # MHz of the global clock `ko1 install` builds in when --clock is not given (64 = the stock firmware's, no change)
+CLOCK_FREQ = {128: "medlow", 256: "medhigh", 320: "high"}        # --clock MHz -> out/clock_patch.py setting (64 = stock: no change)
+
+
+def build_clock_variant(src, mhz):
+    """patched_X.hex -> patched_X_G<mhz>.hex with the global clock request changed (out/clock_patch.py: one byte, checked); returns the new path. Used for the mouse and the dongle's radio core."""
+    import json
+    cp = _import_out("clock_patch")
+    ap_mod = _import_out("apply_patch")
+    out = src[:-4] + f"_G{mhz}.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(cp.make_spec(src, CLOCK_FREQ[mhz]), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or cp.check(src, out, CLOCK_FREQ[mhz]):
+        sys.exit(f"the {mhz} MHz clock variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False):
     ask = ask or input
     import time
     import ko1_flash
@@ -468,15 +487,22 @@ def install_target(name, dry_run, yes, backup, ask=None):
     print(f"\n=== {name}: {MAIN_MOUSE if mouse else MAIN_DONGLE} ===")
     print("[1/5] official firmware")
     stocks = ensure_stock([(STOCK_NAME, STOCK_SHA256)] if mouse else [RX_STOCK["APP"], RX_STOCK["RAD"]])
-    print("[2/5] build and check the patched firmware")
-    if not check_deps():
+    print("[2/5] build and check the patched firmware" if not skip_tests else "[2/5] build the patched firmware (--skip-tests: the independent checks are NOT run)")
+    if not skip_tests and not check_deps():
         return False
+    extra = ["--skip-tests"] if skip_tests else []
     if mouse:
         outs = [f"patched_{MAIN_MOUSE}.hex"]
-        rc = cmd_patch([MAIN_MOUSE, stocks[0], "-o", outs[0]])
+        rc = cmd_patch([MAIN_MOUSE, stocks[0], "-o", outs[0]] + extra)
+        if not rc and clock != 64:
+            outs[0] = build_clock_variant(outs[0], clock)
+            print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
     else:
         outs = ["patched_RXLAYOUT_APP.hex", "patched_RXABSSOF_RAD.hex"]
-        rc = cmd_patch([MAIN_DONGLE] + stocks)
+        rc = cmd_patch([MAIN_DONGLE] + stocks + extra)
+        if not rc and clock != 64:
+            outs[1] = build_clock_variant(outs[1], clock)
+            print(f"  dongle radio core with the global clock at {clock} MHz: {outs[1]}")
     if rc:
         print(f"{name}: the build or its checks failed; nothing was sent to the device.", file=sys.stderr)
         return False
@@ -529,7 +555,13 @@ def cmd_install(argv):
     ap.add_argument("target", nargs="?", choices=("mouse", "dongle", "all"), help="default: ask")
     ap.add_argument("--dry-run", action="store_true", help="fetch, build and check, validate the images; touch no device")
     ap.add_argument("--yes", action="store_true", help="do not ask for YES (unattended)")
+    ap.add_argument("--skip-tests", "--no-check", dest="skip_tests", action="store_true",
+                    help="build without the independent checks (the emulation and byte checks that `ko1 patch` runs); needs no unicorn / capstone / keystone, but the files are "
+                         "then not verified. The device flash still verifies what it wrote against the file")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
+    ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK,
+                    help=f"global clock in MHz (the fabric, MRAM and fast peripherals; stock 64) built into the firmware being flashed: the mouse build, the dongle's radio core, or both "
+                         f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
     a = ap.parse_args(argv)
     target = a.target
     if not target:
@@ -538,8 +570,10 @@ def cmd_install(argv):
         if not target:
             print("no choice made.")
             return 2
+    if a.skip_tests:
+        print("WARNING: --skip-tests: the patched firmware will NOT be checked before it is flashed.")
     for name in ("mouse", "dongle") if target == "all" else (target,):
-        if not install_target(name, a.dry_run, a.yes, not a.no_backup):
+        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

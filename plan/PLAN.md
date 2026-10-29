@@ -26,6 +26,7 @@ emulation before anything is flashed. Everything here is a plan; labels: **V** r
 | 7 | [07-mouse-software-path.md](07-mouse-software-path.md) | shorten the sensor-to-queue path; replace the stock delta algorithm | 2 | high |
 | 8 | [08-code-space-and-safety.md](08-code-space-and-safety.md) | where new code goes, dead code, feature cuts, flashing rules, recovery | - | - |
 | 9 | [09-tooling-and-tests.md](09-tooling-and-tests.md) | emulation harnesses, checks every piece must pass, Windows setup | - | - |
+| 11 | [11-power-and-clocks.md](11-power-and-clocks.md) | power and clock setup: what the images do (global clock held at 64 MHz, idle is a bare WFI), the G320 experiment | - | - |
 
 ## Suggested order
 

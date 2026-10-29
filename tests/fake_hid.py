@@ -256,7 +256,7 @@ class SimMouse:
                 n[3] = 1; n[6] = 1 if p[7] == 0xEC else 0
             elif getattr(self, "click", False) and (p[7] in (0xF9, 0xF8, 0xEF) or p[7] in (0xE0, 0xE1, 0xE2, 0xE4, 0xE5, 0xE6, 0xF0, 0xF1, 0xF2)):     # the click build
                 if p[7] == 0xEF:
-                    self.hd_lead = self.hd_flags = 0; n[3] = 1; n[6] = 1
+                    self.hd_lead = 0; self.hd_flags = 0xE0; n[3] = 1; n[6] = 1
                 elif p[7] in (0xF9, 0xF8):
                     self.hd_flags = (self.hd_flags & ~0x01) | (0 if p[7] == 0xF9 else 0x01)
                     n[3] = 1; n[6] = 1 if p[7] == 0xF9 else 0
