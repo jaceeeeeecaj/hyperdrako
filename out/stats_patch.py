@@ -2524,7 +2524,9 @@ def cmd_check(a):
     ZERO = {n: 0 for n in FIELDS}
 
     def counters(e):
-        b = e.ram(STATS, STATS_LEN)
+        b = bytearray(e.ram(STATS, STATS_LEN))
+        if _CHAN:                                       # the CHAN diagnostic counts in its own part of the block whatever the statistics switch says
+            b[CH_ACK:CH_ACK + 28] = bytes(28)
         return {n: struct.unpack_from("<I", b, OFF[n])[0] for n in FIELDS if n != "enabled"}
 
     def strip(r):
@@ -3097,7 +3099,7 @@ def cmd_check(a):
                         if cls and hop < 5:
                             (ack if cls == "ack" else miss)[hop] += 1
                             lst, fnow = table, freq & 0xFF
-                    want = struct.pack("<5H5H", *ack, *miss) + lst + bytes([fnow]) + bytes([last])
+                    want = struct.pack("<5H5H", *ack, *miss) + lst + bytes([fnow]) + bytes([last]) + b"\x00"          # (28 bytes: counters, table, FREQUENCY byte, end state, one spare)
                     got = e.ram(STATS + CH_ACK, 28)
                     if got != want or not kept:
                         out_f.append(f"WCHS slot {k} (pre {pre} post {post} pending {pending} active {active} hop {hop}): counters {'ok' if got == want else got.hex() + ' want ' + want.hex()}, registers kept {kept}")

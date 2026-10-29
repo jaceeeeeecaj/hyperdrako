@@ -1262,6 +1262,57 @@ def test_cfg_channels_report():
     assert "no slots with a frame in the window" in lines[-1], lines
 
 
+def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
+    import ko1
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(ko1, "ensure_stock", lambda files: ["stock_a.hex", "stock_b.hex"][:len(files)])
+    monkeypatch.setattr(ko1, "cmd_patch", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(ko1, "check_deps", lambda: calls.append("deps") or False)        # would stop a normal install; must not be asked with --skip-tests
+    monkeypatch.setattr(ko1, "_sha", lambda p: "0" * 64)
+    monkeypatch.setattr(ko1, "_fw", lambda args: True)
+    out = io.StringIO()
+    for target in ("mouse", "dongle"):
+        calls.clear()
+        with contextlib.redirect_stdout(out):
+            ok = ko1.install_target(target, True, True, False, skip_tests=True)
+        assert ok and "deps" not in calls and calls and "--skip-tests" in calls[0], (target, calls)
+    # --build: the mouse profile comes from the table; every name in it is a profile `ko1 patch` knows, with a spec in out/
+    for build, (profile, _) in ko1.MOUSE_BUILDS.items():
+        calls.clear()
+        with contextlib.redirect_stdout(out):
+            assert ko1.install_target("mouse", True, True, False, skip_tests=True, build=build)
+        assert calls[0][0] == profile and "--skip-tests" in calls[0], (build, calls)
+        assert profile in ko1.PROFILES and os.path.exists(os.path.join(ROOT, "out", f"patch_spec_{profile}.json")), profile
+    code, text = _run_rc(ko1.main, ["install", "--list-builds"])
+    assert code == 0 and "--build chan" in text and "ko1 cfg channels" in text, text
+    code, text = _run_rc(ko1.main, ["install", "dongle", "--build", "chan"])
+    assert code != 0, text
+    calls.clear()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        ok = ko1.install_target("mouse", True, True, False)
+    assert not ok and calls == ["deps"], calls                                             # normal install: no checks possible -> stops before building
+
+
+def test_cfg_channels_watch():
+    seq = [{"ack": [0] * 5, "miss": [0] * 5, "table": [14, 64, 76, 9, 49], "freq": 14}]
+    for k, (a, mi) in enumerate(([[100, 100, 100, 100, 100], [1, 0, 0, 0, 0]], [[200, 200, 200, 200, 200], [1, 0, 0, 0, 0]],
+                                 [[290, 290, 290, 290, 290], [40, 40, 40, 40, 40]])):
+        seq.append({"ack": a, "miss": mi, "table": [14, 64, 76, 9, 49], "freq": 64})
+    it = iter(seq)
+
+    class Fake:
+        def chan_counters(self, reset=False):
+            return next(it)
+    ticks = iter(i * 0.5 for i in range(100))
+    lines = []
+    ko1_cfg.do_channel_watch(Fake(), 3, 1, out=lines.append, sleep=lambda s: None, clock=lambda: next(ticks))
+    text = "\n".join(lines)
+    assert "hop table [14, 64, 76, 9, 49]" in lines[0], text
+    assert "501 slots" in lines[1] and "1 missed ( 0.20 %)" in lines[1] and "burst" not in lines[1], text
+    assert "burst" in lines[3] and "per entry [39, 40, 40, 40, 40]" in lines[3], text
+
+
 def test_cfg_resets():
     sim, *_ = fresh_sim()
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "reset-settings", "--yes"])

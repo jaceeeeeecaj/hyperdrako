@@ -2110,6 +2110,27 @@ def do_channels(m, seconds, reset=False, out=print, sleep=time.sleep):
     return {"acked": tot_a, "missed": tot_m}
 
 
+def do_channel_watch(m, seconds, every, out=print, sleep=time.sleep, clock=time.monotonic):
+    """One line per `every` seconds for `seconds` seconds: slots, missed slots and % missed in that interval, and the missed slots per hop-table entry, so bursts of misses show as bursts
+    (the totals of `channels` cannot). Reading the 13 counters takes about half a second, so an interval is `every` plus that."""
+    prev = m.chan_counters(True)
+    t0 = t_prev = clock()
+    first = True
+    while clock() - t0 < seconds:
+        sleep(every)
+        cur = m.chan_counters()
+        now = clock()
+        if first:
+            out(f"hop table {cur['table']} (MHz above 2400); per interval: slots, missed (% missed), missed per entry 0..4")
+            first = False
+        ack = [(cur["ack"][i] - prev["ack"][i]) & 0xFFFF for i in range(5)]
+        miss = [(cur["miss"][i] - prev["miss"][i]) & 0xFFFF for i in range(5)]
+        n_, mm = sum(ack) + sum(miss), sum(miss)
+        flag = "  <== burst" if n_ and mm / n_ > 0.05 else ""
+        out(f"  t={now - t0:5.1f}s  {n_:6d} slots  {mm:4d} missed ({100.0 * mm / n_ if n_ else 0.0:5.2f} %)   per entry {miss}{flag}")
+        prev, t_prev = cur, now
+
+
 def setdown_events(samples, moves):
     """samples: [(t, lift_bool)] sensor polls; moves: sorted [t] cursor-change times.
     Returns [(t_land, delay_s or None, landed_for_s)] for every lifted->landed transition."""
@@ -2401,9 +2422,10 @@ def build_parser():
                                          "(diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX])")
     sy.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     sy.add_argument("--reset", action="store_true", help="zero the counters first")
-    ch = sub.add_parser("channels", help="sends and unacked sends per hop-list channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX])")
+    ch = sub.add_parser("channels", help="acked and missed slots per hop-table channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]); --every S for a line per interval")
     ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch.add_argument("--reset", action="store_true", help="zero the counters first")
+    ch.add_argument("--every", type=float, default=0, help="print one line per this many seconds instead of one total (shows whether misses come in bursts)")
     ls = sub.add_parser("latstat", help="where the mouse's software delay goes: read tick -> SPI read -> thread hop -> motion callback (diagnostic build "
                                          "ABLODLOCKDBTRACKCLICKLAT[RX])")
     ls.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
@@ -2688,7 +2710,10 @@ def main(argv=None):
         elif a.cmd == "syncstat":
             do_syncstat(m, a.seconds, a.reset)
         elif a.cmd == "channels":
-            do_channels(m, a.seconds, a.reset)
+            if a.every:
+                do_channel_watch(m, a.seconds, a.every)
+            else:
+                do_channels(m, a.seconds, a.reset)
         elif a.cmd == "setdown":
             do_setdown(m, a.seconds)
         elif a.cmd == "lod-sweep":

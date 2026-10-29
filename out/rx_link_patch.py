@@ -74,11 +74,12 @@ def configure(base):
     if FIXED == "click":
         import stats_patch as sp
         dp = sp._dp()
-        saved = (sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, dp.CE_RETIRED)
+        saved = (sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, sp._SYNC, sp._LAT, sp._CHAN, dp.CE_RETIRED)
+        extra = tuple(f for f, tag in (("sync", "SYNC"), ("lat", "LAT"), ("chan", "CHAN")) if base.endswith(tag))     # (the base's own features: the CHAN wrapper is longer)
         try:
-            blobs = sp.build_cave(("lock", "db", "track", "click"))[0]
+            blobs = sp.build_cave(("lock", "db", "track", "click") + extra)[0]
         finally:
-            sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, dp.CE_RETIRED = saved
+            sp._CLICK, sp._TRACK, sp._PERSIST, sp._PINLOG, sp._SYNC, sp._LAT, sp._CHAN, dp.CE_RETIRED = saved
         end = max(a + len(c) for a, c in blobs if a == sp.CAVE2)          # (behind the radio wrapper in the copy3 body: copy1 is full with the click commands)
         xs = (end + 3) & ~3
         HDLEAD = sp.STATS + sp.HD_LEAD

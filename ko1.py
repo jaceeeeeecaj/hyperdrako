@@ -418,6 +418,15 @@ def cmd_build_exe(argv):
 
 MAIN_MOUSE = "ABLODLOCKDBTRACKCLICKRX"          # what `ko1 install` builds: the recommended pair, one place to change
 MAIN_DONGLE = "RXLAYOUTABSSOF"                  # writes patched_RXLAYOUT_APP.hex + patched_RXABSSOF_RAD.hex
+# mouse builds `ko1 install --build NAME` can put on the mouse: name -> (profile, what it is for). The diagnostic ones are measuring tools, not for daily use; `ko1 install mouse` puts the main build back.
+MOUSE_BUILDS = {
+    "main": (MAIN_MOUSE, "the everyday build (default)"),
+    "chan": ("ABLODLOCKDBTRACKCLICKCHANRX", "diagnostic: acked / missed slots per hop-table channel -> `ko1 cfg channels` (move the mouse while it counts)"),
+    "sync": ("ABLODLOCKDBTRACKCLICKSYNCRX", "diagnostic: the dongle's slot-grid correction frames -> `ko1 cfg syncstat`"),
+    "lat": ("ABLODLOCKDBTRACKCLICKLATRX", "diagnostic: read-to-callback latency histograms -> `ko1 cfg latstat`, `ko1 cfg latpath`"),
+    "pinlog": ("ABLODLOCKDBPINLOG", "diagnostic: button-pin logger -> `ko1 cfg pinlog start|show|cfg` (no click modes, no phase lock)"),
+    "radiolog": ("ABLODLOCKDBRADIOLOG", "diagnostic: radio slot logger -> `ko1 cfg radiolog start|show` (no phase lock)"),
+}
 
 
 def stock_dir():
@@ -478,13 +487,16 @@ def build_clock_variant(src, mhz):
     return out
 
 
-def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False):
+def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main"):
     ask = ask or input
     import time
     import ko1_flash
     mouse = name == "mouse"
     dev = [] if mouse else ["--device", "receiver"]
-    print(f"\n=== {name}: {MAIN_MOUSE if mouse else MAIN_DONGLE} ===")
+    profile = MOUSE_BUILDS[build][0] if mouse else MAIN_DONGLE
+    print(f"\n=== {name}: {profile} ===")
+    if mouse and build != "main":
+        print(f"  {MOUSE_BUILDS[build][1]}\n  A measuring build, not for daily use: `ko1 install mouse` puts the main build back.")
     print("[1/5] official firmware")
     stocks = ensure_stock([(STOCK_NAME, STOCK_SHA256)] if mouse else [RX_STOCK["APP"], RX_STOCK["RAD"]])
     print("[2/5] build and check the patched firmware" if not skip_tests else "[2/5] build the patched firmware (--skip-tests: the independent checks are NOT run)")
@@ -492,8 +504,8 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         return False
     extra = ["--skip-tests"] if skip_tests else []
     if mouse:
-        outs = [f"patched_{MAIN_MOUSE}.hex"]
-        rc = cmd_patch([MAIN_MOUSE, stocks[0], "-o", outs[0]] + extra)
+        outs = [f"patched_{profile}.hex"]
+        rc = cmd_patch([profile, stocks[0], "-o", outs[0]] + extra)
         if not rc and clock != 64:
             outs[0] = build_clock_variant(outs[0], clock)
             print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
@@ -558,11 +570,20 @@ def cmd_install(argv):
     ap.add_argument("--skip-tests", "--no-check", dest="skip_tests", action="store_true",
                     help="build without the independent checks (the emulation and byte checks that `ko1 patch` runs); needs no unicorn / capstone / keystone, but the files are "
                          "then not verified. The device flash still verifies what it wrote against the file")
+    ap.add_argument("--build", choices=sorted(MOUSE_BUILDS), default="main",
+                    help="mouse build: " + "; ".join(f"{k} = {v[1].split(' -> ')[0]}" for k, v in MOUSE_BUILDS.items()) + ". `ko1 install --list-builds` says how to read each one")
+    ap.add_argument("--list-builds", action="store_true", help="list the mouse builds --build can install, and how to read each diagnostic, then exit")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
     ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK,
                     help=f"global clock in MHz (the fabric, MRAM and fast peripherals; stock 64) built into the firmware being flashed: the mouse build, the dongle's radio core, or both "
                          f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
     a = ap.parse_args(argv)
+    if a.list_builds:
+        for k, (prof, what) in MOUSE_BUILDS.items():
+            print(f"  --build {k:9s} {prof}\n      {what}")
+        return 0
+    if a.build != "main" and a.target == "dongle":
+        ap.error("--build is for the mouse; the dongle has one build (the diagnostics read the mouse's counters)")
     target = a.target
     if not target:
         print("What to update?\n  1  mouse\n  2  dongle (receiver)\n  3  both (mouse first, then the dongle)")
@@ -573,7 +594,7 @@ def cmd_install(argv):
     if a.skip_tests:
         print("WARNING: --skip-tests: the patched firmware will NOT be checked before it is flashed.")
     for name in ("mouse", "dongle") if target == "all" else (target,):
-        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests):
+        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" else "main"):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
