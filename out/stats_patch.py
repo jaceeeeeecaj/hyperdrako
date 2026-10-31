@@ -99,6 +99,17 @@ SYN_BIG = 100                                 # 0xC8 - d for d in 75..94 gives 1
 # (The first design hooked the stock ACK decision at 0x0E087E90 and looked the channel up in the 4-byte list at 0x23004768: wrong on both counts, see plan/04.)
 CH_ACK, CH_MISS, CH_LIST, CH_LASTPOST = 16, 26, 36, 42
 HOP_TABLE, RADIO_FREQ = 0x2300B3A0, 0x5302C708
+# sensor trace (diagnostic profile ABLODLOCKDBTRACKCLICKSENS[RX]; plan/12): WSNS runs on every decoded sensor frame (WPTH calls it first) and counts, from the sample the decode op left at
+# LAT_SAMPLE (MOT bit, Lift_Stat bit, 16-bit dx, dy) and the sensor's self-check bytes (BD22 observation, BD23 status-ok): frames, frames with motion, lifted frames, motion while lifted
+# (frames and the counts that leaked through), lift-offs and landings, spike sizes, MOT/delta disagreement, failed self-checks, the delay from landing to the first motion and the
+# lift durations (both as 7-bin histograms in frames), and a ring of the last 8 events. Layout in the counters part of the STATS block (bytes 16..119):
+SN_FRAMES, SN_MOT, SN_LIFT, SN_LEAK, SN_LEAKSUM = 16, 20, 24, 28, 32                  # u32
+SN_LIFTOFF, SN_LAND, SN_SP32, SN_SP128, SN_SP512, SN_BAD = 36, 38, 40, 42, 44, 48          # u16 (bytes 46 and 50..51 are spare; the bad-status byte goes into the event ring)
+SN_FIRST, SN_LDUR = 52, 66                                                             # 7 x u16 each: bins of < 8, 32, 128, 512, 2048, 8192 frames, and more
+SN_LIFTRUN, SN_LANDWAIT, SN_PREVL, SN_HEAD, SN_RING, SN_END = 80, 82, 84, 85, 88, 120  # lifted frames so far; frames since landing + 1 (0 = not waiting); previous Lift_Stat; ring head; 8 x u32 events
+SN_BINS = (8, 32, 128, 512, 2048, 8192)
+SN_EV_LIFTOFF, SN_EV_LAND, SN_EV_SPIKE, SN_EV_BAD = 1, 2, 3, 4                         # event kinds; entry = frame (u16) | kind << 16 | info << 24
+SENS_BD22, SENS_BD23 = 0x2300BD22, 0x2300BD23
 # Speed Click on by default (click builds): the factory settings image (flash 0x0E085890, 656 bytes: used on a factory reset and when the saved image is invalid) holds the two
 # Speed Click flags of each profile at profile * 0xD6 + 0x12 / 0x13 (the handler at 0x0E07007A stores them at 0x230064F0 + (profile - 1) * 0xD6 + 0x12 / 0x13); stock has all six 0.
 # Without them clicks did not work for the user. A saved image is not touched: `set speed-click on` once.
@@ -161,7 +172,7 @@ CAVE2, CAVE2_END = 0x0E084978, 0x0E084CA4        # copy3 body (unused, retired t
 CAVE3, CAVE3_END = 0x0E083F4E, 0x0E084324        # sensor script D (CE mode); a cave only in the click build, which retires CE mode
 STOCK_END = 0x0E08BCD4                           # the stock mouse image ends here; the rest of its 4 KiB page reads as erased flash (probe, 2026-10-23: 4908 bytes of 0xFF)
 TAIL, TAIL_END = 0x0E08BCE0, 0x0E08C000          # code APPENDED behind the stock image (click build): inside the page the image already ends in
-TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHS", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
+TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHS", "WSNS", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
 TAILADDR = {}                                    # name -> address of the functions placed in the tail (filled by _place, for calls between them)
 
 # original targets
@@ -423,7 +434,7 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG, _SYNC, _LAT, _CHAN
+    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG, _SYNC, _LAT, _CHAN, _SENS
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     _TRACK = "track" in features
     _CLICK = "click" in features
@@ -432,6 +443,7 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     _RADIOLOG = "radiolog" in features
     _LAT = "lat" in features                  # diagnostic: read-to-queue latency log and the direct-call switch (profile ABLODLOCKDBTRACKCLICKLAT)
     _CHAN = "chan" in features              # diagnostic: per-channel send / unacked counters (profile ABLODLOCKDBTRACKCLICKCHAN)
+    _SENS = "sens" in features              # diagnostic: sensor trace (profile ABLODLOCKDBTRACKCLICKSENS)
     _SYNC = "sync" in features                # diagnostic: counts the dongle's 0xAA grid corrections (profile ABLODLOCKDBTRACKCLICKSYNC), not in the main click build
     addrs = addrs or {}
 
@@ -461,6 +473,9 @@ def cave_functions(features=("stats", "lock"), addrs=None):
         if _CHAN:
             f["WCHS"] = _chan_slot()
             f["WSYC"] = _chan_reply()
+        if _SENS:
+            f["WSNS"] = _sens_count()
+            f["WSYC"] = _sens_reply()
         if _LAT:
             f["WLTB"] = _lat_bin()
             f["WLT0"] = _lat_t0(addrs)
@@ -486,7 +501,7 @@ def _wget(features, dbget, syc=None):
     L = ["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]"]
     if db:
         L += ["cmp r0, #3", "beq.w dbcmd"]
-    if _CLICK and (_SYNC or _CHAN):               # request length 4: the sync-correction or channel counters (WSYC, tail)
+    if _CLICK and (_SYNC or _CHAN or _SENS):      # request length 4: the sync-correction, channel or sensor counters (WSYC, tail)
         L += ["cmp r0, #4", "it eq", f"beq.w #{(syc or TAIL):#x}"]       # (IT block: keystone reads `#address` of a conditional branch outside one as an offset)
     if _CLICK and _LAT:                           # request length 5: the latency log (WLTC, tail)
         L += ["cmp r0, #5", "it eq", f"beq.w #{(syc or TAIL):#x}"]
@@ -806,6 +821,51 @@ def _chan_slot():
             + _addr("r0", RADIO_FREQ) + ["ldr r1, [r0]", f"strb r1, [r4, #{CH_LIST + 5}]", "cdone:", "pop {pc}"])
 
 
+def _sens_count():
+    """Cave function WSNS (tail), called by WPTH first thing for every decoded frame (WPTH has pushed r0 and lr; r1-r3 and ip are free there). Keeps r4-r6; clobbers r0-r3, ip."""
+    inc16 = lambda off: [f"ldrh r0, [r4, #{off}]", "adds r0, #1", f"strh r0, [r4, #{off}]"]
+    inc32 = lambda off: [f"ldr r0, [r4, #{off}]", "adds r0, #1", f"str r0, [r4, #{off}]"]
+    return (["push {r4, r5, r6, lr}"] + _stats("r4") + _addr("r5", LAT_SAMPLE) + [
+        "ldrb r6, [r5]", "ldrb r0, [r5, #1]", "ldrsh r2, [r5, #2]", "ldrsh r3, [r5, #4]", "mov r5, r0",
+        "cmp r2, #0", "it lt", "rsblt r2, r2, #0", "cmp r3, #0", "it lt", "rsblt r3, r3, #0"]
+        + inc32(SN_FRAMES) + ["cbz r6, snm"] + inc32(SN_MOT) + ["snm:", "cbz r5, snl"] + inc32(SN_LIFT) + ["snl:",
+        "cmp r2, r3", "ite hs", "movhs r1, r2", "movlo r1, r3", "adds r2, r2, r3",                       # r1 = the larger |delta|, r2 = |dx| + |dy|
+        "cmp r1, #32", "blo snsp"] + inc16(SN_SP32) + ["cmp r1, #128", "blo snev"] + inc16(SN_SP128) + ["cmp r1, #512", "blo snev"] + inc16(SN_SP512) + [
+        "snev:", "lsrs r1, r1, #2", "cmp r1, #255", "it hi", "movhi r1, #255", f"movs r0, #{SN_EV_SPIKE}", "bl snring",
+        "snsp:",
+        "cbz r5, snnl", "cbz r2, snnl"] + inc32(SN_LEAK) + [f"ldr r0, [r4, #{SN_LEAKSUM}]", "adds r0, r0, r2", f"str r0, [r4, #{SN_LEAKSUM}]", "snnl:",
+        f"ldrb r0, [r4, #{SN_PREVL}]", f"strb r5, [r4, #{SN_PREVL}]", "cmp r0, r5", "beq sntr",
+        "cbnz r5, snoff"] + inc16(SN_LAND) + [                                                           # landed (Lift_Stat 1 -> 0): log the lift duration, start waiting for motion
+        f"ldrh r0, [r4, #{SN_LIFTRUN}]", f"movs r1, #{SN_LDUR}", "bl snbin", "movs r0, #0", f"strh r0, [r4, #{SN_LIFTRUN}]", "movs r0, #1", f"strh r0, [r4, #{SN_LANDWAIT}]",
+        f"movs r0, #{SN_EV_LAND}", "movs r1, #0", "bl snring", "b sntr",
+        "snoff:"] + inc16(SN_LIFTOFF) + ["movs r0, #0", f"strh r0, [r4, #{SN_LIFTRUN}]", f"strh r0, [r4, #{SN_LANDWAIT}]",       # lifted: stop waiting
+        f"movs r0, #{SN_EV_LIFTOFF}", "movs r1, #0", "bl snring",
+        "sntr:", "cbz r5, snnr", f"ldrh r0, [r4, #{SN_LIFTRUN}]", "adds r0, #1", f"strh r0, [r4, #{SN_LIFTRUN}]",
+        "snnr:", f"ldrh r0, [r4, #{SN_LANDWAIT}]", "cbz r0, snw",             # waiting for the first motion after a landing (stored as frames + 1; 0 = not waiting)
+        "cbz r2, snwc", "subs r0, #1", f"movs r1, #{SN_FIRST}", "bl snbin", "movs r0, #0", f"strh r0, [r4, #{SN_LANDWAIT}]", "b snw",
+        "snwc:", "adds r0, #1", f"strh r0, [r4, #{SN_LANDWAIT}]",
+        "snw:"] + _addr("r1", SENS_BD22) + ["ldrb r0, [r1]", f"ldrb r1, [r1, #{SENS_BD23 - SENS_BD22}]", "cmp r1, #1", "beq snbad", "and r3, r0, #0xf7", "cmp r3, #0xb7", "beq sndone",
+        "snbad:"] + inc16(SN_BAD) + _addr("r1", SENS_BD22) + ["ldrb r1, [r1]", f"movs r0, #{SN_EV_BAD}", "bl snring",
+        "sndone:", "pop {r4, r5, r6, pc}",
+        # snbin: bin of r0 (frames) into the 7 x u16 histogram at STATS + r1; keeps r2, r4-r6; clobbers r0, r1, r3, ip
+        "snbin:", "movs r3, #0", "cmp r0, #8", "blo snb", "movs r3, #1", "cmp r0, #32", "blo snb", "movs r3, #2", "cmp r0, #128", "blo snb", "movs r3, #3", "cmp r0, #512", "blo snb",
+        "movs r3, #4", "cmp r0, #2048", "blo snb", "movs r3, #5", "cmp r0, #8192", "blo snb", "movs r3, #6",
+        "snb:", "add r1, r4", "add.w r1, r1, r3, lsl #1", "ldrh r0, [r1]", "adds r0, #1", "strh r0, [r1]", "bx lr",
+        # snring: event kind r0, info r1 into the ring; keeps r2, r4-r6; clobbers r0, r3, ip
+        "snring:", f"ldrb r3, [r4, #{SN_HEAD}]", f"ldr ip, [r4, #{SN_FRAMES}]", "uxth ip, ip", "orr ip, ip, r0, lsl #16", "orr ip, ip, r1, lsl #24", "add.w r0, r4, r3, lsl #2",
+        f"str ip, [r0, #{SN_RING}]", "adds r3, #1", "and r3, r3, #7", f"strb r3, [r4, #{SN_HEAD}]", "bx lr"])
+
+
+def _sens_reply():
+    """Cave function WSYC for the SENS build (GET 0x96 request length 4, WGET branches here with its frame on the stack, r4 = the packet): [7] = 0..51 replies the u16 at SN_FRAMES + 2 x [7]
+    (the counters part of the block, bytes 16..119); [7] = 0xFE zeroes bytes 16..119 (reply 0); anything else replies 0. Reply [6..7] = value, [8] = [7], length 3."""
+    return (["ldrb r0, [r4, #7]"] + _stats("r1")
+            + ["cmp r0, #0xfe", "beq chr", "cmp r0, #51", "bhi cho", "add.w r1, r1, r0, lsl #1", f"ldrh r2, [r1, #{SN_FRAMES}]", "b chd2",
+               "chr:", "movs r2, #0", f"add r1, #{SN_FRAMES}", f"movs r3, #{(SN_END - SN_FRAMES) // 4}", "chz:", "str r2, [r1], #4", "subs r3, #1", "bne chz", "b chd2",
+               "cho:", "movs r2, #0",
+               "chd2:", "strb r2, [r4, #6]", "lsrs r2, r2, #8", "strb r2, [r4, #7]", "strb r0, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}"])
+
+
 def _chan_reply():
     """Cave function WSYC for the CHAN build: the GET 0x96 wrapper WGET branches here for request length 4 with its frame still on the stack (push {r4, r5, r6, lr}, r4 =
     the packet). [7] = 0..12: reply [6..7] = the u16 at CH_ACK + 2 x [7] (ack[5], miss[5], hop table bytes 0-1, 2-3, 4 + RADIO FREQUENCY low byte), [8] = [7], length 3;
@@ -904,7 +964,7 @@ def _path_dec():
     motion callback and the transport state 1 (wireless: `0x0E06E448`), it calls the callback itself with the decoded sample (the same call the thread makes) and returns,
     without giving the semaphore; in every other case it gives the semaphore with r0 and lr as they were (stock). Measured with the LAT build: the read-to-callback time
     falls from a mean of 65 us with a long tail to 46 us within 30..60 us (analysis/mouse_flow.md)."""
-    return (_stats("r1") + [f"ldrb r2, [r1, #{HD_FLAGS}]", f"tst r2, #{HD_F_PATH}", "beq.w pgv"] + _addr("r2", LAT_CBPTR)
+    return ((["push {r0, lr}"] + _addr("ip", (TAILADDR.get("WSNS", TAIL)) | 1) + ["blx ip", "pop {r0, lr}"] if _SENS else []) + _stats("r1") + [f"ldrb r2, [r1, #{HD_FLAGS}]", f"tst r2, #{HD_F_PATH}", "beq.w pgv"] + _addr("r2", LAT_CBPTR)
             + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, lr}", f"bl #{LAT_TRANSPORT:#x}", "cmp r0, #1", "bne.w ppop"] + _addr("r2", LAT_CBPTR)
             + ["ldr r3, [r2]"] + _addr("r0", LAT_SAMPLE) + ["blx r3", "pop {r0, pc}", "ppop:", "pop {r0, lr}", "pgv:", f"b.w #{LAT_SEM_GIVE:#x}"])
 
@@ -1163,6 +1223,7 @@ def _dp():
 _APPENDED = []
 _SYNC = False
 _CHAN = False
+_SENS = False
 _LAT = False
 _FLG_ADDR = 0                                  # address of WFLG (the 0xE7..0xED flag commands live in the tail), set by cave_functions
 _LHD_ADDR = 0                                  # address of `lhd` (the settings-block save) inside WGET, found by _place from its first bytes; WFLG branches to it
@@ -1225,8 +1286,9 @@ def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog", "sync", "lat", "chan"} or ("sync" in features and "click" not in features) \
-            or ("chan" in features and ("click" not in features or {"sync", "lat"} & set(features))) \
+    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog", "sync", "lat", "chan", "sens"} or ("sync" in features and "click" not in features) \
+            or ("chan" in features and ("click" not in features or {"sync", "lat", "sens"} & set(features))) \
+            or ("sens" in features and ("click" not in features or {"sync", "lat", "chan"} & set(features))) \
             or ("lat" in features and ("click" not in features or "sync" in features)) or ("stats" in features and "lock" not in features) \
             or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
                                                           or "track" in features and "stats" in features) \
@@ -1247,7 +1309,7 @@ def cmd_spec(a):
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
             "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
-            + ("CLICK" if "click" in features else "") + ("SYNC" if "sync" in features else "") + ("LAT" if "lat" in features else "") + ("CHAN" if "chan" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
+            + ("CLICK" if "click" in features else "") + ("SYNC" if "sync" in features else "") + ("LAT" if "lat" in features else "") + ("CHAN" if "chan" in features else "") + ("SENS" if "sens" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
@@ -2527,6 +2589,8 @@ def cmd_check(a):
         b = bytearray(e.ram(STATS, STATS_LEN))
         if _CHAN:                                       # the CHAN diagnostic counts in its own part of the block whatever the statistics switch says
             b[CH_ACK:CH_ACK + 28] = bytes(28)
+        if _SENS:                                       # so does SENS
+            b[16:SN_END] = bytes(SN_END - 16)
         return {n: struct.unpack_from("<I", b, OFF[n])[0] for n in FIELDS if n != "enabled"}
 
     def strip(r):
@@ -2542,17 +2606,17 @@ def cmd_check(a):
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
     _CHK_PERSIST[0] = persist
     feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
-    track = click = pinlog = radiolog = sync = lat = chan = False
+    track = click = pinlog = radiolog = sync = lat = chan = sens = False
     found = ()
     if lock and db and not stats:
-        for extra in (("track", "click", "lat"), ("track", "click", "sync"), ("track", "click", "chan"), ("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
+        for extra in (("track", "click", "lat"), ("track", "click", "sync"), ("track", "click", "chan"), ("track", "click", "sens"), ("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
             want_cave = build_cave(feats + extra)[0]
             if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
                 track, click, pinlog, radiolog = "track" in extra, "click" in extra, "pinlog" in extra, "radiolog" in extra
-                sync, lat, chan = "sync" in extra, "lat" in extra, "chan" in extra
+                sync, lat, chan, sens = "sync" in extra, "lat" in extra, "chan" in extra, "sens" in extra
                 found = extra
                 break
-        build_cave(feats + (("click",) if click else ()) + (("sync",) if sync else ()) + (("lat",) if lat else ()) + (("chan",) if chan else ()))     # leave the module state matching the image (the click build retires CE mode)
+        build_cave(feats + (("click",) if click else ()) + (("sync",) if sync else ()) + (("lat",) if lat else ()) + (("chan",) if chan else ()) + (("sens",) if sens else ()))     # leave the module state matching the image (the click build retires CE mode)
     _CHK_CLICK[0] = click
 
     def stats_checks():
@@ -3144,6 +3208,142 @@ def cmd_check(a):
                 F(f"channel counters reset: reply {rep_c[6:9].hex()} len {r3_c}, RAM differs {e_.ram(STATS, STATS_LEN) != bytes(want_ram)}")
         else:
             n += 1
+        # sensor trace (diagnostic build SENS): WSNS against a model on random sensor frames, mutations, the reply and reset commands, and that WPTH calls it
+        if sens:
+            import unicorn.arm_const as _UC
+            import random as _rnd
+            sens_addrs = build_cave(feats + found)[1]
+
+            def sens_new():
+                return {"frames": 0, "mot": 0, "lift": 0, "leak": 0, "leaksum": 0, "liftoff": 0, "land": 0, "sp32": 0, "sp128": 0, "sp512": 0, "bad": 0,
+                        "first": [0] * 7, "ldur": [0] * 7, "liftrun": 0, "landwait": 0, "prevl": 0, "head": 0, "ring": [0] * 8}
+
+            def sens_bin(v):
+                return sum(1 for t in SN_BINS if v >= t)
+
+            def sens_step(st, mot, lift, dx, dy, bd22, bd23):
+                m32 = 0xFFFFFFFF
+                ax, ay = abs(dx), abs(dy)
+                big, tot = max(ax, ay), ax + ay
+                st["frames"] = (st["frames"] + 1) & m32
+                st["mot"] += bool(mot)
+                st["lift"] += bool(lift)
+
+                def ev(kind, info):
+                    st["ring"][st["head"]] = (st["frames"] & 0xFFFF) | kind << 16 | info << 24
+                    st["head"] = (st["head"] + 1) & 7
+                if big >= 32:
+                    st["sp32"] = (st["sp32"] + 1) & 0xFFFF
+                    if big >= 128:
+                        st["sp128"] = (st["sp128"] + 1) & 0xFFFF
+                    if big >= 512:
+                        st["sp512"] = (st["sp512"] + 1) & 0xFFFF
+                    ev(SN_EV_SPIKE, min(big >> 2, 255))
+                if lift and tot:
+                    st["leak"] += 1
+                    st["leaksum"] = (st["leaksum"] + tot) & m32
+                prev, st["prevl"] = st["prevl"], lift
+                if prev != lift:
+                    if not lift:
+                        st["land"] = (st["land"] + 1) & 0xFFFF
+                        st["ldur"][sens_bin(st["liftrun"])] = (st["ldur"][sens_bin(st["liftrun"])] + 1) & 0xFFFF
+                        st["liftrun"], st["landwait"] = 0, 1
+                        ev(SN_EV_LAND, 0)
+                    else:
+                        st["liftoff"] = (st["liftoff"] + 1) & 0xFFFF
+                        st["liftrun"], st["landwait"] = 0, 0
+                        ev(SN_EV_LIFTOFF, 0)
+                if lift:
+                    st["liftrun"] = (st["liftrun"] + 1) & 0xFFFF
+                if st["landwait"]:
+                    if tot:
+                        b_ = sens_bin(st["landwait"] - 1)
+                        st["first"][b_] = (st["first"][b_] + 1) & 0xFFFF
+                        st["landwait"] = 0
+                    else:
+                        st["landwait"] = (st["landwait"] + 1) & 0xFFFF
+                if bd23 == 1 or (bd22 & 0xF7) != 0xB7:
+                    st["bad"] = (st["bad"] + 1) & 0xFFFF
+                    ev(SN_EV_BAD, bd22)
+
+            def sens_bytes(st):
+                b = bytearray(SN_END - 16)
+                for name, off, fmt in (("frames", SN_FRAMES, "<I"), ("mot", SN_MOT, "<I"), ("lift", SN_LIFT, "<I"), ("leak", SN_LEAK, "<I"), ("leaksum", SN_LEAKSUM, "<I"),
+                                       ("liftoff", SN_LIFTOFF, "<H"), ("land", SN_LAND, "<H"), ("sp32", SN_SP32, "<H"), ("sp128", SN_SP128, "<H"), ("sp512", SN_SP512, "<H"),
+                                       ("bad", SN_BAD, "<H"), ("liftrun", SN_LIFTRUN, "<H"), ("landwait", SN_LANDWAIT, "<H"), ("prevl", SN_PREVL, "<B"), ("head", SN_HEAD, "<B")):
+                    struct.pack_into(fmt, b, off - 16, st[name] & (0xFFFFFFFF if fmt == "<I" else 0xFFFF if fmt == "<H" else 0xFF))
+                for i in range(7):
+                    struct.pack_into("<H", b, SN_FIRST - 16 + 2 * i, st["first"][i])
+                    struct.pack_into("<H", b, SN_LDUR - 16 + 2 * i, st["ldur"][i])
+                for i in range(8):
+                    struct.pack_into("<I", b, SN_RING - 16 + 4 * i, st["ring"][i])
+                return bytes(b)
+
+            def sens_case(pat_img, rng_, rounds=700):
+                out_f = []
+                e = Emu(pat_img, 0)
+                st = sens_new()
+                lift = 0
+                for k in range(rounds):
+                    if rng_.random() < (0.02 if lift else 0.01):
+                        lift ^= 1
+                    r = rng_.random()
+                    dx = dy = 0
+                    if r < 0.6:
+                        dx, dy = rng_.randrange(-12, 13), rng_.randrange(-12, 13)
+                    if rng_.random() < 0.08:                                        # spikes, half of them exactly at a threshold or one beside it
+                        mag = rng_.choice((31, 32, 33, 127, 128, 129, 511, 512, 513)) if rng_.random() < 0.5 else rng_.randrange(32, 4000)
+                        dx, dy = rng_.choice((-1, 1)) * mag, rng_.randrange(-60, 60)
+                        if rng_.random() < 0.3:
+                            dx, dy = dy, dx
+                    mot = 1 if (dx or dy) and rng_.random() < 0.97 else (1 if rng_.random() < 0.02 else 0)
+                    bd22 = rng_.choice((0xB7, 0xBF, 0xB7, 0xBF, 0xB7)) if rng_.random() < 0.97 else rng_.getrandbits(8)
+                    bd23 = 0 if rng_.random() < 0.98 else 1
+                    e.uc.mem_write(LAT_SAMPLE, struct.pack("<BBhh", mot, lift, dx, dy))
+                    e.uc.mem_write(SENS_BD22, bytes([bd22, bd23]))
+                    regs = {"r0": rng_.getrandbits(32), "r1": rng_.getrandbits(32), "r2": rng_.getrandbits(32), "r3": rng_.getrandbits(32),
+                            "r4": rng_.getrandbits(32), "r5": rng_.getrandbits(32), "r6": rng_.getrandbits(32), "r7": rng_.getrandbits(32)}
+                    e.run(sens_addrs["WSNS"], regs=regs)
+                    kept = all(e.uc.reg_read(getattr(_UC, f"UC_ARM_REG_R{i}")) == regs[f"r{i}"] for i in (4, 5, 6, 7))
+                    sens_step(st, mot, lift, dx, dy, bd22, bd23)
+                    got, want = e.ram(STATS + 16, SN_END - 16), sens_bytes(st)
+                    if got != want or not kept:
+                        bad_at = [16 + i for i in range(len(want)) if got[i] != want[i]][:6]
+                        out_f.append(f"WSNS frame {k} (mot {mot} lift {lift} dx {dx} dy {dy} obs {bd22:#04x} ok {bd23}): bytes differ at {bad_at}, registers kept {kept}")
+                        break
+                return out_f
+
+            f_ok = sens_case(pat, _rnd.Random(8))
+            for x in f_ok[:6]:
+                F(x)
+            n += 700
+            wsn = sens_addrs["WSNS"] - IMAGE_BASE
+            for what, old_b, new_b in (("the spike threshold", b"\x20\x29", b"\x21\x29"), ("the lift transition test", b"\xa8\x42", b"\xb0\x42")):
+                mut = bytearray(pat)
+                k = bytes(mut[wsn:wsn + 0x200]).find(old_b)
+                if k < 0:
+                    F(f"sensor mutation: {what} was not found in WSNS")
+                    continue
+                mut[wsn + k:wsn + k + 2] = new_b
+                n += 1
+                if not sens_case(bytes(mut), _rnd.Random(8)):
+                    F(f"sensor mutation check: a build with a wrong {what} passed the checker")
+            wp_ = sens_addrs["WPTH"] - IMAGE_BASE
+            tgt = sens_addrs["WSNS"] | 1
+            n += 1
+            if bytes(pat[wp_:wp_ + 0x30]).find(assemble([f"movw ip, #{tgt & 0xFFFF:#x}", f"movt ip, #{tgt >> 16:#x}", "blx ip"], 0)) < 0:
+                F("WPTH does not call WSNS first")
+            blob_s = bytearray(range(1, STATS_LEN + 1))
+            for k_, v_ in ((0, struct.unpack_from("<H", blob_s, 16)[0]), (1, struct.unpack_from("<H", blob_s, 18)[0]), (51, struct.unpack_from("<H", blob_s, 118)[0]), (52, 0), (200, 0)):
+                e_, rep_s, r3_s = get(pat, 4, k_, bytes(blob_s))
+                n += 1
+                if rep_s[6] | rep_s[7] << 8 != v_ or rep_s[8] != k_ or r3_s != 3 or [c[0] for c in e_.calls] != [REPLY_DONE] or e_.ram(STATS, STATS_LEN) != bytes(blob_s):
+                    F(f"sensor counters read {k_}: reply {rep_s[6:9].hex()} len {r3_s} (want value {v_})")
+            e_, rep_s, r3_s = get(pat, 4, 0xFE, bytes(blob_s))                  # reset
+            want_ram = bytearray(blob_s)
+            want_ram[16:SN_END] = bytes(SN_END - 16)
+            if e_.ram(STATS, STATS_LEN) != bytes(want_ram) or rep_s[6:9] != bytes([0, 0, 0xFE]) or r3_s != 3:
+                F(f"sensor counters reset: reply {rep_s[6:9].hex()} len {r3_s}, RAM differs {e_.ram(STATS, STATS_LEN) != bytes(want_ram)}")
         # read-to-queue latency log and the direct-call switch (diagnostic build LAT)
         if lat:
             n += lat_checks(pat, stock, feats + found, get, F)

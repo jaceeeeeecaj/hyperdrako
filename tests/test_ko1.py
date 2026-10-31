@@ -8,6 +8,7 @@ hidraw ioctl numbers did not change in the refactor.
 import contextlib
 import csv
 import io
+import struct
 import os
 import sys
 import tempfile
@@ -1284,6 +1285,17 @@ def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
             assert ko1.install_target("mouse", True, True, False, skip_tests=True, build=build)
         assert calls[0][0] == profile and "--skip-tests" in calls[0], (build, calls)
         assert profile in ko1.PROFILES and os.path.exists(os.path.join(ROOT, "out", f"patch_spec_{profile}.json")), profile
+    # --screen-timeout: the dongle's application image is replaced by the variant, the radio core is untouched; the mouse refuses it
+    flashed = []
+    monkeypatch.setattr(ko1, "_fw", lambda args: flashed.append(args) or True)
+    monkeypatch.setattr(ko1, "build_screen_variant", lambda src, t: f"{src[:-4]}_S{t}.hex")
+    with contextlib.redirect_stdout(out):
+        assert ko1.install_target("dongle", True, True, False, skip_tests=True, screen_timeout="10m")
+    assert flashed[-1][-3:] == ["patched_RXLAYOUT_APP_S10m.hex", "patched_RXABSSOF_RAD.hex", "--dry-run"], flashed[-1]
+    code, text = _run_rc(ko1.main, ["install", "mouse", "--screen-timeout", "5m"])
+    assert code != 0, text
+    code, text = _run_rc(ko1.main, ["install", "dongle", "--screen-timeout", "banana"])
+    assert code != 0, text
     code, text = _run_rc(ko1.main, ["install", "--list-builds"])
     assert code == 0 and "--build chan" in text and "ko1 cfg channels" in text, text
     code, text = _run_rc(ko1.main, ["install", "dongle", "--build", "chan"])
@@ -1311,6 +1323,166 @@ def test_cfg_channels_watch():
     assert "hop table [14, 64, 76, 9, 49]" in lines[0], text
     assert "501 slots" in lines[1] and "1 missed ( 0.20 %)" in lines[1] and "burst" not in lines[1], text
     assert "burst" in lines[3] and "per entry [39, 40, 40, 40, 40]" in lines[3], text
+
+
+def test_screen_timeout_variants(tmp_path):
+    import shutil, struct, subprocess, ko1
+    sp = ko1._import_out("screen_patch")
+    assert [sp.parse_seconds(t) for t in ("off", "90", "90s", "10m", "2h", "NEVER")] == [None, 90, 90, 600, 7200, None]
+    for bad in ("0x", "banana", "100000", "-5m"):
+        try:
+            sp.parse_seconds(bad)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError(bad)
+    cwd = os.getcwd(); os.chdir(tmp_path)
+    try:
+        shutil.copyfile(os.path.join(ROOT, "patched_RXLAYOUT_APP.hex"), "patched_RXLAYOUT_APP.hex")
+        for text, label in (("45", "45s"), ("10m", "600s"), ("2h", "7200s"), ("off", "off")):
+            v = ko1.build_screen_variant("patched_RXLAYOUT_APP.hex", text)
+            assert v == f"patched_RXLAYOUT_APP_S{label}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json"), v
+            a, b = open("patched_RXLAYOUT_APP.hex", "rb").read(), open(v, "rb").read()
+            assert len(a) == len(b) and 0 < sum(x != y for x, y in zip(a, b)) <= 40                    # a few record lines, nothing else
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "out", "screen_patch.py"), "check", "patched_RXLAYOUT_APP.hex", v, "--seconds", text],
+                               capture_output=True, text=True)
+            assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-800:]
+            # the check must notice a wrong build: the stock "mouse gone" constant left at 300 s (N) / the boot start left a start (off)
+            base, img = sp.S.load(v)
+            mut = bytearray(img)
+            if text == "off":
+                mut[sp.SITE_IPC8 - sp.S.BASE:sp.SITE_IPC8 - sp.S.BASE + 4] = sp._bl(sp.SITE_IPC8, sp.S.K_TIMER_START)
+            else:
+                struct.pack_into("<I", mut, sp.LIT_IPC8 - sp.S.BASE, sp.DEFAULT_TICKS)
+            assert sp.behaviour(bytes(mut), sp.parse_seconds(text)), f"a wrong {text} build passed the behaviour check"
+            # the same time on the same file, and the unchanged file, fail the exact-diff check
+            assert subprocess.run([sys.executable, os.path.join(ROOT, "out", "screen_patch.py"), "check", "patched_RXLAYOUT_APP.hex", "patched_RXLAYOUT_APP.hex",
+                                   "--seconds", text], capture_output=True, text=True).returncode != 0
+        # refused: the default itself, and a file that is not a screen-patched app image
+        for args in (("300",), ("5m",)):
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "out", "screen_patch.py"), "spec", "patched_RXLAYOUT_APP.hex", "--seconds", args[0], "-o", "x.json"],
+                               capture_output=True, text=True)
+            assert r.returncode != 0 and "default" in r.stdout + r.stderr, r.stdout + r.stderr
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "out", "screen_patch.py"), "spec", RX_APP, "--seconds", "60", "-o", "x.json"], capture_output=True, text=True)
+        assert r.returncode != 0 and "screen-patched" in r.stdout + r.stderr, r.stdout + r.stderr
+    finally:
+        os.chdir(cwd)
+
+
+def test_cfg_sensor_report():
+    import struct
+    raw = bytearray(104)
+    put = lambda fmt, off, *v: struct.pack_into(fmt, raw, off - 16, *v)
+    put("<IIIII", 16, 120000, 90000, 30000, 2400, 51000)                   # frames, motion, lifted, leaked frames, leaked counts
+    put("<HHHHH", 36, 12, 12, 40, 7, 1); put("<H", 48, 3)                   # lift-offs, landings, spikes, bad checks
+    put("<7H", 52, 0, 0, 3, 5, 4, 0, 0); put("<7H", 66, 1, 2, 4, 3, 2, 0, 0)  # landing delay / lift durations
+    raw[85 - 16] = 2                                                        # ring head: entries 2.. are the oldest
+    ring = [0] * 8
+    ring[2] = (119000 & 0xFFFF) | 1 << 16; ring[3] = (119500 & 0xFFFF) | 3 << 16 | 40 << 24; ring[4] = (119900 & 0xFFFF) | 2 << 16
+    for i, v in enumerate(ring):
+        struct.pack_into("<I", raw, 88 - 16 + 4 * i, v)
+    lines = []
+    ko1_cfg.sens_report(bytes(raw), 4000, out=lines.append)
+    text = "\n".join(lines)
+    assert "120000 frames = 30.0 s at 4000 Hz" in text and "lift-offs 12, landings 12" in text, text
+    assert "2400 frames" in text and "8.0 % of the lifted frames; 51000 counts leaked through (21.2 per frame)" in text, text
+    assert "spikes (largest delta in one frame): >= 32 counts 40, >= 128 7, >= 512 1" in text and "failures 3" in text, text
+    assert "landing to first motion: < 32 ms 3, < 128 ms 5, < 512 ms 4" in text and "lift durations: < 2 ms 1, < 8 ms 2, < 32 ms 4, < 128 ms 3, < 512 ms 2" in text, text
+    assert "lift-off" in text and "landed" in text and "largest delta 160..163 counts" in text, text
+    order = [l for l in lines if " s ago" in l]
+    assert "lift-off" in order[0] and "spike" in order[1] and "landed" in order[2], order            # oldest first
+    # an empty trace is words, not zeros everywhere
+    lines.clear()
+    ko1_cfg.sens_report(bytes(104), 2000, out=lines.append)
+    assert "none yet" in "\n".join(lines) and " s ago" not in "\n".join(lines)
+    # the command talks to the mouse: reset then read 52 words
+    class M:
+        def __init__(self):
+            self.calls = []
+
+        def sens_counters(self, reset=False):
+            self.calls.append(reset)
+            return bytes(104)
+
+        def polling(self):
+            return 4000
+    class Torn(M):
+        sens_torn = True
+    out = []
+    ko1_cfg.do_sensor(Torn(), False, out=out.append)
+    assert out[0].startswith("WARNING: the mouse was lifted or landed while the counters were being read") and "sensor trace:" in out[1], out
+    m = M(); out = []
+    ko1_cfg.do_sensor(m, True, out=out.append); ko1_cfg.do_sensor(m, False, out=out.append)
+    assert m.calls == [True, False] and "sensor trace reset" in out[0] and "sensor trace: 0 frames" in out[1], (m.calls, out)
+
+
+def test_cfg_sensor_counters_detect_a_torn_read():
+    import struct
+    reads = {"n": 0}
+
+    class Link:
+        def xfer(self, req):
+            k = req[7]
+            reads["n"] += 1
+            v = 21 if k in (10, 11) else k
+            if reads["n"] > 52 and k in (10, 11):                       # the second reading of the event counters: the mouse landed meanwhile
+                v = 22
+            n = bytearray(64); n[3] = 3; n[6] = v & 0xFF; n[7] = v >> 8; n[8] = k
+            return bytes(n)
+    m = ko1_cfg.Mouse(Link(), 0, 1)
+    raw = m.sens_counters()
+    assert len(raw) == 104 and m.sens_torn is True and struct.unpack_from("<H", raw, 20)[0] == 21 and struct.unpack_from("<H", raw, 22)[0] == 21
+    reads["n"] = 0
+    class Calm(Link):
+        def xfer(self, req):
+            reads["n"] = 0
+            return Link.xfer(self, req)
+    m = ko1_cfg.Mouse(Calm(), 0, 1)
+    m.sens_counters()
+    assert m.sens_torn is False
+
+
+def test_cfg_lod_trace():
+    import struct
+
+    class M:
+        torn = False
+        def __init__(self):
+            self.lod, self.sets, self.reads = 0x99, [], 0
+            self.false_lifts = {0x85: 12, 0x8F: 6, 0x99: 4, 0xA3: 1}
+
+        def lod_raw(self):
+            return self.lod
+
+        def set_lod_raw(self, v):
+            self.sets.append(v); self.lod = v
+
+        def sens_counters(self, reset=False):
+            raw = bytearray(104)
+            if not reset:
+                struct.pack_into("<III", raw, 0, 100000, 50000, 200)
+                struct.pack_into("<H", raw, 36 - 16, self.false_lifts[self.lod])
+            return bytes(raw)
+    asked, lines, m = [], [], M()
+    rows = ko1_cfg.do_lod_trace(m, [0x85, 0x8F, 0xA3], seconds=10, rounds=2, ask=lambda p: asked.append(p), out=lines.append, sleep=lambda s: None)
+    assert m.sets == [0x85, 0x8F, 0xA3, 0xA3, 0x8F, 0x85, 0x99] and m.lod == 0x99, m.sets          # rounds alternate, the original value comes back
+    assert len(asked) == 6 and [r[1] for r in rows] == [12, 6, 1, 1, 6, 12], rows
+    text = "\n".join(lines)
+    assert "lod-raw 0x85: 24 in 20 s  = 1.20 per s" in text and "lod-raw 0xa3: 2 in 20 s  = 0.10 per s" in text and "restored to 0x99" in text, text
+    # no prompt by default: a countdown, the slide, a stop, all by timer (the sleeps are the only waiting)
+    m2, naps, lines2 = M(), [], []
+    ko1_cfg.do_lod_trace(m2, [0x8F], seconds=10, rounds=1, out=lines2.append, sleep=naps.append)
+    assert naps == [3.0, 10, 1.0] and any("SLIDE for 10 s" in l for l in lines2) and any("STOP" in l for l in lines2), (naps, lines2)
+    # a failure still restores the setting
+    class Bad(M):
+        def sens_counters(self, reset=False):
+            raise ko1_cfg.CfgError("asleep")
+    b = Bad()
+    try:
+        ko1_cfg.do_lod_trace(b, [0x85], seconds=1, rounds=1, ask=lambda p: None, out=lambda s: None, sleep=lambda s: None)
+    except ko1_cfg.CfgError:
+        pass
+    assert b.lod == 0x99
 
 
 def test_cfg_resets():
@@ -1727,6 +1899,79 @@ def test_missing_backend_gives_clean_error():
     code, out = run(ko1_flash.main, ["list"])
     assert code != 0 and "pip install hidapi" in out, out
 
+
+
+def test_irq_level_patch_checked_refuses_unsafe_and_installs(tmp_path, monkeypatch):
+    import builtins, shutil, struct, subprocess, ko1
+    out = os.path.join(ROOT, "out")
+    tool = os.path.join(out, "irq_level_patch.py")
+    run_ = lambda *a: subprocess.run([sys.executable, *a], capture_output=True, text=True)
+    cwd = os.getcwd(); os.chdir(tmp_path)
+    try:
+        main = "patched_ABLODLOCKDBTRACKCLICKRX.hex"
+        shutil.copyfile(os.path.join(ROOT, main), main)
+        for level in (3, 4, 5, 6):
+            v = ko1.build_irq_variant(main, level)
+            assert v == main[:-4] + f"_Q{level}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json")
+            r = run_(tool, "check", main, v, "--level", str(level))
+            assert r.returncode == 0 and "RESULT: PASS" in r.stdout and f"-> {level << 5:#x} (level {level})" in r.stdout, r.stdout
+            assert run_(tool, "check", main, v, "--level", str(level % 4 + 3)).returncode != 0        # a wrong level fails
+            assert run_(tool, "check", main, main, "--level", str(level)).returncode != 0            # the unchanged file fails
+        # the stub: `movs r1, #P; b.w irq_connect`, and a damaged stub or a damaged call site fails the check
+        v = main[:-4] + "_Q3.hex"
+        base, img = ko1_flash.load_hex(v)
+        stub = bytes(img).find(bytes.fromhex("0021e7f7fdbc"))
+        assert stub > 0
+        for off in (stub, stub + 3):
+            bad = bytearray(img); bad[off] ^= 0x01
+            base_, _ = ko1_flash.load_hex(main)
+            assert not _hex_check_ok(tool, main, bytes(bad), base, tmp_path, 3), off
+        # refused: a level the kernel's interrupt lock would not mask, the stock level, a build without room, a second application
+        for lv in ("2", "0", "7"):
+            assert run_(tool, "spec", main, "--level", lv, "-o", "x.json").returncode != 0
+        assert "kernel" in run_(tool, "spec", main, "--level", "2", "-o", "x.json").stderr
+        r = run_(tool, "spec", os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKLATRX.hex"), "-o", "x.json")
+        assert r.returncode != 0 and "no room" in r.stderr + r.stdout
+        assert run_(tool, "spec", v, "-o", "x.json").returncode != 0
+        assert run_(tool, "spec", RX_RAD, "-o", "x.json").returncode != 0                            # not the mouse image
+        # the stock image works too, and a build with a little free tail (SENS: 14 bytes) takes the 8-byte stub
+        for src in (STOCK, os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKSENSRX.hex")):
+            r = run_(tool, "spec", src, "-o", "s.json")
+            assert r.returncode == 0, r.stderr
+    finally:
+        os.chdir(cwd)
+    # `ko1 install mouse --irq-level 3` flashes exactly that variant; the dongle refuses the flag
+    monkeypatch.chdir(tmp_path)
+    sim, base, img = fresh_sim()
+    mb, mi = sim.regions[None]
+    sim.regions[None] = (mb, mi + bytearray(b"\xff" * 0x1000))
+    code, out_ = _run_rc(ko1.main, ["install", "mouse", "--yes", "--irq-level", "3"])
+    assert code == 0 and "hardware level 3" in out_ and "mouse: done." in out_, out_
+    pb, pimg = ko1_flash.load_hex("patched_ABLODLOCKDBTRACKCLICKRX_Q3.hex")
+    assert bytes(sim.regions[None][1][:len(pimg)]) == pimg
+    code, out_ = _run_rc(ko1.main, ["install", "dongle", "--irq-level", "3"])
+    assert code != 0 and "--irq-level is for the mouse" in out_
+
+
+def _hex_check_ok(tool, src, data, base, tmp_path, level):
+    """Write `data` (an image at `base`) as a hex file next to src, and return whether irq_level_patch check accepts it."""
+    import subprocess
+    out = str(tmp_path / "damaged.hex")
+    lines = []
+    for off in range(0, len(data), 16):
+        chunk = data[off:off + 16]
+        a = base + off
+        if off == 0 or (a >> 16) != ((a - 16) >> 16):
+            lines.append(_ihex(0, 0, 4, struct.pack(">H", a >> 16)))
+        lines.append(_ihex(len(chunk), a & 0xFFFF, 0, chunk))
+    lines.append(":00000001FF")
+    open(out, "w").write("\n".join(lines) + "\n")
+    return subprocess.run([sys.executable, tool, "check", src, out, "--level", str(level)], capture_output=True, text=True).returncode == 0
+
+
+def _ihex(n, addr, typ, data):
+    body = bytes([n, addr >> 8, addr & 0xFF, typ]) + bytes(data)
+    return ":" + body.hex().upper() + f"{(-sum(body)) & 0xFF:02X}"
 
 if __name__ == "__main__":
     failed = 0

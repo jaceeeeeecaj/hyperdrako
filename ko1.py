@@ -3,7 +3,7 @@
 ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
 
   ko1 fetch [--receiver]            download the official mouse (or 8K receiver) firmware (SHA-256 checked)
-  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG (or a spec .json), then check it
+  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG (or a spec .json), then check it
   ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
@@ -28,7 +28,7 @@ STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
 PROFILES = ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODSTATSDB",
-            "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBRADIOLOG")
+            "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBTRACKCLICKSENS", "ABLODLOCKDBTRACKCLICKSENSRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBRADIOLOG")
 RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
     "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
             "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d"),
@@ -76,7 +76,7 @@ def spec_path(profile):
         return p
     if os.path.exists(profile):
         return profile
-    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
+    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
 
 
 def check_deps():
@@ -102,7 +102,7 @@ def cmd_patch(argv):
         prog="ko1 patch",
         description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
     ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
-                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json (default AB); "
+                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json (default AB); "
                          "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
     ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",
@@ -422,6 +422,7 @@ MAIN_DONGLE = "RXLAYOUTABSSOF"                  # writes patched_RXLAYOUT_APP.he
 MOUSE_BUILDS = {
     "main": (MAIN_MOUSE, "the everyday build (default)"),
     "chan": ("ABLODLOCKDBTRACKCLICKCHANRX", "diagnostic: acked / missed slots per hop-table channel -> `ko1 cfg channels` (move the mouse while it counts)"),
+    "sens": ("ABLODLOCKDBTRACKCLICKSENSRX", "diagnostic: sensor trace: motion while lifted, lift-offs, spikes, landing delay -> `ko1 cfg sensor --reset`, then lift and slide on the surface, then `ko1 cfg sensor`"),
     "sync": ("ABLODLOCKDBTRACKCLICKSYNCRX", "diagnostic: the dongle's slot-grid correction frames -> `ko1 cfg syncstat`"),
     "lat": ("ABLODLOCKDBTRACKCLICKLATRX", "diagnostic: read-to-callback latency histograms -> `ko1 cfg latstat`, `ko1 cfg latpath`"),
     "pinlog": ("ABLODLOCKDBPINLOG", "diagnostic: button-pin logger -> `ko1 cfg pinlog start|show|cfg` (no click modes, no phase lock)"),
@@ -487,7 +488,41 @@ def build_clock_variant(src, mhz):
     return out
 
 
-def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main"):
+def build_irq_variant(src, level):
+    """patched_X.hex -> patched_X_Q<level>.hex with the mouse's sensor-read interrupts (IRQ 418 read timer, IRQ 421 SPI end) at hardware level `level` (3..6; stock 7)
+    (out/irq_level_patch.py: two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); returns the new path. Mouse builds only."""
+    import json
+    ip = _import_out("irq_level_patch")
+    ap_mod = _import_out("apply_patch")
+    out = src[:-4] + f"_Q{level}.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(ip.make_spec(src, level), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or ip.check(src, out, level):
+        sys.exit(f"the interrupt-level variant (level {level}) of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def build_screen_variant(src, text):
+    """patched_RXLAYOUT_APP.hex -> patched_RXLAYOUT_APP_S<time>.hex with the dock screen's sleep time changed (out/screen_patch.py: a few checked edits); returns the new path.
+    `text` is off or a time such as 90, 90s, 10m, 2h."""
+    import json
+    sp = _import_out("screen_patch")
+    ap_mod = _import_out("apply_patch")
+    seconds = sp.parse_seconds(text)
+    label = "off" if seconds is None else f"{seconds}s"
+    out = src[:-4] + f"_S{label}.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(sp.make_spec(src, seconds), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or sp.check(src, out, seconds):
+        sys.exit(f"the screen-timeout variant ({text}) of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -509,12 +544,18 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if not rc and clock != 64:
             outs[0] = build_clock_variant(outs[0], clock)
             print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
+        if not rc and irq_level is not None:
+            outs[0] = build_irq_variant(outs[0], irq_level)
+            print(f"  mouse with the sensor-read interrupts (418, 421) at hardware level {irq_level} (stock 7): {outs[0]}")
     else:
         outs = ["patched_RXLAYOUT_APP.hex", "patched_RXABSSOF_RAD.hex"]
         rc = cmd_patch([MAIN_DONGLE] + stocks + extra)
         if not rc and clock != 64:
             outs[1] = build_clock_variant(outs[1], clock)
             print(f"  dongle radio core with the global clock at {clock} MHz: {outs[1]}")
+        if not rc and screen_timeout is not None:
+            outs[0] = build_screen_variant(outs[0], screen_timeout)
+            print(f"  dock screen timeout {screen_timeout}: {outs[0]}")
     if rc:
         print(f"{name}: the build or its checks failed; nothing was sent to the device.", file=sys.stderr)
         return False
@@ -573,17 +614,30 @@ def cmd_install(argv):
     ap.add_argument("--build", choices=sorted(MOUSE_BUILDS), default="main",
                     help="mouse build: " + "; ".join(f"{k} = {v[1].split(' -> ')[0]}" for k, v in MOUSE_BUILDS.items()) + ". `ko1 install --list-builds` says how to read each one")
     ap.add_argument("--list-builds", action="store_true", help="list the mouse builds --build can install, and how to read each diagnostic, then exit")
+    ap.add_argument("--screen-timeout", metavar="TIME",
+                    help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
+                         "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
     ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK,
                     help=f"global clock in MHz (the fabric, MRAM and fast peripherals; stock 64) built into the firmware being flashed: the mouse build, the dongle's radio core, or both "
                          f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
+    ap.add_argument("--irq-level", type=int, choices=(3, 4, 5, 6), default=None, metavar="N",
+                    help="mouse: hardware interrupt level of the sensor-read chain (read timer IRQ 418 and SPI end IRQ 421; stock 7 = the lowest, preemptible by everything). 3 is the most urgent "
+                         "level the kernel's interrupt lock still masks. Built into the firmware (two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); to change it, "
+                         "install again. Not applied by default; needs a build with free tail space (the main build; not --build lat). Experimental: plan/12-lift-off-and-surfaces.md, README_fwir.md")
     a = ap.parse_args(argv)
+    if a.irq_level is not None and a.target == "dongle":
+        ap.error("--irq-level is for the mouse; use install mouse or install all")
     if a.list_builds:
         for k, (prof, what) in MOUSE_BUILDS.items():
             print(f"  --build {k:9s} {prof}\n      {what}")
         return 0
     if a.build != "main" and a.target == "dongle":
         ap.error("--build is for the mouse; the dongle has one build (the diagnostics read the mouse's counters)")
+    if a.screen_timeout is not None:
+        _import_out("screen_patch").parse_seconds(a.screen_timeout)           # a bad value stops here, before anything is fetched or built
+        if a.target == "mouse":
+            ap.error("--screen-timeout is for the dongle (the dock screen); use install dongle or install all")
     target = a.target
     if not target:
         print("What to update?\n  1  mouse\n  2  dongle (receiver)\n  3  both (mouse first, then the dongle)")
@@ -594,7 +648,8 @@ def cmd_install(argv):
     if a.skip_tests:
         print("WARNING: --skip-tests: the patched firmware will NOT be checked before it is flashed.")
     for name in ("mouse", "dongle") if target == "all" else (target,):
-        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" else "main"):
+        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" else "main",
+                              screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

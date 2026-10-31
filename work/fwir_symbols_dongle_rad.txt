@@ -1,0 +1,74 @@
+# FWIR symbols for the stock dongle radio-core image 54H_dongle_Cpurad_App_v01.09.02.05 (facts from out/analysis/dongle_flow.md, sync_map.md, dongle_ram.md).
+# Build: fwir.py build official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex -o out/ir/dongle_rad_stock.fwir --ram-block 0x0E0C44BC:0x230007A0:0x3B48 --symbols work/fwir_symbols_dongle_rad.txt
+# Addresses inside the RAM block may be given as the flash alias (canonicalised to the run address).
+
+# --- interrupt roots (V)
+isr    0e0ba84c slot_timer_isr   irq40 prio0 TIMER020 slot grid
+isr    0e0c4b88 rx_put_isr       irq37 prio3 EGU020: queue_put then the dispatcher callback
+isr    0e0b8034 usbhs_isr        irq134 prio1 USB device interrupt; builds the SOF / endpoint events
+# --- thread roots (V, from the k_thread_create call sites)
+thread 0e0c46b4 hid_msg_consumer prio-13 (SPI_Prepare_Thread) motion/HID message consumer, cooperative
+thread 0e0b7078 usbd             prio-8 USB event thread: HID sof and IN-complete callbacks, cooperative
+thread 0e0b1aec usbd_app         prio-16 idle (sem wait)
+thread 0e0c50b4 rf_rx_recv       prio-6 poll loop, not the frame path
+thread 0e0b2d94 protocol_cmd     prio10 host configuration commands
+thread 0e0b1df8 spi_update_long  prio3 screen update
+thread 0e0c13dc thread_unnamed   prio-8
+thread 0e0b42b4 keep_cpu_alive   prio14
+thread 0e0b2e58 rf_test
+thread 0e0bbdf8 sysworkq         prio0
+
+# --- functions
+fn 0e0b5b88 irq_connect          irq, prio, flags (same code as the mouse's)
+fn 0e0c49f0 rx_dispatcher        decodes the frame header, builds {flags,mode,dx,dy}, push_msg
+fn 0e0c44bc push_msg             allocates a message and appends it to the protocol queue (one thread hop)
+fn 0e0c45b4 report_builder
+fn 0e0c4920 ring_peek            no lock
+fn 0e0c4968 ring_pop             no lock; called from the IN-complete callback
+fn 0e0c4890 ring_put             masks with basepri around the put
+fn 0e0c49a4 report_submit        writes the 8-byte report through the HID device API
+fn 0e0c4554 hid_in_complete      IN endpoint ready callback, runs in usbd
+fn 0e0c5624 hid_sof_cb           SOF callback: captures the SOF-sync timer, host-clock servo, runs in usbd
+fn 0e0b7068 usbd_event_carrier   k_msgq_put(usbd queue, event, K_NO_WAIT)
+fn 0e0c616c queue_put
+fn 0e0c53e4 queue_get
+fn 0e0c6374 kqueue_append
+fn 0e0c63ac block_alloc
+fn 0e0b3178 hid_get_obj
+# --- kernel (byte twins of the mouse's functions: `fwir.py twins`)
+fn 0e0bbcd0 k_sem_give
+fn 0e0bbd38 k_sem_take
+fn 0e0bc4f0 k_pend
+fn 0e0bbc6c k_queue_get         twin of the mouse's (timeout in r2:r3)
+fn 0e0bb960 k_msgq_put      named in dongle_flow.md: usbd_event_carrier's k_msgq_put(usbd_msgq, event, K_NO_WAIT)
+
+# --- variables
+var 230083cd rx_frame_buf 32       # length byte, then data
+var 23004124 protocol_queue 16     # kernel queue to hid_msg_consumer
+var 23005ddc report_rings 0x800    # 0x280 stride: ring queue 2 is the HID report queue, shared by two cooperative threads
+var 2300405c usbd_msgq 16
+var 23006d4c hid_busy 1
+var 2300296c hid_dev_state 0x114
+var 23003eb0 report_timer 16
+var 23006ddc rf_cb_table 0x60      # +0x30 = dispatcher callback
+periph 5f9a3000 SOFTIMER           # SOF-sync timer, CC0 captured per SOF
+periph 53028000 TIMER020
+
+# --- the latency-critical chain: radio frame -> EGU interrupt -> dispatcher -> thread hop -> report builder -> USB report; SOF servo on the side
+hot slot_timer_isr rx_put_isr hid_msg_consumer usbd usbhs_isr
+
+# --- functions that block the caller
+blocking k_sem_take k_pend
+fn 0e0c2f58 k_event_wait      (events, mask, reset, timeout on the stack as 5th/6th argument: `ldrd` from the caller's frame)
+fn 0e0c302e k_event_wait_all  6-byte stub: tail-jumps into k_event_wait
+noblock k_event_wait 4 5
+noblock k_event_wait_all 4 5
+noblock k_msgq_put 2 3
+noblock k_sem_take 2 3
+noblock k_queue_get 2 3
+
+# --- pointer facts
+link [0x23006e0c] 0e0c49f0           # EGU interrupt tail-calls the dispatcher through rf_cb_table+0x30 (callback table built at 0e0b4458..0e0b44bc)
+
+# --- reviewed findings (2026-10-31)
+triage blocking:usbhs_isr benign the only wait with a timeout (0xc35 ticks, k_event_wait_all in f0e0c1124 at 0e0c127e) is guarded by the function's 4th argument (str r3,[sp,#0x10] at entry; ldr/cmp #0/beq at 0e0c1278); both USB-interrupt call sites pass 0, the other call uses K_NO_WAIT

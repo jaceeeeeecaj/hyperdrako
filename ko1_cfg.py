@@ -21,6 +21,7 @@ Resets    : reset-settings (the panel's factory reset), reset-profile N - both a
 Never sent: bootloader/firmware-update commands (group 0 cmd 0x00 sub 0xB0 enters the bootloader).
 """
 import argparse
+import struct
 import sys
 import time
 
@@ -406,6 +407,23 @@ class Mouse:
             one(13)
         v = [one(k) for k in range(13)]
         return {"ack": v[:5], "miss": v[5:10], "table": [v[10] & 0xFF, v[10] >> 8, v[11] & 0xFF, v[11] >> 8, v[12] & 0xFF], "freq": v[12] >> 8}
+
+    def sens_counters(self, reset=False):
+        """The sensor trace counters of the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX]: the 104 bytes at STATS + 16, read as 52 u16 (one HID request each). reset=True zeroes them first."""
+        def one(k):
+            for _ in range(4):
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the sensor counters. Either it is not running the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX] "
+                           "(`ko1 install mouse --build sens`), or it has gone to sleep: move it and retry.")
+        if reset:
+            one(0xFE)
+        words = [one(k) for k in range(52)]
+        # the 52 reads take seconds: if the mouse lifted or landed meanwhile the totals and the event times do not belong together; the two event counters read again tell
+        self.sens_torn = (one(10), one(11)) != (words[10], words[11])
+        return struct.pack("<52H", *words)
 
     def _lat(self, k):
         for _ in range(4):                 # over the radio a stale/odd reply can slip through
@@ -2089,6 +2107,96 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+SENS_BINS = (8, 32, 128, 512, 2048, 8192)               # frames; mirrors out/stats_patch.SN_BINS
+SENS_EVENTS = {1: "lift-off", 2: "landed", 3: "spike", 4: "sensor self-check failed"}
+
+
+def sens_report(raw, polling, out=print):
+    """Print the sensor trace counters (`raw`: the 104 bytes at STATS + 16) in words. Frames are sensor reads: one per polling tick."""
+    u32 = lambda off: struct.unpack_from("<I", raw, off - 16)[0]
+    u16 = lambda off: struct.unpack_from("<H", raw, off - 16)[0]
+    frames, mot, lift, leak, leaksum = (u32(o) for o in (16, 20, 24, 28, 32))
+    liftoff, land, sp32, sp128, sp512, bad = (u16(o) for o in (36, 38, 40, 42, 44, 48))
+    first, ldur = [u16(52 + 2 * i) for i in range(7)], [u16(66 + 2 * i) for i in range(7)]
+    head, ring = raw[85 - 16], [struct.unpack_from("<I", raw, 88 - 16 + 4 * i)[0] for i in range(8)]
+    ms = lambda frames_: frames_ * 1000.0 / polling
+    pct = lambda a, b: f"{100.0 * a / b:5.1f} %" if b else "    -"
+    out(f"sensor trace: {frames} frames = {frames / polling:.1f} s at {polling} Hz")
+    out(f"  frames with motion        {mot:9d}  {pct(mot, frames)}")
+    out(f"  frames lifted (Lift_Stat) {lift:9d}  {pct(lift, frames)}   lift-offs {liftoff}, landings {land}")
+    out(f"  motion while lifted       {leak:9d} frames  {pct(leak, lift)} of the lifted frames; {leaksum} counts leaked through"
+        + (f" ({leaksum / leak:.1f} per frame)" if leak else ""))
+    out(f"  spikes (largest delta in one frame): >= 32 counts {sp32}, >= 128 {sp128}, >= 512 {sp512}")
+    out(f"  sensor self-check failures {bad}  (the firmware re-initialises the sensor after 4 in a row)")
+    names = [f"< {ms(b):g} ms" for b in SENS_BINS] + [f">= {ms(SENS_BINS[-1]):g} ms"]
+    for title, hist in (("lift durations", ldur), ("landing to first motion", first)):
+        out(f"  {title}: " + ", ".join(f"{n_} {c}" for n_, c in zip(names, hist) if c) if any(hist) else f"  {title}: none yet")
+    entries = [ring[(head + i) & 7] for i in range(8)]
+    shown = [e_ for e_ in entries if e_ >> 16 & 0xFF]
+    if shown:
+        out("  last events (oldest first; the time is since the event, modulo 16 s of frames):")
+        for e_ in shown:
+            kind, info = e_ >> 16 & 0xFF, e_ >> 24
+            ago = ((frames - (e_ & 0xFFFF)) & 0xFFFF)
+            extra = f" (largest delta {info * 4}..{info * 4 + 3} counts)" if kind == 3 else f" (observation byte {info:#04x})" if kind == 4 else ""
+            out(f"    {ms(ago) / 1000.0:7.3f} s ago  {SENS_EVENTS.get(kind, kind)}{extra}")
+
+
+def do_sensor(m, reset=False, out=print):
+    """`sensor --reset` zeroes the trace; `sensor` prints it (counts since the last reset)."""
+    if reset:
+        m.sens_counters(True)
+        out("sensor trace reset: lift the mouse on the surface you want to test, then run `ko1 cfg sensor` again")
+        return
+    raw = m.sens_counters()
+    if getattr(m, "sens_torn", False):
+        out("WARNING: the mouse was lifted or landed while the counters were being read (it takes a few seconds), so the totals mix two moments and the event times are unreliable.\n"
+            "         Put the mouse down and keep it still, then run `ko1 cfg sensor` again (the counts are kept).")
+    sens_report(raw, m.polling(), out)
+
+
+def do_lod_trace(m, values, seconds=10.0, rounds=2, ask=None, out=print, sleep=time.sleep, countdown=3.0):
+    """Needs the SENS build. For each raw LOD value: set it, reset the sensor trace, give you `countdown` seconds to get ready, then you slide on the surface for `seconds` WITHOUT lifting
+    (a terminal bell marks the start and the stop; nothing to press), then the trace is read with the mouse at rest. Every lift-off counted is a false one (the sensor's lift flag raised
+    while the mouse is on the pad). Prints false lifts per second and per 1000 moving frames, and restores the original LOD at the end. `rounds` > 1 repeats the values in reverse order
+    every other round so tiredness and warm-up do not favour one value. `ask` (a function taking the prompt) waits for you instead of the countdown."""
+    orig = m.lod_raw()
+    order = []
+    for r in range(rounds):
+        order += list(values) if r % 2 == 0 else list(values)[::-1]
+    rows = []
+    try:
+        for v in order:
+            m.set_lod_raw(v)
+            if settle(m.lod_raw, v) != v:
+                raise CfgError(f"the mouse did not take lod-raw {v:#04x}")
+            m.sens_counters(True)
+            if ask:
+                ask(f"lod-raw {v:#04x}: press Enter, then slide on the surface for {seconds:g} s without lifting... ")
+            else:
+                out(f"lod-raw {v:#04x}: get ready on the surface...")
+                sleep(countdown)
+            out(f"  SLIDE for {seconds:g} s, do not lift\a")
+            sleep(seconds)
+            out("  STOP: leave the mouse on the pad and keep it still\a")
+            sleep(1.0)
+            raw = m.sens_counters()
+            frames, mot, lift = struct.unpack_from("<III", raw, 0)[0], struct.unpack_from("<I", raw, 4)[0], struct.unpack_from("<I", raw, 8)[0]
+            liftoff = struct.unpack_from("<H", raw, 36 - 16)[0]
+            rows.append((v, liftoff, liftoff / seconds, 1000.0 * liftoff / mot if mot else 0.0, lift, mot))
+            out(f"  lod-raw {v:#04x}: {liftoff} false lift-offs in {seconds:g} s ({liftoff / seconds:.2f} per s, {rows[-1][3]:.2f} per 1000 moving frames), lifted frames {lift}"
+                + ("   [the mouse moved while it was read: repeat]" if getattr(m, "sens_torn", False) else ""))
+    finally:
+        m.set_lod_raw(orig)
+        out(f"lod-raw restored to {orig:#04x}")
+    out("\nsummary (false lift-offs: the lift flag raised while sliding, never lifting):")
+    for v in sorted({r[0] for r in rows}):
+        sel = [r for r in rows if r[0] == v]
+        out(f"  lod-raw {v:#04x}: {sum(r[1] for r in sel)} in {len(sel) * seconds:g} s  = {sum(r[1] for r in sel) / (len(sel) * seconds):.2f} per s"
+            f"  ({sum(r[4] for r in sel)} lifted frames)")
+    return rows
+
+
 def do_channels(m, seconds, reset=False, out=print, sleep=time.sleep):
     """Read the per-channel counters twice, `seconds` apart, and report acked and missed slots of each hop-table entry in the window (move the mouse the way you play).
     Only slots in which a frame was exchanged are counted; an idle slot is neither."""
@@ -2426,6 +2534,13 @@ def build_parser():
     ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch.add_argument("--reset", action="store_true", help="zero the counters first")
     ch.add_argument("--every", type=float, default=0, help="print one line per this many seconds instead of one total (shows whether misses come in bursts)")
+    se = sub.add_parser("sensor", help="sensor trace of the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX]: motion while lifted, lift-offs, spikes, landing delay; --reset first, then lift and slide on the surface, then run it again")
+    se.add_argument("--reset", action="store_true", help="zero the counters (start a trace)")
+    lt = sub.add_parser("lod-trace", help="false lift-offs per lod-raw value: for each value (SENS build) you slide on a surface without lifting, it counts the lift flags the sensor raised anyway")
+    lt.add_argument("--values", default="0x85,0x8f,0x99,0xa3,0xad", help="comma-separated raw LOD codes (default 0x85,0x8f,0x99,0xa3,0xad)")
+    lt.add_argument("--seconds", type=float, default=10, help="seconds of sliding per step (default 10; the counts are small, about 0.5 false lifts per second at the better values, so below 5 s the numbers get noisy)")
+    lt.add_argument("--rounds", type=int, default=2, help="passes over the values, every other pass reversed (default 2)")
+    lt.add_argument("--enter", action="store_true", help="wait for Enter before each step instead of the 3 s countdown")
     ls = sub.add_parser("latstat", help="where the mouse's software delay goes: read tick -> SPI read -> thread hop -> motion callback (diagnostic build "
                                          "ABLODLOCKDBTRACKCLICKLAT[RX])")
     ls.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
@@ -2709,6 +2824,13 @@ def main(argv=None):
             print(f"path: {m.lat_path(a.path)}")
         elif a.cmd == "syncstat":
             do_syncstat(m, a.seconds, a.reset)
+        elif a.cmd == "lod-trace":
+            vals = [int(x, 0) for x in a.values.split(",") if x.strip()]
+            if not vals or any(not 0 <= v <= 255 or v == 0x87 for v in vals):
+                raise CfgError("--values: raw LOD codes 0..255 (0x87 is the 0.7 mm preset and writes something else)")
+            do_lod_trace(m, vals, a.seconds, a.rounds, ask=input if a.enter else None)
+        elif a.cmd == "sensor":
+            do_sensor(m, a.reset)
         elif a.cmd == "channels":
             if a.every:
                 do_channel_watch(m, a.seconds, a.every)

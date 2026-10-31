@@ -1,9 +1,9 @@
 {
   "ko1_preset": 1,
   "schema_version": 1,
-  "schema": "907a9ec298f27b40",
+  "schema": "d2e1939ce0745368",
   "settings": {
-    "polling": 2000,
+    "polling": 4000,
     "dpi": [
       "400",
       "800",
@@ -12,7 +12,7 @@
       "6400"
     ],
     "dpi-active": 2,
-    "lod-raw": 138,
+    "lod-raw": 143,
     "angle-snap": false,
     "motion-sync": false,
     "ripple": false,
@@ -33,7 +33,7 @@
     },
     "fps": "13.3k",
     "lock": true,
-    "lock-lead": 84,
+    "lock-lead": 94,
     "lock-track": true,
     "click-mode": {
       "left": "safe",

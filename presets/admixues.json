@@ -13,7 +13,6 @@
     "motion-sync": false,
     "ripple": false,
     "hyper": true,
-    "competition": true,
     "dpi-xy": true,
     "angle-tune": -1,
     "sleep": 1,

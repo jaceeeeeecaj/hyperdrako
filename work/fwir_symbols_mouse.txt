@@ -1,0 +1,77 @@
+# FWIR symbols for the stock mouse image 54H_mouse_Cpurad_App_v01.09.02.05 (names and facts from out/analysis/mouse_flow.md, button_path.md, stats_patch.py).
+# fn ADDR NAME | var ADDR NAME [SIZE] | periph BASE NAME | isr|thread|init ADDR NAME [note] | link EXPR TARGET
+
+# --- interrupt and thread roots (V = read in the code)
+isr    0e06c0a8 rdtimer_isr     irq418 prio -4(?)  read timer compare
+isr    0e079cfc slot_timer_isr  irq40 TIMER020 prio0
+isr    0e0781ec egu020_isr      irq37 prio2
+isr    0e075fe4 usbhs_isr       irq134 wired only
+isr    0e08908c slot_end        irq40 TIMER020 slot-end handler (installed by driver glue)
+isr    0e087cb4 radio_ack       irq44 RADIO ACK handler (installed by driver glue)
+thread 0e07c9d8 paw_poll_done   prio6 sem loop -> motion callback
+thread 0e069f78 button_main     prio2
+thread 0e06e21c macro_main      prio6
+thread 0e07ceac paw_main        prio7
+thread 0e088570 rf_rx_recv      prio8
+thread 0e07b498 sysworkq        prio0
+thread 0e070c1c usbd_app        prio-16
+thread 0e075028 usbd            prio-8
+thread 0e081008 thread_unnamed  prio-8
+thread 0e068a00 button_liftoff
+
+# --- named functions
+fn 0e0709b4 rdtimer_tick        report divider, tail-calls the backend tick op
+fn 0e07cc84 paw_tick_op          sensor-state gate, then spi_burst (starts the 6-byte DMA read and returns); after two failed starts in a row it calls spi_abort (interrupt)
+fn 0e07ca04 paw_decode_op        stores flags/dx/dy, gives the semaphore; runs in irq421 (SPI end), not in the tick interrupt
+fn 0e06bf3c spi_burst           SPI read (reg, n)
+fn 0e0705f8 motion_cb           sums, abs totals, send
+fn 0e084ea0 send                motion entry into the radio queue
+fn 0e088a20 frame_builder
+fn 0e086c6c click_edge
+fn 0e073814 irq_connect
+fn 0e07bb90 k_pend              the kernel's blocking primitive
+
+# --- variables
+var 2300a966 motion_sample 8      # flags, ?, dx, dy
+var 23005c34 sem_poll_done 16
+var 2300a868 motion_cb_ptr 4
+var 23009d24 paw_drv_obj 8
+var 2300ae8a report_divider 2
+var 2300a95c hop_idx 4
+var 2300b3a0 hop_table 20
+var 23009e8c hop_counter 4
+var 2300bd22 sensor_obs 2
+
+# --- the pointer chains the static graph cannot see
+vtable 23009d28 0e086454            # sensor-driver ops table (flash): +4 register, +0x40 tick op, +0x44 decode op, +0x48 register (2nd mode)
+link [0x2300a868] 0e0705f8            # registered motion callback
+fn 0e07b370 k_sem_give
+fn 0e07b3d8 k_sem_take
+fn 0e07cbf8 paw_register_cbs   copies the callback struct (motion cb, spi cb, ...) into globals
+fn 0e07cdc8 paw_register_cbs2
+fn 0e06bc70 spi_abort            error recovery: TASKS_STOP, wait up to 100 x 1 us for STOPPED, reset the SPIM on timeout; reached only after two consecutive failed spi_burst starts
+
+# --- functions that can block (flagged when an interrupt reaches them)
+blocking k_sem_take k_pend
+noblock k_sem_take 2 3
+noblock k_queue_get 2 3
+noblock k_msgq_put 2 3                # timeout in r2:r3; 0 = K_NO_WAIT
+fn 0e07b30c k_queue_get         timeout in r2:r3 (0 = return NULL when empty); masks with basepri
+fn 0e07b000 k_msgq_put          byte twin of the dongle's k_msgq_put (0e0bb960, named in dongle_flow.md)
+fn 0e06ccb8 nvic_init_prios       # direct NVIC priority bytes for IRQ 40/44/134/37/105/109/96
+
+# --- the latency-critical chain: read timer -> SPI end -> poll thread; slot timer / radio are what can delay it
+hot rdtimer_isr irq421 paw_poll_done slot_timer_isr radio_ack
+
+# --- roots that do not run in the analysed mode (wireless): excluded from interference and shared-state passes
+inactive usbhs_isr usbd usbd_app thread_unnamed
+
+# --- radio slot code (RAM block, named from radio_window.md / README_latency.md)
+fn 0e088b6c slot_start_tx        slot-start / TX function (RAM 23002d10): builds the frame 10 us before the boundary, switches the DPPI channels
+
+# --- reviewed findings (2026-10-31)
+triage loop:spi_abort@0e06bc8c benign bounded (r4 = 100 iterations of a 1 us delay) and reached only after two consecutive failed spi_burst starts (paw_tick_op 0e07cd0a: failure counter @2300bd1f > 1), i.e. an in-flight transfer whose end interrupt did not run for two read periods; error recovery, not a per-read cost. Whether it ever runs: U (a counter would tell)
+
+# --- the software ISR table (flash 0x0E08A6A0, 471 entries; found by scanning for 95 % valid handler pointers, index = IRQ number verified against IRQ 37 and 40)
+# default handler 0x0E07E737 (spurious); 0x0E0822A1 and 0x0E0820B9 are shims whose arg is the real handler
+swisr 0e08a6a0 471 0e07e737 0e0822a1 0e0820b9
