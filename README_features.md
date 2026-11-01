@@ -54,3 +54,13 @@ JSON, same selections; arguments override it. See `ko1-patches.example.json`.
    `ko1 cfg set path thread` (the motion callback back in the poll thread), `ko1 cfg set set-down-smoothing stock`.
 2. If the symptom stays with all of them off, switch patches off at flash time: `ko1 install all --mouse-features=-click,-track --dongle-features=-servo`, compare with `ko1 e2e compare`; the smaller the difference to stock, the easier it is to see. A flash-time switch removes the code itself, hooks included.
 3. Then add patches back one at a time (`+track`, `+click`, ...), or remove them one at a time from the main build, comparing after each. Keep the mouse and dongle selections consistent (the warnings above).
+
+## Going back
+
+```
+ko1 install mouse --build stock     # the official firmware, no patches (also: dongle, all); backs up first like any install
+ko1 restore mouse|dongle            # flash the newest backup from backups/ (dongle: app + radio as a pair)
+ko1 restore dongle --list           # the backups, and whether each is the official firmware
+ko1 restore mouse 20261031-091608   # a specific one (stamp, or a file path)
+```
+`--build stock` cannot be combined with patch options. `restore` takes no new backup (the backup is the source); both ask for YES, and `--dry-run` validates without touching the device.

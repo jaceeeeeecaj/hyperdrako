@@ -239,3 +239,14 @@ if __name__ == "__main__":
                 fails += 1
                 print("FAIL", name, type(e).__name__, e)
     sys.exit(1 if fails else 0)
+
+
+def test_restore_and_install_stock(tmp_path, monkeypatch):
+    import ko1
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "backups").mkdir()
+    for n in ("mouse-20260101-000000.hex", "dongle-20260101-000000_app.hex", "dongle-20260101-000000_rad.hex", "dongle-20260102-000000_app.hex"):
+        (tmp_path / "backups" / n).write_text("")
+    assert [s for s, _ in ko1._backup_sets("mouse")] == ["20260101-000000"]
+    assert [s for s, _ in ko1._backup_sets("dongle")] == ["20260101-000000"]      # a lone _app without _rad is not a pair
+    assert "stock" in ko1.MOUSE_BUILDS
