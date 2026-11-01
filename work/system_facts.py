@@ -102,8 +102,8 @@ NODES = [
          does="ACK payload carries the downlink: 0xAA {correction byte} (grid correction), 0xA8 keep-alive, settings.",
          timing=[("correction", "byte 106..125 (shift toward the next microframe), 40 or 50 (small steps)", "V", "sync_map.md; units H")]),
     dict(id="d_radio", name="Dongle radio + timer", lane="dhw", col=6, kind="hw",
-         does="Receives the frame; the dongle's slot timer (TIMER020) is retimed from the capture of the frame event, one bounded step (about 19 us) per slot, then restored.",
-         timing=[("follow step", "~19 us per slot", "V", "sync_map.md")], clocks=["dongle slot grid"]),
+         does="Receives the frame; the radio interrupt clears the dongle's slot timer (TIMER020) at EVENTS_ADDRESS and runs the next slot as period - 19 us, so the grid is re-anchored on every frame, not stepped.",
+         timing=[("re-anchor", "timer cleared at the ADDRESS interrupt; next slot end = period - 19 us (ADDRESS comes 17..21 us into a slot on time)", "V", "sof_servo.md")], clocks=["dongle slot grid"]),
     dict(id="d_egu_isr", name="Receive ISR", lane="disr", col=7, kind="isr", irq=37,
          ir={"img": "dongle", "fns": ["rx_put_isr", "rx_dispatcher"]},
          does="EGU020 raises IRQ 37: queue_put of the frame, then tail-calls the dispatcher through rf_cb_table+0x30, which decodes the header and builds {flags, mode, dx, dy}.",
@@ -133,13 +133,13 @@ NODES = [
          timing=[("capture point (stock)", "after the usbd thread processes the SOF event, not at the SOF edge", "V", "dongle_flow.md")], clocks=["dongle SOF timer"]),
     dict(id="d_usbd", name="usbd thread", lane="dthr", col=10, kind="thread", prio=-8,
          ir={"img": "dongle", "fns": ["usbd", "hid_sof_cb", "hid_in_complete", "report_submit"]},
-         does="k_msgq_get loop over USB events: SOF -> hid_sof_cb (servo: SOF phase vs frame-arrival phase -> 0xAA correction); IN-complete -> hid_in_complete (ring pop, submit next report).",
+         does="k_msgq_get loop over USB events: SOF -> hid_sof_cb (stores the SOF phase; the servo itself runs in the radio interrupt on each frame); IN-complete -> hid_in_complete (ring pop, submit next report). The submit only queues: the dwc2 driver thread arms the endpoint.",
          timing=[("SOF-to-capture latency (stock)", "interrupt-to-thread latency, not measured", "U", "dongle_flow.md")],
          patched=["hid_sof_cb reads the ISR-captured CC1 instead of CC0 (removes the queue hop from the SOF reference)"],
          notes=["Cooperative -8: cannot run until the -13 consumer blocks."]),
     dict(id="host_usb", name="USB host poll", lane="host", col=11, kind="host",
          does="High speed, bInterval 1: the host polls every 125 us regardless of the polling rate; a report waits for the next poll.",
-         timing=[("wait", "0..125 us, mean ~62 us", "H", "structure V (lsusb bInterval 1)"),
+         timing=[("wait", "0..125 us, mean ~62 us; only moving the frame arrival changes it, holding a report cannot (usb_submit_phase_design.md)", "H", "structure V (lsusb bInterval 1)"),
                  ("report rate", "follows the mouse: 1998 Hz at 2000, 3998 Hz at 4000", "M", "e2e smoke")], clocks=["host microframes"]),
     dict(id="host_os", name="OS input stack", lane="host", col=12, kind="host",
          does="evdev / HID stack, then the game. Outside the mouse.",
@@ -196,16 +196,16 @@ CLOCKS = [
     dict(name="sensor frame", owner="sensor", period="75 us at 13.3k fps", corrected_by="nothing (free-running)", tag="H"),
     dict(name="read timer", owner="mouse crystal", period="report period (250 us at 4 kHz)", corrected_by="patched lock + idle tracking against the slot capture", tag="V"),
     dict(name="mouse slot grid", owner="mouse (TIMER020)", period="125 us at 4 kHz (H)", corrected_by="only the dongle's 0xAA correction frame", tag="V"),
-    dict(name="dongle slot grid", owner="dongle (TIMER020)", period="same nominal period", corrected_by="itself: ~19 us step per slot toward the received frame", tag="V"),
+    dict(name="dongle slot grid", owner="dongle (TIMER020)", period="same nominal period", corrected_by="itself: timer cleared at each received ADDRESS", tag="V"),
     dict(name="dongle SOF timer", owner="dongle", period="250 us, captured per SOF", corrected_by="state machine measures the SOF interval (123..127 us valid)", tag="V"),
     dict(name="host microframes", owner="host", period="125 us", corrected_by="the host controller; only observed", tag="V"),
 ]
 LOOPS = [
     dict(id="L1", name="Read lock (patched)", frm="mouse slot grid", to="read timer", what="retimes the read so the sample is read `lead` before the frame build", state="active; lead 92..94 us in the user's profiles"),
     dict(id="L2", name="Idle tracking (patched)", frm="slot grid", to="read timer", what="feed-forward trim for the 1.1..1.3 permille crystal difference while idle", state="on in the profile; README_latency records it as checked in emulation only, not measured on a mouse"),
-    dict(id="L3", name="Dongle follows the mouse (stock)", frm="received frame", to="dongle slot grid", what="one bounded step per slot", state="V in code"),
-    dict(id="L4", name="Host-SOF servo (stock)", frm="USB SOF phase + frame-arrival phase", to="mouse slot grid", what="0xAA correction in the next ACK moves the mouse grid toward the host microframe; band 0..74 us after a SOF counts as in-band",
-         state="exists; how well it locks is U (syncstat counters not read); its reference is taken after a queue hop in stock, in the ISR in RXABSSOF"),
+    dict(id="L3", name="Dongle follows the mouse (stock)", frm="received frame", to="dongle slot grid", what="timer cleared at each ADDRESS, next slot = period - 19 us", state="V in code; sof_servo.md (replaces the 'bounded 19 us step' reading)"),
+    dict(id="L4", name="Host-SOF servo (stock at 8 kHz; RXSERVO runs it at 4 kHz; RXFINE adds a default-off 1 us hold inside the band)", frm="USB SOF phase + frame-arrival phase", to="mouse slot grid", what="0xAA in the ACK stretches one mouse slot by the byte (only later, never earlier). Band: arrival 0..74 us after a SOF. d 75..94 -> byte 200 - d, landing on d = 75 (mod 125); d 95..124 -> byte 40; no SOF seen -> byte 50",
+         state="started only when the link comes up at 8 kHz (code 0x80, V); at other rates only if an 8 kHz link ran before (H). Holds d near 75 when the mouse is slow against the host, saws through 0..40 when fast. RXABSSOF also changes when it fires. How the real loop behaves is U: nothing measured. sof_servo.md"),
 ]
 UNTIED = ["sensor frame <-> read timer", "dongle submit <-> host poll (nothing aligns the submit to the poll)", "L3 -> L4 -> L1 are in series: a grid step from the dongle lands as a phase step for the read lock"]
 
@@ -233,27 +233,31 @@ CONSTRAINTS = [
 # effort: config (no flash) | byte (one-byte/immediate patch) | hook (new code) | large; status: all 'not started'; every gain is a MODEL estimate unless stated
 REVISIONS = [
     dict(id="R1", title="Retune lock-lead for the direct path", nodes=["m_slot_isr", "m_spiend_isr"], effort="config", risk="low",
+         status="a setting plus a ready tool (`ko1 e2e sweep --vary lock-lead --repeat 3`); not a work item: the user runs it when they want to",
          why="The lead is the read->build budget and it is the biggest software term (92 us). It was tuned with the thread path (lead 64: 19 % misses, 80: 0.9 %, 96: 0.5 %). "
              "With the direct path the read->callback tail is far shorter (99.6 % in 30..59 us, 0.03 % >= 90 us) and the profiles still use 92..94.",
          gain="each 4 us step of lead is 4 us of mean latency; 92 -> ~72 would be ~20 us if the miss rate stays near 0.1 % (a miss costs one slot, 125 us at 4 kHz, and is a tail event)",
-         tag="H", verify="`ko1 cfg set lock-lead N` for N = 92, 80, 72, 64, then `ko1 e2e compare` (late %, p99) and the retry rate from the stats build; stop where misses exceed ~0.1 %"),
+         tag="H", verify="`ko1 e2e sweep --vary lock-lead --repeat 3` (current lead and five lower, whole 4 us steps, ~12 s each, restored afterwards, names the lowest that held); then confirm over several minutes of real use"),
     dict(id="R2", title="Raise the sensor-read interrupts above the level-4..6 ones", nodes=["m_tick_isr", "m_spi", "m_spiend_isr"], effort="hook", risk="medium",
          status="built and checked (ko1 install mouse --irq-level 3); not flashed, not measured",
          why="IRQ 418 (read tick) and 421 (SPI end) sit at the lowest hardware level, 7. A read starts only if the previous transfer's end interrupt has run (spi_burst returns 0 while it is in flight); "
              "two refusals in a row trigger the stop-and-reset recovery. So an IRQ 421 held up for a whole read period costs reads, and interrupts at levels 4..6 (EGU020, IRQ 434, five more whose handlers the static graph cannot see) can run on top of both. "
-             "Level 3 is the most urgent level the kernel's irq_lock (BASEPRI 0x60) still masks, so kernel calls from these ISRs stay legal. IRQ 421's priority register is shared with the SPIM interrupt-enable write, so it needs an 8-byte stub in the free tail.",
+             "Level 3 is the most urgent level the kernel's irq_lock (BASEPRI 0x60) still masks, so kernel calls from these ISRs stay legal. IRQ 421's priority register is shared with the SPIM interrupt-enable write, so it needs an 8-byte stub in the free tail. "
+             "The button interrupt (IRQ 308, H) moves WITH them: all three call send() (the radio queue) and are mutually non-preemptive at level 7 in stock; moving only the read chain would let it interrupt a send() from the button interrupt.",
          gain="static: the contexts that can run on top of the sensor chain drop from 9 to 2 (every level 4/5 interrupt leaves; the radio and slot-timer ISRs, which must stay ahead, remain), "
               "worst-case interference 6953 -> 5290 instructions (-24 %). How often levels 4..6 fire in wireless use is unknown, so expect a small tail effect, not a mean change; "
               "it only lets R1 go lower if the tail measurably shrinks",
          tag="H", verify="A/B on the main build: `ko1 install mouse --irq-level 3` vs plain, then `ko1 e2e compare` (late %, p99, stalls) over several minutes of real use. The LAT build cannot take the stub (4 free tail bytes). "
                          "Shared state (static, global variables only): of the 7 level-4/5 handlers read from the software ISR table (96, 109, 386, 420, 454, EGU020, 434) six share none with the sensor chain; IRQ 434 shares five, "
                          "two read-write ones that are the kernel's interrupt-exit bookkeeping (f0e073844 / f0e072d28, called by all three ISRs, built for nesting) and three read-only. Not covered: state reached through pointers, and timing assumptions inside those handlers."),
-    dict(id="R3", title="Phase the dongle's USB submit to the host poll", nodes=["d_consumer", "d_usbd", "host_usb", "d_sof_timer"], effort="hook", risk="medium",
-         status="handed to another agent: AGENT_TASK_usb_submit_phase.md (decode servo, find the poll-phase signal, simulate, build the timing log, then design)",
-         why="The USB poll wait (mean ~62 us, 0..125 us) is the largest term that nothing aligns. The stock host-SOF servo keeps frame arrival in 0..74 us after a SOF; "
-             "mean wait = 125 - arrival phase - processing, so the best target is as LATE as the processing tail allows, not early. The servo's bounds and target have not been decoded or measured.",
-         gain="up to ~50 us mean and the 0..125 us spread, if arrival can be held near 85..90 us after the SOF with a dongle tail under ~30 us",
-         tag="H", verify="1) decode the servo (0x0E0C5B88..0x0E0C5F06); 2) measure arrival-to-pickup on the dongle (timing log or toggle pin: the dongle->host counter channel is not found yet); 3) only then move the target"),
+    dict(id="R3", title="Arrival phase at the dongle: the servo at 4 kHz (consistency)", nodes=["d_consumer", "d_usbd", "host_usb", "d_sof_timer"], effort="hook", risk="medium",
+         status="built (RXSERVO, on by default for testing; RXFINE, fine servo, default off, not in the main build; v1 failed on hardware, v2 emulation only); decoded, measured with RXTIMELOG, simulated; NOT A/B-tested on hardware; mouse-side effect unmeasured",
+         why="Measured on the user's dongle: free-running at 4 kHz the arrival phase sweeps the whole microframe and the wait from radio end to the host's collect is a mean of 101 us (p99 166). "
+             "Stock starts the servo only at 8 kHz; RXSERVO runs it at 4 kHz. The poll lands about 4 us after the SOF hook; the dongle needs about 40 us at the median (tail ~60) from frame end to collectable; "
+             "a frame arriving later than about RX phase 85 misses its poll (misses 6 % at 80, 48 % at 85, 94 % at 90). So moving the band later does not help.",
+         gain="the COARSE servo (what is built) gives consistency, not mean: the simulation puts the spread of the wait at ~137 -> ~55 us with the mean about unchanged. A FINE servo that holds the arrival phase near RX 60..65 would, from the measured miss curve, give a mean wait of ~60..70 us against 101 free-running with almost no misses: about -30 us of mean (H; small samples; plan/14). The earlier 'up to 50 us' was too high",
+         tag="M", verify="README_rxservo.md: `ko1 cfg rxservo off/on` with `ko1 e2e smoke --label ...` three times each, order swapped, then `ko1 e2e compare`. Single runs so far: servo-on late 1.30 % / missed 2.01 % / p99 493 us vs servo-off 0.84 / 1.10 / 363 (inside the noise allowance). "
+                         "Open: the mouse-side effect (a grid step is one report with +byte us of read-to-frame wait, about once a second), the dongle stage split (log defect: CC6/CC7 do not exist on TIMER131), poll stability on other ports, small signed moves. The 8 -> 4 kHz link-switch reset is in RXFINE, emulated, active only with the fine servo set; whether a rate change always passes link-up is U. Coarse A/B at 4 kHz, fast motion, 2 runs a side: late 0.94 -> 0.22 %, p99 375 -> 255 us (M). RXFINE v1 did not hold (d 0..74, age median 212: arrival refreshed only for t <= 51, H); v2 takes its own capture, emulation only; `ko1 cfg rxservo fine watch` shows stale_pct, README_rxfine.md"),
     dict(id="R4", title="SOF reference at the interrupt or in hardware", nodes=["d_usb_isr", "d_sof_timer", "d_usbd"], effort="large", risk="medium",
          why="Stock takes the SOF phase in the usbd thread after a queue hop (adds interrupt-to-thread jitter to L4). RXABSSOF captures at ISR entry; USB (level 4) and receive (6) share the core, so ISR entry jitter remains.",
          gain="a cleaner phase reference for R3; size not measured", tag="U",
@@ -264,7 +268,7 @@ REVISIONS = [
     dict(id="R6", title="Read on the sensor's MOTION pin (hardware chain)", nodes=["s_frame", "m_rdtimer", "m_spi"], effort="large", risk="high",
          why="Reads are free-running against the sensor frame (age 0..75 us, mean ~37 us). MOTION pin -> GPIOTE -> DPPI -> SPIM START would phase the read to the frame and remove IRQ 418 and spi_burst from the path. "
              "Datasheet 7.5.2 demands fixed-interval polling (+-2 %) and two reads per MOTION assertion when Motion Sync is on.",
-         gain="up to ~37 us of sensor age plus the CPU start path; large redesign of the lock", tag="H", verify="first measure the MOTION pin timing vs the read tick; check whether the stock firmware obeys the 7.5.2 polling rule"),
+         gain="up to ~37 us of sensor age plus the CPU start path; large redesign of the lock", tag="H", verify="the read path has no GPIO access (V); the MOTION pin is U, P2.03 the one candidate (H): test it with the existing PINLOG build, then measure the pin timing vs the read tick; out/analysis/sensor_phase.md"),
     dict(id="R7", title="Simplify the servo chain", nodes=["m_slot_timer", "m_rdtimer", "m_ack_isr", "d_radio"], effort="large", risk="medium",
          why="Three loops act in series (dongle follow, host-SOF correction, read lock) plus idle tracking. A grid step lands as a phase step for the read lock. If the 0xAA corrections fire constantly the loops hunt.",
          gain="steadier phase (consistency), not mean latency", tag="U", verify="read `ko1 cfg syncstat` on the SYNC diagnostic build during play: how often 0xAA arrives and how large the steps are"),
@@ -277,4 +281,10 @@ REVISIONS = [
     dict(id="R10", title="Sensor age: frame rate", nodes=["s_frame"], effort="config", risk="low",
          why="Mean age is half a frame: 37 us at 13.3k fps, 25 us at 20k. The fps setting exists.", gain="~12 us at best; may cost power or noise", tag="H",
          verify="`ko1 cfg set fps` and e2e compare; datasheet 7.2 for the mode limits"),
+    dict(id="R11", title="Adaptive set point for the lead (optional, careful part of phase alignment)", nodes=["m_slot_isr", "m_rdtimer"], effort="large", risk="high",
+         status="design only (plan/14-dynamic-phase.md: phase tracking holds static set points; adapting the set point is a separate decision); do R1 first and let its result decide",
+         why="The lead is the one phase with a mean-latency payoff and it is a hand-tuned constant. An AIMD controller in the lock block (a miss raises it by 8 us, N clean reports lower it by 4 us, bounded) would follow the real software tail across surfaces, polling rates and paths. "
+             "A servo grid step costs the read lock only one report (the lock re-measures at every motion slot end), so feeding grid steps into the read timer is not worth building.",
+         gain="the same as R1 where the optimum is stable; better where it moves. Unknown until R1's sweep shows whether it moves",
+         tag="U", verify="prerequisite: a miss signal in the click build (a tick-to-queue timestamp like the LAT build's); the caves are >99 % full across builds (free tail only); the lock once stopped all motion, so the checker model must be extended first"),
 ]

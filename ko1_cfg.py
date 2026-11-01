@@ -21,6 +21,7 @@ Resets    : reset-settings (the panel's factory reset), reset-profile N - both a
 Never sent: bootloader/firmware-update commands (group 0 cmd 0x00 sub 0xB0 enters the bootloader).
 """
 import argparse
+import json
 import struct
 import sys
 import time
@@ -508,6 +509,72 @@ class Mouse:
                 return out
             last = out
         raise CfgError("the radio log could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
+
+    # ---- dongle timing log (receiver build RXTIMELOG, out/rx_timelog_patch.py): target 0, group 6, cmds 0x60..0x64, answered by the receiver itself; the mouse is not involved
+    def _tl_req(self, cmd, *args):
+        try:
+            return self.l.xfer(pkt(0, max(1, len(args)), 6, cmd, *args), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer the timing-log command: it is not running RXTIMELOG (`ko1 patch RXTIMELOG ...`), or the log was read past its end") from None
+
+    # ---- the stock servo at 4 kHz (receiver build RXSERVO, out/rx_servo_patch.py): target 0, group 6, cmds 0x68, 0x69
+    def _rs_req(self, cmd, *args):
+        try:
+            return self.l.xfer(pkt(0, max(1, len(args)), 6, cmd, *args), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: it is not running RXSERVO (`ko1 patch RXSERVO ...`)") from None
+
+    def rxservo_set(self, on, shift=0):
+        """shift in us, band later (+) or earlier (-), -30..30. Held in the timer: lost at power-off, then the build's default applies (on in RXSERVO, off in RXSERVOOFF)."""
+        if not -30 <= shift <= 30:
+            raise CfgError("shift is limited to -30..30 us: the measured cliff is close")
+        self._rs_req(0x68, 1 if on else 0, shift % 250)
+
+    def rxservo_status(self):
+        n = self._rs_req(0x69)
+        return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
+
+    def rxservo_fine(self, setpoint):
+        """The fine servo's set point in d units, 15..50, or 0 for off (receiver build RXFINE). Held in the timer: lost at power-off. `rxservo_set` also turns it off."""
+        if setpoint and not 15 <= setpoint <= 50:
+            raise CfgError("the set point is limited to 15..50 (d units): lower does not hold, and higher is too near the miss cliff, README_rxfine.md")
+        try:
+            self.l.xfer(pkt(0, 1, 6, 0x6A, setpoint), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver refused: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`), or the servo has a shift (`ko1 cfg rxservo on`, then set this)") from None
+
+    def rxservo_fine_status(self):
+        try:
+            n = self.l.xfer(pkt(0, 1, 6, 0x6B), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`)") from None
+        age = None if n[9] == 0xFF else n[9] - 6 if n[9] > 200 else n[9]             # 0xFF: stock did not refresh arrival for this frame. Else a byte difference on a timer that wraps at 250
+        acc = n[8] - 256 if n[8] > 127 else n[8]
+        return {"setpoint": n[6], "last_d": n[7], "error": n[6] - n[7] if n[6] else 0, "integrator": acc, "age": age, "blind_skipped": n[10], "corrections": n[11]}
+
+    def rxlog_start(self, mask=None, div=1):
+        """Clear the block and log; the log stops by itself when the block is full. Run `rxlog_probe` first: the block's RAM is not proven free."""
+        self._tl_req(0x60, TL_MASK if mask is None else mask, div)
+
+    def rxlog_stop(self):
+        self._tl_req(0x61)
+
+    def rxlog_status(self):
+        n = self._tl_req(0x62)
+        return {"records": struct.unpack_from("<I", bytes(n[6:10]))[0], "mask": n[10], "div": n[11], "free_timer": n[12], "running": n[13] == 0, "sof_state": n[14], "rate_code": n[15]}
+
+    def rxlog_probe(self):
+        n = self._tl_req(0x64)
+        return struct.unpack_from("<II", bytes(n[6:14]))
+
+    def rxlog_read(self, count):
+        """Words of the log, in order; 14 per request."""
+        out = []
+        for i in range(0, count, TL_PER_READ):
+            at = min(i, TL_RECORDS - TL_PER_READ)
+            n = self._tl_req(0x63, at & 0xFF, at >> 8)
+            out += list(struct.unpack_from(f"<{TL_PER_READ}I", bytes(n[8:8 + 4 * TL_PER_READ])))[i - at:]
+        return out[:count]
 
     # ---- button-pin logger (ABLODLOCKDBPINLOG, a diagnostic build)
     def _pl_req(self, code, want, tries=3):
@@ -2107,6 +2174,104 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
+    """Sample the fine servo's status for `seconds` while the mouse moves: where d sits, and corrections per second. With byte 1 that rate is the drift in ppm, if a stretch of 1 us moves the grid by 1 us."""
+    t0, a = clock(), m.rxservo_fine_status()
+    ds, ages, stale, last = [], [], 0, a
+    moved = blind = 0
+    while clock() - t0 < seconds:
+        sleep(0.02)
+        s = m.rxservo_fine_status()
+        ds.append(s["last_d"])
+        moved += (s["corrections"] - last["corrections"]) & 0xFF      # both counters are 8 bits; at this sampling rate they cannot wrap unseen
+        blind += (s["blind_skipped"] - last["blind_skipped"]) & 0xFF
+        last = s
+        if trace is not None:
+            trace.append((round(clock() - t0, 3), s["last_d"], s["integrator"], s["age"], s["corrections"], s["blind_skipped"]))
+        if s["age"] is None:
+            stale += 1
+        else:
+            ages.append(s["age"])
+    t = clock() - t0
+    ds.sort()
+    return {"setpoint": a["setpoint"], "samples": len(ds), "d_min": ds[0], "d_median": ds[len(ds) // 2], "d_max": ds[-1], "age_max": max(ages, default=None), "age_median": sorted(ages)[len(ages) // 2] if ages else None, "stale_pct": round(100.0 * stale / len(ds), 1),
+            "corrections_per_s": round(moved / t, 2), "blind_skipped_per_s": round(blind / t, 2)}
+
+
+def fine_save(path, trace):
+    with open(path, "w") as f:
+        json.dump({"columns": ["t", "last_d", "integrator", "age", "corrections", "blind_skipped"], "samples": trace}, f)
+    return f"saved {path}: {len(trace)} samples"
+
+
+TL_NAMES = ("SOF", "RX", "DISP", "SUBMIT", "ARM", "COLLECT", "DONE")   # mirrors out/rx_timelog_patch.py
+TL_RECORDS, TL_PER_READ, TL_MASK, TL_MASK_GROUP = 4080, 14, 0x7E, 0x80
+
+
+def tl_diff(a, b, wrap):
+    """b - a on the timer the record's low 16 bits come from."""
+    return (b - a) % wrap
+
+
+def rxlog_decode(words, status):
+    """The log words -> {"chains": [dict of event -> timer, plus phases], "wrap": ...}. A chain starts at RX and collects the events up to the next RX; one SOF-state timer wraps at 250."""
+    wrap = 250 if status["sof_state"] == 3 and not status["free_timer"] else 65536
+    fix = (lambda p: p - 6 if p >= 131 else p) if wrap == 250 else (lambda p: p)
+    chains, cur = [], None
+    for w in words:
+        t, ev, ph = w & 0xFFFF, (w >> 16) & 0xFF, w >> 24
+        if ev >= len(TL_NAMES):
+            continue
+        name = TL_NAMES[ev]
+        if name == "RX":
+            cur = {"RX": t, "phase": fix(ph)}
+            chains.append(cur)
+        elif cur is not None and name not in cur and name != "SOF":
+            cur[name] = t
+            if name == "COLLECT":
+                cur["collect_phase"] = fix(ph)
+    return {"chains": chains, "wrap": wrap}
+
+
+def pct(v, q):
+    return v[min(len(v) - 1, int(q * len(v)))]
+
+
+def rxlog_summary(words, status):
+    """Measured numbers from one log: {name: (n, mean, p50, p99, max)} for each interval, the histograms of the arrival and the collect phase."""
+    d = rxlog_decode(words, status)
+    w = d["wrap"]
+    res = {"chains": len(d["chains"]), "wrap": w, "intervals": {}, "arrival_hist": [0] * 13, "collect_hist": [0] * 13}
+    dead = {n for n in TL_NAMES if not any(c.get(n) for c in d["chains"])}     # first RXTIMELOG build: CC6 and CC7 do not exist on TIMER131, those events read 0
+    for name, a, b in (("radio ISR -> dispatcher", "RX", "DISP"), ("dispatcher -> submit", "DISP", "SUBMIT"), ("submit -> endpoint armed", "SUBMIT", "ARM"),
+                       ("armed -> host collected", "ARM", "COLLECT"), ("radio ISR -> host collected", "RX", "COLLECT"), ("collected -> usbd callback", "COLLECT", "DONE")):
+        v = sorted(tl_diff(c[a], c[b], w) for c in d["chains"] if a in c and b in c)
+        if v and a not in dead and b not in dead:
+            res["intervals"][name] = (len(v), sum(v) / len(v), pct(v, 0.5), pct(v, 0.99), v[-1])
+    for c in d["chains"]:
+        res["arrival_hist"][min(12, c["phase"] // 10)] += 1
+        if "collect_phase" in c:
+            res["collect_hist"][min(12, c["collect_phase"] // 10)] += 1
+    return res
+
+
+def rxlog_text(words, status):
+    r = rxlog_summary(words, status)
+    code = status["rate_code"]
+    out = [f"{len(words)} records, {r['chains']} frames; polling code {code:#x}, SOF state {status['sof_state']} ({'stock servo running, timer wraps at 250' if r['wrap'] == 250 else 'servo not running, timer free'})"]
+    if status["mask"] & TL_MASK_GROUP:
+        out.append(f"decimated: every {status['div']}th frame")
+    out.append("interval                         n     mean    p50    p99    max (us)")
+    for name, (n, mean, p50, p99, mx) in r["intervals"].items():
+        out.append(f"{name:28s} {n:6d} {mean:8.1f} {p50:6d} {p99:6d} {mx:6d}")
+    for title, h in (("frame arrival, us after the SOF interrupt", r["arrival_hist"]), ("host collected, us after the SOF interrupt (the poll phase)", r["collect_hist"])):
+        peak = max(h) or 1
+        out.append(title)
+        for i, c in enumerate(h):
+            out.append(f"  {i * 10:3d}.. {c:6d} {'#' * (c * 40 // peak)}")
+    return out
+
+
 SENS_BINS = (8, 32, 128, 512, 2048, 8192)               # frames; mirrors out/stats_patch.SN_BINS
 SENS_EVENTS = {1: "lift-off", 2: "landed", 3: "spike", 4: "sensor self-check failed"}
 
@@ -2487,6 +2652,19 @@ def build_parser():
     rlg = sub.add_parser("radiolog", help="radio-slot logger (ABLODLOCKDBRADIOLOG, diagnostic): start, stop, show")
     rlg.add_argument("action", choices=("start", "stop", "show"), help="start: clear and log; show: stop and print the result")
     rlg.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, for the drift in ppm (default 1000)")
+    rs = sub.add_parser("rxservo", help="the host-SOF servo at 4 kHz (receiver builds RXSERVO, RXSERVOOFF): on, off, status; not saved, a replug goes back to the build's default; README_rxservo.md")
+    rs.add_argument("action", choices=("on", "off", "status", "fine"))
+    rs.add_argument("state", nargs="?", choices=("on", "off", "status", "watch"), help="after `fine`: the fine servo (receiver builds RXFINE, RXFINEOFF), default off; on, off, status, or watch: sample the hold for --seconds. README_rxfine.md")
+    rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -30..30 us, default 0")
+    rs.add_argument("--seconds", type=float, default=10.0, help="fine watch: how long to sample, default 10")
+    rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, last d, integrator, age, corrections)")
+    rs.add_argument("--setpoint", type=int, default=30, metavar="D", help="fine on: arrival to hold, in d units (arrival - SOF, us), 15..50, default 30. It changes behaviour on the air and is off after every power-up")
+    tl = sub.add_parser("rxlog", help="dongle timing log (receiver build RXTIMELOG, measurement only): probe, start, stop, status, show; README_rxlog.md")
+    tl.add_argument("action", choices=("probe", "start", "stop", "status", "show"), help="probe: read-only check of the log's RAM (run it twice, a minute apart, before the first start); "
+                    "start: clear and log until the block is full; show: stop and print the result")
+    tl.add_argument("--slow", type=int, metavar="N", help="start: log every Nth frame's chain, so the log spans seconds and shows a phase sweep")
+    tl.add_argument("--with-sof", action="store_true", help="start: record every SOF too (the window gets shorter)")
+    tl.add_argument("--raw", metavar="FILE", help="show: also save the words as JSON")
     pl = sub.add_parser("pinlog", help="button-pin logger (ABLODLOCKDBPINLOG, diagnostic): start, stop, show, cfg")
     pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
                     help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
@@ -2730,6 +2908,48 @@ def main(argv=None):
             else:
                 m.radiolog_stop()
                 for line in radiolog_text(m.radiolog_read(), a.rate):
+                    print(line)
+        elif a.cmd == "rxservo" and a.action == "fine":
+            if a.state in ("on", "off"):
+                m.rxservo_fine(a.setpoint if a.state == "on" else 0)
+            if a.state == "watch":
+                trace = [] if a.raw else None
+                print(fine_watch(m, a.seconds, trace=trace))
+                if a.raw:
+                    print(fine_save(a.raw, trace))
+            print(m.rxservo_fine_status())
+            st = m.rxservo_status()
+            print(st)
+            if st["rate_code"] != 0x40:
+                print("note: the fine servo only acts at 4 kHz; this link is at another rate")
+        elif a.cmd == "rxservo":
+            if a.action != "status":
+                m.rxservo_set(a.action == "on", a.shift if a.action == "on" else 0)
+            st = m.rxservo_status()
+            print(st)
+            if st["rate_code"] != 0x40:
+                print("note: the setting only acts at 4 kHz; this link is at another rate")
+        elif a.cmd == "rxlog":
+            if a.action == "probe":
+                total, orr = m.rxlog_probe()
+                print(f"block sum {total:#010x}  or {orr:#010x}  (read only). Run it again a minute later with the mouse moving: the same sum means nothing else writes there.")
+            elif a.action == "start":
+                mask = TL_MASK | (1 if a.with_sof else 0) | (TL_MASK_GROUP if a.slow else 0)
+                m.rxlog_start(mask, a.slow or 1)
+                print("logging: move the mouse fast and steadily until `ko1 cfg rxlog status` says the block is full, then run `ko1 cfg rxlog show`")
+            elif a.action == "stop":
+                m.rxlog_stop()
+                print("stopped")
+            elif a.action == "status":
+                print(m.rxlog_status())
+            else:
+                st = m.rxlog_status()
+                m.rxlog_stop()
+                words = m.rxlog_read(st["records"])
+                if a.raw:
+                    import json
+                    json.dump({"status": st, "words": words}, open(a.raw, "w"))
+                for line in rxlog_text(words, st):
                     print(line)
         elif a.cmd == "pinlog":
             if a.action == "start":

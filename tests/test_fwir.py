@@ -297,7 +297,7 @@ def test_irq_level_variant_is_read_back_from_the_built_image():
     tmp = os.path.join(d, "q.fwir")
     fwir.write_ir(lf, tmp)
     mq = fwir_analyze.Model(fwir.IR(tmp))
-    assert {s["hw"] for s in mq.irqs[418]} == {3} and {s["hw"] for s in mq.irqs[421]} == {3}
+    assert {s["hw"] for s in mq.irqs[418]} == {3} and {s["hw"] for s in mq.irqs[421]} == {3} and {s["hw"] for s in mq.irqs[308]} == {3}      # the button interrupt moves with them
     names = {g["key"] for g in mq.interference("irq418")}
     assert "irq40" in names and "irq44" in names and "irq434" not in names and "irq37" not in names
     base = fwir.Lifter(fwir.Image(PATCHED_MOUSE, fwir.MOUSE_BLOCK), fwir.Symbols(SYMS)).build()

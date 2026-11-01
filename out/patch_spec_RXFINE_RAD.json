@@ -1,0 +1,62 @@
+{
+ "profile": "RXFINE_RAD",
+ "default_on": true,
+ "fine_default": "off",
+ "image_base": "0x0E0B1000",
+ "stock_sha256": "925ce5288590ddd19a54d6192dcb390aff430c3fe524e3dc1980ca4b31337dcc",
+ "base": "RXSERVO",
+ "edits_over_base": [
+  {
+   "address": "0x0E0C5EF4",
+   "expected_old_bytes": "0028ebd00023e8e7",
+   "new_bytes": "00f01afae9e700bf",
+   "reason": "band exit: rf_band decides the pending flag"
+  },
+  {
+   "address": "0x0E0C5E76",
+   "expected_old_bytes": "2c4a1378",
+   "new_bytes": "00f059fa",
+   "reason": "evaluation entry: rf_eval takes a fresh capture, then does the two instructions this replaces"
+  },
+  {
+   "address": "0x0E0C6330",
+   "expected_old_bytes": "cd800c0e",
+   "new_bytes": "cb810c0e",
+   "reason": "veneer literal: rf_entry, by lr the band exit or link-up"
+  },
+  {
+   "address": "0x0E0B2E2A",
+   "expected_old_bytes": "15f064f9",
+   "new_bytes": "15f094fa",
+   "reason": "protocol thread, group 6: the fine commands first"
+  }
+ ],
+ "tail": {
+  "address": "0x0E0C81CA",
+  "bytes": "42f2dd1cc2f2003ce6457bd042f25f1cc2f2003ce64520d043f20003c5f69a73d3f8540510f47f0f15d0d3f850056ff30700c3f85005002048f2c233c2f20033187048f21c43c2f20033187048f21a43c2f200331870fff754bf10b543f20004c5f69a74d4f85405c0f30743002b43d0322b41d810f47f4f3ed148f21d4cc2f2003c9cf800c0bcf1400f35d14ff0010cc4f840c0d4f840c55ffa8cfc48f2bf33c2f200331a7883f800c0c0f3460e02f07f037345aceb020300d1ff2363f31f606cf34700c4f8540548f2c132c2f200321378ff2b0fd1d4f85005c0f30743013363f31740c4f85005bde8104042f2b91cc2f2003c604710bd48f2c132c2f20032137810bd30b543f20004c5f69a74d4f85455c5f30740002836d0322834d815f47f4f31d148f21d4cc2f2003c9cf800c0bcf1400f28d1d4f8505563f30f25c01a10f10c0f02da6ff3070519e000f303004ffa85fc84441cf1400f01da6ff03f0cbcf1400f08dbacf1400c05f18075012001f8010c012300e000236cf3070500e00023c4f8505530bd002330bd46f60852c2f2003253796a2b03d06b2b1bd0fff7c5be9079322813d843f20003c5f69a73d3f8541520b10f280ad311f47f4f07d160f31741c3f854150021c3f850157047a3231370704743f20003c5f69a73d3f85415080c9071080e5072d3f850151172080ad071080c9072080ed0727047",
+  "length": 510
+ },
+ "image_sha256": "38867376d575b6614b9adb283621e8c76c84b09772932aa5c96c9ec5f3e60b0c",
+ "image_length": 95176,
+ "labels": {
+  "rf_entry": "0xe0c81ca",
+  "rf_gate": "0xe0c8220",
+  "rf_eval": "0xe0c8224",
+  "rf_fr": "0xe0c8286",
+  "rf_go": "0xe0c82c0",
+  "rf_ex": "0xe0c82c2",
+  "rf_band": "0xe0c82ce",
+  "rf_in": "0xe0c8316",
+  "rf_top": "0xe0c832a",
+  "rf_k": "0xe0c8342",
+  "rf_w": "0xe0c8344",
+  "rf_z": "0xe0c834a",
+  "rf_s": "0xe0c834c",
+  "rf_0": "0xe0c8352",
+  "rf_cmd": "0xe0c8356",
+  "rf_set": "0xe0c836c",
+  "rf_ok": "0xe0c838a",
+  "rf_bad": "0xe0c839a",
+  "rf_stat": "0xe0c83a0"
+ }
+}

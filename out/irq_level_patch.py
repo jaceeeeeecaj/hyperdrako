@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""irq_level_patch.py -- raise the hardware interrupt level of the mouse's sensor-read chain (IRQ 418 read timer, IRQ 421 SPI end). plan/12, system map R2.
+"""irq_level_patch.py -- raise the hardware interrupt level of the mouse's sensor-read chain (IRQ 418 read timer, IRQ 421 SPI end) together with the button interrupt (IRQ 308). plan/13, system map R2.
 
 Both interrupts are connected at the lowest hardware level, 7 (`irq_connect(irq, prio, flags)`: for flags bit 0 clear the hardware level is (prio + 0xB) & 7; read from the
 function at 0x0E073814 and confirmed here by emulating it). Everything more urgent than 7 can run on top of them, including three groups of other interrupts (levels 4..6).
@@ -9,11 +9,14 @@ A read whose SPI-end interrupt has not run by the next read tick is skipped (spi
     irq_level_patch.py check IN.hex OUT.hex [--level N]
 
 What changes (IN.hex can be the stock image or any patched build of the mouse; it must not already carry this patch):
+  * IRQ 308 (the button GPIOTE interrupt, `H`: inferred from its init function, which connects the button edge handlers): the same in-place edit. WHY IT IS IN THE SET: in stock the click edge interrupt, the read tick
+    and the SPI-end interrupt are all at level 7, so they cannot interrupt one another and their calls to `send()` (the radio queue) never interleave. Raising only the read chain would let IRQ 418 / 421 interrupt a
+    `send()` made from the button interrupt. All three therefore get the same level.
   * IRQ 418: the instruction that loads the priority argument (`mvn r1, #3`, a dedicated instruction) becomes `mov.w r1, #P`, same size.
   * IRQ 421: its priority register is SHARED with the SPIM interrupt-enable write (`movs r1, #4 ... str r1, [spim, #0x304]`), so that instruction cannot change. The `bl irq_connect`
     becomes `bl stub`; the stub (6 bytes, erased flash behind the image end, inside the first 800 bytes of the tail that the click build already proves executable) is
     `movs r1, #P ; b.w irq_connect`. It needs 8 free bytes there: the main click build has 494, the LAT build 4 (refused).
-  * P = (level - 11) & 7 with flags 0. Both interrupts get the SAME level, so they still cannot preempt each other (no new re-entrancy between tick and decode).
+  * P = (level - 11) & 7 with flags 0. All three interrupts get the SAME level, so they still cannot preempt one another (no new re-entrancy of send() between tick, decode and button).
 Safety bound: the kernel's irq_lock raises BASEPRI to 0x60 (hardware level 3; `msr basepri_max` sites are counted from the image). A level below 3 would not be masked by it, and these
 interrupts call kernel services (k_sem_give, k_msgq_put): refused. Levels 3..6 stay masked exactly like level 7 is today; what changes is only who can preempt whom outside kernel locks.
 Not covered: interrupts 96, 105, 109, 308, 386, 420, 454 have handlers installed through the software ISR table, so the static graph cannot show whether they share state with the sensor
@@ -31,7 +34,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import ko1_flash  # noqa: E402
 
 IRQ_CONNECT = bytes.fromhex("00b2d30758bf0b310028acbf00f16040064b4fea4111c9b2abbf00f5614000f00f0080f8001319547047")   # irq_connect (z_arm_irq_priority_set), 42 bytes
-TARGETS = {418: "read timer", 421: "SPI end"}
+TARGETS = {418: "read timer", 421: "SPI end", 308: "button GPIOTE (inferred: its init connects the button edge handlers)"}
 TAIL_END = 0x0E08C000                  # the first 800 bytes of the tail (0x0E08BCE0..) are proven executable by the click build; nothing beyond is used
 NVIC_IPR = 0xE000E400
 LEVELS = (3, 4, 5, 6)
@@ -88,8 +91,12 @@ def locate(path):
                     break
             if irq not in TARGETS:
                 continue
-            zero_flags = any(w.mnemonic == "cbnz" and w.op_str.startswith("r2,") for w in win) and not any(
-                w.mnemonic.startswith(("mov", "ldr", "add", "sub", "lda")) and w.op_str.startswith("r2,") for w in win[[k for k, w in enumerate(win) if w.mnemonic == "cbnz" and w.op_str.startswith("r2,")][-1] + 1:])
+            def writes_r2(w):
+                return w.mnemonic.startswith(("mov", "ldr", "add", "sub", "lda")) and w.op_str.startswith("r2,")
+            cb = [k for k, w in enumerate(win) if w.mnemonic == "cbnz" and w.op_str.startswith("r2,")]
+            last_r2 = [k for k, w in enumerate(win) if writes_r2(w)]
+            zero_flags = (bool(cb) and not any(writes_r2(w) for w in win[cb[-1] + 1:])) or \
+                         (bool(last_r2) and win[last_r2[-1]].mnemonic in ("movs", "mov.w") and win[last_r2[-1]].op_str.replace(" ", "") == "r2,#0")
             writer = None
             for w in reversed(win[-3:]):
                 if w.op_str.startswith("r1,") and w.mnemonic in ("movs", "mov.w", "mvn", "mvn.w", "movw"):
@@ -252,9 +259,9 @@ def check(inp, out, level):
     for line in fails:
         print("  [FAIL]", line)
     if not fails:
-        print(f"  [PASS] IRQ 418 and 421: NVIC priority byte {old[418]:#x} (level 7) -> {nvic[418]:#x} (level {level}), from emulating the real irq_connect on the connect sites; "
+        print(f"  [PASS] IRQ 418, 421 and 308 (read timer, SPI end, button): NVIC priority byte {old[418]:#x} (level 7) -> {nvic[418]:#x} (level {level}) on all three, from emulating the real irq_connect on the connect sites; "
               f"{len(diff)} bytes edited" + (f" + {len(appended)} appended (stub)" if appended else ""))
-        print(f"  [PASS] kernel irq_lock raises BASEPRI to {lock:#x} at {n_lock} of {total} `msr basepri_max` sites: level {level} ({level << 5:#x}) stays masked by it; both IRQs share the level, so they still do not preempt each other")
+        print(f"  [PASS] kernel irq_lock raises BASEPRI to {lock:#x} at {n_lock} of {total} `msr basepri_max` sites: level {level} ({level << 5:#x}) stays masked by it; the three IRQs share the level, so they still do not preempt one another (send() calls from them never interleave)")
         print("  [PASS] every other irq_connect call site is byte-identical")
     print("RESULT:", "FAIL" if fails else "PASS")
     return 1 if fails else 0
@@ -271,7 +278,7 @@ def main(argv=None):
         with open(a.output, "w") as f:
             json.dump(spec, f, indent=1)
             f.write("\n")
-        print(f"wrote {a.output}: IRQ 418 and 421 to hardware level {a.level}; {len(spec['edits'])} edits, {sum(len(x['bytes']) // 2 for x in spec['appended'])} bytes appended")
+        print(f"wrote {a.output}: IRQ 418, 421 and 308 to hardware level {a.level}; {len(spec['edits'])} edits, {sum(len(x['bytes']) // 2 for x in spec['appended'])} bytes appended")
         return 0
     return check(a.inp, a.out, a.level)
 

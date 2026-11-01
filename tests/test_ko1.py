@@ -1017,7 +1017,7 @@ def test_install_guided(tmp_path, monkeypatch):
     code, out = run(ko1.main, ["install", "dongle"])
     assert code == 0 and "identical to the official firmware" in out and "dongle: done." in out, out
     assert sorted(sim.erased) == [0, 1], sim.erased
-    for t, path in ((0, "patched_RXLAYOUT_APP.hex"), (1, "patched_RXABSSOF_RAD.hex")):
+    for t, path in ((0, "patched_RXLAYOUT_APP.hex"), (1, "patched_RXSERVO_RAD.hex")):
         base, img = ko1_flash.load_hex(path)
         assert sim.regions[t][0] == base and bytes(sim.regions[t][1][:len(img)]) == img, path
     assert len(list((tmp_path / "backups").glob("dongle-*_app.hex"))) == 1
@@ -1103,6 +1103,60 @@ def test_e2e_metrics_and_verdicts():
     assert all(r[3] == "same" for r in ko1_e2e.compare(a, [run(dict(m, late_pct=0.6))]))
     rows = {r[0]: r for r in ko1_e2e.compare(a, [run(dict(m, p99_us=m["p99_us"] + 2000, stalls=2))])}
     assert rows["p99_us"][3] == "worse" and rows["stalls"][3] == "worse" and rows["late_pct"][3] == "same", rows
+
+
+def _slow_burst(t0, n=200, period=250e-6, every=8, step=1):
+    """A clean slow burst: one report of `step` counts every `every` ticks."""
+    return [(t0 + k * every * period, step, 0) for k in range(n)]
+
+
+def test_e2e_slow_clean_stream():
+    import ko1_e2e
+    ev = [e for i in range(6) for e in _slow_burst(i * 0.2, n=100)]
+    b = ko1_e2e.bursts(ev)
+    assert len(b) == 6
+    m = ko1_e2e.slow_metrics(b, 250e-6)
+    assert m["offgrid_pct"] == 0 and m["hitches"] == 0 and m["jumps"] == 0 and m["reversal_pct"] == 0 and m["bursts"] == 6
+    assert m["first_gap_p50_us"] == pytest.approx(2000, abs=1)
+
+
+def test_e2e_slow_sees_each_fault():
+    import ko1_e2e
+    p = 250e-6
+    base = _slow_burst(0.0, n=200)
+    clean = ko1_e2e.slow_metrics(ko1_e2e.bursts(base), p)
+    # a hitch: 6 reports held up, then delivered in one report
+    hitch = base[:100] + [(base[106][0], 7, 0)] + [(t + 0, x, y) for t, x, y in base[107:]]
+    assert ko1_e2e.slow_metrics(ko1_e2e.bursts(hitch), p)["hitches"] == 1
+    # a jump: the same pace, one report of 20 counts
+    jump = list(base)
+    jump[100] = (base[100][0], 20, 0)
+    m = ko1_e2e.slow_metrics(ko1_e2e.bursts(jump), p)
+    assert m["jumps"] == 1 and m["hitches"] == 0
+    # off the grid
+    off = [(t + (0.5 * p if k % 2 else 0.0), x, y) for k, (t, x, y) in enumerate(base)]
+    assert ko1_e2e.slow_metrics(ko1_e2e.bursts(off), p)["offgrid_pct"] > 40 > clean["offgrid_pct"]
+    # direction flips
+    flip = [(t, (-1 if k % 10 == 0 else 1), 0) for k, (t, _, _) in enumerate(base)]
+    assert ko1_e2e.slow_metrics(ko1_e2e.bursts(flip), p)["reversal_pct"] > 15
+    # uneven speed
+    uneven = [(t, 1 + 3 * (k // 8 % 2), 0) for k, (t, _, _) in enumerate(base)]
+    assert ko1_e2e.slow_metrics(ko1_e2e.bursts(uneven), p)["speed_wobble_pct"] > clean["speed_wobble_pct"] + 20
+
+
+def test_e2e_slow_bursts_and_short_ones():
+    import ko1_e2e
+    ev = _slow_burst(0.0, n=50) + _slow_burst(0.5, n=3) + [(0.6, 0, 0)] + _slow_burst(0.7, n=50)
+    assert len(ko1_e2e.bursts(ev)) == 2
+    assert ko1_e2e.bursts([]) == [] and ko1_e2e.slow_metrics([], 250e-6)["bursts"] == 0
+
+
+def test_e2e_slow_compare_and_mode_note():
+    import ko1_e2e
+    m = {"offgrid_pct": 1.0, "hitch_per_s": 0.2, "reversal_pct": 3.0}
+    run = lambda d: {"metrics": d, "capture": {"windows": 6}, "device": {}, "mode": "slow", "label": ""}
+    rows = {r[0]: r for r in ko1_e2e.compare([run(m)], [run(dict(m, hitch_per_s=3.0))])}
+    assert rows["hitch_per_s"][3] == "worse" and rows["offgrid_pct"][3] == "same" and "late_pct" not in rows
 
 
 def test_e2e_smoke_on_fake_device(tmp_path, monkeypatch):
@@ -1291,7 +1345,7 @@ def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
     monkeypatch.setattr(ko1, "build_screen_variant", lambda src, t: f"{src[:-4]}_S{t}.hex")
     with contextlib.redirect_stdout(out):
         assert ko1.install_target("dongle", True, True, False, skip_tests=True, screen_timeout="10m")
-    assert flashed[-1][-3:] == ["patched_RXLAYOUT_APP_S10m.hex", "patched_RXABSSOF_RAD.hex", "--dry-run"], flashed[-1]
+    assert flashed[-1][-3:] == ["patched_RXLAYOUT_APP_S10m.hex", "patched_RXSERVO_RAD.hex", "--dry-run"], flashed[-1]
     code, text = _run_rc(ko1.main, ["install", "mouse", "--screen-timeout", "5m"])
     assert code != 0, text
     code, text = _run_rc(ko1.main, ["install", "dongle", "--screen-timeout", "banana"])
@@ -1914,7 +1968,7 @@ def test_irq_level_patch_checked_refuses_unsafe_and_installs(tmp_path, monkeypat
             v = ko1.build_irq_variant(main, level)
             assert v == main[:-4] + f"_Q{level}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json")
             r = run_(tool, "check", main, v, "--level", str(level))
-            assert r.returncode == 0 and "RESULT: PASS" in r.stdout and f"-> {level << 5:#x} (level {level})" in r.stdout, r.stdout
+            assert r.returncode == 0 and "RESULT: PASS" in r.stdout and f"-> {level << 5:#x} (level {level}) on all three" in r.stdout and "IRQ 418, 421 and 308" in r.stdout, r.stdout
             assert run_(tool, "check", main, v, "--level", str(level % 4 + 3)).returncode != 0        # a wrong level fails
             assert run_(tool, "check", main, main, "--level", str(level)).returncode != 0            # the unchanged file fails
         # the stub: `movs r1, #P; b.w irq_connect`, and a damaged stub or a damaged call site fails the check
@@ -1926,6 +1980,11 @@ def test_irq_level_patch_checked_refuses_unsafe_and_installs(tmp_path, monkeypat
             bad = bytearray(img); bad[off] ^= 0x01
             base_, _ = ko1_flash.load_hex(main)
             assert not _hex_check_ok(tool, main, bytes(bad), base, tmp_path, 3), off
+        # the button interrupt (IRQ 308) must move with the other two: a build that leaves only that site at stock fails the check
+        site = 0x0E0699D0 - base
+        assert bytes(img[site:site + 2]) == bytes.fromhex("0021"), bytes(img[site:site + 2]).hex()     # movs r1, #0 (level 3), was movs r1, #4
+        bad = bytearray(img); bad[site] = 0x04
+        assert not _hex_check_ok(tool, main, bytes(bad), base, tmp_path, 3)
         # refused: a level the kernel's interrupt lock would not mask, the stock level, a build without room, a second application
         for lv in ("2", "0", "7"):
             assert run_(tool, "spec", main, "--level", lv, "-o", "x.json").returncode != 0

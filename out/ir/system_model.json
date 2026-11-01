@@ -1006,13 +1006,13 @@
    "lane": "dhw",
    "col": 6,
    "kind": "hw",
-   "does": "Receives the frame; the dongle's slot timer (TIMER020) is retimed from the capture of the frame event, one bounded step (about 19 us) per slot, then restored.",
+   "does": "Receives the frame; the radio interrupt clears the dongle's slot timer (TIMER020) at EVENTS_ADDRESS and runs the next slot as period - 19 us, so the grid is re-anchored on every frame, not stepped.",
    "timing": [
     [
-     "follow step",
-     "~19 us per slot",
+     "re-anchor",
+     "timer cleared at the ADDRESS interrupt; next slot end = period - 19 us (ADDRESS comes 17..21 us into a slot on time)",
      "V",
-     "sync_map.md"
+     "sof_servo.md"
     ]
    ],
    "clocks": [
@@ -1494,7 +1494,7 @@
      "report_submit"
     ]
    },
-   "does": "k_msgq_get loop over USB events: SOF -> hid_sof_cb (servo: SOF phase vs frame-arrival phase -> 0xAA correction); IN-complete -> hid_in_complete (ring pop, submit next report).",
+   "does": "k_msgq_get loop over USB events: SOF -> hid_sof_cb (stores the SOF phase; the servo itself runs in the radio interrupt on each frame); IN-complete -> hid_in_complete (ring pop, submit next report). The submit only queues: the dwc2 driver thread arms the endpoint.",
    "timing": [
     [
      "SOF-to-capture latency (stock)",
@@ -1631,7 +1631,7 @@
    "timing": [
     [
      "wait",
-     "0..125 us, mean ~62 us",
+     "0..125 us, mean ~62 us; only moving the frame arrival changes it, holding a report cannot (usb_submit_phase_design.md)",
      "H",
      "structure V (lsusb bInterval 1)"
     ],
@@ -1988,7 +1988,7 @@
    "name": "dongle slot grid",
    "owner": "dongle (TIMER020)",
    "period": "same nominal period",
-   "corrected_by": "itself: ~19 us step per slot toward the received frame",
+   "corrected_by": "itself: timer cleared at each received ADDRESS",
    "tag": "V"
   },
   {
@@ -2028,16 +2028,16 @@
    "name": "Dongle follows the mouse (stock)",
    "frm": "received frame",
    "to": "dongle slot grid",
-   "what": "one bounded step per slot",
-   "state": "V in code"
+   "what": "timer cleared at each ADDRESS, next slot = period - 19 us",
+   "state": "V in code; sof_servo.md (replaces the 'bounded 19 us step' reading)"
   },
   {
    "id": "L4",
-   "name": "Host-SOF servo (stock)",
+   "name": "Host-SOF servo (stock at 8 kHz; RXSERVO runs it at 4 kHz)",
    "frm": "USB SOF phase + frame-arrival phase",
    "to": "mouse slot grid",
-   "what": "0xAA correction in the next ACK moves the mouse grid toward the host microframe; band 0..74 us after a SOF counts as in-band",
-   "state": "exists; how well it locks is U (syncstat counters not read); its reference is taken after a queue hop in stock, in the ISR in RXABSSOF"
+   "what": "0xAA in the ACK stretches one mouse slot by the byte (only later, never earlier). Band: arrival 0..74 us after a SOF. d 75..94 -> byte 200 - d, landing on d = 75 (mod 125); d 95..124 -> byte 40; no SOF seen -> byte 50",
+   "state": "started only when the link comes up at 8 kHz (code 0x80, V); at other rates only if an 8 kHz link ran before (H). Holds d near 75 when the mouse is slow against the host, saws through 0..40 when fast. RXABSSOF also changes when it fires. How the real loop behaves is U: nothing measured. sof_servo.md"
   }
  ],
  "untied": [
@@ -2133,10 +2133,11 @@
    ],
    "effort": "config",
    "risk": "low",
+   "status": "a setting plus a ready tool (`ko1 e2e sweep --vary lock-lead --repeat 3`); not a work item: the user runs it when they want to",
    "why": "The lead is the read->build budget and it is the biggest software term (92 us). It was tuned with the thread path (lead 64: 19 % misses, 80: 0.9 %, 96: 0.5 %). With the direct path the read->callback tail is far shorter (99.6 % in 30..59 us, 0.03 % >= 90 us) and the profiles still use 92..94.",
    "gain": "each 4 us step of lead is 4 us of mean latency; 92 -> ~72 would be ~20 us if the miss rate stays near 0.1 % (a miss costs one slot, 125 us at 4 kHz, and is a tail event)",
    "tag": "H",
-   "verify": "`ko1 cfg set lock-lead N` for N = 92, 80, 72, 64, then `ko1 e2e compare` (late %, p99) and the retry rate from the stats build; stop where misses exceed ~0.1 %"
+   "verify": "`ko1 e2e sweep --vary lock-lead --repeat 3` (current lead and five lower, whole 4 us steps, ~12 s each, restored afterwards, names the lowest that held); then confirm over several minutes of real use"
   },
   {
    "id": "R2",
@@ -2149,14 +2150,14 @@
    "effort": "hook",
    "risk": "medium",
    "status": "built and checked (ko1 install mouse --irq-level 3); not flashed, not measured",
-   "why": "IRQ 418 (read tick) and 421 (SPI end) sit at the lowest hardware level, 7. A read starts only if the previous transfer's end interrupt has run (spi_burst returns 0 while it is in flight); two refusals in a row trigger the stop-and-reset recovery. So an IRQ 421 held up for a whole read period costs reads, and interrupts at levels 4..6 (EGU020, IRQ 434, five more whose handlers the static graph cannot see) can run on top of both. Level 3 is the most urgent level the kernel's irq_lock (BASEPRI 0x60) still masks, so kernel calls from these ISRs stay legal. IRQ 421's priority register is shared with the SPIM interrupt-enable write, so it needs an 8-byte stub in the free tail.",
+   "why": "IRQ 418 (read tick) and 421 (SPI end) sit at the lowest hardware level, 7. A read starts only if the previous transfer's end interrupt has run (spi_burst returns 0 while it is in flight); two refusals in a row trigger the stop-and-reset recovery. So an IRQ 421 held up for a whole read period costs reads, and interrupts at levels 4..6 (EGU020, IRQ 434, five more whose handlers the static graph cannot see) can run on top of both. Level 3 is the most urgent level the kernel's irq_lock (BASEPRI 0x60) still masks, so kernel calls from these ISRs stay legal. IRQ 421's priority register is shared with the SPIM interrupt-enable write, so it needs an 8-byte stub in the free tail. The button interrupt (IRQ 308, H) moves WITH them: all three call send() (the radio queue) and are mutually non-preemptive at level 7 in stock; moving only the read chain would let it interrupt a send() from the button interrupt.",
    "gain": "static: the contexts that can run on top of the sensor chain drop from 9 to 2 (every level 4/5 interrupt leaves; the radio and slot-timer ISRs, which must stay ahead, remain), worst-case interference 6953 -> 5290 instructions (-24 %). How often levels 4..6 fire in wireless use is unknown, so expect a small tail effect, not a mean change; it only lets R1 go lower if the tail measurably shrinks",
    "tag": "H",
    "verify": "A/B on the main build: `ko1 install mouse --irq-level 3` vs plain, then `ko1 e2e compare` (late %, p99, stalls) over several minutes of real use. The LAT build cannot take the stub (4 free tail bytes). Shared state (static, global variables only): of the 7 level-4/5 handlers read from the software ISR table (96, 109, 386, 420, 454, EGU020, 434) six share none with the sensor chain; IRQ 434 shares five, two read-write ones that are the kernel's interrupt-exit bookkeeping (f0e073844 / f0e072d28, called by all three ISRs, built for nesting) and three read-only. Not covered: state reached through pointers, and timing assumptions inside those handlers."
   },
   {
    "id": "R3",
-   "title": "Phase the dongle's USB submit to the host poll",
+   "title": "Arrival phase at the dongle: the servo at 4 kHz (consistency)",
    "nodes": [
     "d_consumer",
     "d_usbd",
@@ -2165,11 +2166,11 @@
    ],
    "effort": "hook",
    "risk": "medium",
-   "status": "handed to another agent: AGENT_TASK_usb_submit_phase.md (decode servo, find the poll-phase signal, simulate, build the timing log, then design)",
-   "why": "The USB poll wait (mean ~62 us, 0..125 us) is the largest term that nothing aligns. The stock host-SOF servo keeps frame arrival in 0..74 us after a SOF; mean wait = 125 - arrival phase - processing, so the best target is as LATE as the processing tail allows, not early. The servo's bounds and target have not been decoded or measured.",
-   "gain": "up to ~50 us mean and the 0..125 us spread, if arrival can be held near 85..90 us after the SOF with a dongle tail under ~30 us",
-   "tag": "H",
-   "verify": "1) decode the servo (0x0E0C5B88..0x0E0C5F06); 2) measure arrival-to-pickup on the dongle (timing log or toggle pin: the dongle->host counter channel is not found yet); 3) only then move the target"
+   "status": "built (RXSERVO, on by default for testing); decoded, measured with RXTIMELOG, simulated; NOT A/B-tested on hardware; mouse-side effect unmeasured",
+   "why": "Measured on the user's dongle: free-running at 4 kHz the arrival phase sweeps the whole microframe and the wait from radio end to the host's collect is a mean of 101 us (p99 166). Stock starts the servo only at 8 kHz; RXSERVO runs it at 4 kHz. The poll lands about 4 us after the SOF hook; the dongle needs about 40 us at the median (tail ~60) from frame end to collectable; a frame arriving later than about RX phase 85 misses its poll (misses 6 % at 80, 48 % at 85, 94 % at 90). So moving the band later does not help.",
+   "gain": "the COARSE servo (what is built) gives consistency, not mean: the simulation puts the spread of the wait at ~137 -> ~55 us with the mean about unchanged. A FINE servo that holds the arrival phase near RX 60..65 would, from the measured miss curve, give a mean wait of ~60..70 us against 101 free-running with almost no misses: about -30 us of mean (H; small samples; plan/14). The earlier 'up to 50 us' was too high",
+   "tag": "M",
+   "verify": "README_rxservo.md: `ko1 cfg rxservo off/on` with `ko1 e2e smoke --label ...` three times each, order swapped, then `ko1 e2e compare`. Single runs so far: servo-on late 1.30 % / missed 2.01 % / p99 493 us vs servo-off 0.84 / 1.10 / 363 (inside the noise allowance). Open: the mouse-side effect (a grid step is one report with +byte us of read-to-frame wait, about once a second), the dongle stage split (log defect: CC6/CC7 do not exist on TIMER131), poll stability on other ports, the 8 -> 4 kHz link-switch reset, small signed moves"
   },
   {
    "id": "R4",
@@ -2269,6 +2270,21 @@
    "gain": "~12 us at best; may cost power or noise",
    "tag": "H",
    "verify": "`ko1 cfg set fps` and e2e compare; datasheet 7.2 for the mode limits"
+  },
+  {
+   "id": "R11",
+   "title": "Adaptive set point for the lead (optional, careful part of phase alignment)",
+   "nodes": [
+    "m_slot_isr",
+    "m_rdtimer"
+   ],
+   "effort": "large",
+   "risk": "high",
+   "status": "design only (plan/14-dynamic-phase.md: phase tracking holds static set points; adapting the set point is a separate decision); do R1 first and let its result decide",
+   "why": "The lead is the one phase with a mean-latency payoff and it is a hand-tuned constant. An AIMD controller in the lock block (a miss raises it by 8 us, N clean reports lower it by 4 us, bounded) would follow the real software tail across surfaces, polling rates and paths. A servo grid step costs the read lock only one report (the lock re-measures at every motion slot end), so feeding grid steps into the read timer is not worth building.",
+   "gain": "the same as R1 where the optimum is stable; better where it moves. Unknown until R1's sweep shows whether it moves",
+   "tag": "U",
+   "verify": "prerequisite: a miss signal in the click build (a tick-to-queue timestamp like the LAT build's); the caves are >99 % full across builds (free tail only); the lock once stopped all motion, so the checker model must be extended first"
   }
  ],
  "images": {

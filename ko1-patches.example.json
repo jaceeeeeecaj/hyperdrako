@@ -1,0 +1,8 @@
+{
+  "_comment": "Example for `ko1 install all --features-file ko1-patches.example.json`. Selections are strings (+name / -name relative to the main build, or an exact list) or lists. Arguments override this file. `ko1 features` lists every patch.",
+  "mouse": { "features": "-click,-track" },
+  "dongle": { "features": "-servo" },
+  "clock": 64,
+  "irq_level": null,
+  "screen_timeout": null
+}

@@ -55,3 +55,7 @@ The only difference between the two dongle builds was the baseline address (`0x2
 * Do **not** use entries 28..31 (`0x23007F54..0x23007F83`) for new state; the earlier "candidate home" suggestion is withdrawn.
 * `0x23007EE4` has run for days without a visible problem and is the better location, but it is still not proven free.
 * If a new dongle state byte is ever needed, take it from a region first proven by the RAM probe, not by the link-table reasoning.
+
+## Update (2026-10-31, `rxlog_build.md`)
+
+The firmware's MPU set-up registers RAM `0x23000000..0x23030000`; reset MSP is `0x23013E80`; the highest static objects end near `0x2301FF3C` (H for the last size). `0x23028000..0x2302C000` has no static reference and is the timing log's block, far from the link table. Not proven free: `ko1 cfg rxlog probe` is the read-only test.

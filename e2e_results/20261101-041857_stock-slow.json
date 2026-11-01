@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "mode": "slow",
+  "time": "2026-11-01T04:18:57",
+  "label": "stock-slow",
+  "host": {
+    "platform": "linux"
+  },
+  "device": {
+    "profile": 1,
+    "mouse_fw": "1.9.2.5",
+    "battery_pct": 100,
+    "polling": 4000,
+    "dpi_now": 800,
+    "sensor": 2,
+    "receiver_fw": "1.9.2.5",
+    "features": [],
+    "settings": {
+      "polling": 4000,
+      "dpi": [
+        "400",
+        "800",
+        "1600",
+        "3200",
+        "6400"
+      ],
+      "dpi-active": 2,
+      "lod-raw": 2,
+      "angle-snap": false,
+      "motion-sync": false,
+      "ripple": false,
+      "hyper": false,
+      "competition": false,
+      "dpi-xy": false,
+      "angle-tune": 0,
+      "sleep": 5,
+      "speed-click": [
+        true,
+        true
+      ]
+    }
+  },
+  "after": {
+    "battery_pct": 100
+  },
+  "capture": {
+    "seconds": 30,
+    "windows": 0,
+    "bursts_seen": 3,
+    "too_fast": 3,
+    "max_speed_cm_s": 25.0
+  },
+  "metrics": {
+    "intervals": 0,
+    "bursts": 0
+  },
+  "verdict": "FAIL",
+  "reasons": [
+    "not enough slow motion: 0 burst(s), 0.0 s; need 4 bursts and 2 s"
+  ]
+}

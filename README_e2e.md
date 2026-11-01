@@ -28,4 +28,16 @@ A gap of 20 to 300 ms whose next report does *not* carry that motion is reported
 
 **compare** takes several runs per side and compares the medians, metric by metric, with a noise allowance per metric, and prints which settings or firmware versions differ. Samples inside a file count, and it warns below 4 samples a side: your own link has bad patches of a few seconds that come and go, so one sample is not a measurement.
 
+**slow** (`sudo ./ko1 e2e slow --label NAME`, 30 s) is for small, slow aims with stops and starts, where `smoke` sees nothing: it ignores slow seconds. Reports only come when there are counts, so late and missed mean nothing here. The capture is cut into bursts of motion, and anything over 25 cm/s is left out. Numbers, each against the burst's own local pace:
+
+| Number | Meaning |
+|---|---|
+| off the polling grid, grid error | Reports that land between ticks. Host timestamps, so the PC adds some of this |
+| hitches | A gap at least 5 times the local gap, then one report at least twice the local size: motion held up, then delivered in a lump |
+| jumps | One report of 8+ counts and 6 times the local size, with no gap before it |
+| direction flips | Sign changes on the main axis. Some are the hand; a rise between two runs is not |
+| speed wobble | Median change of speed between 5 ms bins, against the local speed |
+
+It has no pass or fail limits, because there is no baseline yet: the verdict is INFO, or FAIL only when there was too little slow motion. Compare runs with `ko1 e2e compare`, several a side, since hands differ between runs far more than in `smoke`. These numbers also measure the sensor and the surface, not only the link. The thresholds and allowances are first guesses (`ko1_e2e.py`).
+
 Not measured (no common clock, no repeatable motion): absolute latency, tracking accuracy. The thresholds and the compare rules are in `ko1_e2e.py` (`METRICS`, `FAIL_*`).

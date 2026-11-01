@@ -8,7 +8,7 @@ transfer's end interrupt has run: `spi_burst` returns 0 while `@2300aac7` (in fl
 and everything more urgent than 7 can run on top of both: the slot timer (0), radio (1), and the level 4..6 interrupts (EGU020, IRQ 434, USB when wired, five more).
 
 ## What it does
-Both interrupts to level 3 (the same level, so they still cannot preempt each other). IRQ 418: `mvn r1, #3` becomes `mov.w r1, #0` (in place). IRQ 421: its priority register is shared with the SPIM interrupt-enable write (`movs r1, #4 ... str r1, [spim, #0x304]`), so the call
+The read tick, the SPI-end interrupt **and the button interrupt (IRQ 308)** to level 3: the same level, so they still cannot preempt one another. **The button interrupt is in the set on purpose** (found 2026-10-31, after the first version): in stock the click edge, the read tick and the SPI-end interrupt all run at level 7, so their calls to `send()` (the radio queue, no lock seen inside it) never interleave. Raising only the read chain would have let IRQ 418 / 421 interrupt a `send()` made from the button interrupt, i.e. a corrupted or lost packet exactly when clicking. IRQ 308 being the button interrupt is `H`: its init function loads the button edge-handler pointers (the functions the debounce patch edits). IRQ 418: `mvn r1, #3` becomes `mov.w r1, #0` (in place). IRQ 421: its priority register is shared with the SPIM interrupt-enable write (`movs r1, #4 ... str r1, [spim, #0x304]`), so the call
 becomes `bl stub` with an 8-byte stub (`movs r1, #0 ; b.w irq_connect`) at the first free word behind the image end, inside the first 800 bytes of the tail. Tool: `out/irq_level_patch.py spec|check` (levels 3..6), `ko1.build_irq_variant`, `tests/test_ko1.py::test_irq_level_patch_*`.
 
 ## Why level 3 and not lower (`V`)

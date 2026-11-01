@@ -75,3 +75,4 @@ triage loop:spi_abort@0e06bc8c benign bounded (r4 = 100 iterations of a 1 us del
 # --- the software ISR table (flash 0x0E08A6A0, 471 entries; found by scanning for 95 % valid handler pointers, index = IRQ number verified against IRQ 37 and 40)
 # default handler 0x0E07E737 (spurious); 0x0E0822A1 and 0x0E0820B9 are shims whose arg is the real handler
 swisr 0e08a6a0 471 0e07e737 0e0822a1 0e0820b9
+# --- learned in AGENT_TASK_phase_alignment: slot_end calls the CC3 restore 0x23002954 on EVENTS_COMPARE[3], the boundary, so a stretch of any byte is kept (V); no GPIO access in the sensor read path; P2.07 / P2.08 are reset pulses (H); P2.03 is the MOTION candidate (H)

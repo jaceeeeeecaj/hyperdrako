@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "time": "2026-10-31T08:09:30",
+  "label": "servo-on",
+  "host": {
+    "platform": "linux"
+  },
+  "device": {
+    "profile": 1,
+    "mouse_fw": "1.9.2.5",
+    "battery_pct": 45,
+    "polling": 4000,
+    "dpi_now": 800,
+    "sensor": 2,
+    "receiver_fw": "1.9.2.5",
+    "features": [
+      "debounce",
+      "lock",
+      "click"
+    ],
+    "settings": {
+      "polling": 4000,
+      "dpi": [
+        "400",
+        "800",
+        "1600",
+        "3200",
+        "6400"
+      ],
+      "dpi-active": 2,
+      "lod-raw": 143,
+      "angle-snap": false,
+      "motion-sync": false,
+      "ripple": false,
+      "hyper": false,
+      "competition": false,
+      "dpi-xy": false,
+      "angle-tune": 0,
+      "sleep": 5,
+      "speed-click": [
+        true,
+        true
+      ],
+      "debounce": {
+        "pre": "0",
+        "post": "2",
+        "plock": "0",
+        "relock": "10"
+      },
+      "fps": "13.3k",
+      "lock": true,
+      "lock-lead": 94,
+      "lock-track": true,
+      "click-mode": {
+        "left": "safe",
+        "right": "safe"
+      },
+      "abs": true,
+      "set-down-smoothing": "reduced",
+      "path": "direct"
+    }
+  },
+  "after": {
+    "battery_pct": 45
+  },
+  "capture": {
+    "window_s": 6,
+    "windows": 2,
+    "steady_seconds_seen": 16,
+    "min_speed_cm_s": 25.0
+  },
+  "windows": [
+    {
+      "intervals": 23686,
+      "seconds": 6,
+      "rate_hz": 3948.5577245408645,
+      "late_pct": 1.3890061639787217,
+      "early_pct": 0.2702018069745841,
+      "missed_pct": 1.286056886478393,
+      "p50_us": 250.0000045984052,
+      "p99_us": 497.00000090524554,
+      "p999_us": 625.9999936446548,
+      "max_us": 754.9999936600216,
+      "stalls": 0,
+      "stall_max_ms": 0.0,
+      "holes": 0,
+      "hole_max_ms": 0.0
+    },
+    {
+      "intervals": 23208,
+      "seconds": 6,
+      "rate_hz": 3890.7309471080034,
+      "late_pct": 1.2194071009996552,
+      "early_pct": 0.1421923474663909,
+      "missed_pct": 2.7317263222999135,
+      "p50_us": 250.0000045984052,
+      "p99_us": 489.99999853549525,
+      "p999_us": 627.0000012591481,
+      "max_us": 14252.000000851694,
+      "stalls": 0,
+      "stall_max_ms": 0.0,
+      "holes": 0,
+      "hole_max_ms": 0.0
+    }
+  ],
+  "window_verdicts": [
+    "PASS",
+    "PASS"
+  ],
+  "metrics": {
+    "rate_hz": 3919.644335824434,
+    "late_pct": 1.3042066324891883,
+    "early_pct": 0.20619707722048752,
+    "missed_pct": 2.008891604389153,
+    "p50_us": 250.0000045984052,
+    "p99_us": 493.4999997203704,
+    "intervals": 46894,
+    "seconds": 12,
+    "windows": 2,
+    "stalls": 0.0,
+    "stall_max_ms": 0.0,
+    "holes": 0.0,
+    "hole_max_ms": 0.0,
+    "p999_us": 627.0000012591481,
+    "max_us": 14252.000000851694
+  },
+  "verdict": "PASS",
+  "reasons": []
+}

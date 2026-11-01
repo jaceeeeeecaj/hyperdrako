@@ -1,5 +1,7 @@
 # 5. Dynamic phase overhaul
 
+> **Terminology (2026-10-31):** "dynamic phase" is retired; read it as *phase alignment* with *phase tracking* loops holding *static, measured set points*. An *adaptive set point* is a separate, optional idea. Definitions and the current analysis: `plan/14-dynamic-phase.md`.
+
 ## The question
 "Dynamic phase" so far meant: retime the sensor read timer so a read lands `lead` microseconds before the radio frame build (phase lock), plus idle tracking, and a short-lived idea of an adaptive lead (dropped: it went down to 76 us, which
 the user found worse than staying at 84..96 us on his PC). After absolute positions, the clock measurements and the pipeline model the concept itself needs a rethink. Settle it here before building.

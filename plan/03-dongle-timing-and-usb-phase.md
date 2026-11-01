@@ -1,5 +1,7 @@
 # 3. Dongle timing log and USB-phase alignment
 
+**Status 2026-10-31:** step 1 is built, not flashed (`RXTIMELOG`, `README_rxlog.md`), with the log in a different RAM block than planned below (`out/analysis/rxlog_build.md`). Step 2 as written is withdrawn: holding a report cannot shorten the wait. See `out/analysis/usb_submit_phase_design.md`. First data: `out/analysis/rxlog_results_20261031.md`. The 4 kHz servo is built, not flashed: `RXSERVO`, `README_rxservo.md`.
+
 ## Why
 The model (out/analysis/pipeline_model.md) has one stage nothing synchronises: the wait between a frame arriving at the dongle and the host's next USB poll (high speed, every 125 us). Estimated 0 to 125 us, average ~62 us, with a slow
 sweep if the mouse's slot clock and the host's USB clock differ. Plus the dongle's own thread chain (radio ISR -> ring queue -> dispatcher -> protocol thread -> forwarding thread -> USB submit), estimated 10 to 30 us.

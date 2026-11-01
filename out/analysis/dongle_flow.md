@@ -1,5 +1,7 @@
 # Dongle (Cpurad) receive path, traced from the code (2026-10-27)
 
+**Updated 2026-10-31 (`sof_servo.md`, `usb_poll_signal.md`):** the EGU is triggered in software from the radio interrupt (`0x23000FEC`), no DPPI. The "unnamed" -8 thread is Zephyr's dwc2 driver thread and `report_submit` only queues: that thread arms the endpoint, which is the second hop open below. `hid_sof_cb` runs once per SOF (hid_0 only). The servo runs in the radio interrupt. The value-50 reading below has a competing explanation in `sof_servo.md`.
+
 Labels: V = read in the disassembly of `54H_dongle_Cpurad_App_v01.09.02.05.hex`, H = inferred, U = unknown. Addresses are flash addresses unless marked RAM. Tools used: `work/dongle_dis.py`, scratch scripts (not in the repo).
 
 ## Architecture (V)

@@ -1,5 +1,7 @@
 # Clocks and sync points, sensor to host (working document, first pass 2026-10-27)
 
+**Superseded in part (2026-10-31): `sof_servo.md` decodes the servo with an emulation proof.** Wrong below: the servo is not active at every rate (started only for a link at 8 kHz); the correction only delays the grid, `200 - d` lands on d = 75 (mod 125); the dongle's grid is re-anchored by a timer clear at each ADDRESS, not stepped ~19 us; the slot period at 4 kHz is 125 us with 2 slots per report.
+
 Labels: V = read in the code or measured, H = inferred, U = unknown. Complements `pipeline_model.md` (stage times) and `abs_position.md` (radio details). Goal behind it (user): the
 whole chain SENSOR READ > MCU PROCESSING > RADIO TX > DONGLE PROCESSING > USB POLL running in phase, with dynamic phase wherever a stage can drift.
 

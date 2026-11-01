@@ -34,7 +34,7 @@ emulation before anything is flashed. Everything here is a plan; labels: **V** r
 2. **Dongle timing log** (piece 3, first half): measurement only, no behaviour change. It also feeds pieces 4 to 6.
 3. **USB-phase alignment** (piece 3, second half): the one stage nothing synchronises today.
 4. **Channel health** (piece 4): the largest measured loss (2.3 % of sends at 2 kHz, 3.5 % at 4 kHz are unacknowledged, each costs one slot). Dongle-side first.
-5. **Dynamic phase overhaul** (piece 5): after the clocks and the dongle phase are measured.
+5. **Phase alignment / tracking overhaul** (piece 5; formerly "dynamic phase", see `plan/14-dynamic-phase.md`): after the clocks and the dongle phase are measured.
 6. **Gated listening and redundancy** (piece 6): only if misses remain after 4.
 7. **Software path / delta rewrite** (piece 7): separate experiments with their own gates; not before abs is proven.
 8. **Click path follow-up, including the ghost press** (piece 1): **scheduled after the main work above** (user's decision, 2026-10-23). The click code is not frozen: it can be modified at any point when it is

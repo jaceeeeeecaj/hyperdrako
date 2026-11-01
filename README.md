@@ -11,7 +11,7 @@ void your warranty. You do this at your own risk. The current builds do not modi
 
 ## Guided update (`ko1 install`)
 
-One command updates the mouse, the dongle or both with the main builds (mouse `ABLODLOCKDBTRACKCLICKRX`, dongle `RXLAYOUTABSSOF`); there is nothing to pick:
+One command updates the mouse, the dongle or both with the main builds (mouse `ABLODLOCKDBTRACKCLICKRX`, dongle `RXSERVO`); there is nothing to pick:
 
 ```
 ko1 install            # asks: mouse, dongle or both
@@ -19,6 +19,7 @@ ko1 install mouse
 ko1 install dongle
 ko1 install all        # mouse first, then the dongle; stops at the first problem
 ko1 install all --dry-run   # fetch, build and check everything, touch no device
+ko1 install mouse --mouse-features=-click,-track   # switch ANY patch off (also --dongle-features, --features-file): README_features.md
 ```
 
 For each device it fetches the official firmware if it is missing (SHA-256 checked), builds and checks the patch, reads the device's version (read only), then asks for `YES`, backs up what is on the device into `backups/<device>-<time>` (and says whether the backup is identical to the official firmware), flashes and verifies. The pointer is dead while the mouse is in the bootloader; keep a keyboard handy. `--yes` skips the question, `--no-backup` skips the backup, `--screen-timeout off|90|10m|2h` sets how long the dock screen stays on after the last dock button press (dongle only; default and stock 5 minutes; `off` = it never sleeps by itself, the CE button still sleeps it; built into the dongle's app image with a few checked edits, so install again to change it), `--build NAME` installs a diagnostic mouse build instead (`ko1 install --list-builds`: `chan`, `sync`, `lat`, `pinlog`, `radiolog`; each is a measuring tool, `ko1 install mouse` puts the main build back), `--clock 128|256|320` builds the chosen global clock (the chip's fabric, MRAM and fast peripherals; stock 64 MHz, experimental, see [plan/11](plan/11-power-and-clocks.md)) into the firmware being installed (one checked byte per image; to change it, install again), `--skip-tests` builds without the independent checks (no unicorn / capstone / keystone needed; the files are then not verified, though the flash still verifies what it wrote against the file) and prints a warning. The builds `install` uses are `MAIN_MOUSE` and `MAIN_DONGLE` at the top of the install section of `ko1.py`.

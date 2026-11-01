@@ -4,11 +4,11 @@ Compiled by `work/r3_pack.py` from the system model, the FWIR images and the rep
 
 ## 1. What R3 is and why it is first in line
 
-  R3 Phase the dongle's USB submit to the host poll  [effort hook, risk medium, evidence H]  stages: d_consumer, d_usbd, host_usb, d_sof_timer
-      status: handed to another agent: AGENT_TASK_usb_submit_phase.md (decode servo, find the poll-phase signal, simulate, build the timing log, then design)
-      why: The USB poll wait (mean ~62 us, 0..125 us) is the largest term that nothing aligns. The stock host-SOF servo keeps frame arrival in 0..74 us after a SOF; mean wait = 125 - arrival phase - processing, so the best target is as LATE as the processing tail allows, not early. The servo's bounds and target have not been decoded or measured.
-      gain: up to ~50 us mean and the 0..125 us spread, if arrival can be held near 85..90 us after the SOF with a dongle tail under ~30 us
-      verify: 1) decode the servo (0x0E0C5B88..0x0E0C5F06); 2) measure arrival-to-pickup on the dongle (timing log or toggle pin: the dongle->host counter channel is not found yet); 3) only then move the target
+  R3 Arrival phase at the dongle: the servo at 4 kHz (consistency)  [effort hook, risk medium, evidence M]  stages: d_consumer, d_usbd, host_usb, d_sof_timer
+      status: built (RXSERVO, on by default for testing; RXFINE, fine servo, default off, not in the main build; v1 failed on hardware, v2 emulation only); decoded, measured with RXTIMELOG, simulated; NOT A/B-tested on hardware; mouse-side effect unmeasured
+      why: Measured on the user's dongle: free-running at 4 kHz the arrival phase sweeps the whole microframe and the wait from radio end to the host's collect is a mean of 101 us (p99 166). Stock starts the servo only at 8 kHz; RXSERVO runs it at 4 kHz. The poll lands about 4 us after the SOF hook; the dongle needs about 40 us at the median (tail ~60) from frame end to collectable; a frame arriving later than about RX phase 85 misses its poll (misses 6 % at 80, 48 % at 85, 94 % at 90). So moving the band later does not help.
+      gain: the COARSE servo (what is built) gives consistency, not mean: the simulation puts the spread of the wait at ~137 -> ~55 us with the mean about unchanged. A FINE servo that holds the arrival phase near RX 60..65 would, from the measured miss curve, give a mean wait of ~60..70 us against 101 free-running with almost no misses: about -30 us of mean (H; small samples; plan/14). The earlier 'up to 50 us' was too high
+      verify: README_rxservo.md: `ko1 cfg rxservo off/on` with `ko1 e2e smoke --label ...` three times each, order swapped, then `ko1 e2e compare`. Single runs so far: servo-on late 1.30 % / missed 2.01 % / p99 493 us vs servo-off 0.84 / 1.10 / 363 (inside the noise allowance). Open: the mouse-side effect (a grid step is one report with +byte us of read-to-frame wait, about once a second), the dongle stage split (log defect: CC6/CC7 do not exist on TIMER131), poll stability on other ports, small signed moves. The 8 -> 4 kHz link-switch reset is in RXFINE, emulated, active only with the fine servo set; whether a rate change always passes link-up is U. Coarse A/B at 4 kHz, fast motion, 2 runs a side: late 0.94 -> 0.22 %, p99 375 -> 255 us (M). RXFINE v1 did not hold (d 0..74, age median 212: arrival refreshed only for t <= 51, H); v2 takes its own capture, emulation only; `ko1 cfg rxservo fine watch` shows stale_pct, README_rxfine.md
 
 The latency budget it sits in (model, reference configuration; the air time is unmeasured and left out):
 
@@ -31,13 +31,13 @@ Clocks (who owns time) and the loops that tie them:
   sensor frame       owner sensor             period 75 us at 13.3k fps               corrected by: nothing (free-running)  [H]
   read timer         owner mouse crystal      period report period (250 us at 4 kHz)  corrected by: patched lock + idle tracking against the slot capture  [V]
   mouse slot grid    owner mouse (TIMER020)   period 125 us at 4 kHz (H)              corrected by: only the dongle's 0xAA correction frame  [V]
-  dongle slot grid   owner dongle (TIMER020)  period same nominal period              corrected by: itself: ~19 us step per slot toward the received frame  [V]
+  dongle slot grid   owner dongle (TIMER020)  period same nominal period              corrected by: itself: timer cleared at each received ADDRESS  [V]
   dongle SOF timer   owner dongle             period 250 us, captured per SOF         corrected by: state machine measures the SOF interval (123..127 us valid)  [V]
   host microframes   owner host               period 125 us                           corrected by: the host controller; only observed  [V]
   L1 Read lock (patched): mouse slot grid -> read timer: retimes the read so the sample is read `lead` before the frame build. State: active; lead 92..94 us in the user's profiles
   L2 Idle tracking (patched): slot grid -> read timer: feed-forward trim for the 1.1..1.3 permille crystal difference while idle. State: on in the profile; README_latency records it as checked in emulation only, not measured on a mouse
-  L3 Dongle follows the mouse (stock): received frame -> dongle slot grid: one bounded step per slot. State: V in code
-  L4 Host-SOF servo (stock): USB SOF phase + frame-arrival phase -> mouse slot grid: 0xAA correction in the next ACK moves the mouse grid toward the host microframe; band 0..74 us after a SOF counts as in-band. State: exists; how well it locks is U (syncstat counters not read); its reference is taken after a queue hop in stock, in the ISR in RXABSSOF
+  L3 Dongle follows the mouse (stock): received frame -> dongle slot grid: timer cleared at each ADDRESS, next slot = period - 19 us. State: V in code; sof_servo.md (replaces the 'bounded 19 us step' reading)
+  L4 Host-SOF servo (stock at 8 kHz; RXSERVO runs it at 4 kHz; RXFINE adds a default-off 1 us hold inside the band): USB SOF phase + frame-arrival phase -> mouse slot grid: 0xAA in the ACK stretches one mouse slot by the byte (only later, never earlier). Band: arrival 0..74 us after a SOF. d 75..94 -> byte 200 - d, landing on d = 75 (mod 125); d 95..124 -> byte 40; no SOF seen -> byte 50. State: started only when the link comes up at 8 kHz (code 0x80, V); at other rates only if an 8 kHz link ran before (H). Holds d near 75 when the mouse is slow against the host, saws through 0..40 when fast. RXABSSOF also changes when it fires. How the real loop behaves is U: nothing measured. sof_servo.md
   untied / caution: sensor frame <-> read timer
   untied / caution: dongle submit <-> host poll (nothing aligns the submit to the poll)
   untied / caution: L3 -> L4 -> L1 are in series: a grid step from the dongle lands as a phase step for the read lock
@@ -45,20 +45,20 @@ Clocks (who owns time) and the loops that tie them:
 
 ```
 L3 Dongle follows the mouse (stock)
-  received frame -> dongle slot grid: one bounded step per slot
-  state: V in code
+  received frame -> dongle slot grid: timer cleared at each ADDRESS, next slot = period - 19 us
+  state: V in code; sof_servo.md (replaces the 'bounded 19 us step' reading)
 
-L4 Host-SOF servo (stock)
-  USB SOF phase + frame-arrival phase -> mouse slot grid: 0xAA correction in the next ACK moves the mouse grid toward the host microframe; band 0..74 us after a SOF counts as in-band
-  state: exists; how well it locks is U (syncstat counters not read); its reference is taken after a queue hop in stock, in the ISR in RXABSSOF
+L4 Host-SOF servo (stock at 8 kHz; RXSERVO runs it at 4 kHz; RXFINE adds a default-off 1 us hold inside the band)
+  USB SOF phase + frame-arrival phase -> mouse slot grid: 0xAA in the ACK stretches one mouse slot by the byte (only later, never earlier). Band: arrival 0..74 us after a SOF. d 75..94 -> byte 200 - d, landing on d = 75 (mod 125); d 95..124 -> byte 40; no SOF seen -> byte 50
+  state: started only when the link comes up at 8 kHz (code 0x80, V); at other rates only if an 8 kHz link ran before (H). Holds d near 75 when the mouse is slow against the host, saws through 0..40 when fast. RXABSSOF also changes when it fires. How the real loop behaves is U: nothing measured. sof_servo.md
 ```
 
 ## 3. The stages on the dongle side, with code facts (stock and patched)
 
 ```
 [d_radio] Dongle radio + timer  (Dongle hardware; hardware peripheral)
-  does: Receives the frame; the dongle's slot timer (TIMER020) is retimed from the capture of the frame event, one bounded step (about 19 us) per slot, then restored.
-  time: follow step: ~19 us per slot  [V] (sync_map.md)
+  does: Receives the frame; the radio interrupt clears the dongle's slot timer (TIMER020) at EVENTS_ADDRESS and runs the next slot as period - 19 us, so the grid is re-anchored on every frame, not stepped.
+  time: re-anchor: timer cleared at the ADDRESS interrupt; next slot end = period - 19 us (ADDRESS comes 17..21 us into a slot on time)  [V] (sof_servo.md)
   flow: <- air_frame (rf); <- d_radio (phase, L3 dongle follows); -> d_egu_isr (irq, EGU -> IRQ 37); -> air_ack (rf, ACK); -> d_radio (phase, L3 dongle follows)
   revisions touching it: R7
 ```
@@ -125,7 +125,7 @@ L4 Host-SOF servo (stock)
 
 ```
 [d_usbd] usbd thread  (Dongle threads; thread, prio -8 (cooperative))
-  does: k_msgq_get loop over USB events: SOF -> hid_sof_cb (servo: SOF phase vs frame-arrival phase -> 0xAA correction); IN-complete -> hid_in_complete (ring pop, submit next report).
+  does: k_msgq_get loop over USB events: SOF -> hid_sof_cb (stores the SOF phase; the servo itself runs in the radio interrupt on each frame); IN-complete -> hid_in_complete (ring pop, submit next report). The submit only queues: the dwc2 driver thread arms the endpoint.
   time: SOF-to-capture latency (stock): interrupt-to-thread latency, not measured  [U] (dongle_flow.md)
   code: usbd 0e0b7078 316 B 116 instr; worst path app 1096 svc 6741 mram 1096 loops 21
   code: hid_sof_cb 23001908 174 B 77 instr; worst path app 68 svc 0 mram 0 loops 0  | patched: 76 instr, app 67 svc 0 mram 0
@@ -140,7 +140,7 @@ L4 Host-SOF servo (stock)
 ```
 [host_usb] USB host poll  (USB and host; host)
   does: High speed, bInterval 1: the host polls every 125 us regardless of the polling rate; a report waits for the next poll.
-  time: wait: 0..125 us, mean ~62 us  [H] (structure V (lsusb bInterval 1))
+  time: wait: 0..125 us, mean ~62 us; only moving the frame arrival changes it, holding a report cannot (usb_submit_phase_design.md)  [H] (structure V (lsusb bInterval 1))
   time: report rate: follows the mouse: 1998 Hz at 2000, 3998 Hz at 4000  [M] (e2e smoke)
   flow: <- d_consumer (usb, submit if idle); <- d_usbd (usb, submit); -> host_os (usb)
   revisions touching it: R3
@@ -209,14 +209,14 @@ rx_put_isr   {R:rx_frame_buf.b R:rf_cb_table+0x30}
       call f0e0c3076(_,a1,0x10) (above)
       call kqueue_append(protocol_queue) (above)
     call f0e0b22fc(@23008361)
-      tail f0e0c3076(@23006d08,a0,a1,a3,a4,a5) (above)
+      tail f0e0c3076(cfg_buffer,a0,a1,a3,a4,a5) (above)
     call f0e0c3090(@23008361,0x0) (above)
 ```
 
 ### usbhs_isr
 
 ```
-usbhs_isr   {W:[[a0+0x4]+0x10]+0x58 W:P5f086000+0x100 W:[[a0+0x10]+0xac]+0x36a.b W:[[a0+0x4]+0x10]+0x14 W:[[a0+0x10]+0xac]+0x338.h W:[[a0+0x10]+0xac]+0x33a.h R:a0+0x4 R:[a0+0x4]+0x10 R:a0+0x10 R:[a0+0x10]+0xac R:[[a0+0x10]+0xac]+0x36a.b R:[[a0+0x4]+0x10]+0x58 ...}
+usbhs_isr   {W:[[a0+0x4]+0x10]+0x58 W:USBHS+0x100 W:[[a0+0x10]+0xac]+0x36a.b W:[[a0+0x4]+0x10]+0x14 W:[[a0+0x10]+0xac]+0x338.h W:[[a0+0x10]+0xac]+0x33a.h R:a0+0x4 R:[a0+0x4]+0x10 R:a0+0x10 R:[a0+0x10]+0xac R:[[a0+0x10]+0xac]+0x36a.b R:[[a0+0x4]+0x10]+0x58 ...}
   call f0e0c0998(_,0x80)
     tail f0e0c3014(a0,a1,a2,a3,a4,a5)
       tail f0e0bcf54(a0,a1,a1,a3,a4,a5)   {W:a0+0x8 R:a0+0x8}
@@ -251,7 +251,7 @@ usbhs_isr   {W:[[a0+0x4]+0x10]+0x58 W:P5f086000+0x100 W:[[a0+0x10]+0xac]+0x36a.b
   call f0e0c0138(a0,_,0x0)   {R:a0+0x10 R:[a0+0x10]+0x98}
     call f0e0c002c(_,a1,a2,a0)
     icall [[a0+0x10]+0x98](_,frame{+0x14:a4,+0x18:a5})
-  call f0e0c0cf4(a0)   {W:[[a0+0x10]+0xac]+0x36b.b R:a0+0x10 R:[a0+0x10]+0xac R:a1+0x18.b R:[[a0+0x10]+0xac]+0x36b.b}
+  call dwc2_xfer_next(a0)   {W:[[a0+0x10]+0xac]+0x36b.b R:a0+0x10 R:[a0+0x10]+0xac R:a1+0x18.b R:[[a0+0x10]+0xac]+0x36b.b}
     call f0e0c00f8(a1,a1,a2) (above)
     call f0e0b78f8(a0,_,a1)   {R:a2+0x18.b R:a0+0x4 R:[a0+0x4]+0x10 R:a0+0x10 R:a2+0x1a.h R:[a0+0x10]+0xac ...}
       call f0e0c08ce(_,_,_,a0) (above)
@@ -292,7 +292,7 @@ usbhs_isr   {W:[[a0+0x4]+0x10]+0x58 W:P5f086000+0x100 W:[[a0+0x10]+0xac]+0x36a.b
 ### hid_sof_cb
 
 ```
-hid_sof_cb   {W:SOFTIMER+0x40 W:@230083c0.b W:@230083c1.b W:@23008004.h W:SOFTIMER+0xc W:@230083c2.b R:@230083c5.b R:@230083c2.b R:@230083c1.b R:SOFTIMER+0x540 R:@230083c4.b R:@23008004.h ...}
+hid_sof_cb   {W:SOFTIMER+0x40 W:sof_prev.b W:sof_cur.b W:@23008004.h W:SOFTIMER+0xc W:sof_state.b R:@230083c5.b R:sof_state.b R:sof_cur.b R:SOFTIMER+0x540 R:@230083c4.b R:@23008004.h ...}
 ```
 
 ### hid_in_complete
@@ -320,7 +320,7 @@ report_submit   {R:hid_dev_state}
 
 `sync_map.md` places the servo at flash `0xe0c5b88..0xe0c5f06` (alias of the RAM-resident block, run address `0x23001e6c..0x230021ea`; RAM = flash + `0x14F3C2E4`). Below: every function that overlaps that range, as an annotated listing (each line shows the effect FWIR resolved: constants, named variables, peripheral registers). The task is to turn this into a reference model and prove it against the code in emulation.
 
-### f230019d8 `0x230019d8` (0x814 bytes, whole function; listing limited to the servo range plus 0x40 either side)
+### radio_isr `0x230019d8` (0x814 bytes, whole function; listing limited to the servo range plus 0x40 either side)
 
 ```
 23001e28:  ; cond -> 23001e6c 23001e48
@@ -333,18 +333,18 @@ report_submit   {R:hid_dev_state}
   23001e3c  ldr      r6, [pc, #0x1d0]                  
   23001e3e  strb     r2, [r3]                           ; w @23008418.b=0x0
   23001e40  ldr      r3, [pc, #0x1bc]                  
-  23001e42  ldrb     r3, [r3]                           ; r @230083c2.b
+  23001e42  ldrb     r3, [r3]                           ; r sof_state.b
   23001e44  cmp      r3, #3                            
   23001e46  bne      #0x23001e6c                       
 23001e48:  ; cond -> 23001e6c 23001e4a
   23001e48  cbnz     r5, #0x23001e6c                   
 23001e4a:  ; cond -> 2300215a 23001e54
   23001e4a  ldr      r1, [pc, #0x1c8]                  
-  23001e4c  ldrb     r0, [r1]                           ; r @2300841c.b
+  23001e4c  ldrb     r0, [r1]                           ; r servo_pending.b
   23001e4e  cmp      r0, #0                            
   23001e50  beq.w    #0x2300215a                       
 23001e54:  ; cond -> 2300215a 23001e66
-  23001e54  ldrb     r3, [r6]                           ; r @23008414.b
+  23001e54  ldrb     r3, [r6]                           ; r seq_down.b
   23001e56  ldrb.w   r2, [r4, #0x10a]                   ; r @23006f22.b
   23001e5a  adds     r3, #1                            
   23001e5c  eor.w    r3, r3, r2, lsr #1                
@@ -352,20 +352,20 @@ report_submit   {R:hid_dev_state}
   23001e62  bmi.w    #0x2300215a                       
 23001e66:  ; fall -> 23001e6c
   23001e66  ldr      r3, [pc, #0x1b0]                  
-  23001e68  strb     r5, [r1]                           ; w @2300841c.b=0x0
-  23001e6a  strb     r5, [r3]                           ; w @2300841a.b=0x0
+  23001e68  strb     r5, [r1]                           ; w servo_pending.b=0x0
+  23001e6a  strb     r5, [r3]                           ; w servo_hits.b=0x0
 23001e6c:  ; cond -> 23001eb0 23001ea4
   23001e6c  ldr.w    r8, [pc, #0x1ac]                  
   23001e70  ldr      r0, [pc, #0x168]                  
-  23001e72  bl       #0x230015c4                        ; call f230015c4(@23006f61)
-  23001e76  ldrb.w   r3, [r8]                           ; r @23008415.b
+  23001e72  bl       #0x230015c4                        ; call ack_payload_build(@23006f61)
+  23001e76  ldrb.w   r3, [r8]                           ; r seq_up.b
   23001e7a  ldrb.w   r1, [r4, #0x10a]                   ; r @23006f22.b
   23001e7e  eor.w    r2, r1, r3                        
   23001e82  lsls     r0, r2, #0x1f                     
   23001e84  itt      pl                                
   23001e86  eor      r3, r3, #1                        
-  23001e8a  strb.w   r3, [r8]                           ; w @23008415.b
-  23001e8e  ldrb     r3, [r6]                           ; r @23008414.b
+  23001e8a  strb.w   r3, [r8]                           ; w seq_up.b
+  23001e8e  ldrb     r3, [r6]                           ; r seq_down.b
   23001e90  it       pl                                
   23001e92  movs     r7, #1                            
   23001e94  add.w    r2, r3, #1                        
@@ -377,13 +377,13 @@ report_submit   {R:hid_dev_state}
 23001ea4:  ; fall -> 23001eb0
   23001ea4  eor      r3, r3, #1                        
   23001ea8  movs     r0, #1                            
-  23001eaa  strb     r3, [r6]                           ; w @23008414.b
+  23001eaa  strb     r3, [r6]                           ; w seq_down.b
   23001eac  bl       #0x2300257c                        ; call f2300257c(0x1)
 23001eb0:  ; cond -> 23001ec6 23001eb2
   23001eb0  cbnz     r5, #0x23001ec6                   
 23001eb2:  ; fall -> 23001ec6
-  23001eb2  ldrb     r2, [r6]                           ; r @23008414.b
-  23001eb4  ldrb.w   r3, [r8]                           ; r @23008415.b
+  23001eb2  ldrb     r2, [r6]                           ; r seq_down.b
+  23001eb4  ldrb.w   r3, [r8]                           ; r seq_up.b
   23001eb8  orr.w    r3, r3, r2, lsl #1                
   23001ebc  strb.w   r3, [r4, #0x14a]                   ; w @23006f62.b
   23001ec0  movs     r3, #4                            
@@ -415,7 +415,7 @@ report_submit   {R:hid_dev_state}
   23001ef4  strb     r2, [r0], #1                       ; w rx_frame_buf.b
   23001ef8  ldr      r1, [pc, #0x128]                  
   23001efa  bl       #0x23002630                        ; call f0e0c3076(_,@23006f23)
-  23001efe  bl       #0x23000fec                        ; call f23000fec
+  23001efe  bl       #0x23000fec                        ; call egu_trigger
 23001f02:  ; cond -> 23001f0c 23001f08
   23001f02  ldr      r3, [pc, #0x124]                  
   23001f04  ldrb     r3, [r3]                           ; r @230083cc.b
@@ -451,11 +451,11 @@ report_submit   {R:hid_dev_state}
   23001f3e  ldr      r0, [pc, #0xf8]                   
   23001f40  bl       #0x23002628                        ; call f0e0bd670(@23006dd4,0x0)
   23001f44  ldr      r3, [pc, #0xf4]                   
-  23001f46  ldrb     r3, [r3]                           ; r @2300841d.b
+  23001f46  ldrb     r3, [r3]                           ; r rate_code.b
   23001f48  cmp      r3, #0x80                         
   23001f4a  bne      #0x23001f50                       
 23001f4c:  ; fall -> 23001f50
-  23001f4c  bl       #0x23002610                        ; call f0e0b4a74
+  23001f4c  bl       #0x23002610                        ; call sof_sm_start
 23001f50:  ; cond -> 23001bf0 23001f58
   23001f50  ldrb     r3, [r4, #8]                       ; r rf_cb_table+0x44.b
   23001f52  cmp      r3, #0                            
@@ -483,7 +483,7 @@ report_submit   {R:hid_dev_state}
   23001f82  pop.w    {r4, r5, r6, r7, r8, lr}          
   23001f86  b.w      #0x23002628                        ; tail f0e0bd670(@23006dc8,0x0,_,_,a4,a5)
 23001f8a:  ; fall -> 23001f90
-  23001f8a  ldrh     r3, [r2]                           ; r @2300801a.h
+  23001f8a  ldrh     r3, [r2]                           ; r slot_period.h
   23001f8c  uxth     r3, r3                            
   23001f8e  subs     r3, #0x13                         
 23001f90:  ; jmp -> 23001e08
@@ -494,7 +494,7 @@ report_submit   {R:hid_dev_state}
   23001f9c  str.w    r3, [r2, #0x548]                   ; w TIMER020+0x548
   23001fa0  b        #0x23001e08                       
 23001fa2:  ; cond -> 23002050 23001fac
-  23001fa2  ldrh     r1, [r2]                           ; r @2300801a.h
+  23001fa2  ldrh     r1, [r2]                           ; r slot_period.h
   23001fa4  uxth     r1, r1                            
   23001fa6  subs     r1, #0x50                         
   23001fa8  cmp      r3, r1                            
@@ -504,12 +504,12 @@ report_submit   {R:hid_dev_state}
   23001fb0  cmp      r3, #0                            
   23001fb2  beq.w    #0x23001e08                       
 23001fb6:  ; jmp -> 23001f90
-  23001fb6  ldrh     r3, [r2]                           ; r @2300801a.h
+  23001fb6  ldrh     r3, [r2]                           ; r slot_period.h
   23001fb8  uxth     r3, r3                            
   23001fba  subs     r3, r3, r0                        
   23001fbc  b        #0x23001f90                       
 23002050:  ; cond -> 23001e08 2300205c
-  23002050  ldrh     r1, [r2]                           ; r @2300801a.h
+  23002050  ldrh     r1, [r2]                           ; r slot_period.h
   23002052  uxth     r1, r1                            
   23002054  subs     r1, #0x50                         
   23002056  cmp      r3, r1                            
@@ -517,8 +517,8 @@ report_submit   {R:hid_dev_state}
 2300205c:  ; cond -> 2300208c 2300205e
   2300205c  cbz      r5, #0x2300208c                   
 2300205e:  ; cond -> 230020ce 23002080
-  2300205e  ldrh     r1, [r2]                           ; r @2300801a.h
-  23002060  ldrh     r2, [r2]                           ; r @2300801a.h
+  2300205e  ldrh     r1, [r2]                           ; r slot_period.h
+  23002060  ldrh     r2, [r2]                           ; r slot_period.h
   23002062  uxth     r1, r1                            
   23002064  subs     r3, r1, r3                        
   23002066  uxtah    r2, r3, r2                        
@@ -537,7 +537,7 @@ report_submit   {R:hid_dev_state}
   2300208a  b        #0x23001e22                       
 2300208c:  ; cond -> 230020bc 23002092
   2300208c  ldr      r3, [pc, #0x160]                  
-  2300208e  ldrb     r3, [r3]                           ; r @23008419.b
+  2300208e  ldrb     r3, [r3]                           ; r link_latch.b
   23002090  cbz      r3, #0x230020bc                   
 23002092:  ; cond -> 230020ce 23002098
   23002092  ldrb.w   r3, [sp, #7]                      
@@ -593,7 +593,7 @@ report_submit   {R:hid_dev_state}
   230020fa  b        #0x23001e1c                       
 230020fc:  ; cond -> 2300212a 2300210a
   230020fc  ldr      r0, [pc, #0x108]                  
-  230020fe  ldrh     r1, [r0]                           ; r @23008018.h
+  230020fe  ldrh     r1, [r0]                           ; r slot_period2.h
   23002100  uxth     r1, r1                            
   23002102  subs     r1, #0x50                         
   23002104  cmp      r3, r1                            
@@ -602,7 +602,7 @@ report_submit   {R:hid_dev_state}
 2300210a:  ; jmp -> 23001e12
   2300210a  ldr      r3, [pc, #0xe0]                   
   2300210c  ldr.w    r0, [r3, #0x54c]                   ; r TIMER020+0x54c
-  23002110  ldrh     r2, [r2]                           ; r @2300801a.h
+  23002110  ldrh     r2, [r2]                           ; r slot_period.h
   23002112  uxth     r2, r2                            
   23002114  subs     r2, r0, r2                        
   23002116  str.w    r2, [r3, #0x54c]                   ; w TIMER020+0x54c
@@ -615,8 +615,8 @@ report_submit   {R:hid_dev_state}
 2300212a:  ; cond -> 2300214e 2300212c
   2300212a  cbz      r5, #0x2300214e                   
 2300212c:  ; jmp -> 23002080
-  2300212c  ldrh     r2, [r0]                           ; r @23008018.h
-  2300212e  ldrh     r0, [r0]                           ; r @23008018.h
+  2300212c  ldrh     r2, [r0]                           ; r slot_period2.h
+  2300212e  ldrh     r0, [r0]                           ; r slot_period2.h
   23002130  uxth     r2, r2                            
   23002132  subs     r3, r2, r3                        
   23002134  uxtah    r0, r3, r0                        
@@ -631,23 +631,23 @@ report_submit   {R:hid_dev_state}
 2300214e:  ; cond -> 23002098 23002158
   2300214e  ldr      r3, [pc, #0xa0]                   
   23002150  strb     r5, [r1]                           ; w @23008418.b=0x0
-  23002152  ldrb     r3, [r3]                           ; r @23008419.b
+  23002152  ldrb     r3, [r3]                           ; r link_latch.b
   23002154  cmp      r3, #0                            
   23002156  bne      #0x23002098                       
 23002158:  ; jmp -> 230020c8
   23002158  b        #0x230020c8                       
 2300215a:  ; cond -> 230021e0 23002162
   2300215a  ldr      r2, [pc, #0xb0]                   
-  2300215c  ldrb     r3, [r2]                           ; r @230083c1.b
+  2300215c  ldrb     r3, [r2]                           ; r sof_cur.b
   2300215e  cmp      r3, #0xff                         
   23002160  beq      #0x230021e0                       
 23002162:  ; cond -> 230021b8 2300217e
   23002162  ldr      r7, [pc, #0xac]                   
-  23002164  ldrb.w   ip, [r2]                           ; r @230083c1.b
-  23002168  ldrb     r3, [r7]                           ; r @230083c0.b
+  23002164  ldrb.w   ip, [r2]                           ; r sof_cur.b
+  23002168  ldrb     r3, [r7]                           ; r sof_prev.b
   2300216a  cmp      ip, r3                            
-  2300216c  ldrb     r3, [r2]                           ; r @230083c1.b
-  2300216e  ldrb     r7, [r7]                           ; r @230083c0.b
+  2300216c  ldrb     r3, [r2]                           ; r sof_cur.b
+  2300216e  ldrb     r7, [r7]                           ; r sof_prev.b
   23002170  it       lo                                
   23002172  subs     r3, #6                            
   23002174  subs     r3, r3, r7                        
@@ -657,11 +657,11 @@ report_submit   {R:hid_dev_state}
   2300217c  bhi      #0x230021b8                       
 2300217e:  ; cond -> 230021b8 23002198
   2300217e  ldr      r3, [pc, #0x94]                   
-  23002180  ldrb.w   ip, [r3]                           ; r @230083bf.b
-  23002184  ldrb     r7, [r2]                           ; r @230083c1.b
-  23002186  ldrb     r3, [r3]                           ; r @230083bf.b
+  23002180  ldrb.w   ip, [r3]                           ; r sof_arrival.b
+  23002184  ldrb     r7, [r2]                           ; r sof_cur.b
+  23002186  ldrb     r3, [r3]                           ; r sof_arrival.b
   23002188  cmp      ip, r7                            
-  2300218a  ldrb     r7, [r2]                           ; r @230083c1.b
+  2300218a  ldrb     r7, [r2]                           ; r sof_cur.b
   2300218c  it       lo                                
   2300218e  subs     r3, #6                            
   23002190  subs     r3, r3, r7                        
@@ -673,41 +673,41 @@ report_submit   {R:hid_dev_state}
   2300219a  ldr      r7, [pc, #0x7c]                   
   2300219c  bls      #0x230021be                       
 2300219e:  ; cond -> 230021b8 230021aa
-  2300219e  ldrb     r3, [r7]                           ; r @2300841a.b
+  2300219e  ldrb     r3, [r7]                           ; r servo_hits.b
   230021a0  adds     r3, #1                            
   230021a2  uxtb     r3, r3                            
   230021a4  cmp      r3, #1                            
-  230021a6  strb     r3, [r7]                           ; w @2300841a.b
+  230021a6  strb     r3, [r7]                           ; w servo_hits.b
   230021a8  bls      #0x230021b8                       
 230021aa:  ; fall -> 230021b0
   230021aa  movs     r0, #0x28                         
   230021ac  ldr      r3, [pc, #0x6c]                   
-  230021ae  strb     r0, [r3]                           ; w @2300841b.b=0x28
+  230021ae  strb     r0, [r3]                           ; w servo_byte.b=0x28
 230021b0:  ; fall -> 230021b2
   230021b0  movs     r3, #1                            
 230021b2:  ; fall -> 230021b4
-  230021b2  strb     r3, [r1]                           ; w @2300841c.b
+  230021b2  strb     r3, [r1]                           ; w servo_pending.b
 230021b4:  ; fall -> 230021b8
   230021b4  movs     r3, #0                            
-  230021b6  strb     r3, [r7]                           ; w @2300841a.b=0x0
+  230021b6  strb     r3, [r7]                           ; w servo_hits.b=0x0
 230021b8:  ; jmp -> 23001e6c
   230021b8  movs     r3, #0xff                         
-  230021ba  strb     r3, [r2]                           ; w @230083c1.b=0xff
+  230021ba  strb     r3, [r2]                           ; w sof_cur.b=0xff
   230021bc  b        #0x23001e6c                       
 230021be:  ; cond -> 230021d8 230021c2
   230021be  cmp      r3, #0x4a                         
   230021c0  bls      #0x230021d8                       
 230021c2:  ; cond -> 230021b8 230021ce
-  230021c2  ldrb     r0, [r7]                           ; r @2300841a.b
+  230021c2  ldrb     r0, [r7]                           ; r servo_hits.b
   230021c4  adds     r0, #1                            
   230021c6  uxtb     r0, r0                            
   230021c8  cmp      r0, #1                            
-  230021ca  strb     r0, [r7]                           ; w @2300841a.b
+  230021ca  strb     r0, [r7]                           ; w servo_hits.b
   230021cc  bls      #0x230021b8                       
 230021ce:  ; jmp -> 230021b0
   230021ce  ldr      r0, [pc, #0x4c]                   
   230021d0  rsb.w    r3, r3, #0xc8                     
-  230021d4  strb     r3, [r0]                           ; w @2300841b.b
+  230021d4  strb     r3, [r0]                           ; w servo_byte.b
   230021d6  b        #0x230021b0                       
 230021d8:  ; cond -> 230021b4 230021dc
   230021d8  cmp      r0, #0                            
@@ -718,16 +718,15 @@ report_submit   {R:hid_dev_state}
 230021e0:  ; jmp -> 23001e6c
   230021e0  movs     r2, #0x32                         
   230021e2  ldr      r3, [pc, #0x38]                   
-  230021e4  strb     r2, [r3]                           ; w @2300841b.b=0x32
+  230021e4  strb     r2, [r3]                           ; w servo_byte.b=0x32
   230021e6  movs     r3, #1                            
-  230021e8  strb     r3, [r1]                           ; w @2300841c.b=0x1
+  230021e8  strb     r3, [r1]                           ; w servo_pending.b=0x1
   230021ea  b        #0x23001e6c                       
 ```
 
 ## 7. Peripheral registers touched on the USB and SOF path (starting list for deliverable B)
 
 ```
-P5f086000+0x100                usbhs_isr (w)
 P5f99c000+0x354                f0e0ba570 (w)
 SCS+0xd04                      f0e0bc248 (r), f0e0bc248 (w)
 ```
@@ -750,14 +749,14 @@ functions: 2 added, 0 removed, 3 changed
 ~ rx_dispatcher size 378->378
     + call f0e0c8010
 ~ hid_sof_cb size 174->174
-    - r @230083c1.b
     - r SOFTIMER+0x540
-    - w @230083c0.b
-    - w @230083c1.b
+    - r sof_cur.b
+    - w SOFTIMER+0x40=0x1
+    - w sof_cur.b
     + r SOFTIMER+0x544
     + r SOFTIMER+0x548
-    + w @230083c0.b=[SOFTIMER+0x548]
-    + w @230083c1.b=[SOFTIMER+0x544]
+    + w sof_cur.b=[SOFTIMER+0x544]
+    + w sof_prev.b=[SOFTIMER+0x548]
 root costs (static upper bounds, app/svc instructions) that changed:
 * irq134: app 2108->2116  svc 10409->10409  mram 2108->2116  loops 42->42
 * irq37: app 364->407  svc 1023->1013  mram 213->250  loops 1->1

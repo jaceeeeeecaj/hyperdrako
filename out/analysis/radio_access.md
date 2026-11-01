@@ -1,5 +1,7 @@
 # RADIO (0x5302C000) register offsets used per function, both ends (2026-10-27)
 
+**Update 2026-10-31:** the register map exists: `nrfx/bsp/stable/mdk/nrf54h/nrf54h20/nrf54h20_radiocore.svd` in `zephyrproject-rtos/hal_nordic`. E.g. `0x20C` EVENTS_ADDRESS, `0x218` EVENTS_END, `0x21C` EVENTS_PHYEND, `0xE0C` CRCSTATUS, `0xE10` RXMATCH, `0xED0` PACKETPTR, `0x708` FREQUENCY, `0x23C` EVENTS_EDEND, `0x20` TASKS_EDSTART. The radio chapter is no longer blocked on the H20 spec. The hints below are superseded by it.
+
 Raw data from `work/flow_map.py`-style tracing (each load of the RADIO base, followed for up to 90 instructions or the function return). The register names are NOT filled in: they need the nRF54H20 radio register map (datasheet or MDK header), which was not available offline (the public nrfx repository does not carry the 54H20 radio core headers at the paths tried). The same offsets appear on the mouse and the dongle, so it is one shared driver.
 
 Offsets of interest to compare against the datasheet: `0x100..0x118` (events, cleared at start-up), `0x200` (shortcuts), `0x304..0x330` (interrupt enable), `0x400` (state/status candidate), `0x464..0x490`, `0x500..0x558`, `0x704..0x74C`, `0x7AC..0x7E4`, `0x840..0x8A4`, `0xE0C..0xED0`. The channel/frequency register and any energy-detect registers (the points of piece 4) are among these.

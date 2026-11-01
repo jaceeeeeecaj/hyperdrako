@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "mode": "slow",
+  "time": "2026-10-31T21:16:20",
+  "label": "off-slow",
+  "host": {
+    "platform": "linux"
+  },
+  "device": {
+    "profile": 1,
+    "mouse_fw": "1.9.2.5",
+    "battery_pct": 30,
+    "polling": 4000,
+    "dpi_now": 800,
+    "sensor": 2,
+    "receiver_fw": "1.9.2.5",
+    "features": [
+      "debounce",
+      "lock",
+      "click"
+    ],
+    "settings": {
+      "polling": 4000,
+      "dpi": [
+        "400",
+        "800",
+        "1600",
+        "3200",
+        "6400"
+      ],
+      "dpi-active": 2,
+      "lod-raw": 143,
+      "angle-snap": false,
+      "motion-sync": false,
+      "ripple": false,
+      "hyper": false,
+      "competition": false,
+      "dpi-xy": false,
+      "angle-tune": 0,
+      "sleep": 5,
+      "speed-click": [
+        true,
+        true
+      ],
+      "debounce": {
+        "pre": "0",
+        "post": "2",
+        "plock": "0",
+        "relock": "10"
+      },
+      "fps": "13.3k",
+      "lock": true,
+      "lock-lead": 92,
+      "lock-track": true,
+      "click-mode": {
+        "left": "safe",
+        "right": "safe"
+      },
+      "abs": true,
+      "set-down-smoothing": "reduced",
+      "path": "direct"
+    }
+  },
+  "after": {
+    "battery_pct": 30
+  },
+  "capture": {
+    "seconds": 7,
+    "windows": 1,
+    "bursts_seen": 1,
+    "too_fast": 0,
+    "max_speed_cm_s": 25.0
+  },
+  "metrics": {
+    "intervals": 26534,
+    "bursts": 1,
+    "motion_s": 7.011870999995153,
+    "offgrid_pct": 1.8353810205773724,
+    "bunched_pct": 0.7349061581367302,
+    "grid_err_p99_us": 122.99999798415229,
+    "hitches": 0,
+    "hitch_per_s": 0.0,
+    "jumps": 0,
+    "jump_per_s": 0.0,
+    "reversal_pct": 0.3537944454272068,
+    "speed_wobble_pct": 4.717406515319482,
+    "first_gap_p50_us": 496.0000005667098,
+    "first_gap_p99_us": 496.0000005667098
+  },
+  "verdict": "FAIL",
+  "reasons": [
+    "not enough slow motion: 1 burst(s), 7.0 s; need 4 bursts and 2 s"
+  ]
+}
