@@ -78,6 +78,17 @@ MOUSE = {
                       "Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
                  cost={"sample to queue": "+16 instructions, and no thread switch", "SPI end interrupt": "the callback (~89) moves into it"},
                  replaces=["the click bundle's live path switch"]),
+    "abs": dict(title="Absolute positions (module)", group="Motion", status="experimental", family="module", kind="fixed",
+                what="Running position totals instead of deltas, so a lost frame costs no counts and a retry needs no ACK for position. The stock sums are never cleared "
+                     "on the radio path (they are the totals); the radio's motion queue holds one token at most (a sample queues one only when the queue is empty), "
+                     "so no backlog can build; the frame builder reads the live totals (x and y in one load) into every frame it builds, button and wheel frames "
+                     "included, with header 0x0A. Plugging the cable in zeroes the sums before the first wired report. Same-size edits only: no cave, no RAM, no setting.",
+                cost={"motion send": "-5", "idle sample": "-1", "frame build": "+0 (wheel frame -3)", "slot end, read, SPI": "+0", "wired sample": "-6"},
+                replaces=["abslite", "the click bundle's live abs switch"],
+                notes=["Always on: flash it with a dongle that has `abs` (RXABS, RXABSSOF, RXSERVO). A stock or RXSOF-only dongle reads totals as movement.",
+                       "Open (dongle): the dongle keeps its baseline across a mouse reset (power switch, cable unplugged); the first frame after it can jump. See out/abs_patch.py `dongle`.",
+                       "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
+                       "Not yet run on the mouse."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
                        what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
                             "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "
@@ -108,18 +119,19 @@ MOUSE = {
                        "Needs track only because of how the bundle was built, not functionally.",
                   cost={"read tick": "+30 (even in stock click mode)", "buttons": "+100 per press edge", "motion": "+32 (abs, path tests)", "slot end": "+16"},
                   settings=["click-mode", "abs", "path", "set-down-smoothing", "lock-track"],
-                  replaced_by=["click-core", "abs (planned module)", "path", "sds"]),
+                  replaced_by=["click-core", "abs", "path", "sds"]),
     "rx": dict(title="Dock screen status (legacy)", group="Dock", status="legacy", family="legacy", kind="fixed",
                what="Sends the mouse's status (lock lead, channel) to the dongle's dock screen. Its code sits in cave space laid out for the legacy builds.",
                cost={"hot path": "+0", "radio": "extra status messages every ~2 s"}, replaced_by=["rx (planned module)"]),
-    "abs": dict(title="Absolute positions, lite (standalone)", group="Motion", status="rejected", family="legacy", kind="fixed",
-                what="Four in-place edits: the stock sums become running totals. Smaller hot path than stock. Pairs only with the dongle's abslite.",
-                cost={"motion": "-5"}, notes=["Rejected on feel (towed on a string); cause unknown, position age the first suspect (plan/15)."]),
+    "abslite": dict(title="Absolute positions, lite (standalone)", group="Motion", status="rejected", family="legacy", kind="fixed",
+                    what="Four in-place edits: the stock sums become running totals. Smaller hot path than stock. Pairs only with the dongle's abslite.",
+                    cost={"motion": "-5"}, replaced_by=["abs"],
+                    notes=["Rejected on feel (towed on a string); cause unknown. Confounded: its dongle (RXABSLITE) also dropped the SOF fix and the servo.",
+                           "From the code: per-sample totals queued behind a resend age every later frame by a slot until a slot without a sample; a refused last send waits for the next movement; button frames carry 0, 0; plugging the cable in jumps."]),
 }
 
 PLANNED = {
     "click-live": dict(title="Two-contact click modes, live", group="Buttons", what="click-core with the mode switchable on the mouse (`ko1 cfg click-mode`), at the cost of its test."),
-    "abs-module": dict(title="Absolute positions (module)", group="Motion", what="Running totals as a module that pairs with the main dongle's abs."),
     "store": dict(title="Saved settings area", group="Settings", what="The saved block for live settings that must survive power-off; only modules with saved settings need it."),
     "debounce-live": dict(title="Debounce, live", group="Buttons", what="The debounce times changeable on the mouse (`ko1 cfg set debounce`)."),
     "us-timers": dict(title="Microsecond button timers", group="Buttons", what="Sub-millisecond debounce resolution (1 ms floor on hardware)."),
@@ -135,7 +147,8 @@ DONGLE = {
                      "then costs no counts). Delta frames (every mouse build without abs: the modules, stock) pass as stock. Pairing: a mouse that sends totals "
                      "NEEDS this; this does not need anything on the mouse. Independent of sof and servo since 2026-11-02: leave it out with a delta-only mouse.",
                 cost={"dispatcher (radio thread)": "+15 per delta frame, +37 per totals frame; +0 when left out"},
-                notes=["With a module mouse (no abs) it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO)."]),
+                notes=["With a module mouse without abs it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO). The mouse's `abs` module needs it.",
+                       "Open: the baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fix: invalidate the baseline when the link drops."]),
     "sof": dict(title="SOF phase fix", group="Radio", status="current", family="dongle", kind="fixed",
                 what="The USB interrupt captures the SOF-sync timer itself instead of after the thread hop. Needs nothing else (before 2026-11-02 it was built on abs).",
                 cost={"USB interrupt": "+8 per SOF"}),
@@ -143,7 +156,7 @@ DONGLE = {
                   what="The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up. Needs sof (it shifts sof's capture); with or without abs.",
                   cost={"USB interrupt": "+18 per SOF (with sof)"}),
     "abslite": dict(title="Absolute positions, lite (dongle)", group="Radio", status="rejected", family="dongle", kind="fixed",
-                    what="The receiver side of the mouse's standalone abs; drops sof and servo.", notes=["Rejected with the mouse's abs lite."]),
+                    what="The receiver side of the mouse's standalone abslite; drops sof and servo.", notes=["Rejected with the mouse's abs lite."]),
     "fine": dict(title="Fine servo", group="Radio", status="diagnostic", family="dongle", kind="live", what="1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
                  cost={"radio interrupt": "+34"}),
     "timelog": dict(title="Dongle timing log", group="Radio", status="diagnostic", family="dongle", kind="live", what="A measurement build (`ko1 cfg rxlog`); excludes servo."),

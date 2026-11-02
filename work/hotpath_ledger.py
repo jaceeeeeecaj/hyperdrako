@@ -35,6 +35,7 @@ EDGE_FN, CLICK_REPORT = 0x23000E10, 0x230016AC         # button edge handler (RA
 BURST_SITE, BURST, DECODE_OP = 0x0E07CCF2, 0x0E06BF3C, 0x0E07CA04
 HDR_RUN, RTX_RUN = 0x0E088B04 - 0x0E086AB4 + 0x23000C58, 0x0E088C0E - 0x0E086AB4 + 0x23000C58   # the frame-header and resend-copy sites, run addresses
 SEND_SITE = 0x0E0706B6
+Q2_EMPTY = 0x2300B4E9 + 2 * 0x12A + 1                  # the `empty` flag of radio queue 2 (motion), 1 after 0x0E0725C0 initialises it
 RET = 0x23038000
 # kernel and logging: k_sem_give, event helpers, the two state queries the callback makes, the driver tail calls. Same in every image.
 STUBS = {0x0E07B370: 0, 0x0E06E448: 1, 0x0E084E98: 8, 0x0E07D932: 0, 0x0E07D938: 0, 0x0E06B964: 0, 0x0E068B64: 0, 0x0E068B9C: 0, 0x23000C60: 0, 0x0E07B000: 0}
@@ -217,6 +218,7 @@ def mouse_rows(path, flags=None, lag=0):
         e.w(sp.STATS + sp.HD_FLAGS, [flags])
     e.w(RSTATE + 1, [1]), e.w(RSTATE + 2, [1]), e.w(RSTATE + 0x186, [8])
     e.w(AE8A_DIV, [1]), e.w(AACB_TPMS, [4])
+    e.w(Q2_EMPTY, [1])                                 # radio queue 2 empty, as its init leaves it (stock never reads it here; the abs module's send test does)
     for a, v in TICK_GATES.items():
         e.w(a, [v])
     e.call(SET_PERIOD, {"r0": PERIOD_US})                  # 4 kHz, through the image's own set-period function (not counted)

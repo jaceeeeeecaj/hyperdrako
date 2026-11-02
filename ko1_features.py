@@ -39,26 +39,27 @@ MOUSE = {
     "db": dict(what="debounce engine, frame-rate presets and the saved settings area (also stores the lock lead)", needs=(), main=True),
     "track": dict(what="idle tracking: re-times the read while idle to follow the clock difference to the radio grid", needs=("lock", "db"), main=True),
     "click": dict(what="two-contact click logic: click modes stock/fast/safe, Speed Click handling, abs / path / set-down switches", needs=("track",), main=True),
-    "abs": dict(what="absolute positions alone, on a stock mouse, always on: the hot path is smaller than stock. Pair it with the dongle's `abslite`; nothing else on the mouse can join it", needs=(), conflicts=("fix-a", "fix-b", "lod", "lock", "db", "track", "click", "rx"), main=False),
-    "sds": dict(what="the shorter set-down window, fixed in the sensor scripts; nothing on the report path (module, out/modbuild.py)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
-    "debounce-fixed": dict(what="fixed debounce times chosen at flash time (options debounce-fixed.pre/post/plock/relock: stock, 0..100 ms, post also panel; default pre 0, post panel): the profile loader stores them; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
-    "fps-fixed": dict(what="a fixed frame-rate preset chosen at flash time (option fps-fixed=NAME, default 20k): the frame registers' immediates in the scripts; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
-    "plock": dict(what="lean phase lock: the read period moves to CC1, the phase is held by a timer clear at most once every 65 slot ends, idle and moving alike (replaces lock + track); +9 instructions per slot end (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
-    "path": dict(what="direct motion path, always on: the read interrupt runs the motion callback itself when wireless (the click build's `path direct` without its setting; module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
-    "click-core": dict(what="two-contact click modes fixed at flash time (options click-core.left / .right = fast | safe | stock, default safe): fast follows the top contact once it held 300 us, safe is a latch (bounce-proof). Needs Speed Click on (factory default in this build). Read tick +40 (one safe button) to +67 (safe + fast), press edge +26 (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "abslite": dict(what="ABSLITE (rejected on feel): absolute positions alone, on a stock mouse, always on. Pair it with the dongle's `abslite`; nothing else on the mouse can join it", needs=(), conflicts=("fix-a", "fix-b", "lod", "lock", "db", "track", "click", "rx", "abs"), main=False),
+    "sds": dict(what="the shorter set-down window, fixed in the sensor scripts; nothing on the report path (module, out/modbuild.py)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "debounce-fixed": dict(what="fixed debounce times chosen at flash time (options debounce-fixed.pre/post/plock/relock: stock, 0..100 ms, post also panel; default pre 0, post panel): the profile loader stores them; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "fps-fixed": dict(what="a fixed frame-rate preset chosen at flash time (option fps-fixed=NAME, default 20k): the frame registers' immediates in the scripts; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "plock": dict(what="lean phase lock: the read period moves to CC1, the phase is held by a timer clear at most once every 65 slot ends, idle and moving alike (replaces lock + track); +9 instructions per slot end (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "path": dict(what="direct motion path, always on: the read interrupt runs the motion callback itself when wireless (the click build's `path direct` without its setting; module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "click-core": dict(what="two-contact click modes fixed at flash time (options click-core.left / .right = fast | safe | stock, default safe): fast follows the top contact once it held 300 us, safe is a latch (bounce-proof). Needs Speed Click on (factory default in this build). Read tick +40 (one safe button) to +67 (safe + fast), press edge +26 (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "abs": dict(what="absolute positions, always on (module, out/abs_patch.py): the stock sums are the totals, one motion token in the radio queue, every frame carries the live totals; motion send -5, frame build +0, no setting. Needs the dongle's `abs` (RXABS / RXABSSOF / RXSERVO)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "rx": dict(what="receiver screen status feed: the mouse sends its status to the dongle's dock screen", needs=("lock", "db", "fix-a", "fix-b", "lod"), main=True),
 }
 DONGLE = {
     "layout": dict(what="dock screen layout (application core)", needs=(), main=True),
-    "abs": dict(what="absolute positions on the radio core: totals frames, per-sample sums, refresh on resend", needs=(), main=True),
-    "abslite": dict(what="the receiver side of the mouse's standalone `abs` (radio core); stock application core. Must be flashed with it", needs=(), conflicts=("abs", "sof", "servo", "fine", "timelog"), main=False),
+    "abs": dict(what="absolute positions on the radio core: a frame with header bit 3 carries totals, delta = total - baseline (resync at a step of 16384); stock frames pass", needs=(), main=True),
+    "abslite": dict(what="the receiver side of the mouse's standalone `abslite` (radio core); stock application core. Must be flashed with it", needs=(), conflicts=("abs", "sof", "servo", "fine", "timelog"), main=False),
     "sof": dict(what="SOF phase fix: the USB interrupt captures the SOF-sync timer itself instead of after the thread hop (independent of abs since 2026-11-02: without abs the dispatcher stays stock)", needs=(), main=True),
     "servo": dict(what="the stock host-SOF servo at 4 kHz as a live setting (`ko1 cfg rxservo`); on from power-up unless --servo off", needs=("sof",), conflicts=("timelog",), main=True),
     "fine": dict(what="fine servo: holds the arrival phase with 1 us corrections, at 4 kHz, as a live setting that is off until `ko1 cfg rxservo fine on`; emulation only", needs=("servo", "abs"), main=False),
     "timelog": dict(what="dongle timing log (a measurement build: `ko1 cfg rxlog`)", needs=("sof", "abs"), conflicts=("servo",), main=False),
 }
 REGISTRY = {"mouse": MOUSE, "dongle": DONGLE}
-MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "click-core"})     # what out/modbuild.py composes: any subset with one of the module-only parts
+MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core"})     # what out/modbuild.py composes: any subset with one of the module-only parts
 BASE_PARTS = ("fix-a", "fix-b", "lod")                    # the sensor-script patches (spec files A, B, LOD)
 STATS_FEATS = ("lock", "db", "track", "click")            # what out/stats_patch.py spec --features builds
 SHIPPED_RX_BASES = ("ABLODLOCKDB", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKCLICK")      # out/rx_link_patch.py BASES that are main-family builds
@@ -66,7 +67,8 @@ CROSS = (   # (condition, message): checked on the pair of resolved selections
     ("mouse click on, dongle abs off", "the mouse's absolute-position setting is ON by default in the click build and the dongle has no `abs`: run `ko1 cfg set abs off` on the mouse after flashing, or the totals frames will not be understood"),
     ("mouse rx on, dongle layout off", "the mouse sends its status for the dock screen and the dongle has no `layout`: the feed is ignored (harmless)"),
     ("dongle layout on, mouse rx off", "the dock screen has no mouse status to show (harmless)"),
-    ("mouse abs on, dongle abslite off", "the mouse's standalone `abs` is always on: without the dongle's `abslite` the receiver reads totals as movement. Flash both, or neither"),
+    ("mouse abslite on, dongle abslite off", "the mouse's standalone `abslite` is always on: without the dongle's `abslite` the receiver reads totals as movement. Flash both, or neither"),
+    ("mouse abs on, dongle abs off", "the mouse's `abs` module is always on: the receiver needs `abs` (RXABS, RXABSSOF or RXSERVO; `abslite` also works). Without it the totals are read as movement"),
 )
 
 
@@ -154,8 +156,10 @@ def warnings(mouse_on, dongle_on):
     if mouse_on is not None and dongle_on is not None:
         if "click" in mouse_on and not {"abs", "abslite"} & set(dongle_on):
             out.append(("warning", CROSS[0][1]))
-        if "abs" in mouse_on and "abslite" not in dongle_on:
+        if "abslite" in mouse_on and "abslite" not in dongle_on:
             out.append(("warning", CROSS[3][1]))
+        if "abs" in mouse_on and not {"abs", "abslite"} & set(dongle_on):
+            out.append(("warning", CROSS[4][1]))
         if "rx" in mouse_on and "layout" not in dongle_on:
             out.append(("note", CROSS[1][1]))
         if "layout" in dongle_on and "rx" not in mouse_on:
@@ -224,8 +228,8 @@ def check_mouse_buildable(on):
     base, feats, name, rx = mouse_name(on)
     if not on:
         raise FeatureError("mouse: no patch is on, so there is nothing to build; the stock firmware is the official hex (`ko1 fw flash` it)")
-    if "abs" in on and on != {"abs"}:
-        raise FeatureError("mouse: `abs` stands alone on a stock image: use --mouse-features=abs")
+    if "abslite" in on and on != {"abslite"}:
+        raise FeatureError("mouse: `abslite` stands alone on a stock image: use --mouse-features=abslite (or the `abs` module, which combines with the other modules)")
     if ("track" in on or "click" in on) and not {"lock", "db"} <= on:
         raise FeatureError("mouse: track and click need lock and db")
     if rx and name not in SHIPPED_RX_BASES:
@@ -260,7 +264,7 @@ def mouse_plan(on, root, options=None):
     if on in ({"fix-a", "fix-b", "lod", "sds", "plock"}, {"fix-a", "fix-b", "lod", "sds", "plock", "path"}):
         name = "ABLODSDSPLOCK" + ("PATH" if "path" in on else "")
         return {"name": name, "profile": name, "base": "ABLOD", "features": [], "rx": False, "generate": None}
-    if on == {"abs"}:
+    if on == {"abslite"}:
         return {"name": "ABSLITE", "profile": "ABSLITE", "base": "", "features": [], "rx": False, "generate": None}
     full = name + ("RX" if rx else "")
     shipped = os.path.exists(os.path.join(root, "out", f"patch_spec_{full}.json"))

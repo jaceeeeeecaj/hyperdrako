@@ -17,8 +17,10 @@ Modules (all are selectable alone unless noted; none needs another):
   fps-fixed           a fixed frame-rate preset (option fps-fixed=NAME, one of debounce_patch.FPS_PRESETS): the immediates of the five frame registers in scripts B, C, D, copy2
   plock               the lean phase lock (out/plock_patch.py): +9 instructions per slot end, live lead and on/off
   path                the direct motion path, always on (wireless only)
+  abs                 absolute positions (out/abs_patch.py): the stock sums are the totals, queue 2 holds one token, every frame carries the live totals; same-size
+                      edits only (no cave, no RAM, no setting). Pair with an RXABS-family receiver (RXABS, RXABSSOF, RXSERVO)
 Retired scripts: a module with cave code (plock, path) retires modes 3 and 5 and takes the copy1 body, as every lock build does; nothing else does.
-Not modules yet (the old generator, out/stats_patch.py): the live debounce / presets / saved settings (db; planned: store, debounce-live, us-timers, fps-live), the old lock and idle tracking, click modes, abs, the dock feed.
+Not modules yet (the old generator, out/stats_patch.py): the live debounce / presets / saved settings (db; planned: store, debounce-live, us-timers, fps-live), the old lock and idle tracking, the dock feed.
 """
 import argparse
 import hashlib
@@ -33,11 +35,12 @@ sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "work")]
 import stats_patch as sp  # noqa: E402
 import plock_patch as pp  # noqa: E402
 import debounce_patch as dp  # noqa: E402
+import abs_patch as ap  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "click-core")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "path": "PATH", "click-core": "CLK"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "path": "PATH", "abs": "ABS", "click-core": "CLK"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -301,6 +304,20 @@ class Path(Module):
         return n
 
 
+class Abs(Module):
+    name = "abs"
+    what = ("absolute positions: the stock sums are never cleared on the radio path (they are the totals), queue 2 holds one token, the frame builder puts the live "
+            "totals in every frame with header 0x0A; plugging the cable in zeroes the sums. Needs an RXABS-family receiver (a stock or RXSOF one reads totals as movement)")
+    cost = ap.COST
+    mutations = ap.BROKEN
+
+    def edits(self, ctx):
+        return ap.edits(ctx.stock, ctx.broken)
+
+    def check(self, ctx, img, F):
+        return ap.check(ctx.stock, img, F, verbose=False, e2e_scenarios=40 if ctx.broken is None else 6)
+
+
 CLICK_MODES = {"stock": 0, "fast": 1, "safe": 2}
 CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
 CLICK_FUNCS = ("WCKR", "WCLK", "WEDG", "WDSP")
@@ -415,7 +432,7 @@ def _click_core_lines(flags, ml=None, mr=None):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Path(), ClickCore())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Path(), Abs(), ClickCore())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
@@ -511,7 +528,8 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "path", "click-core")                # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "path", "abs", "click-core")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
 
 
@@ -543,6 +561,15 @@ def ledger_gate(stock, on, opts, img, F):
             d = base[k]["total"] - fixed[k]["total"]
             if d > CLICK_GATE.get(k, 0):
                 F(f"click-core: {k!r} {d:+d} (gate {CLICK_GATE.get(k, 0):+d})")
+    if "abs" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "abs"]))
+            noabs = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noabs[k]["total"]
+            if d > 0 or (k in ABS_LESS and d >= 0) or rows[k].get("pre", 0) > noabs[k].get("pre", 0):
+                F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
     if "path" in on and "plock" not in on:
         d = rows["sample to queue (thread hop)"]["total"] - base["sample to queue (thread hop)"]["total"]
         if d > 16:

@@ -32,7 +32,8 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
 @pytest.mark.parametrize("on,opts", [(("debounce-fixed",), {}), (("debounce-fixed",), {"debounce-fixed.pre": "stock", "debounce-fixed.post": "12", "debounce-fixed.plock": "3"}),
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
-                                     (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {})])
+                                     (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
+                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {})])
 def test_each_module_and_mixes_pass_and_catch_their_mutations(mb, stock, on, opts, tmp_path):
     img, _, addrs = mb.compose(stock, on, opts)
     fails = []
@@ -93,4 +94,12 @@ def test_features_plan_and_options():
     with pytest.raises(kf.FeatureError):
         kf.mouse_plan(kf.resolve("mouse", "lock,db")[0], ROOT, {"fps-fixed": "8k"})
     assert kf.options_from({}, "debounce-fixed.post=8,fps-fixed=8k") == {"debounce-fixed.post": "8", "fps-fixed": "8k"}
+    # abs: the module combines with the others and needs an abs dongle; the rejected standalone is `abslite` now
+    on, _ = kf.resolve("mouse", "fix-a,fix-b,lod,sds,plock,path,abs")
+    assert kf.mouse_plan(on, ROOT)["generate"]["modular"]
+    assert kf.mouse_plan(kf.resolve("mouse", "abslite")[0], ROOT)["profile"] == "ABSLITE"
+    with pytest.raises(kf.FeatureError):
+        kf.resolve("mouse", "abs,abslite")
+    assert any("abs" in m for lvl, m in kf.warnings(on, frozenset({"layout", "sof", "servo"})) if lvl == "warning")
+    assert not [m for lvl, m in kf.warnings(on, frozenset({"layout", "abs", "sof", "servo"})) if lvl == "warning"]
     assert kf.options_from({"mouse": {"features": "fps-fixed", "options": {"fps-fixed": "8k"}}}, None) == {"fps-fixed": "8k"}

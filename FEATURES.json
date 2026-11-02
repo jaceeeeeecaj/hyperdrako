@@ -116,7 +116,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "hot path": "+0",
@@ -149,7 +149,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "hot path": "+0",
@@ -188,7 +188,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "hot path": "+0",
@@ -221,7 +221,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65",
@@ -263,7 +263,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "sample to queue": "+16 instructions, and no thread switch",
@@ -278,6 +278,48 @@
      "replaced_by": [],
      "notes": [],
      "module_cost_declared": "sample to queue +16 (and no thread switch); the callback moves into the SPI-end interrupt"
+    },
+    {
+     "id": "abs",
+     "title": "Absolute positions (module)",
+     "group": "Motion",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Running position totals instead of deltas, so a lost frame costs no counts and a retry needs no ACK for position. The stock sums are never cleared on the radio path (they are the totals); the radio's motion queue holds one token at most (a sample queues one only when the queue is empty), so no backlog can build; the frame builder reads the live totals (x and y in one load) into every frame it builds, button and wheel frames included, with header 0x0A. Plugging the cable in zeroes the sums before the first wired report. Same-size edits only: no cave, no RAM, no setting.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "motion send": "-5",
+      "idle sample": "-1",
+      "frame build": "+0 (wheel frame -3)",
+      "slot end, read, SPI": "+0",
+      "wired sample": "-6"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "abslite",
+      "the click bundle's live abs switch"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "Always on: flash it with a dongle that has `abs` (RXABS, RXABSSOF, RXSERVO). A stock or RXSOF-only dongle reads totals as movement.",
+      "Open (dongle): the dongle keeps its baseline across a mouse reset (power switch, cable unplugged); the first frame after it can jump. See out/abs_patch.py `dongle`.",
+      "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
+      "Not yet run on the mouse."
+     ],
+     "module_cost_declared": "motion send -5, frame build +0 (wheel frame -3), wired sample -6; no setting, no RAM, no call out. Needs an RXABS-family receiver"
     },
     {
      "id": "click-core",
@@ -296,7 +338,7 @@
       "track",
       "click",
       "rx",
-      "abs"
+      "abslite"
      ],
      "cost": {
       "read tick": "+40 with one safe button, +67 with safe + fast (the core polls and filters the non-stock switches)",
@@ -441,7 +483,7 @@
      "replaces": [],
      "replaced_by": [
       "click-core",
-      "abs (planned module)",
+      "abs",
       "path",
       "sds"
      ],
@@ -479,7 +521,7 @@
      "notes": []
     },
     {
-     "id": "abs",
+     "id": "abslite",
      "title": "Absolute positions, lite (standalone)",
      "group": "Motion",
      "status": "rejected",
@@ -497,7 +539,8 @@
       "db",
       "track",
       "click",
-      "rx"
+      "rx",
+      "abs"
      ],
      "cost": {
       "motion": "-5"
@@ -506,9 +549,12 @@
      "settings": [],
      "commands": [],
      "replaces": [],
-     "replaced_by": [],
+     "replaced_by": [
+      "abs"
+     ],
      "notes": [
-      "Rejected on feel (towed on a string); cause unknown, position age the first suspect (plan/15)."
+      "Rejected on feel (towed on a string); cause unknown. Confounded: its dongle (RXABSLITE) also dropped the SOF fix and the servo.",
+      "From the code: per-sample totals queued behind a resend age every later frame by a slot until a slot without a sample; a refused last send waits for the next movement; button frames carry 0, 0; plugging the cable in jumps."
      ]
     },
     {
@@ -516,26 +562,6 @@
      "title": "Two-contact click modes, live",
      "group": "Buttons",
      "what": "click-core with the mode switchable on the mouse (`ko1 cfg click-mode`), at the cost of its test.",
-     "status": "planned",
-     "family": "module",
-     "selectable": false,
-     "kind": "",
-     "needs": [],
-     "conflicts": [],
-     "cost": {},
-     "options": {},
-     "settings": [],
-     "commands": [],
-     "replaces": [],
-     "replaced_by": [],
-     "notes": [],
-     "in_main_build": false
-    },
-    {
-     "id": "abs-module",
-     "title": "Absolute positions (module)",
-     "group": "Motion",
-     "what": "Running totals as a module that pairs with the main dongle's abs.",
      "status": "planned",
      "family": "module",
      "selectable": false,
@@ -718,7 +744,8 @@
      "replaces": [],
      "replaced_by": [],
      "notes": [
-      "With a module mouse (no abs) it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO)."
+      "With a module mouse without abs it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO). The mouse's `abs` module needs it.",
+      "Open: the baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fix: invalidate the baseline when the link drops."
      ]
     },
     {
@@ -776,7 +803,7 @@
      "status": "rejected",
      "family": "dongle",
      "kind": "fixed",
-     "what": "The receiver side of the mouse's standalone abs; drops sof and servo.",
+     "what": "The receiver side of the mouse's standalone abslite; drops sof and servo.",
      "selectable": false,
      "in_main_build": false,
      "needs": [],

@@ -16,9 +16,11 @@ Background (out/analysis/abs_position.md; V = disassembly of the receiver Cpurad
     mode abs : header bit 3 clear -> the frame carries deltas: copied as stock, and the baseline is invalidated. Bit 3 set -> the frame
                carries running totals: delta = total - baseline (16 bit, wrapping), baseline = total. The first totals frame after an
                invalid baseline, and a step of 16384 counts or more on either axis, only set the baseline and give delta 0 (a resync).
-  The baseline (valid byte, x, y: 6 bytes) lives at 0x23007F78, the first bytes of entry 31 of the 32-entry link table at 0x23007E04 (see
-  out/analysis/dongle_ram.md; it was at 0x23007EE4 before 2026-10-28). (Old text: queues 2..6 are initialised and never
-  used by the Cpurad: analysis/abs_position.md; that claim is in doubt, analysis/dongle_ram.md).
+  The baseline (valid byte, x, y: 6 bytes) lives at 0x23007EE4 (BASELINE below): entry 18 of the 32-entry link table at 0x23007E04, not proven free
+  (out/analysis/dongle_ram.md). A move to entry 31 (0x23007F78) on 2026-10-28 felt worse and was rolled back. (Old text: queues 2..6 are initialised and
+  never used by the Cpurad: analysis/abs_position.md; that claim is in doubt, analysis/dongle_ram.md).
+  The baseline is never invalidated by a link loss: after a mouse reset (its totals restart at 0) the first totals frame hands on new - old baseline unless a
+  step of 16384 or more resyncs (out/abs_patch.py dongle shows it on this code). Open; the fix would invalidate the baseline where the link drops.
     mode sof : everything of mode abs, plus the SOF phase fix (analysis/dongle_flow.md, "Candidate fix"; diagnostic profile RXABSSOF):
                the stock host-clock servo takes its SOF phase in the `usbd` thread (HID `sof` callback 0x0E0C5624: a software capture of the SOF-sync timer
                0x5F9A3000 and a read of CC0), after the USB interrupt -> message queue -> cooperative thread hop, and with a capture/read pair the slot interrupt can
