@@ -24,6 +24,7 @@ What the phase-alignment work taught, as rules. Give this to every agent with `p
 
 ## Measure the right thing
 * Run `work/hotpath_ledger.py` on every change, against stock and against the last build. It counts executed instructions per context, split into RAM, MRAM and peripheral access.
+* The ledger (2026-11-02) runs at 4 kHz with the link up and the rate set by the image's own set-period function; every row names addresses it must reach and says `PATH NOT REACHED` otherwise. `pre` counts what runs before the stock slot handler. The idle slot end is a mean over 130 slots (a rate-limited path shows in the mean, its worst case in `worst`). Dongle rows: radio interrupt, SOF callback, the USB SOF branch, the dispatcher for a delta and a totals frame.
 * The ledger is necessary, not sufficient. It counts instructions, not time, and stubbed kernel calls count nothing. It says nothing about how old a position is.
 * Check that each ledger row really ran the path: inspect its output. The first frame row built an empty frame, and the SPI row reported a false +0.
 * `ko1 e2e` measures regularity only. It cannot see absolute latency, or a steady backlog.
@@ -59,3 +60,6 @@ What the phase-alignment work taught, as rules. Give this to every agent with `p
 * Fine servo: never held on hardware, off by default. Cause of the jumps is U.
 * ABSLITE: smaller on the mouse, +33 instructions on the dongle, rejected on feel. Cause is U. Position age is the first suspect.
 * ABLODSDS: A, B, LOD and the set-down value, hot path +0 against stock. Not yet judged on feel.
+* Main build audit (out/analysis/lean_lock.md): the lock adds +124 to every idle slot end (34 before the stock handler), the click core +30 to every read tick and +100 to a button edge in stock click mode too. The old ledger reported +0 or +72 for these.
+* Modules (out/modbuild.py): fix-a, fix-b, lod, sds, debounce (fixed), fps (fixed), plock, path, any subset, independently checked; the fixed ones are +0 on every ledger row. Click, abs, the live settings, the old lock and rx are still the old generator's.
+* Lean lock `ABLODSDSPLOCK[PATH]` (`ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,plock,path`; the `--build lean` name was dropped): period on CC1, phase by TASKS_CLEAR once per 65 interrupts, idle tracking merged; +9 per slot end. Passes emulation, closed loop, mutations. Not flashed, not judged on feel.

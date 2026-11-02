@@ -5,7 +5,7 @@ When something behaves strangely it is hard to tell which patch causes it. `ko1`
 ```
 ko1 features                                        # every patch, what it needs, what the main build has on
 ko1 features --mouse-features=-click,-track         # resolve a selection and show the build it gives (no device, nothing written)
-ko1 features build mouse --mouse-features=-lod,-rx  # build + the full independent checks; NEVER flashes
+ko1 features build mouse --mouse-features=-lod,-rx  # build + the full independent checks; NEVER flashes (writes patched_<NAME>.hex here)
 ko1 install mouse --mouse-features=-click,-track    # the same selection when flashing
 ko1 install dongle --dongle-features=-servo
 ko1 install all --features-file ko1-patches.example.json
@@ -15,6 +15,17 @@ Use the `=` form (`--mouse-features=-click`): a leading minus would otherwise be
 ## The patches
 
 **Mouse** (`--mouse-features`): `fix-a`, `fix-b` (the DPI downshift fixes), `lod` (lift-off distance control), `lock` (phase lock), `db` (debounce, frame-rate presets, the saved settings area), `track` (idle tracking, needs lock + db), `click` (two-contact click logic and its switches, needs track), `rx` (the status feed for the dock screen, needs lock, db, fix-a, fix-b, lod). The main build has all eight.
+**Modules** (not in the main build; `out/modbuild.py`, out/analysis/db_cost_and_live_settings.md). Any subset of `fix-a`, `fix-b`, `lod`, `sds`, `debounce-fixed`, `fps-fixed`, `plock`, `path`; none needs another. **The full list of features with their status (current / experimental / legacy / planned), cost, options and live settings is FEATURES.md (FEATURES.json for tools; `ko1 features catalog`).** Each has its own checks and mutations, and the ledger gate holds every one of them to its declared cost:
+
+| module | what | cost on the hot path | options |
+|---|---|---|---|
+| `sds` | shorter set-down window, immediates in the scripts | +0 | |
+| `debounce-fixed` | fixed debounce times; the profile loader stores them, the stock engine runs them (the vendor's lifted delay is kept) | +0 | `debounce-fixed.pre`, `.post`, `.plock`, `.relock`: `stock`, 0..100 ms, post also `panel`. Default pre 0, post panel |
+| `fps-fixed` | a fixed frame-rate preset, immediates in the scripts | +0 | `fps-fixed=NAME` (`ko1 cfg fps-list` explains them). Default 20k |
+| `plock` | the lean phase lock, idle tracking included; lead and on/off live (`ko1 cfg lock`, `lock-lead`, `plockstat`) | +9 per slot end, the full path once per 65 | |
+| `path` | the direct motion path, always on (wireless only) | sample to queue +16, no thread switch | |
+
+Options: `--mouse-options debounce-fixed.post=8,fps-fixed=13.3k`, or `{"mouse": {"features": "lod,debounce-fixed,fps-fixed", "options": {"fps-fixed": "13.3k"}}}` in the features file. A changed option is a reflash: fixed means no setting on the mouse. Modules exclude the old family (lock, db, track, click, rx, abs) until those are split too.
 **Dongle** (`--dongle-features`): `layout` (dock screen layout, application core), `abs` (absolute positions), `sof` (SOF phase fix, needs abs), `servo` (the host-SOF servo at 4 kHz, needs sof; `--servo off` builds it switched off from power-up), `fine` (the fine servo, needs servo, off until `ko1 cfg rxservo fine on`, not in the main build; emulation only, `README_rxfine.md`), `timelog` (the timing log, a measurement build; needs sof, excludes servo). The main build has layout, abs, sof, servo.
 Not part of this: the diagnostic mouse builds (`--build lat|chan|sens|sync`), and the settings that are switched at run time with `ko1 cfg` (abs, path, set-down smoothing, click modes, lock lead...). Those are runtime switches, no reflash needed.
 

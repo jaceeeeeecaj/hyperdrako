@@ -1757,7 +1757,7 @@ def hd_load_cases(pat, F):
     return n
 
 
-def click_cases(pat, F):
+def click_cases(pat, F, ckb=None, modes=None):
     """Two-contact click modes: the cave function WCLK (called where the report tick starts the sensor burst) against a reference
     model, tick by tick on random contact levels (all four modes, every report rate): the click reports it makes (button index,
     pressed, and the action byte and binding pointer of the active profile), the logical state and the filter counters, that the burst
@@ -1765,9 +1765,10 @@ def click_cases(pat, F):
     import random
     from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
     rng = random.Random(11)
+    ckb = STATS if ckb is None else ckb                  # (the click-core module keeps its state elsewhere and has its modes fixed at build time)
     wclk = _bl_target(pat, 0x0E07CCF2)
     n = 0
-    for mode_l, mode_r in ((0, 0), (1, 1), (2, 2), (1, 2), (2, 1), (0, 1), (1, 0), (0, 2), (2, 0), (3, 2), (2, 3), (3, 3)):
+    for mode_l, mode_r in (modes or ((0, 0), (1, 1), (2, 2), (1, 2), (2, 1), (0, 1), (1, 0), (0, 2), (2, 0), (3, 2), (2, 3), (3, 3))):
         for tpms in (1, 2, 4, 8):
             e = Emu(pat, 0)
             set_flags(e, False, mode_l, mode_r)
@@ -1780,9 +1781,11 @@ def click_cases(pat, F):
             e.stub(DISPATCH & ~1)
             seen = []
             e.effect[DISPATCH & ~1] = lambda uc: seen.append(
-                tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)) + (e.ram(STATS + CK_INJ, 1)[0],))
+                tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)) + (e.ram(ckb + CK_INJ, 1)[0],))
             model = {"s": [rng.randrange(2), rng.randrange(2)], "c": [rng.randrange(3), rng.randrange(3)]}
-            e.uc.mem_write(STATS + CK_S, bytes(model["s"])); e.uc.mem_write(STATS + CK_C, bytes(model["c"]))
+            if modes:                                    # (modes fixed at build time: a stock button is never pressed by the core)
+                model["s"] = [0 if m_ == 0 else v for m_, v in zip((mode_l, mode_r), model["s"])]
+            e.uc.mem_write(ckb + CK_S, bytes(model["s"])); e.uc.mem_write(ckb + CK_C, bytes(model["c"]))
             F_ticks = (3 * tpms + 9) // 10
             pins = [1, 0, 1, 0]                                   # left NC, left NO, right NC, right NO
             for tick in range(300):
@@ -1821,7 +1824,7 @@ def click_cases(pat, F):
                             a_ = 0x2300AA21 + 7 * prof + 16 * (b + 2)
                             want.append((table[a_ + 2 - 0x2300AA21], w, b + 2, a_ + 4, 1))
                 got = [tuple(x) for x in seen]
-                state = (list(e.ram(STATS + CK_S, 2)), list(e.ram(STATS + CK_C, 2)), e.ram(STATS + CK_INJ, 1)[0])
+                state = (list(e.ram(ckb + CK_S, 2)), list(e.ram(ckb + CK_C, 2)), e.ram(ckb + CK_INJ, 1)[0])
                 if got != want or state != (model["s"], model["c"], 0):
                     F(f"click modes {mode_l}/{mode_r} tpms {tpms} tick {tick} pins {pins}: reports {got} want {want}; state {state} want "
                       f"{(model['s'], model['c'], 0)}")
@@ -1833,13 +1836,14 @@ def click_cases(pat, F):
     return n
 
 
-def click_hook_cases(stock, pat, F):
+def click_hook_cases(stock, pat, F, ckb=None, modes=None):
     """The hook on the click report function 0x230016AC (RAM code). Stock mode, mode 3 (not a mode), any button but 2 and 3, and our own
     reports (CK_INJ set) must run the function exactly as stock does (same calls, same writes, callee-saved registers kept); a
     report for left or right in fast or safe mode that is not ours must return at once, touching nothing."""
     import random
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     rng = random.Random(23)
+    ckb = STATS if ckb is None else ckb
     ramcode = lambda img: img[RAMCODE_SRC - IMAGE_BASE:RAMCODE_SRC - IMAGE_BASE + RAMCODE_LEN]
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     body = ramcode(stock)[DISPATCH - RAMCODE_RUN:DISPATCH - RAMCODE_RUN + 0x140]
@@ -1850,7 +1854,7 @@ def click_hook_cases(stock, pat, F):
         e = Emu(img, 0)
         e.uc.mem_write(RAMCODE_RUN, ramcode(img))
         set_flags(e, False, *mode)
-        e.uc.mem_write(STATS + CK_INJ, bytes([inj]))
+        e.uc.mem_write(ckb + CK_INJ, bytes([inj]))
         e.uc.mem_write(PL_REPORTED, struct.pack("<H", args[4]))
         for t in targets:
             e.stub(t)
@@ -1865,7 +1869,7 @@ def click_hook_cases(stock, pat, F):
         kept = [e.uc.reg_read(getattr(__import__("unicorn.arm_const", fromlist=["x"]), f"UC_ARM_REG_R{x}")) == 0x7000 + x for x in (4, 5, 6, 7, 8)]
         return [c[:2] for c in e.calls], changed, all(kept)
     n = 0
-    for mode in ((0, 0), (1, 1), (2, 2), (3, 3), (1, 0), (0, 2), (2, 1), (3, 1), (1, 3)):
+    for mode in (modes or ((0, 0), (1, 1), (2, 2), (3, 3), (1, 0), (0, 2), (2, 1), (3, 1), (1, 3))):
         for idx in (0, 1, 2, 3, 4, 6):
             for inj in (0, 1):
                 for pressed in (0, 1):
@@ -1874,7 +1878,7 @@ def click_hook_cases(stock, pat, F):
                     n += 1
                     dropped = idx in (2, 3) and mode[idx - 2] in (1, 2) and not inj
                     if dropped:
-                        if a[0] == [] or b[0] != [] or b[1].keys() - {STATS + CK_INJ} or not b[2]:
+                        if a[0] == [] or b[0] != [] or b[1].keys() - {ckb + CK_INJ} or not b[2]:
                             F(f"click hook: mode {mode} button {idx} must be dropped: calls {b[0]} writes {sorted(hex(k) for k in b[1])} "
                               f"(stock makes {len(a[0])} calls)")
                     elif (a[0], a[1], a[2]) != (b[0], b[1], b[2]):
@@ -1883,7 +1887,7 @@ def click_hook_cases(stock, pat, F):
     return n
 
 
-def click_edge_cases(stock, pat, F):
+def click_edge_cases(stock, pat, F, ckb=None, modes=None):
     """The button-edge hook WEDG at the start of the stock edge handler: against the stock handler, the registers and RAM at the point where the 8 displaced
     bytes end must be identical (the hook only adds the click core's work); and the core's work must equal the safe-rule model: for each button with
     mode fast or safe, state := NC if NC differs from NO else state, a change is reported through the report function (action byte, 1/0, button 2/3,
@@ -1892,11 +1896,14 @@ def click_edge_cases(stock, pat, F):
     import random
     import unicorn.arm_const as C
     rng = random.Random(41)
+    ckb = STATS if ckb is None else ckb
     n = 0
     for trial in range(600):
-        ml, mr = rng.choice((0, 1, 2)), rng.choice((0, 1, 2))
+        ml, mr = modes[0] if modes else (rng.choice((0, 1, 2)), rng.choice((0, 1, 2)))
         flags = (ml << 1) | (mr << 3) | rng.choice((0, 1, 0x40))
         cks = [rng.getrandbits(1), rng.getrandbits(1)]
+        if modes:
+            cks = [0 if m_ == 0 else v for m_, v in zip((ml, mr), cks)]
         pins = [rng.getrandbits(1) for _ in range(4)]                  # nc left, no left, nc right, no right
         busy = rng.random() < 0.15
         regs = {f"r{i}": rng.getrandbits(32) for i in range(2, 9)}
@@ -1910,11 +1917,11 @@ def click_edge_cases(stock, pat, F):
             e.end(EDGE_SITE + 8 if tag == "stock" else EDGE_RESUME)
             e.stub(DISPATCH)
             e.effect[DISPATCH] = lambda uc, e=e: e.disp.append((uc.reg_read(C.UC_ARM_REG_R0), uc.reg_read(C.UC_ARM_REG_R1), uc.reg_read(C.UC_ARM_REG_R2),
-                                                               uc.reg_read(C.UC_ARM_REG_R3), e.ram(STATS + CK_INJ, 1)[0]))
+                                                               uc.reg_read(C.UC_ARM_REG_R3), e.ram(ckb + CK_INJ, 1)[0]))
             e.disp = []
             e.uc.mem_write(STATS + HD_FLAGS, bytes([flags]))
-            e.uc.mem_write(STATS + CK_S, bytes(cks))
-            e.uc.mem_write(STATS + CK_BUSY, bytes([1 if busy else 0]))
+            e.uc.mem_write(ckb + CK_S, bytes(cks))
+            e.uc.mem_write(ckb + CK_BUSY, bytes([1 if busy else 0]))
             e.uc.mem_write(AACB_TPMS, bytes([tpms]))
             e.uc.mem_write(0x2300AE77, bytes([profile]))
             e.uc.mem_write(0x2300AA21, binding)
@@ -1925,7 +1932,7 @@ def click_edge_cases(stock, pat, F):
             ram = bytearray(e.ram(0x23000000, 0x3F000))
             ram[STATS - 0x23000000:STATS_END - 0x23000000] = bytes(STATS_END - STATS)
             ram[0x2302FC00 - 0x23000000:0x23030100 - 0x23000000] = bytes(0x500)      # (the stack: the hook's own pushes leave other residue below the stock pushes)
-            outs.append((r, bytes(ram), e.disp, e.ram(STATS + CK_S, 2), e.ram(STATS + CK_INJ, 1)[0], e.ram(STATS + CK_EDGE, 1)[0], e.ram(STATS + CK_BUSY, 1)[0]))
+            outs.append((r, bytes(ram), e.disp, e.ram(ckb + CK_S, 2), e.ram(ckb + CK_INJ, 1)[0], e.ram(ckb + CK_EDGE, 1)[0], e.ram(ckb + CK_BUSY, 1)[0]))
         n += 1
         (rs, ms, _, _, _, _, _), (rp, mp, disp, st, inj, edge, bsy) = outs
         if rs != rp or ms != mp:

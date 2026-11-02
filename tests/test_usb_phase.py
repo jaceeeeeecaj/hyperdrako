@@ -336,3 +336,20 @@ if __name__ == "__main__":
                 bad += 1
                 print("FAIL", name, str(e)[:300])
     sys.exit(1 if bad else 0)
+
+
+def test_ledger_rows_reach_their_paths():
+    """Every ledger row must run the path it names, on stock and on the main build (plan/15: a row that stops early reports a false +0)."""
+    import hotpath_ledger as hl
+    mouse = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
+    for img in (mouse, os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKRX.hex")):
+        rows = hl.mouse_rows(img)
+        bad = {k: (c["missing"], c["fault"]) for k, c in rows.items() if c.get("missing") or c.get("fault") or c.get("hit_limit")}
+        assert not bad, (img, bad)
+    s, m = hl.mouse_rows(mouse), hl.mouse_rows(os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKRX.hex"))
+    k = f"slot end: idle, mean of {hl.IDLE_SLOTS}"
+    assert s[k]["pre"] == 0 and m[k]["pre"] > 0
+    assert m["read timer interrupt"]["total"] > s["read timer interrupt"]["total"]          # the click core runs at every read tick
+    rows = hl.dongle_rows(os.path.join(ROOT, "patched_RXSERVO_RAD.hex"))
+    assert not any(c.get("missing") or c.get("fault") for c in rows.values()), rows
+    assert rows["dispatcher: totals frame"]["total"] > hl.dongle_rows(STOCK)["dispatcher: totals frame"]["total"]

@@ -642,6 +642,47 @@ class Mouse:
             raise CfgError("the mouse did not answer the lock query: it is not running ABLODLOCK or ABLODSTATS")
         return bool(n[6]), n[7] | (n[8] << 8 if not n[8] & 0x20 else 0)       # (byte 8 holds the switches in the click build)
 
+    def plock_counters(self):
+        """The lean phase lock's counters (ABLODSDSPLOCK[PATH]): {corrections, faults, parity} (16-bit corrections / parity retries, 8-bit faults, wrapping; zero at power-up).
+        corrections: timer clears that moved the read phase; parity: full paths that met the slot end R/2 away and retried at the next one; faults: captures that never landed or counts past the period."""
+        a = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF5))
+        b = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF4))
+        if a[3] != 3 or b[3] != 3:
+            raise CfgError("the mouse did not answer the lean-lock counter query: it is not running a build with the plock module")
+        out = {"corrections": a[7] | a[8] << 8, "faults": a[6], "parity": b[7] | b[8] << 8}
+        c = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF2))
+        if c[3] == 3:                                      # builds with the self-calibration: the learned offset and the outlier filter
+            s8 = lambda v: v - 256 if v > 127 else v
+            out.update({"expected": s8(b[6]), "outlier_pending": s8(c[6]), "outliers_skipped": c[7] | c[8] << 8})
+        return out
+
+    def plock_errors(self):
+        """The lean lock's error log (status field): the signed phase error, us, at the last accepted check, and the min / max since the previous call
+        (each call starts a new window). A constant value means a bias between where the lock measures and where it clears; a spread means the slot grid
+        moves under it. (min, max) = (127, -128) when no check was accepted in the window."""
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF3))
+        if n[3] != 3:
+            raise CfgError("the mouse did not answer the error-log query: it is not running a plock build with the log (rebuild after 2026-11-02)")
+        s8 = lambda v: v - 256 if v > 127 else v
+        return {"last": s8(n[6]), "min": s8(n[7]), "max": s8(n[8])}
+
+    def plock_diag(self, reset=False):
+        """The lean lock's diagnostic block (builds after 2026-11-02): two 16-bin histograms (8 us bins, -64..+63 us) of the phase error at the accepted
+        checks, measured after the stock radio handler (what the lock acts on, `after`) and at interrupt entry (`entry`); the handler's running time
+        (min / max us); how often the slot-end event was still set after the handler (`stale`); accepted checks without an entry capture (`noentry`).
+        reset=True clears it (a new window). Returns None when the build has no block."""
+        if reset:
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xE8))
+            return n[3] == 1 and n[6] == 1
+        raw = b""
+        for k in range(5):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xE0 + k))
+            if n[3] != 16:
+                return None
+            raw += bytes(n[6:22])
+        h = struct.unpack("<36H", raw[:72])
+        return {"after": list(h[:16]), "entry": list(h[16:32]), "dur_min": None if h[32] == 0xFFFF else h[32], "dur_max": h[33], "stale": h[34], "noentry": h[35]}
+
     def lock_switches(self):
         """(tracking on, left click mode 0..2, right click mode 0..2) as saved on the mouse, or None when the firmware is not
         ABLODLOCKDBTRACKCLICK[RX]."""
@@ -2174,6 +2215,48 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+def do_plockstat(m, seconds, out=print, sleep=time.sleep):
+    """The lean lock's counters twice, `seconds` apart. At 80 ppm a correction every ~50 ms is the drift; many more mean the phase is being thrown off (hops, a period the lock did not set)."""
+    a = m.plock_counters()
+    on, lead = m.lock_status()
+    try:
+        m.plock_errors()                                   # starts the error window
+        log = True
+    except CfgError:
+        log = False
+    diag = log and m.plock_diag(reset=True)
+    sleep(seconds)
+    b = m.plock_counters()
+    err = m.plock_errors() if log else None
+    dg = m.plock_diag() if diag else None
+    d = {k: (b[k] - a[k]) & (0xFF if k == "faults" else 0xFFFF) for k in ("corrections", "faults", "parity")}
+    out(f"lock {'on' if on else 'off'}, lead {lead} us; window {seconds:g} s: {d['corrections']} corrections ({d['corrections'] / seconds:.1f}/s), "
+        f"{d['parity']} parity retries, {d['faults']} capture faults")
+    if "expected" in b:
+        d["outliers_skipped"] = (b["outliers_skipped"] - a["outliers_skipped"]) & 0xFFFF
+        out(f"  learned offset {b['expected']:+d} us (where the lock's own clear lands); {d['outliers_skipped']} outliers skipped "
+            f"({d['outliers_skipped'] / seconds:.1f}/s)")
+    if err is not None:
+        if err["min"] > err["max"]:
+            out("  phase error: no check was accepted in the window")
+        else:
+            out(f"  phase error at the accepted checks: min {err['min']:+d} us, max {err['max']:+d} us, last {err['last']:+d} us "
+                f"({'constant: a bias between measuring and clearing' if err['max'] - err['min'] <= 3 else 'spread: the grid or the read moves'})")
+        d["error"] = err
+    if dg is not None:
+        def bars(h):
+            tot = sum(h) or 1
+            return "  ".join(f"{-64 + 8 * i:+d}..{-57 + 8 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)"
+        out(f"  error measured after the handler (what the lock uses): {bars(dg['after'])}")
+        out(f"  error measured at interrupt entry:                      {bars(dg['entry'])}")
+        out(f"  handler time {dg['dur_min']}..{dg['dur_max']} us; slot-end event still set after the handler: {dg['stale']}; checks without an entry capture: {dg['noentry']}")
+        out("  (entry tight and after spread: the handler's time moves the measurement; both spread: the checks are not all at slot ends)")
+        d["diag"] = dg
+    if on and d["corrections"] == 0:
+        out("  no corrections: the link was down, the rate has no lock (8 kHz, below 1 kHz), or the phase stayed inside the 4 us deadband all along")
+    return d
+
+
 def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
     """Sample the fine servo's status for `seconds` while the mouse moves: where d sits, and corrections per second. With byte 1 that rate is the drift in ppm, if a stretch of 1 us moves the grid by 1 us."""
     t0, a = clock(), m.rxservo_fine_status()
@@ -2708,6 +2791,8 @@ def build_parser():
                                          "(diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX])")
     sy.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     sy.add_argument("--reset", action="store_true", help="zero the counters first")
+    pl = sub.add_parser("plockstat", help="the lean phase lock's corrections, parity retries and capture faults over a time window (builds with the plock module)")
+    pl.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch = sub.add_parser("channels", help="acked and missed slots per hop-table channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]); --every S for a line per interval")
     ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch.add_argument("--reset", action="store_true", help="zero the counters first")
@@ -3044,6 +3129,8 @@ def main(argv=None):
             print(f"path: {m.lat_path(a.path)}")
         elif a.cmd == "syncstat":
             do_syncstat(m, a.seconds, a.reset)
+        elif a.cmd == "plockstat":
+            do_plockstat(m, a.seconds)
         elif a.cmd == "lod-trace":
             vals = [int(x, 0) for x in a.values.split(",") if x.strip()]
             if not vals or any(not 0 <= v <= 255 or v == 0x87 for v in vals):

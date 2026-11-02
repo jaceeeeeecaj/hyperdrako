@@ -29,7 +29,7 @@ import sys
 STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
-PROFILES = ("ABSLITE", "ABLODSDS", "A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODSTATSDB",
+PROFILES = ("ABSLITE", "ABLODSDS", "ABLODSDSPLOCK", "ABLODSDSPLOCKPATH", "A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODSTATSDB",
             "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBTRACKCLICKSENS", "ABLODLOCKDBTRACKCLICKSENSRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBRADIOLOG")
 RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
     "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
@@ -146,6 +146,14 @@ def cmd_patch(argv):
         print("\nChecking the telemetry / phase-lock / debounce hooks against stock behaviour (Unicorn)...")
         sp = _import_out("stats_patch")
         rc = _call_script(lambda: sys.exit(sp.main(["check", stock, out])), "stats_patch", [])
+    if rc == 0 and json_key(spec, "modular"):
+        print("\nChecking every module of the selection, its mutations' targets and the hot-path ledger (Unicorn)...")
+        mb = _import_out("modbuild")
+        rc = mb.main(["check", stock, out, "--spec", spec])
+    if rc == 0 and json_key(spec, "plock"):
+        print("\nChecking the phase lock (plock) against its model, in a closed loop and on the hot-path ledger (Unicorn)...")
+        pp = _import_out("plock_patch")
+        rc = pp.main(["check", stock, out])
     if rc == 0 and json_key(spec, "rx_link"):
         print("\nChecking the receiver-screen status feed (Unicorn)...")
         rl = _import_out("rx_link_patch")
@@ -735,7 +743,7 @@ def _resolve_selections(a, target):
         for dev in names:
             if dev in resolved:
                 on = resolved[dev][0]
-                plan = kf.mouse_plan(on, base_dir()) if dev == "mouse" else kf.dongle_plan(on, a.servo)
+                plan = kf.mouse_plan(on, base_dir(), kf.options_from(cfg, getattr(a, "mouse_options", None))) if dev == "mouse" else kf.dongle_plan(on, a.servo)
                 sel[dev] = {"on": on, "plan": plan}
     except kf.FeatureError as e:
         print(f"patch selection: {e}", file=sys.stderr)
@@ -759,16 +767,24 @@ def cmd_features(argv):
     import argparse
     import ko1_features as kf
     ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", nargs="?", choices=("show", "build"), default="show")
+    ap.add_argument("action", nargs="?", choices=("show", "build", "catalog"), default="show")
+    ap.add_argument("--json", action="store_true", help="catalog: the machine-readable form (FEATURES.json)")
     ap.add_argument("device", nargs="?", choices=("mouse", "dongle"), help="build: which firmware")
     ap.add_argument("stocks", nargs="*", help="build: the official hex file(s) (default: official-firmware/, fetched when missing)")
     ap.add_argument("--mouse-features", metavar="SEL", default=None)
+    ap.add_argument("--mouse-options", metavar="K=V,...", default=None, help="module options, e.g. debounce-fixed.post=8,fps-fixed=13.3k (`ko1 features catalog` lists them)")
     ap.add_argument("--dongle-features", metavar="SEL", default=None)
     ap.add_argument("--features-file", metavar="FILE", default=None)
     ap.add_argument("--resolve", action="store_true")
     ap.add_argument("--servo", choices=("on", "off"), default="on")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true", help="build: skip the independent checks")
     a = ap.parse_args(argv)
+    if a.action == "catalog":                         # every feature: status (current / experimental / legacy / planned ...), cost, options, settings, replacements
+        import json
+        import feature_catalog as fc
+        c = fc.catalog()
+        print(json.dumps(c, indent=1) if a.json else fc.markdown(c))
+        return 0
     try:
         cfg = kf.load_config(a.features_file) if a.features_file else {}
         dcfg = cfg.get("dongle") if isinstance(cfg.get("dongle"), dict) else {}
@@ -777,7 +793,7 @@ def cmd_features(argv):
         plans = {}
         for dev in ("mouse", "dongle"):
             try:
-                plans[dev] = kf.mouse_plan(res[dev][0], base_dir()) if dev == "mouse" else kf.dongle_plan(res[dev][0], servo)
+                plans[dev] = kf.mouse_plan(res[dev][0], base_dir(), kf.options_from(cfg, a.mouse_options)) if dev == "mouse" else kf.dongle_plan(res[dev][0], servo)
             except kf.FeatureError as e:
                 plans[dev] = str(e)
     except (kf.FeatureError, OSError, ValueError) as e:
@@ -851,6 +867,8 @@ def cmd_install(argv):
     ap.add_argument("--mouse-features", metavar="SEL", default=None,
                     help="mouse: switch patches on/off, e.g. --mouse-features=-click,-track (relative to the main build) or --mouse-features=lock,db (an exact set). "
                          "`ko1 features` lists the patches and what each needs. Use the = form for a leading minus")
+    ap.add_argument("--mouse-options", metavar="K=V,...", default=None,
+                    help="mouse: options of the modules in the selection, e.g. --mouse-options debounce-fixed.post=8,fps-fixed=13.3k (`ko1 features catalog` lists them; or mouse.options in --features-file)")
     ap.add_argument("--dongle-features", metavar="SEL", default=None,
                     help="dongle: the same for the dongle's patches (layout, abs, sof, servo, timelog), e.g. --dongle-features=-servo or --dongle-features=layout,abs")
     ap.add_argument("--features-file", metavar="FILE", default=None,
@@ -869,7 +887,7 @@ def cmd_install(argv):
     if a.build not in ("main", "stock") and a.target == "dongle":
         ap.error("--build is for the mouse; the dongle has one build (the diagnostics read the mouse's counters). --build stock works for both")
     if a.build == "stock":
-        opts = [n for n, v in (("--mouse-features", a.mouse_features), ("--dongle-features", a.dongle_features), ("--features-file", a.features_file), ("--irq-level", a.irq_level),
+        opts = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--dongle-features", a.dongle_features), ("--features-file", a.features_file), ("--irq-level", a.irq_level),
                                ("--screen-timeout", a.screen_timeout), ("--clock", a.clock if a.clock != DEFAULT_CLOCK else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
         if opts:
             ap.error(f"--build stock flashes the official firmware unchanged; it cannot be combined with {', '.join(opts)}")

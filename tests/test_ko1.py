@@ -1334,6 +1334,8 @@ def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
         assert ok and "deps" not in calls and calls and "--skip-tests" in calls[0], (target, calls)
     # --build: the mouse profile comes from the table; every name in it is a profile `ko1 patch` knows, with a spec in out/
     for build, (profile, _) in ko1.MOUSE_BUILDS.items():
+        if profile is None:                    # `stock` flashes the official image: nothing is patched
+            continue
         calls.clear()
         with contextlib.redirect_stdout(out):
             assert ko1.install_target("mouse", True, True, False, skip_tests=True, build=build)

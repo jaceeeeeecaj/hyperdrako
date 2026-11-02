@@ -4,7 +4,7 @@ Why: when behaviour looks wrong it is hard to know which patch causes it. Build 
 
     ko1 features                                  # every patch, what it needs, which are on in the main build
     ko1 features --mouse-features=-click,-track   # resolve a selection, show the build it gives (no device, no files written)
-    ko1 features build mouse --mouse-features=-lod -o out.hex       # build + the full independent checks, never flashes
+    ko1 features build mouse --mouse-features=-lod                  # build + the full independent checks, never flashes (writes patched_<NAME>.hex)
     ko1 install mouse --mouse-features=-click,-track                # the same selection when flashing; likewise --dongle-features
     ko1 install all --features-file my-patches.json
 
@@ -40,7 +40,12 @@ MOUSE = {
     "track": dict(what="idle tracking: re-times the read while idle to follow the clock difference to the radio grid", needs=("lock", "db"), main=True),
     "click": dict(what="two-contact click logic: click modes stock/fast/safe, Speed Click handling, abs / path / set-down switches", needs=("track",), main=True),
     "abs": dict(what="absolute positions alone, on a stock mouse, always on: the hot path is smaller than stock. Pair it with the dongle's `abslite`; nothing else on the mouse can join it", needs=(), conflicts=("fix-a", "fix-b", "lod", "lock", "db", "track", "click", "rx"), main=False),
-    "sds": dict(what="the shorter set-down window, fixed in the sensor scripts; nothing on the report path. Goes with fix-a, fix-b and lod, and nothing else", needs=("fix-a", "fix-b", "lod"), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "sds": dict(what="the shorter set-down window, fixed in the sensor scripts; nothing on the report path (module, out/modbuild.py)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "debounce-fixed": dict(what="fixed debounce times chosen at flash time (options debounce-fixed.pre/post/plock/relock: stock, 0..100 ms, post also panel; default pre 0, post panel): the profile loader stores them; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "fps-fixed": dict(what="a fixed frame-rate preset chosen at flash time (option fps-fixed=NAME, default 20k): the frame registers' immediates in the scripts; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "plock": dict(what="lean phase lock: the read period moves to CC1, the phase is held by a timer clear at most once every 65 slot ends, idle and moving alike (replaces lock + track); +9 instructions per slot end (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "path": dict(what="direct motion path, always on: the read interrupt runs the motion callback itself when wireless (the click build's `path direct` without its setting; module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
+    "click-core": dict(what="two-contact click modes fixed at flash time (options click-core.left / .right = fast | safe | stock, default safe): fast follows the top contact once it held 300 us, safe is a latch (bounce-proof). Needs Speed Click on (factory default in this build). Read tick +40 (one safe button) to +67 (safe + fast), press edge +26 (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abs"), main=False),
     "rx": dict(what="receiver screen status feed: the mouse sends its status to the dongle's dock screen", needs=("lock", "db", "fix-a", "fix-b", "lod"), main=True),
 }
 DONGLE = {
@@ -53,6 +58,7 @@ DONGLE = {
     "timelog": dict(what="dongle timing log (a measurement build: `ko1 cfg rxlog`)", needs=("sof",), conflicts=("servo",), main=False),
 }
 REGISTRY = {"mouse": MOUSE, "dongle": DONGLE}
+MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "click-core"})     # what out/modbuild.py composes: any subset with one of the module-only parts
 BASE_PARTS = ("fix-a", "fix-b", "lod")                    # the sensor-script patches (spec files A, B, LOD)
 STATS_FEATS = ("lock", "db", "track", "click")            # what out/stats_patch.py spec --features builds
 SHIPPED_RX_BASES = ("ABLODLOCKDB", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKCLICK")      # out/rx_link_patch.py BASES that are main-family builds
@@ -163,7 +169,7 @@ def load_config(path):
         cfg = json.load(f)
     if not isinstance(cfg, dict):
         raise FeatureError(f"{path}: expected a JSON object")
-    known = {"mouse", "dongle", "clock", "irq_level", "screen_timeout", "servo"}
+    known = {"mouse", "dongle", "clock", "irq_level", "screen_timeout", "servo"}       # (mouse may be {"features": ..., "options": {...}})
     bad = set(cfg) - known
     if bad:
         raise FeatureError(f"{path}: unknown key(s) {', '.join(sorted(bad))}; known: {', '.join(sorted(known))}")
@@ -180,11 +186,29 @@ def selection_from(cfg, device, arg):
         return arg
     v = (cfg or {}).get(device)
     if isinstance(v, dict):
-        extra = set(v) - {"features", "servo"}
+        extra = set(v) - {"features", "servo", "options"}
         if extra:
-            raise FeatureError(f"{device}: unknown key(s) {', '.join(sorted(extra))} (features, servo)")
+            raise FeatureError(f"{device}: unknown key(s) {', '.join(sorted(extra))} (features, options, servo)")
         return v.get("features")
     return v
+
+
+def options_from(cfg, arg):
+    """Module options for the mouse ({"debounce-fixed.post": 8, "fps-fixed": "13.3k"}): `--mouse-options k=v,k=v` wins over the config file's mouse.options."""
+    if arg:
+        out = {}
+        for tok in arg.split(","):
+            if tok.strip():
+                k, eq, v = tok.partition("=")
+                if not eq:
+                    raise FeatureError(f"--mouse-options: {tok!r} is not key=value")
+                out[k.strip()] = v.strip()
+        return out
+    v = (cfg or {}).get("mouse")
+    o = v.get("options") if isinstance(v, dict) else None
+    if o is not None and not isinstance(o, dict):
+        raise FeatureError("mouse.options must be an object")
+    return {k: str(x) for k, x in (o or {}).items()}
 
 
 # ---- mouse build planning ------------------------------------------------------------------------------------------------------------------------------
@@ -210,11 +234,32 @@ def check_mouse_buildable(on):
     return base, feats, name, rx
 
 
-def mouse_plan(on, root):
+def mouse_plan(on, root, options=None):
     """What to build: dict(profile=<shipped profile name> | None, name=<label>, spec=None, generate=dict(...)|None)."""
+    options = dict(options or {})
+    modular = bool(on) and on <= MODULAR and bool(on & (MODULAR - {"fix-a", "fix-b", "lod"}))
+    if options and not modular:
+        raise FeatureError("mouse: options are for the modules (" + ", ".join(sorted(MODULAR - {"fix-a", "fix-b", "lod"})) + "); this selection has none")
+    if modular and (options or on not in ({"fix-a", "fix-b", "lod", "sds"}, {"fix-a", "fix-b", "lod", "sds", "plock"}, {"fix-a", "fix-b", "lod", "sds", "plock", "path"})):
+        import importlib
+        if os.path.join(root, "out") not in sys.path:
+            sys.path.insert(0, os.path.join(root, "out"))
+        mb = importlib.import_module("modbuild")
+        stock = os.path.join(root, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
+        try:
+            if os.path.exists(stock):                    # a bad option or a clash between modules is refused here, before anything is built
+                mb.compose(mb.sp.load_image(stock), on, options)
+        except (ValueError, SystemExit) as e:
+            raise FeatureError(f"mouse: {e}")
+        name = mb.name_of(on, options)
+        return {"name": name, "profile": None, "base": "", "features": sorted(on), "rx": False, "options": options,
+                "generate": {"modular": True, "features": sorted(on), "options": options, "name": name}}
     base, feats, name, rx = check_mouse_buildable(on)
     if on == {"fix-a", "fix-b", "lod", "sds"}:
         return {"name": "ABLODSDS", "profile": "ABLODSDS", "base": "ABLOD", "features": [], "rx": False, "generate": None}
+    if on in ({"fix-a", "fix-b", "lod", "sds", "plock"}, {"fix-a", "fix-b", "lod", "sds", "plock", "path"}):
+        name = "ABLODSDSPLOCK" + ("PATH" if "path" in on else "")
+        return {"name": name, "profile": name, "base": "ABLOD", "features": [], "rx": False, "generate": None}
     if on == {"abs"}:
         return {"name": "ABSLITE", "profile": "ABSLITE", "base": "", "features": [], "rx": False, "generate": None}
     full = name + ("RX" if rx else "")
@@ -230,6 +275,15 @@ def generate_mouse_spec(plan, stock, out_path, root):
     In-process (the frozen exe has no interpreter to call), then the generators are reloaded so no module state leaks into the checks that follow."""
     import importlib
     import tempfile
+    if plan["generate"].get("modular"):
+        outdir = os.path.join(root, "out")
+        if outdir not in sys.path:
+            sys.path.insert(0, outdir)
+        mb = importlib.import_module("modbuild")
+        s = mb.spec(mb.sp.load_image(stock), plan["generate"]["features"], plan["generate"]["options"])
+        with open(out_path, "w") as f:
+            json.dump(s, f, indent=1)
+        return out_path, None
     base, feats, rx, name = plan["generate"]["base"], plan["generate"]["features"], plan["generate"]["rx"], plan["generate"]["name"]
     outdir = os.path.join(root, "out")
     if outdir not in sys.path:

@@ -1,0 +1,251 @@
+"""feature_catalog.py -- THE catalogue of hyperdrako features: what each one is, whether to use it, what it costs, what it is set with. One source for UIs, docs and LLMs.
+
+    python feature_catalog.py --json > FEATURES.json      # machine-readable (the web panel and any tool read this)
+    python feature_catalog.py --md   > FEATURES.md        # the same, as a document
+    ko1 features catalog [--json]                         # the same from the CLI
+
+The rules (needs / conflicts) stay in ko1_features.REGISTRY and the module code in out/modbuild.py; this file adds the words and the status, and a test
+(tests/test_feature_catalog.py) fails when the three disagree: every registry id has an entry here, every module has an entry, needs/conflicts are copied, not retyped.
+
+Status, for whoever builds a UI or picks features:
+  current       use it. A module: independent, checked alone, composable with any other current module.
+  experimental  current, but not yet confirmed on the mouse (feel, timing). Offer it, say so.
+  legacy        part of the old bundled generator (out/stats_patch.py). Exists only for the main build and for comparison. Do not offer it for new
+                selections; use what `replaced_by` names. It cannot be combined with modules (conflicts enforce that).
+  diagnostic    measurement builds; never for daily use.
+  planned       not built yet: shown so nobody re-implements it as a one-off or reuses a legacy piece instead. Not selectable.
+  rejected      built and tried, rejected (reason given). Kept for reference only.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CATALOG_VERSION = 1
+UPDATED = "2026-11-02"
+
+RULES = [
+    "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
+    "Never offer legacy features for a new selection. They exist for the main build (ABLODLOCKDBTRACKCLICKRX) and for A/B comparison; `replaced_by` names what to use instead.",
+    "Modules and legacy features cannot be mixed in one build (the registry's conflicts refuse it).",
+    "`fixed` options are chosen at flash time: changing one means building and flashing again. There is no setting on the mouse for them, and they cost nothing at run time.",
+    "`live` settings are changed on the running mouse (`ko1 cfg set NAME VALUE`, or the panel). Each one keeps a test on its code path; the cost column says how much.",
+    "A setting is only shown when the connected firmware has the feature that provides it (`provided_by` in `settings`).",
+    "Names: `debounce-fixed` / `fps-fixed` are flash-time modules. The `ko1 cfg` settings named `debounce` and `fps` are the live ones of the legacy `db` bundle. They are different things.",
+    "Costs are executed instructions against stock, measured with work/hotpath_ledger.py at 4 kHz with the link up. A slot end happens 8000 times a second at 4 kHz.",
+    "Planned features are not selectable. Do not substitute a legacy feature for a planned one without saying so.",
+]
+
+# id -> entry. Fields: title, group, status, family (module | legacy | dongle | diagnostic), kind (fixed | live | both | none), what (one paragraph),
+# cost (by context), options (fixed, flash time), settings (live, `ko1 cfg` names), replaces / replaced_by, notes.
+MOUSE = {
+    "fix-a": dict(title="DPI downshift fix A", group="Sensor", status="current", family="module", kind="fixed",
+                  what="Stops the sensor from dropping its DPI after a pause: the downshift DPI registers 0x4E/0x4F/0x51/0x52 are set high in every mode script.",
+                  cost={"hot path": "+0", "where": "sensor scripts (mode or DPI change)"}),
+    "fix-b": dict(title="DPI downshift fix B", group="Sensor", status="current", family="module", kind="fixed",
+                  what="The second part of the same fix: sensor register 0x0544 = 0x45 in every mode script.",
+                  cost={"hot path": "+0", "where": "sensor scripts"}),
+    "lod": dict(title="Lift-off distance control", group="Sensor", status="current", family="module", kind="live",
+                what="Any raw lift-off code and the panel presets, saved per profile by the stock settings store, plus the sensor poke / peek tools.",
+                cost={"hot path": "+0", "where": "settings commands (the research handlers rewritten in place)"},
+                settings=["lod", "lod-mm", "lod-raw"]),
+    "sds": dict(title="Short set-down window", group="Sensor", status="current", family="module", kind="fixed",
+                what="The shorter set-down window (page 0x0C reg 0x4D 0x90 -> 0x02, what the 1 kHz script already uses) as immediates in scripts B, C, D.",
+                cost={"hot path": "+0", "where": "sensor scripts"}, replaces=["the click bundle's live set-down-smoothing switch"]),
+    "debounce-fixed": dict(title="Debounce, fixed at flash time", group="Buttons", status="current", family="module", kind="fixed",
+                           what="The four debounce times (press defer, release defer, press lockout, release lockout) chosen when building. The profile loader stores them "
+                                "instead of the profile's values; the stock getters and the stock debounce engine run unchanged. The vendor's longer press delay while the "
+                                "mouse is lifted is kept. Default: the press is reported at the first edge (pre 0) and the panel's debounce value moves to the release.",
+                           cost={"hot path": "+0", "buttons": "+0 (same getters as stock)"},
+                           options={"debounce-fixed.pre": "press defer: stock | 0..100 ms (default 0)", "debounce-fixed.post": "release defer: stock | panel | 0..100 ms (default panel)",
+                                    "debounce-fixed.plock": "lockout after a press: stock | 0..100 ms (default stock)", "debounce-fixed.relock": "lockout after a release: stock | 0..100 ms (default stock)"},
+                           notes=["Whole milliseconds only; sub-ms values need the planned debounce-live + us-timers.",
+                                  "The panel's debounce setting still exists; with post = panel it sets the release delay."]),
+    "fps-fixed": dict(title="Sensor frame rate, fixed at flash time", group="Sensor", status="current", family="module", kind="fixed",
+                      what="A frame-rate preset chosen when building: the five frame registers' immediates in scripts B, C, D and copy2.",
+                      cost={"hot path": "+0", "where": "sensor scripts"},
+                      options={"fps-fixed": "a preset name (`ko1 cfg fps-list` explains them; default 20k)"}),
+    "plock": dict(title="Phase lock (plock)", group="Timing", status="experimental", family="module", kind="live",
+                  what="Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, "
+                       "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "
+                       "(on, 80 us at power-up); the lead must stay under half the report period minus 8 us (116 us at 4 kHz).",
+                  cost={"slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65", "elsewhere": "+0"},
+                  settings=["lock", "lock-lead"], commands=["ko1 cfg plockstat"], replaces=["lock", "track"],
+                  notes=["On the mouse since 2026-11-02. The first build cleared at nearly every check (a constant ~-10 us capture-to-clear offset, plus ~5 % one-slot jumps while moving; out/analysis/lean_lock.md section 5).",
+                         "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers."]),
+    "path": dict(title="Direct motion path", group="Timing", status="experimental", family="module", kind="fixed",
+                 what="The read interrupt runs the motion callback itself when wireless, instead of handing the sample to a thread (wired keeps the thread). "
+                      "Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
+                 cost={"sample to queue": "+16 instructions, and no thread switch", "SPI end interrupt": "the callback (~89) moves into it"},
+                 replaces=["the click bundle's live path switch"]),
+    "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
+                       what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
+                            "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "
+                            "nothing even with no debounce. Clicks are reported from the button interrupt and checked at every read tick; the stock debounce "
+                            "engine keeps running, its own report for a fast / safe button is dropped. Needs Speed Click on: this build makes it the factory "
+                            "default (after a factory reset); otherwise `ko1 cfg set speed-click on`.",
+                       cost={"read tick": "+40 with one safe button, +67 with safe + fast (the core polls and filters the non-stock switches)", "press edge": "+26", "elsewhere": "+0"},
+                       options={"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)"},
+                       replaces=["the click bundle's live click-mode switch"],
+                       notes=["Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
+                              "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
+                              "The core is generated for the chosen modes: no mode decoding, no code for a stock button, no division (the legacy core: +92 per read tick with modes on)."]),
+    # ---- legacy: the bundled generator (out/stats_patch.py), the main build
+    "lock": dict(title="Phase lock (legacy)", group="Timing", status="legacy", family="legacy", kind="live",
+                 what="The main build's phase lock: rewrites the read period at a slot end after a frame build, with restore and rescue rules.",
+                 cost={"slot end": "+124 per idle slot end with track on (34 before the stock handler), +128 at a frame build"},
+                 settings=["lock", "lock-lead"], replaced_by=["plock"]),
+    "db": dict(title="Debounce engine and settings area (legacy bundle)", group="Buttons", status="legacy", family="legacy", kind="live",
+               what="Four things in one: live debounce overrides (µs codes), µs button timers, live frame-rate presets, and the saved-settings area (also holds the "
+                    "legacy lock's lead and on/off).",
+               cost={"buttons": "+47 per press edge, +60 per release edge, +22 per release timer", "slot end": "+2..4 through the legacy lock"},
+               settings=["debounce", "fps"], replaced_by=["debounce-fixed", "fps-fixed", "store (planned)", "debounce-live (planned)", "us-timers (planned)", "fps-live (planned)"]),
+    "track": dict(title="Idle tracking (legacy)", group="Timing", status="legacy", family="legacy", kind="live",
+                  what="A second copy of the legacy lock's correction that runs on idle slot ends.",
+                  cost={"slot end": "+30 per idle slot end when on"}, settings=["lock-track"], replaced_by=["plock"]),
+    "click": dict(title="Two-contact click logic (legacy bundle)", group="Buttons", status="legacy", family="legacy", kind="live",
+                  what="Click modes stock / fast / safe and Speed Click handling, plus the live switches for absolute positions, the motion path and set-down smoothing. "
+                       "Needs track only because of how the bundle was built, not functionally.",
+                  cost={"read tick": "+30 (even in stock click mode)", "buttons": "+100 per press edge", "motion": "+32 (abs, path tests)", "slot end": "+16"},
+                  settings=["click-mode", "abs", "path", "set-down-smoothing", "lock-track"],
+                  replaced_by=["click-core", "abs (planned module)", "path", "sds"]),
+    "rx": dict(title="Dock screen status (legacy)", group="Dock", status="legacy", family="legacy", kind="fixed",
+               what="Sends the mouse's status (lock lead, channel) to the dongle's dock screen. Its code sits in cave space laid out for the legacy builds.",
+               cost={"hot path": "+0", "radio": "extra status messages every ~2 s"}, replaced_by=["rx (planned module)"]),
+    "abs": dict(title="Absolute positions, lite (standalone)", group="Motion", status="rejected", family="legacy", kind="fixed",
+                what="Four in-place edits: the stock sums become running totals. Smaller hot path than stock. Pairs only with the dongle's abslite.",
+                cost={"motion": "-5"}, notes=["Rejected on feel (towed on a string); cause unknown, position age the first suspect (plan/15)."]),
+}
+
+PLANNED = {
+    "click-live": dict(title="Two-contact click modes, live", group="Buttons", what="click-core with the mode switchable on the mouse (`ko1 cfg click-mode`), at the cost of its test."),
+    "abs-module": dict(title="Absolute positions (module)", group="Motion", what="Running totals as a module that pairs with the main dongle's abs."),
+    "store": dict(title="Saved settings area", group="Settings", what="The saved block for live settings that must survive power-off; only modules with saved settings need it."),
+    "debounce-live": dict(title="Debounce, live", group="Buttons", what="The debounce times changeable on the mouse (`ko1 cfg set debounce`)."),
+    "us-timers": dict(title="Microsecond button timers", group="Buttons", what="Sub-millisecond debounce resolution (1 ms floor on hardware)."),
+    "fps-live": dict(title="Sensor frame rate, live", group="Sensor", what="Frame-rate presets changeable on the mouse (`ko1 cfg set fps`)."),
+    "rx-module": dict(title="Dock screen status (module)", group="Dock", what="The status feed without the legacy layout."),
+}
+
+DONGLE = {
+    "layout": dict(title="Dock screen layout", group="Screen", status="current", family="dongle", kind="fixed", what="The new layout on the dongle's application core.", cost={"hot path": "+0 (screen core)"}),
+    "abs": dict(title="Absolute positions (dongle)", group="Radio", status="current", family="dongle", kind="fixed",
+                what="Totals frames, per-sample sums and refresh on resend on the radio core. Delta frames (any mouse build without abs) pass as stock.",
+                cost={"dispatcher": "+15 per delta frame, +37 per totals frame"}),
+    "sof": dict(title="SOF phase fix", group="Radio", status="current", family="dongle", kind="fixed",
+                what="The USB interrupt captures the SOF-sync timer itself instead of after the thread hop.", cost={"USB interrupt": "+8"}),
+    "servo": dict(title="Host SOF servo at 4 kHz", group="Radio", status="current", family="dongle", kind="live",
+                  what="The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up.", cost={"USB interrupt": "+18 (with sof)"}),
+    "abslite": dict(title="Absolute positions, lite (dongle)", group="Radio", status="rejected", family="dongle", kind="fixed",
+                    what="The receiver side of the mouse's standalone abs; drops sof and servo.", notes=["Rejected with the mouse's abs lite."]),
+    "fine": dict(title="Fine servo", group="Radio", status="diagnostic", family="dongle", kind="live", what="1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
+                 cost={"radio interrupt": "+34"}),
+    "timelog": dict(title="Dongle timing log", group="Radio", status="diagnostic", family="dongle", kind="live", what="A measurement build (`ko1 cfg rxlog`); excludes servo."),
+}
+
+BUILDS = {
+    "main": dict(profile="ABLODLOCKDBTRACKCLICKRX", status="legacy", what="`ko1 install mouse`: the legacy bundle (fix-a, fix-b, lod, lock, db, track, click, rx). The everyday build until modules replace it."),
+    "minimal": dict(profile="ABLODSDS", status="current", what="fix-a, fix-b, lod, sds: nothing on the report path."),
+    "stock": dict(profile=None, status="current", what="The official firmware (`ko1 install --build stock`)."),
+}
+
+
+def catalog():
+    import ko1_features as kf
+    sys.path.insert(0, os.path.join(HERE, "out"))
+    try:
+        import modbuild
+        mod_opts = {n: m.options for n, m in modbuild.MODULES.items()}
+        mod_cost = {n: m.cost for n, m in modbuild.MODULES.items()}
+    except Exception:  # noqa: BLE001  (frozen exe without the generator's assembler: the catalogue still lists everything)
+        mod_opts, mod_cost = {}, {}
+    out = {"version": CATALOG_VERSION, "updated": UPDATED, "rules": RULES, "statuses": {
+        "current": "use it", "experimental": "use it, not yet confirmed on the mouse", "legacy": "main build / comparison only; use replaced_by",
+        "diagnostic": "measurement builds only", "planned": "not built yet; not selectable", "rejected": "tried and rejected; reference only"},
+        "devices": {}}
+    for dev, table in (("mouse", MOUSE), ("dongle", DONGLE)):
+        reg = kf.REGISTRY[dev]
+        feats = []
+        for fid, e in table.items():
+            r = reg[fid]
+            f = {"id": fid, **{k: e[k] for k in ("title", "group", "status", "family", "kind", "what")},
+                 "selectable": e["status"] in ("current", "experimental"),
+                 "in_main_build": r["main"], "needs": list(r.get("needs", ())), "conflicts": list(r.get("conflicts", ())),
+                 "cost": e.get("cost", {}), "options": e.get("options", {}), "settings": e.get("settings", []), "commands": e.get("commands", []),
+                 "replaces": e.get("replaces", []), "replaced_by": e.get("replaced_by", []), "notes": e.get("notes", [])}
+            if dev == "mouse" and fid in mod_opts:
+                f["module_cost_declared"] = mod_cost[fid]
+            feats.append(f)
+        if dev == "mouse":
+            feats += [{"id": pid, **p, "status": "planned", "family": "module", "selectable": False, "kind": "", "needs": [], "conflicts": [],
+                       "cost": {}, "options": {}, "settings": [], "commands": [], "replaces": [], "replaced_by": [], "notes": [], "in_main_build": False}
+                      for pid, p in PLANNED.items()]
+        out["devices"][dev] = {"features": feats}
+    # live settings -> the features that provide them
+    prov = {}
+    for f in out["devices"]["mouse"]["features"]:
+        for s in f["settings"]:
+            prov.setdefault(s, []).append(f["id"])
+    out["settings"] = [{"name": k, "provided_by": v} for k, v in sorted(prov.items())]
+    out["builds"] = BUILDS
+    out["how_to_build"] = {
+        "cli": "ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,debounce-fixed,plock --mouse-options debounce-fixed.post=6",
+        "check_only": "ko1 features build mouse --mouse-features=... --mouse-options ...   (builds and runs every check, never flashes)",
+        "features_file": {"mouse": {"features": "fix-a,fix-b,lod,sds,fps-fixed", "options": {"fps-fixed": "13.3k"}}},
+        "generator": "out/modbuild.py (modules); out/stats_patch.py (legacy bundle)"}
+    return out
+
+
+def markdown(c):
+    L = [f"# hyperdrako features (catalogue v{c['version']}, {c['updated']})", "",
+         "Generated by `feature_catalog.py` (`ko1 features catalog`). Machine-readable: FEATURES.json. Do not edit by hand.", "", "## Rules", ""]
+    L += [f"* {r}" for r in c["rules"]] + ["", "## Status", ""] + [f"* **{k}**: {v}" for k, v in c["statuses"].items()]
+    for dev, d in c["devices"].items():
+        L += ["", f"## {dev.capitalize()}", "", "| id | status | kind | title | cost | options / settings | replaced by |", "|---|---|---|---|---|---|---|"]
+        for f in d["features"]:
+            cost = "; ".join(f"{k}: {v}" for k, v in f["cost"].items())
+            os_ = ", ".join(list(f["options"]) + [f"`{s}` (live)" for s in f["settings"]])
+            L.append(f"| `{f['id']}` | {f['status']} | {f['kind']} | {f['title']} | {cost} | {os_} | {', '.join(f['replaced_by'])} |")
+        L += [""]
+        for f in d["features"]:
+            L += [f"### `{f['id']}`: {f['title']} ({f['status']})", "", f["what"]]
+            if f["needs"] or f["conflicts"]:
+                L.append(f"\nNeeds: {', '.join(f['needs']) or 'nothing'}. Conflicts: {', '.join(f['conflicts']) or 'none'}.")
+            for k, v in f["options"].items():
+                L.append(f"\n* option `{k}`: {v}")
+            for n in f["notes"]:
+                L.append(f"\n* {n}")
+            L.append("")
+    L += ["## Live settings and what provides them", "", "| `ko1 cfg` setting | provided by |", "|---|---|"]
+    L += [f"| `{s['name']}` | {', '.join(s['provided_by'])} |" for s in c["settings"]]
+    L += ["", "## Builds", "", "| name | profile | status | what |", "|---|---|---|---|"]
+    L += [f"| {k} | {v['profile'] or '(official)'} | {v['status']} | {v['what']} |" for k, v in c["builds"].items()]
+    L += ["", "## How to build", "", "```", c["how_to_build"]["cli"], c["how_to_build"]["check_only"], "```", "",
+          "Features file: `" + json.dumps(c["how_to_build"]["features_file"]) + "`", ""]
+    return "\n".join(L)
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--md", action="store_true")
+    ap.add_argument("--write", action="store_true", help="write FEATURES.json and FEATURES.md next to this file")
+    a = ap.parse_args(argv)
+    c = catalog()
+    if a.write:
+        with open(os.path.join(HERE, "FEATURES.json"), "w") as f:
+            json.dump(c, f, indent=1)
+            f.write("\n")
+        with open(os.path.join(HERE, "FEATURES.md"), "w") as f:
+            f.write(markdown(c))
+        print("wrote FEATURES.json, FEATURES.md")
+    elif a.md:
+        print(markdown(c))
+    else:
+        print(json.dumps(c, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

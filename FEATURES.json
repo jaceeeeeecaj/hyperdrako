@@ -1,0 +1,938 @@
+{
+ "version": 1,
+ "updated": "2026-11-02",
+ "rules": [
+  "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
+  "Never offer legacy features for a new selection. They exist for the main build (ABLODLOCKDBTRACKCLICKRX) and for A/B comparison; `replaced_by` names what to use instead.",
+  "Modules and legacy features cannot be mixed in one build (the registry's conflicts refuse it).",
+  "`fixed` options are chosen at flash time: changing one means building and flashing again. There is no setting on the mouse for them, and they cost nothing at run time.",
+  "`live` settings are changed on the running mouse (`ko1 cfg set NAME VALUE`, or the panel). Each one keeps a test on its code path; the cost column says how much.",
+  "A setting is only shown when the connected firmware has the feature that provides it (`provided_by` in `settings`).",
+  "Names: `debounce-fixed` / `fps-fixed` are flash-time modules. The `ko1 cfg` settings named `debounce` and `fps` are the live ones of the legacy `db` bundle. They are different things.",
+  "Costs are executed instructions against stock, measured with work/hotpath_ledger.py at 4 kHz with the link up. A slot end happens 8000 times a second at 4 kHz.",
+  "Planned features are not selectable. Do not substitute a legacy feature for a planned one without saying so."
+ ],
+ "statuses": {
+  "current": "use it",
+  "experimental": "use it, not yet confirmed on the mouse",
+  "legacy": "main build / comparison only; use replaced_by",
+  "diagnostic": "measurement builds only",
+  "planned": "not built yet; not selectable",
+  "rejected": "tried and rejected; reference only"
+ },
+ "devices": {
+  "mouse": {
+   "features": [
+    {
+     "id": "fix-a",
+     "title": "DPI downshift fix A",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Stops the sensor from dropping its DPI after a pause: the downshift DPI registers 0x4E/0x4F/0x51/0x52 are set high in every mode script.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts (mode or DPI change)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "fix-b",
+     "title": "DPI downshift fix B",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The second part of the same fix: sensor register 0x0544 = 0x45 in every mode script.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "lod",
+     "title": "Lift-off distance control",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "live",
+     "what": "Any raw lift-off code and the panel presets, saved per profile by the stock settings store, plus the sensor poke / peek tools.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "settings commands (the research handlers rewritten in place)"
+     },
+     "options": {},
+     "settings": [
+      "lod",
+      "lod-mm",
+      "lod-raw"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "sds",
+     "title": "Short set-down window",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The shorter set-down window (page 0x0C reg 0x4D 0x90 -> 0x02, what the 1 kHz script already uses) as immediates in scripts B, C, D.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live set-down-smoothing switch"
+     ],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
+     "id": "debounce-fixed",
+     "title": "Debounce, fixed at flash time",
+     "group": "Buttons",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The four debounce times (press defer, release defer, press lockout, release lockout) chosen when building. The profile loader stores them instead of the profile's values; the stock getters and the stock debounce engine run unchanged. The vendor's longer press delay while the mouse is lifted is kept. Default: the press is reported at the first edge (pre 0) and the panel's debounce value moves to the release.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "buttons": "+0 (same getters as stock)"
+     },
+     "options": {
+      "debounce-fixed.pre": "press defer: stock | 0..100 ms (default 0)",
+      "debounce-fixed.post": "release defer: stock | panel | 0..100 ms (default panel)",
+      "debounce-fixed.plock": "lockout after a press: stock | 0..100 ms (default stock)",
+      "debounce-fixed.relock": "lockout after a release: stock | 0..100 ms (default stock)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Whole milliseconds only; sub-ms values need the planned debounce-live + us-timers.",
+      "The panel's debounce setting still exists; with post = panel it sets the release delay."
+     ],
+     "module_cost_declared": "+0 (the stock getters, the stock engine; only the loader's immediates change)"
+    },
+    {
+     "id": "fps-fixed",
+     "title": "Sensor frame rate, fixed at flash time",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "A frame-rate preset chosen when building: the five frame registers' immediates in scripts B, C, D and copy2.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {
+      "fps-fixed": "a preset name (`ko1 cfg fps-list` explains them; default 20k)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
+     "id": "plock",
+     "title": "Phase lock (plock)",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "live",
+     "what": "Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved (on, 80 us at power-up); the lead must stay under half the report period minus 8 us (116 us at 4 kHz).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65",
+      "elsewhere": "+0"
+     },
+     "options": {},
+     "settings": [
+      "lock",
+      "lock-lead"
+     ],
+     "commands": [
+      "ko1 cfg plockstat"
+     ],
+     "replaces": [
+      "lock",
+      "track"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "On the mouse since 2026-11-02. The first build cleared at nearly every check (a constant ~-10 us capture-to-clear offset, plus ~5 % one-slot jumps while moving; out/analysis/lean_lock.md section 5).",
+      "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers."
+     ],
+     "module_cost_declared": "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
+    },
+    {
+     "id": "path",
+     "title": "Direct motion path",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The read interrupt runs the motion callback itself when wireless, instead of handing the sample to a thread (wired keeps the thread). Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "sample to queue": "+16 instructions, and no thread switch",
+      "SPI end interrupt": "the callback (~89) moves into it"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live path switch"
+     ],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "sample to queue +16 (and no thread switch); the callback moves into the SPI-end interrupt"
+    },
+    {
+     "id": "click-core",
+     "title": "Two-contact click modes, fixed at flash time",
+     "group": "Buttons",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top (NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds nothing even with no debounce. Clicks are reported from the button interrupt and checked at every read tick; the stock debounce engine keeps running, its own report for a fast / safe button is dropped. Needs Speed Click on: this build makes it the factory default (after a factory reset); otherwise `ko1 cfg set speed-click on`.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "read tick": "+40 with one safe button, +67 with safe + fast (the core polls and filters the non-stock switches)",
+      "press edge": "+26",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "click-core.left": "fast | safe | stock (default safe)",
+      "click-core.right": "fast | safe | stock (default safe)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live click-mode switch"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
+      "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
+      "The core is generated for the chosen modes: no mode decoding, no code for a stock button, no division (the legacy core: +92 per read tick with modes on)."
+     ],
+     "module_cost_declared": "read tick +~60 (the core polls and filters the non-stock switches at every read), press edge +~40; nothing else"
+    },
+    {
+     "id": "lock",
+     "title": "Phase lock (legacy)",
+     "group": "Timing",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "The main build's phase lock: rewrites the read period at a slot end after a frame build, with restore and rescue rules.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "slot end": "+124 per idle slot end with track on (34 before the stock handler), +128 at a frame build"
+     },
+     "options": {},
+     "settings": [
+      "lock",
+      "lock-lead"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "plock"
+     ],
+     "notes": []
+    },
+    {
+     "id": "db",
+     "title": "Debounce engine and settings area (legacy bundle)",
+     "group": "Buttons",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "Four things in one: live debounce overrides (\u00b5s codes), \u00b5s button timers, live frame-rate presets, and the saved-settings area (also holds the legacy lock's lead and on/off).",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "buttons": "+47 per press edge, +60 per release edge, +22 per release timer",
+      "slot end": "+2..4 through the legacy lock"
+     },
+     "options": {},
+     "settings": [
+      "debounce",
+      "fps"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "debounce-fixed",
+      "fps-fixed",
+      "store (planned)",
+      "debounce-live (planned)",
+      "us-timers (planned)",
+      "fps-live (planned)"
+     ],
+     "notes": []
+    },
+    {
+     "id": "track",
+     "title": "Idle tracking (legacy)",
+     "group": "Timing",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "A second copy of the legacy lock's correction that runs on idle slot ends.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "lock",
+      "db"
+     ],
+     "conflicts": [],
+     "cost": {
+      "slot end": "+30 per idle slot end when on"
+     },
+     "options": {},
+     "settings": [
+      "lock-track"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "plock"
+     ],
+     "notes": []
+    },
+    {
+     "id": "click",
+     "title": "Two-contact click logic (legacy bundle)",
+     "group": "Buttons",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "Click modes stock / fast / safe and Speed Click handling, plus the live switches for absolute positions, the motion path and set-down smoothing. Needs track only because of how the bundle was built, not functionally.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "track"
+     ],
+     "conflicts": [],
+     "cost": {
+      "read tick": "+30 (even in stock click mode)",
+      "buttons": "+100 per press edge",
+      "motion": "+32 (abs, path tests)",
+      "slot end": "+16"
+     },
+     "options": {},
+     "settings": [
+      "click-mode",
+      "abs",
+      "path",
+      "set-down-smoothing",
+      "lock-track"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "click-core",
+      "abs (planned module)",
+      "path",
+      "sds"
+     ],
+     "notes": []
+    },
+    {
+     "id": "rx",
+     "title": "Dock screen status (legacy)",
+     "group": "Dock",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "fixed",
+     "what": "Sends the mouse's status (lock lead, channel) to the dongle's dock screen. Its code sits in cave space laid out for the legacy builds.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "lock",
+      "db",
+      "fix-a",
+      "fix-b",
+      "lod"
+     ],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "radio": "extra status messages every ~2 s"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "rx (planned module)"
+     ],
+     "notes": []
+    },
+    {
+     "id": "abs",
+     "title": "Absolute positions, lite (standalone)",
+     "group": "Motion",
+     "status": "rejected",
+     "family": "legacy",
+     "kind": "fixed",
+     "what": "Four in-place edits: the stock sums become running totals. Smaller hot path than stock. Pairs only with the dongle's abslite.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "fix-a",
+      "fix-b",
+      "lod",
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx"
+     ],
+     "cost": {
+      "motion": "-5"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Rejected on feel (towed on a string); cause unknown, position age the first suspect (plan/15)."
+     ]
+    },
+    {
+     "id": "click-live",
+     "title": "Two-contact click modes, live",
+     "group": "Buttons",
+     "what": "click-core with the mode switchable on the mouse (`ko1 cfg click-mode`), at the cost of its test.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "abs-module",
+     "title": "Absolute positions (module)",
+     "group": "Motion",
+     "what": "Running totals as a module that pairs with the main dongle's abs.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "store",
+     "title": "Saved settings area",
+     "group": "Settings",
+     "what": "The saved block for live settings that must survive power-off; only modules with saved settings need it.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "debounce-live",
+     "title": "Debounce, live",
+     "group": "Buttons",
+     "what": "The debounce times changeable on the mouse (`ko1 cfg set debounce`).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "us-timers",
+     "title": "Microsecond button timers",
+     "group": "Buttons",
+     "what": "Sub-millisecond debounce resolution (1 ms floor on hardware).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "fps-live",
+     "title": "Sensor frame rate, live",
+     "group": "Sensor",
+     "what": "Frame-rate presets changeable on the mouse (`ko1 cfg set fps`).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "rx-module",
+     "title": "Dock screen status (module)",
+     "group": "Dock",
+     "what": "The status feed without the legacy layout.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    }
+   ]
+  },
+  "dongle": {
+   "features": [
+    {
+     "id": "layout",
+     "title": "Dock screen layout",
+     "group": "Screen",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The new layout on the dongle's application core.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0 (screen core)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "abs",
+     "title": "Absolute positions (dongle)",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "Totals frames, per-sample sums and refresh on resend on the radio core. Delta frames (any mouse build without abs) pass as stock.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "dispatcher": "+15 per delta frame, +37 per totals frame"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "sof",
+     "title": "SOF phase fix",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The USB interrupt captures the SOF-sync timer itself instead of after the thread hop.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [
+      "abs"
+     ],
+     "conflicts": [],
+     "cost": {
+      "USB interrupt": "+8"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "servo",
+     "title": "Host SOF servo at 4 kHz",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "live",
+     "what": "The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [
+      "sof"
+     ],
+     "conflicts": [
+      "timelog"
+     ],
+     "cost": {
+      "USB interrupt": "+18 (with sof)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "abslite",
+     "title": "Absolute positions, lite (dongle)",
+     "group": "Radio",
+     "status": "rejected",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The receiver side of the mouse's standalone abs; drops sof and servo.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abs",
+      "sof",
+      "servo",
+      "fine",
+      "timelog"
+     ],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Rejected with the mouse's abs lite."
+     ]
+    },
+    {
+     "id": "fine",
+     "title": "Fine servo",
+     "group": "Radio",
+     "status": "diagnostic",
+     "family": "dongle",
+     "kind": "live",
+     "what": "1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "servo"
+     ],
+     "conflicts": [],
+     "cost": {
+      "radio interrupt": "+34"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "timelog",
+     "title": "Dongle timing log",
+     "group": "Radio",
+     "status": "diagnostic",
+     "family": "dongle",
+     "kind": "live",
+     "what": "A measurement build (`ko1 cfg rxlog`); excludes servo.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "sof"
+     ],
+     "conflicts": [
+      "servo"
+     ],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    }
+   ]
+  }
+ },
+ "settings": [
+  {
+   "name": "abs",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "click-mode",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "debounce",
+   "provided_by": [
+    "db"
+   ]
+  },
+  {
+   "name": "fps",
+   "provided_by": [
+    "db"
+   ]
+  },
+  {
+   "name": "lock",
+   "provided_by": [
+    "plock",
+    "lock"
+   ]
+  },
+  {
+   "name": "lock-lead",
+   "provided_by": [
+    "plock",
+    "lock"
+   ]
+  },
+  {
+   "name": "lock-track",
+   "provided_by": [
+    "track",
+    "click"
+   ]
+  },
+  {
+   "name": "lod",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "lod-mm",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "lod-raw",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "path",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "set-down-smoothing",
+   "provided_by": [
+    "click"
+   ]
+  }
+ ],
+ "builds": {
+  "main": {
+   "profile": "ABLODLOCKDBTRACKCLICKRX",
+   "status": "legacy",
+   "what": "`ko1 install mouse`: the legacy bundle (fix-a, fix-b, lod, lock, db, track, click, rx). The everyday build until modules replace it."
+  },
+  "minimal": {
+   "profile": "ABLODSDS",
+   "status": "current",
+   "what": "fix-a, fix-b, lod, sds: nothing on the report path."
+  },
+  "stock": {
+   "profile": null,
+   "status": "current",
+   "what": "The official firmware (`ko1 install --build stock`)."
+  }
+ },
+ "how_to_build": {
+  "cli": "ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,debounce-fixed,plock --mouse-options debounce-fixed.post=6",
+  "check_only": "ko1 features build mouse --mouse-features=... --mouse-options ...   (builds and runs every check, never flashes)",
+  "features_file": {
+   "mouse": {
+    "features": "fix-a,fix-b,lod,sds,fps-fixed",
+    "options": {
+     "fps-fixed": "13.3k"
+    }
+   }
+  },
+  "generator": "out/modbuild.py (modules); out/stats_patch.py (legacy bundle)"
+ }
+}

@@ -20,6 +20,7 @@ ko1 install dongle
 ko1 install all        # mouse first, then the dongle; stops at the first problem
 ko1 install all --dry-run   # fetch, build and check everything, touch no device
 ko1 install mouse --mouse-features=-click,-track   # switch ANY patch off (also --dongle-features, --features-file): README_features.md
+ko1 features catalog                               # every feature: current / experimental / legacy / planned, cost, options, settings (FEATURES.md, FEATURES.json)
 ```
 
 For each device it fetches the official firmware if it is missing (SHA-256 checked), builds and checks the patch, reads the device's version (read only), then asks for `YES`, backs up what is on the device into `backups/<device>-<time>` (and says whether the backup is identical to the official firmware), flashes and verifies. The pointer is dead while the mouse is in the bootloader; keep a keyboard handy. `--yes` skips the question, `--no-backup` skips the backup, `--screen-timeout off|90|10m|2h` sets how long the dock screen stays on after the last dock button press (dongle only; default and stock 5 minutes; `off` = it never sleeps by itself, the CE button still sleeps it; built into the dongle's app image with a few checked edits, so install again to change it), `--build NAME` installs a diagnostic mouse build instead (`ko1 install --list-builds`: `chan`, `sync`, `lat`, `pinlog`, `radiolog`; each is a measuring tool, `ko1 install mouse` puts the main build back), `--clock 128|256|320` builds the chosen global clock (the chip's fabric, MRAM and fast peripherals; stock 64 MHz, experimental, see [plan/11](plan/11-power-and-clocks.md)) into the firmware being installed (one checked byte per image; to change it, install again), `--skip-tests` builds without the independent checks (no unicorn / capstone / keystone needed; the files are then not verified, though the flash still verifies what it wrote against the file) and prints a warning. The builds `install` uses are `MAIN_MOUSE` and `MAIN_DONGLE` at the top of the install section of `ko1.py`.
@@ -80,6 +81,7 @@ then open that build's quick start below: build, flash and configure, nothing el
 | Build | Contents | Quick start | Expected SHA-256 (start) |
 |---|---|---|---|
 | **ABLODLOCKDBTRACKCLICKRX** | **Recommended (mouse).** Everything saved on the mouse: downshift fix, LOD, phase lock with idle tracking, click modes, debounce, frame-rate presets (including `13.3k-b`), Speed Click on by default after a factory reset, set-down smoothing, direct motion path, absolute positions, dock status feed. `ABLODLOCKDBTRACKCLICK` is the same without the dock feed. See [README_click.md](README_click.md) and [README_ko1_cfg.md](README_ko1_cfg.md) | `ko1 patch ABLODLOCKDBTRACKCLICKRX …` | `4a3ea3ad…` (non-RX `5bf708fa…`) |
+| *plock + path (experimental; on the mouse since 2026-11-02, corrections far above the drift rate: under investigation, out/analysis/lean_lock.md)* | `ABLODSDSPLOCKPATH`: ABLODSDS (downshift fix, LOD, shorter set-down window) plus the lean phase lock (idle tracking included, +9 instructions per radio slot end against +124 in the recommended build) and the direct motion path, all always on. No click modes, debounce presets, abs or dock feed; lock lead live only. `ABLODSDSPLOCK` is the same without the direct path. An A/B candidate against the recommended build: [out/analysis/lean_lock.md](out/analysis/lean_lock.md) | `ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,plock,path` | `f124a387…` (no path `91d33ac9…`) |
 | *Diagnostic builds* | `ABLODLOCKDBPINLOG` (button pins), `ABLODLOCKDBRADIOLOG` (radio slots), `ABLODLOCKDBTRACKCLICKSYNC[RX]` (sync counter), `ABLODLOCKDBTRACKCLICKLAT[RX]` (software-delay histograms), `ABLODLOCKDBTRACKCLICKCHAN[RX]` (sends and unacked sends per hop-list channel, `ko1 cfg channels`). Kept as files; the test suite no longer re-checks them | see their READMEs | `70f8cc56…`, `36ca6502…`, `6c4b5707…`, `848f2851…`, `1a7f36bc…` |
 | *Archived* | `ABLODDB`, `ABLODLOCKDB`, `ABLODLOCKDBRX`, `ABLODLOCKDBTRACK`, `ABLODLOCKDBTRACKRX` (superseded by the click builds) were moved to `out/archive/` and are no longer built or tested; their quick-start sections below are historical | | |
 | ABLODSTATSDB | ABLODLOCKDB + telemetry, for measuring. Lock settings are live only (no code room to save them) | [ABLODSTATSDB](#ablodstatsdb-quick-start) | `a97f349e…` |
@@ -488,7 +490,7 @@ applied now to the active mode (Hyper)
 
 ### Phase lock (LOCK builds)
 
-Saved on the mouse in ABLODLOCKDB; live only (back to on, 80 µs at power-up) in ABLODLOCK, ABLODSTATS and ABLODSTATSDB.
+Saved on the mouse in ABLODLOCKDB; live only (back to on, 80 µs at power-up) in ABLODLOCK, ABLODSTATS, ABLODSTATSDB and the plock builds (`ABLODSDSPLOCK[PATH]`, where the lead must stay under half the report period minus 8 µs: 116 µs at 4 kHz; above it the lock is off at that rate, and `ko1 cfg plockstat` shows its corrections).
 
 ```text
 PS> .\ko1 cfg get lock
