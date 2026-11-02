@@ -32,6 +32,8 @@ import rx_abs_patch as ra  # noqa: E402
 import rx_timelog_patch as tl  # noqa: E402
 
 PROFILE = "RXSERVO"
+BASE = "sof"                                        # the radio-core base the servo sits on: "sof" (RXABSSOF, with abs: RXSERVO) or "sofonly" (RXSOF, no abs: RXSOFSERVO);
+                                                    # set by --base (2026-11-02: the dongle split, so a mouse that sends deltas costs nothing in the dispatcher)
 TIMER = ra.SOF_TIMER
 CC1, CC2, CC5 = 0x544, 0x548, 0x554
 RAM_DELTA = 0x14F3C2E4
@@ -59,7 +61,7 @@ def tail_lines(broken=None, default_on=True):
     mod = 256 if broken == "modulo" else 250
     return [
         # SOF hook, level 4: as RXABSSOF, then the shift. Exit registers as the plain hook; ip clobbered.
-        "rs_sof:", "push {lr}", f"bl #{ra.sof_addr():#x}", "push {r0, r1}", *imm("ip", TIMER), f"ldr.w r0, [ip, #{CC5:#x}]", "lsrs r0, r0, #8", "beq rs_x",
+        "rs_sof:", "push {lr}", f"bl #{ra.sof_addr(BASE):#x}", "push {r0, r1}", *imm("ip", TIMER), f"ldr.w r0, [ip, #{CC5:#x}]", "lsrs r0, r0, #8", "beq rs_x",
         f"ldr.w r1, [ip, #{CC1:#x}]", "add r1, r0", f"cmp.w r1, #{mod}", "blo rs_y", f"sub.w r1, r1, #{mod}", "rs_y:", f"str.w r1, [ip, #{CC1:#x}]", "rs_x:", "pop {r0, r1}", "pop {pc}",
         # link-up, radio interrupt: only reached once per link
         "rs_gate:", *imm("r3", RATE), "ldrb r3, [r3]", "cmp r3, #0x80", "beq rs_go", f"cmp r3, #{code:#x}", "bne rs_ret", *imm("r3", TIMER), f"ldr.w r3, [r3, #{CC5:#x}]",
@@ -78,11 +80,12 @@ def tail_lines(broken=None, default_on=True):
 
 
 def tail_addr():
-    return tl.tail_addr()
+    return tl.tail_addr() if BASE == "sof" else (ra.CAVE + len(ra.cave_bytes("sofonly")) + 3) & ~3
 
 
 def name(default_on):
-    return PROFILE if default_on else PROFILE + "OFF"
+    p = PROFILE if BASE == "sof" else "RXSOFSERVO"
+    return p if default_on else p + "OFF"
 
 
 def stored(default_on=True):
@@ -102,7 +105,7 @@ def assemble(broken=None, fresh=False, default_on=True):
 
 
 def build(stock, broken=None, fresh=False, default_on=True):
-    img = bytearray(ra.build_image(stock, "sof"))
+    img = bytearray(ra.build_image(stock, BASE))
     b = ra.IMAGE_BASE
     code, labels = assemble(broken, fresh, default_on)
     if tail_addr() + len(code) > ra.CAVE_END:
@@ -116,7 +119,7 @@ def build(stock, broken=None, fresh=False, default_on=True):
         img[o:o + len(new)] = new
         edits.append({"address": f"0x{addr:08X}", "expected_old_bytes": old.hex(), "new_bytes": new.hex(), "reason": why})
 
-    edit(ra.SOF_ISR_SITE, ra.bl_bytes(ra.SOF_ISR_SITE, ra.sof_addr()), ra.bl_bytes(ra.SOF_ISR_SITE, labels["rs_sof"]), "SOF interrupt: the capture, then the shift")
+    edit(ra.SOF_ISR_SITE, ra.bl_bytes(ra.SOF_ISR_SITE, ra.sof_addr(BASE)), ra.bl_bytes(ra.SOF_ISR_SITE, labels["rs_sof"]), "SOF interrupt: the capture, then the shift")
     edit(SITE_BNE, BNE_OLD, NOP, "link-up: the rate test moves into rs_gate")
     edit(SITE_START, struct.pack("<I", START_FN | 1), struct.pack("<I", labels["rs_gate"] | 1), "veneer literal: link-up goes through rs_gate")
     edit(SITE_CMD, ra.bl_bytes(SITE_CMD, STOCK_GROUP6), ra.bl_bytes(SITE_CMD, labels["rs_cmd"]), "protocol thread, group 6: the setting, else the stock handler")
@@ -126,7 +129,7 @@ def build(stock, broken=None, fresh=False, default_on=True):
 
 def spec_for(stock, default_on=True):
     img, edits, code, labels = build(stock, fresh=True, default_on=default_on)
-    return {"profile": name(default_on) + "_RAD", "default_on": default_on, "image_base": f"0x{ra.IMAGE_BASE:08X}", "stock_sha256": ra.STOCK_SHA, "base": "RXABSSOF", "edits_over_rxabssof": edits,
+    return {"profile": name(default_on) + "_RAD", "default_on": default_on, "image_base": f"0x{ra.IMAGE_BASE:08X}", "stock_sha256": ra.STOCK_SHA, "base": "RXABSSOF" if BASE == "sof" else "RXSOF", "edits_over_rxabssof": edits,
             "tail": {"address": f"0x{tail_addr():08X}", "bytes": code.hex(), "length": len(code)}, "image_sha256": hashlib.sha256(img).hexdigest(), "image_length": len(img),
             "labels": {k: hex(v) for k, v in labels.items()}}
 
@@ -179,11 +182,11 @@ def check(args, img, verbose=True):
     setting = lambda on, shift=0: (int(on) ^ int(default_on)) | shift << 8      # what CC5 holds for that state
     code, labels = assemble(fresh=getattr(args, "mutant", None) is None and stored(default_on) is None, default_on=default_on)
     labels = getattr(args, "labels", labels)
-    base_img = ra.build_image(load(args.stock), "sof")
+    base_img = ra.build_image(load(args.stock), BASE)
     sites = [(ra.SOF_ISR_SITE, 4), (SITE_BNE, 2), (SITE_START, 4), (SITE_CMD, 4)]
     for i in range(len(base_img)):
         if img[i] != base_img[i] and not any(a - ra.IMAGE_BASE <= i < a - ra.IMAGE_BASE + n for a, n in sites):
-            F(f"differs from RXABSSOF outside the sites at {ra.IMAGE_BASE + i:#x}")
+            F(f"differs from {'RXABSSOF' if BASE == 'sof' else 'RXSOF'} outside the sites at {ra.IMAGE_BASE + i:#x}")
             break
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     tail = tail_addr()
@@ -191,7 +194,7 @@ def check(args, img, verbose=True):
     for i in Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS).disasm(img[tail - ra.IMAGE_BASE:], tail):      # keystone mis-encodes `beq.w #absolute`: every target is checked
         if i.mnemonic.rstrip(".w").startswith(("b", "cb")) and "#" in i.op_str and i.mnemonic not in ("bic", "bics", "bfc", "bfi", "bx", "blx"):
             t = int(i.op_str.split("#")[1], 16)
-            if not (tail <= t < tail + size or t in (ra.sof_addr(), START_FN, STOP_FN, STOCK_GROUP6)):
+            if not (tail <= t < tail + size or t in (ra.sof_addr(BASE), START_FN, STOP_FN, STOCK_GROUP6)):
                 F(f"branch at {i.address:#x} to {t:#x}")
     n = 0
     d = Emu(img, labels, guard=False).d
@@ -339,7 +342,11 @@ def main(argv=None):
     p.add_argument("patched")
     p.add_argument("--off", action="store_true")
     p.add_argument("--mutations", action="store_true")
+    for p_ in sub.choices.values():
+        p_.add_argument("--base", choices=("sof", "sofonly"), default="sof", help="sof: on RXABSSOF (RXSERVO); sofonly: on RXSOF, no abs (RXSOFSERVO)")
     a = ap.parse_args(argv)
+    global BASE
+    BASE = a.base
     if a.cmd == "spec":
         out = a.output or os.path.join(HERE, f"patch_spec_{name(not a.off)}_RAD.json")
         open(out, "w").write(json.dumps(spec_for(load(a.stock), not a.off), indent=1) + "\n")

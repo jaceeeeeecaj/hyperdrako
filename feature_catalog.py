@@ -124,18 +124,24 @@ PLANNED = {
     "debounce-live": dict(title="Debounce, live", group="Buttons", what="The debounce times changeable on the mouse (`ko1 cfg set debounce`)."),
     "us-timers": dict(title="Microsecond button timers", group="Buttons", what="Sub-millisecond debounce resolution (1 ms floor on hardware)."),
     "fps-live": dict(title="Sensor frame rate, live", group="Sensor", what="Frame-rate presets changeable on the mouse (`ko1 cfg set fps`)."),
+    "anti-slam": dict(title="Anti-slam for clicks", group="Buttons", what="Suppress (defer) presses for a window after the mouse lands, so a slam does not click; never drops a real click. Task: AGENT_TASK_anti_slam.md."),
     "rx-module": dict(title="Dock screen status (module)", group="Dock", what="The status feed without the legacy layout."),
 }
 
 DONGLE = {
     "layout": dict(title="Dock screen layout", group="Screen", status="current", family="dongle", kind="fixed", what="The new layout on the dongle's application core.", cost={"hot path": "+0 (screen core)"}),
     "abs": dict(title="Absolute positions (dongle)", group="Radio", status="current", family="dongle", kind="fixed",
-                what="Totals frames, per-sample sums and refresh on resend on the radio core. Delta frames (any mouse build without abs) pass as stock.",
-                cost={"dispatcher": "+15 per delta frame, +37 per totals frame"}),
+                what="The receiving half of absolute positions: a frame with header bit 3 carries running totals and is turned back into a delta (a lost frame "
+                     "then costs no counts). Delta frames (every mouse build without abs: the modules, stock) pass as stock. Pairing: a mouse that sends totals "
+                     "NEEDS this; this does not need anything on the mouse. Independent of sof and servo since 2026-11-02: leave it out with a delta-only mouse.",
+                cost={"dispatcher (radio thread)": "+15 per delta frame, +37 per totals frame; +0 when left out"},
+                notes=["With a module mouse (no abs) it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO)."]),
     "sof": dict(title="SOF phase fix", group="Radio", status="current", family="dongle", kind="fixed",
-                what="The USB interrupt captures the SOF-sync timer itself instead of after the thread hop.", cost={"USB interrupt": "+8"}),
+                what="The USB interrupt captures the SOF-sync timer itself instead of after the thread hop. Needs nothing else (before 2026-11-02 it was built on abs).",
+                cost={"USB interrupt": "+8 per SOF"}),
     "servo": dict(title="Host SOF servo at 4 kHz", group="Radio", status="current", family="dongle", kind="live",
-                  what="The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up.", cost={"USB interrupt": "+18 (with sof)"}),
+                  what="The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up. Needs sof (it shifts sof's capture); with or without abs.",
+                  cost={"USB interrupt": "+18 per SOF (with sof)"}),
     "abslite": dict(title="Absolute positions, lite (dongle)", group="Radio", status="rejected", family="dongle", kind="fixed",
                     what="The receiver side of the mouse's standalone abs; drops sof and servo.", notes=["Rejected with the mouse's abs lite."]),
     "fine": dict(title="Fine servo", group="Radio", status="diagnostic", family="dongle", kind="live", what="1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
@@ -146,6 +152,7 @@ DONGLE = {
 BUILDS = {
     "main": dict(profile="ABLODLOCKDBTRACKCLICKRX", status="legacy", what="`ko1 install mouse`: the legacy bundle (fix-a, fix-b, lod, lock, db, track, click, rx). The everyday build until modules replace it."),
     "minimal": dict(profile="ABLODSDS", status="current", what="fix-a, fix-b, lod, sds: nothing on the report path."),
+    "dongle-noabs": dict(profile="RXLAYOUT + RXSOFSERVO", status="current", what="The dongle for a mouse without abs (every module build): layout, sof, servo; the dispatcher stays stock."),
     "stock": dict(profile=None, status="current", what="The official firmware (`ko1 install --build stock`)."),
 }
 

@@ -52,10 +52,10 @@ DONGLE = {
     "layout": dict(what="dock screen layout (application core)", needs=(), main=True),
     "abs": dict(what="absolute positions on the radio core: totals frames, per-sample sums, refresh on resend", needs=(), main=True),
     "abslite": dict(what="the receiver side of the mouse's standalone `abs` (radio core); stock application core. Must be flashed with it", needs=(), conflicts=("abs", "sof", "servo", "fine", "timelog"), main=False),
-    "sof": dict(what="SOF phase fix: the USB interrupt captures the SOF-sync timer itself instead of after the thread hop", needs=("abs",), main=True),
+    "sof": dict(what="SOF phase fix: the USB interrupt captures the SOF-sync timer itself instead of after the thread hop (independent of abs since 2026-11-02: without abs the dispatcher stays stock)", needs=(), main=True),
     "servo": dict(what="the stock host-SOF servo at 4 kHz as a live setting (`ko1 cfg rxservo`); on from power-up unless --servo off", needs=("sof",), conflicts=("timelog",), main=True),
-    "fine": dict(what="fine servo: holds the arrival phase with 1 us corrections, at 4 kHz, as a live setting that is off until `ko1 cfg rxservo fine on`; emulation only", needs=("servo",), main=False),
-    "timelog": dict(what="dongle timing log (a measurement build: `ko1 cfg rxlog`)", needs=("sof",), conflicts=("servo",), main=False),
+    "fine": dict(what="fine servo: holds the arrival phase with 1 us corrections, at 4 kHz, as a live setting that is off until `ko1 cfg rxservo fine on`; emulation only", needs=("servo", "abs"), main=False),
+    "timelog": dict(what="dongle timing log (a measurement build: `ko1 cfg rxlog`)", needs=("sof", "abs"), conflicts=("servo",), main=False),
 }
 REGISTRY = {"mouse": MOUSE, "dongle": DONGLE}
 MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "click-core"})     # what out/modbuild.py composes: any subset with one of the module-only parts
@@ -365,9 +365,12 @@ def dongle_plan(on, servo="on"):
     tier = "timelog" if "timelog" in on else "fine" if "fine" in on else "servo" if "servo" in on else "sof" if "sof" in on else "abs" if "abs" in on else None
     if tier is None:
         return {"layout": layout, "tier": None, "profile": "RXLAYOUT", "rad": None}
+    noabs = "abs" not in on                          # the SOF fix and the servo without abs: the dispatcher stays stock (RXSOF, RXSOFSERVO)
     if tier in ("servo", "fine", "timelog"):
-        prof = "RXTIMELOG" if tier == "timelog" else ("RXFINE" if tier == "fine" else "RXSERVO") + ("" if servo == "on" else "OFF")
+        prof = "RXTIMELOG" if tier == "timelog" else ("RXFINE" if tier == "fine" else "RXSOFSERVO" if noabs else "RXSERVO") + ("" if servo == "on" else "OFF")
         return {"layout": layout, "tier": tier, "profile": prof, "rad": prof}
+    if tier == "sof" and noabs:
+        return {"layout": layout, "tier": "sof", "profile": ("RXLAYOUT" if layout else "RX") + "SOF", "rad": "RXSOF"}
     prof = ("RXLAYOUT" if layout else "RX") + ("ABSSOF" if tier == "sof" else "ABS")
     rad = "RXABSSOF" if tier == "sof" else "RXABS"
     return {"layout": layout, "tier": tier, "profile": prof, "rad": rad}

@@ -38,7 +38,8 @@ RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the 
             "921b7583c57d3a06a57af643e37229f75d2bf23546c56d6bc639f4b34bb99c08"),
 }
 # each is out/patch_spec_<NAME>_APP.json and/or out/patch_spec_<NAME>_RAD.json; a missing one = that core stays stock
-RX_PROFILES = ("RXCANARY", "RXSCREEN", "RXLAYOUT", "RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF", "RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE")
+RX_PROFILES = ("RXCANARY", "RXSCREEN", "RXLAYOUT", "RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF", "RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE",
+               "RXSOF", "RXLAYOUTSOF", "RXSOFSERVO", "RXSOFSERVOOFF")       # (RXSOF*: the SOF fix and the servo without abs: the dispatcher stays stock)
 
 
 def base_dir():
@@ -193,16 +194,16 @@ def cmd_patch_rx_abs(profile, stocks, no_check):
     import hashlib
     import ko1_flash
     ra = _import_out("rx_abs_patch")
-    mode = "pass" if profile == "RXHOOK0" else "sof" if profile in ("RXABSSOF", "RXLAYOUTABSSOF") else "abs"
+    mode = "pass" if profile == "RXHOOK0" else "sof" if profile in ("RXABSSOF", "RXLAYOUTABSSOF") else "sofonly" if profile in ("RXSOF", "RXLAYOUTSOF") else "abs"
     outs, rad = [], None
-    layout = profile in ("RXLAYOUTABS", "RXLAYOUTABSSOF")
+    layout = profile in ("RXLAYOUTABS", "RXLAYOUTABSSOF", "RXLAYOUTSOF")
     if layout:
         rc = cmd_patch_rx("RXLAYOUT", stocks, no_check, tail=False)
         if rc:
             return rc
         outs.append("patched_RXLAYOUT_APP.hex")
         stocks = [x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base]
-        profile = "RXABSSOF" if mode == "sof" else "RXABS"
+        profile = {"sof": "RXABSSOF", "sofonly": "RXSOF"}.get(mode, "RXABS")
     for stock in stocks:
         base, _ = ko1_flash.load_hex(stock)
         k = "APP" if base == ko1_flash.RX_APP.base else "RAD" if base == ko1_flash.RX_RAD.base else None
@@ -219,8 +220,8 @@ def cmd_patch_rx_abs(profile, stocks, no_check):
     if rad is None or len(outs) != 1:
         sys.exit("give both receiver stock images (Cpuapp and Cpurad), one each")
     if outs[0] == "patched_RXLAYOUT_APP.hex":
-        print(f"{'RXLAYOUTABSSOF' if mode == 'sof' else 'RXLAYOUTABS'}: Cpuapp = RXLAYOUT (dock screen layout), Cpurad = {profile} "
-              f"({'absolute positions + SOF phase fix' if mode == 'sof' else 'absolute positions'})")
+        print(f"{ {'sof': 'RXLAYOUTABSSOF', 'sofonly': 'RXLAYOUTSOF'}.get(mode, 'RXLAYOUTABS') }: Cpuapp = RXLAYOUT (dock screen layout), Cpurad = {profile} "
+              f"({ {'sof': 'absolute positions + SOF phase fix', 'sofonly': 'SOF phase fix, no absolute positions'}.get(mode, 'absolute positions') })")
     out = f"patched_{profile}_RAD.hex"
     rc = ra.main(["build", rad, "--mode", mode, "-o", out])
     if rc:
@@ -267,7 +268,8 @@ def cmd_patch_rx_tail(profile, stocks, no_check, layout=True):
         return rc
     mod = _import_out("rx_timelog_patch" if profile == "RXTIMELOG" else "rx_fine_patch" if profile.startswith("RXFINE") else "rx_servo_patch")
     out = f"patched_{profile}_RAD.hex"
-    off = ["--off"] if profile in ("RXSERVOOFF", "RXFINEOFF") else []
+    off = ["--off"] if profile in ("RXSERVOOFF", "RXFINEOFF", "RXSOFSERVOOFF") else []
+    off += ["--base", "sofonly"] if profile.startswith("RXSOFSERVO") else []
     rc = mod.main(["build", rads[0], "-o", out] + off)
     if not rc and not no_check:
         print(f"\nChecking {out} (Unicorn): against the reference model, behaviour with the feature off, write guard...")
@@ -285,9 +287,9 @@ def cmd_patch_rx(profile, stocks, no_check, tail=True, layout=True):
     import json
     import ko1_flash
     import hashlib
-    if profile in ("RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE"):
+    if profile in ("RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE", "RXSOFSERVO", "RXSOFSERVOOFF"):
         return cmd_patch_rx_tail(profile, stocks, no_check, layout=layout)
-    if profile in ("RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF"):
+    if profile in ("RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF", "RXSOF", "RXLAYOUTSOF"):
         return cmd_patch_rx_abs(profile, stocks, no_check)
     specs = {}
     for k, mcu in (("APP", ko1_flash.RX_APP), ("RAD", ko1_flash.RX_RAD)):

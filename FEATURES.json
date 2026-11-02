@@ -632,6 +632,26 @@
      "in_main_build": false
     },
     {
+     "id": "anti-slam",
+     "title": "Anti-slam for clicks",
+     "group": "Buttons",
+     "what": "Suppress (defer) presses for a window after the mouse lands, so a slam does not click; never drops a real click. Task: AGENT_TASK_anti_slam.md.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
      "id": "rx-module",
      "title": "Dock screen status (module)",
      "group": "Dock",
@@ -684,20 +704,22 @@
      "status": "current",
      "family": "dongle",
      "kind": "fixed",
-     "what": "Totals frames, per-sample sums and refresh on resend on the radio core. Delta frames (any mouse build without abs) pass as stock.",
+     "what": "The receiving half of absolute positions: a frame with header bit 3 carries running totals and is turned back into a delta (a lost frame then costs no counts). Delta frames (every mouse build without abs: the modules, stock) pass as stock. Pairing: a mouse that sends totals NEEDS this; this does not need anything on the mouse. Independent of sof and servo since 2026-11-02: leave it out with a delta-only mouse.",
      "selectable": true,
      "in_main_build": true,
      "needs": [],
      "conflicts": [],
      "cost": {
-      "dispatcher": "+15 per delta frame, +37 per totals frame"
+      "dispatcher (radio thread)": "+15 per delta frame, +37 per totals frame; +0 when left out"
      },
      "options": {},
      "settings": [],
      "commands": [],
      "replaces": [],
      "replaced_by": [],
-     "notes": []
+     "notes": [
+      "With a module mouse (no abs) it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO)."
+     ]
     },
     {
      "id": "sof",
@@ -706,15 +728,13 @@
      "status": "current",
      "family": "dongle",
      "kind": "fixed",
-     "what": "The USB interrupt captures the SOF-sync timer itself instead of after the thread hop.",
+     "what": "The USB interrupt captures the SOF-sync timer itself instead of after the thread hop. Needs nothing else (before 2026-11-02 it was built on abs).",
      "selectable": true,
      "in_main_build": true,
-     "needs": [
-      "abs"
-     ],
+     "needs": [],
      "conflicts": [],
      "cost": {
-      "USB interrupt": "+8"
+      "USB interrupt": "+8 per SOF"
      },
      "options": {},
      "settings": [],
@@ -730,7 +750,7 @@
      "status": "current",
      "family": "dongle",
      "kind": "live",
-     "what": "The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up.",
+     "what": "The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up. Needs sof (it shifts sof's capture); with or without abs.",
      "selectable": true,
      "in_main_build": true,
      "needs": [
@@ -740,7 +760,7 @@
       "timelog"
      ],
      "cost": {
-      "USB interrupt": "+18 (with sof)"
+      "USB interrupt": "+18 per SOF (with sof)"
      },
      "options": {},
      "settings": [],
@@ -788,7 +808,8 @@
      "selectable": false,
      "in_main_build": false,
      "needs": [
-      "servo"
+      "servo",
+      "abs"
      ],
      "conflicts": [],
      "cost": {
@@ -812,7 +833,8 @@
      "selectable": false,
      "in_main_build": false,
      "needs": [
-      "sof"
+      "sof",
+      "abs"
      ],
      "conflicts": [
       "servo"
@@ -915,6 +937,11 @@
    "profile": "ABLODSDS",
    "status": "current",
    "what": "fix-a, fix-b, lod, sds: nothing on the report path."
+  },
+  "dongle-noabs": {
+   "profile": "RXLAYOUT + RXSOFSERVO",
+   "status": "current",
+   "what": "The dongle for a mouse without abs (every module build): layout, sof, servo; the dispatcher stays stock."
   },
   "stock": {
    "profile": null,

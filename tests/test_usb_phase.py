@@ -145,7 +145,7 @@ def test_rxfine_spec_regenerates_is_listed_and_is_not_main():
             assert sums[rel] == hashlib.sha256(open(path, "rb").read()).hexdigest(), rel
         assert hashlib.sha256(ko1_flash.load_hex(os.path.join(ROOT, f"patched_{nm}_RAD.hex"))[1]).hexdigest() == spec["image_sha256"]
     assert "fine" not in kf.main_set("dongle") and ko1.MAIN_DONGLE == "RXSERVO"
-    assert kf.REGISTRY["dongle"]["fine"]["needs"] == ("servo",)
+    assert kf.REGISTRY["dongle"]["fine"]["needs"] == ("servo", "abs")          # (it is built on RXSERVO; sof no longer brings abs, 2026-11-02)
     assert kf.dongle_plan(kf.main_set("dongle") | {"fine"})["profile"] == "RXFINE" and kf.dongle_plan(kf.main_set("dongle") | {"fine"}, "off")["profile"] == "RXFINEOFF"
 
 
@@ -353,3 +353,23 @@ def test_ledger_rows_reach_their_paths():
     rows = hl.dongle_rows(os.path.join(ROOT, "patched_RXSERVO_RAD.hex"))
     assert not any(c.get("missing") or c.get("fault") for c in rows.values()), rows
     assert rows["dispatcher: totals frame"]["total"] > hl.dongle_rows(STOCK)["dispatcher: totals frame"]["total"]
+
+
+def test_dongle_without_abs_keeps_the_dispatcher_stock():
+    """RXSOF / RXSOFSERVO (2026-11-02): the SOF fix and the servo without abs; the old builds are unchanged."""
+    import hotpath_ledger as hl
+    import ko1_features as kf
+    import rx_abs_patch as ra
+    import ko1_flash
+    stock = ko1_flash.load_hex(STOCK)[1]
+    assert ra.build_image(stock, "sof") == ko1_flash.load_hex(os.path.join(ROOT, "patched_RXABSSOF_RAD.hex"))[1]
+    for prof in ("RXSOF", "RXSOFSERVO"):
+        rows, base = hl.dongle_rows(os.path.join(ROOT, f"patched_{prof}_RAD.hex")), hl.dongle_rows(STOCK)
+        for k in ("dispatcher: delta frame", "dispatcher: totals frame", "frame received: radio interrupt"):
+            assert rows[k]["total"] == base[k]["total"], (prof, k)
+        assert rows["USB interrupt: SOF branch"]["total"] - base["USB interrupt: SOF branch"]["total"] == (8 if prof == "RXSOF" else 18)
+    assert kf.dongle_plan(frozenset({"layout", "sof", "servo"}))["rad"] == "RXSOFSERVO"
+    assert kf.dongle_plan(frozenset({"layout", "sof"}))["profile"] == "RXLAYOUTSOF"
+    assert kf.dongle_plan(kf.main_set("dongle"))["rad"] == "RXSERVO"
+    r = subprocess.run([sys.executable, "out/rx_abs_patch.py", "check", STOCK, "patched_RXSOF_RAD.hex", "--spec", "out/patch_spec_RXSOF_RAD.json"], cwd=ROOT, capture_output=True, text=True, timeout=900)
+    assert "RESULT: PASS" in r.stdout, r.stdout[-500:]
