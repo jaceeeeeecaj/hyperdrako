@@ -22,6 +22,7 @@ Never sent: bootloader/firmware-update commands (group 0 cmd 0x00 sub 0xB0 enter
 """
 import argparse
 import json
+import os
 import struct
 import sys
 import time
@@ -655,6 +656,16 @@ class Mouse:
             s8 = lambda v: v - 256 if v > 127 else v
             out.update({"expected": s8(b[6]), "outlier_pending": s8(c[6]), "outliers_skipped": c[7] | c[8] << 8})
         return out
+
+    def plock_ref(self, value=None):
+        """Where the lean lock measures the phase (builds after 2026-11-05): 'entry' (at interrupt entry, before the stock radio handler; the default at
+        power-up) or 'after' (after the handler, as the builds before). value sets it first; live, not saved. Returns the current one."""
+        if value is not None:
+            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, {"entry": 0xF1, "after": 0xF0}[value]))
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        if n[3] != 3 or n[7] != 0x52:
+            raise CfgError("the mouse did not answer the reference query: it is not running a plock build with the switch (rebuild after 2026-11-05)")
+        return "after" if n[6] else "entry"
 
     def plock_errors(self):
         """The lean lock's error log (status field): the signed phase error, us, at the last accepted check, and the min / max since the previous call
@@ -1785,6 +1796,200 @@ def pincfg_text(cfg):
     return lines
 
 
+# ---- slam test (ABLODLOCKDBPINLOG): guided captures of slams, clicks in the air and clicks on the pad, one event per capture, and the comparison that decides
+# how anti-slam can tell a slam from a raised click (out/analysis/anti_slam.md, section 6). Levels (README_pinlog.md, measured): NC low at rest, high when the leaf
+# leaves it; NO high at rest, low when the leaf reaches it.
+SLAM_BUTTONS = {"L": ("P0.08", "P0.05"), "R": ("P2.10", "P2.09")}       # (NC, NO)
+SLAM_BOTH_MS = 2.0                                                        # presses on both buttons this close together count as one event on both
+SLAM_GROUPS = {
+    "slam": ("Slam, no finger on the buttons",
+             "Fingers OFF both buttons. Lift the mouse 5-10 cm and drop it flat onto the pad (every other one: a fast flick that ends in a hard set-down, "
+             "the way it happens in game). Then let go of the mouse."),
+    "air": ("Click in the air",
+            "Hold the mouse a few cm above the pad and keep it still. Click LEFT once (mix normal clicks and your quickest taps). Keep it in the air until "
+            "you have pressed Enter."),
+    "pad": ("Click on the pad",
+            "Mouse on the pad. Click LEFT once (mix normal clicks and your quickest taps)."),
+}
+
+
+def slam_capture(raw, slot_us):
+    """One capture -> {button: [press]}, plus the capture's facts. A press is one opening of NC: start / end tick (end None: still open when the capture
+    ended), whether NO closed during it (a full throw), the NC-to-NO travel and the time NO stayed closed. Starts from the rest levels (the capture is
+    started with no button held)."""
+    ents, ts_now = pinlog_decode(raw, slot_us)
+    out = {"changes": max(len(ents) - 1, 0), "ring_full": len(ents) >= PL_ENTRIES, "ticks": ts_now, "odd": [], "rep": {"L": False, "R": False}}
+    for b, (nc, no) in SLAM_BUTTONS.items():
+        lnc, lno, cur, presses = 0, 1, None, []
+        for ts, st in ents:
+            vnc, vno = (st >> PL_BIT[nc]) & 1, (st >> PL_BIT[no]) & 1
+            if vnc and not lnc:
+                cur = {"start": ts, "end": None, "full": False, "travel": None, "no_ticks": 0, "_no": None}
+            if not vno and lno:
+                if cur is None:
+                    out["odd"].append(f"{b}: NO closed with NC at rest")
+                else:
+                    cur["full"] = True
+                    cur["_no"] = ts
+                    if cur["travel"] is None:
+                        cur["travel"] = ts - cur["start"]
+            if vno and not lno and cur is not None and cur["_no"] is not None:
+                cur["no_ticks"] += ts - cur["_no"]
+                cur["_no"] = None
+            if not vnc and lnc and cur is not None:
+                cur["end"] = ts
+                presses.append(cur)
+                cur = None
+            if (st >> PL_BIT[b + " rep"]) & 1:
+                out["rep"][b] = True
+            lnc, lno = vnc, vno
+        if cur is not None:
+            presses.append(cur)
+        for p in presses:
+            if p["_no"] is not None:
+                p["no_ticks"] += (p["end"] if p["end"] is not None else ts_now) - p["_no"]
+            del p["_no"]
+            p["ms"] = ((p["end"] if p["end"] is not None else ts_now) - p["start"]) * slot_us / 1000
+            p["held"] = p["end"] is None
+            p["travel_ms"] = None if p["travel"] is None else p["travel"] * slot_us / 1000
+            p["no_ms"] = p["no_ticks"] * slot_us / 1000
+        out[b] = presses
+    firsts = [out[b][0]["start"] for b in SLAM_BUTTONS if out[b]]
+    out["both_ms"] = abs(firsts[0] - firsts[1]) * slot_us / 1000 if len(firsts) == 2 else None
+    return out
+
+
+def slam_line(c):
+    """One capture as a line."""
+    if not c["L"] and not c["R"]:
+        return f"no press ({c['changes']} pin changes)"
+    parts = []
+    for b in SLAM_BUTTONS:
+        for p in c[b]:
+            parts.append(f"{b} {'full' if p['full'] else 'NC only'} {p['ms']:.2f} ms" + (" (still held at the end)" if p["held"] else "")
+                         + (f", travel {p['travel_ms']:.2f} ms, NO closed {p['no_ms']:.2f} ms" if p["full"] else ""))
+    s = "; ".join(parts)
+    if c["both_ms"] is not None:
+        s += f"; both buttons, {c['both_ms']:.2f} ms apart"
+    if c["rep"]["L"] or c["rep"]["R"]:
+        s += "; stock reported a click"
+    if c["ring_full"]:
+        s += "; ring full: later changes lost"
+    return s + ("; " + ", ".join(c["odd"]) if c["odd"] else "")
+
+
+def _stats(v):
+    v = sorted(v)
+    return f"min {v[0]:.2f}, median {v[len(v) // 2]:.2f}, max {v[-1]:.2f} ms (n {len(v)})" if v else "none"
+
+
+def slam_summary(caps):
+    """caps: [(group, capture)] -> lines: per group what the presses looked like, then the three questions of out/analysis/anti_slam.md section 6."""
+    by = {g: [c for g_, c in caps if g_ == g] for g in SLAM_GROUPS}
+    L = []
+    for g, cs in by.items():
+        if not cs:
+            continue
+        pr = [p for c in cs for b in SLAM_BUTTONS for p in c[b]]
+        hit = [c for c in cs if c["L"] or c["R"]]
+        L += [f"{SLAM_GROUPS[g][0]} ({len(cs)} captures)",
+              f"  with a press: {len(hit)}   full throw (NO closed): {sum(any(p['full'] for b in SLAM_BUTTONS for p in c[b]) for c in cs)}   "
+              f"NC only: {sum(bool(c['L'] or c['R']) and not any(p['full'] for b in SLAM_BUTTONS for p in c[b]) for c in cs)}   "
+              f"both buttons within {SLAM_BOTH_MS:g} ms: {sum(c['both_ms'] is not None and c['both_ms'] <= SLAM_BOTH_MS for c in cs)}   "
+              f"stock reported a click: {sum(c['rep']['L'] or c['rep']['R'] for c in cs)}",
+              f"  NC open (press length): {_stats([p['ms'] for p in pr if not p['held']])}",
+              f"  NO closed: {_stats([p['no_ms'] for p in pr if p['full']])}",
+              f"  travel NC -> NO: {_stats([p['travel_ms'] for p in pr if p['full']])}"]
+        if any(c["ring_full"] for c in cs):
+            L.append(f"  {sum(c['ring_full'] for c in cs)} capture(s) filled the ring: their later changes are lost")
+    slam = by["slam"]
+    clicks = [c for g in ("air", "pad") for c in by[g]]
+    if not slam or not clicks:
+        return L + ["", "the comparison needs slams and clicks (air or pad)"]
+    sp_ = [p for c in slam for b in SLAM_BUTTONS for p in c[b]]
+    full = [p for p in sp_ if p["full"]]
+    L += ["", "What it says:"]
+    if not sp_:
+        L.append(f"  no slam closed a contact in {len(slam)} drops: on this mouse and surface the phantom clicks need something else (the flick itself, a higher drop)")
+        return L
+    L.append(f"  1. full throws: {len(full)} of {len(sp_)} slam presses closed NO. "
+             + ("Safe mode already rejects every slam seen here." if not full else
+                "Safe mode alone is not enough; fast mode reports all of them."))
+    cp = [max((p for b in SLAM_BUTTONS for p in c[b]), key=lambda p: p["ms"]) for c in clicks if c["L"] or c["R"]]
+    sl = [p["ms"] for p in (full or sp_) if not p["held"]]
+    if cp and sl:
+        lo = min(p["ms"] for p in cp)
+        hi = max(sl)
+        if hi < lo:
+            L.append(f"  2. length separates them: the longest slam press is {hi:.2f} ms, the shortest real click {lo:.2f} ms. A press in the air could be reported "
+                     f"once it has lasted N = {(hi + lo) / 2:.1f} ms (midway) instead of waiting for the landing.")
+        else:
+            L.append(f"  2. length does not separate them: slam presses up to {hi:.2f} ms, real clicks from {lo:.2f} ms "
+                     f"({sum(p['ms'] <= hi for p in cp)} of {len(cp)} clicks are no longer than the longest slam). Holding until the landing stays the safe rule.")
+    both_s = sum(c["both_ms"] is not None and c["both_ms"] <= SLAM_BOTH_MS for c in slam if c["L"] or c["R"])
+    both_c = sum(c["both_ms"] is not None and c["both_ms"] <= SLAM_BOTH_MS for c in clicks)
+    n_s = sum(bool(c["L"] or c["R"]) for c in slam)
+    L.append(f"  3. both buttons at once: {both_s} of {n_s} slams, {both_c} of {len(clicks)} clicks. "
+             + ("A usable sign of a slam." if n_s and both_s * 2 >= n_s and not both_c else "Not a reliable sign on its own."))
+    return L
+
+
+def slamtest(m, groups, count, rate, ask=input, say=print, save=None):
+    """The guided session: for each group, `count` captures of one event each. ask(prompt) -> answer ('' go on, r redo, s skip, q stop)."""
+    import json
+    slot_us = 1000000.0 / rate
+    caps, raw_all = [], []
+    say(f"slam test: {count} capture(s) each of {', '.join(groups)}; polling {rate} Hz (one tick = {slot_us:.0f} us)")
+    if rate < 8000:
+        say("  for the finest timing set 8 kHz first: ko1 cfg set polling 8000")
+    try:
+        for g in groups:
+            title, how = SLAM_GROUPS[g]
+            say(f"\n== {title}\n   {how}")
+            k = 0
+            while k < count:
+                a = ask(f"[{title} {k + 1}/{count}] Enter to start (s skip, q stop): ").strip().lower()
+                if a == "q":
+                    raise KeyboardInterrupt
+                if a == "s":
+                    k += 1
+                    continue
+                m.pinlog_start()
+                a = ask("   logging: do it now, then press Enter (r redo): ").strip().lower()
+                m.pinlog_stop()
+                raw = m.pinlog_read()
+                if a == "r":
+                    continue
+                c = slam_capture(raw, slot_us)
+                say("   " + slam_line(c))
+                caps.append((g, c))
+                raw_all.append({"group": g, "raw": raw.hex()})
+                k += 1
+    except (KeyboardInterrupt, EOFError):
+        say("\nstopped early")
+    if save:
+        if os.path.exists(save):
+            save = time.strftime(os.path.splitext(save)[0] + "-%Y%m%d-%H%M%S.json")       # never overwrite an earlier session
+        json.dump({"rate": rate, "captures": raw_all}, open(save, "w"), indent=1)
+        say(f"raw captures saved to {save} (`ko1 cfg slamtest --from {save}` prints the summary again)")
+    say("")
+    for line in slam_summary(caps):
+        say(line)
+    return caps
+
+
+def slamtest_from(paths, say=print):
+    """Saved sessions (one path or several) -> the summary of all their captures together."""
+    import json
+    caps = []
+    for path in ([paths] if isinstance(paths, str) else paths):
+        d = json.load(open(path))
+        caps += [(c["group"], slam_capture(bytes.fromhex(c["raw"]), 1000000.0 / d["rate"])) for c in d["captures"]]
+    for line in slam_summary(caps):
+        say(line)
+    return caps
+
+
 HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "set-down-smoothing", "path", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
@@ -2230,7 +2435,11 @@ def do_plockstat(m, seconds, out=print, sleep=time.sleep):
     err = m.plock_errors() if log else None
     dg = m.plock_diag() if diag else None
     d = {k: (b[k] - a[k]) & (0xFF if k == "faults" else 0xFFFF) for k in ("corrections", "faults", "parity")}
-    out(f"lock {'on' if on else 'off'}, lead {lead} us; window {seconds:g} s: {d['corrections']} corrections ({d['corrections'] / seconds:.1f}/s), "
+    try:
+        ref = m.plock_ref()
+    except CfgError:
+        ref = None
+    out(f"lock {'on' if on else 'off'}, lead {lead} us{f', measured {ref}' if ref else ''}; window {seconds:g} s: {d['corrections']} corrections ({d['corrections'] / seconds:.1f}/s), "
         f"{d['parity']} parity retries, {d['faults']} capture faults")
     if "expected" in b:
         d["outliers_skipped"] = (b["outliers_skipped"] - a["outliers_skipped"]) & 0xFFFF
@@ -2247,8 +2456,9 @@ def do_plockstat(m, seconds, out=print, sleep=time.sleep):
         def bars(h):
             tot = sum(h) or 1
             return "  ".join(f"{-64 + 8 * i:+d}..{-57 + 8 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)"
-        out(f"  error measured after the handler (what the lock uses): {bars(dg['after'])}")
-        out(f"  error measured at interrupt entry:                      {bars(dg['entry'])}")
+        use_a, use_e = (" (what the lock uses)", "") if ref != "entry" else ("", " (what the lock uses)")
+        out(f"  error measured after the handler{use_a}: {bars(dg['after'])}")
+        out(f"  error measured at interrupt entry{use_e}: {bars(dg['entry'])}")
         out(f"  handler time {dg['dur_min']}..{dg['dur_max']} us; slot-end event still set after the handler: {dg['stale']}; checks without an entry capture: {dg['noentry']}")
         out("  (entry tight and after spread: the handler's time moves the measurement; both spread: the checks are not all at slot ends)")
         d["diag"] = dg
@@ -2752,6 +2962,12 @@ def build_parser():
     pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
                     help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
     pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
+    stp = sub.add_parser("slamtest", help="guided slam test on the pin logger (ABLODLOCKDBPINLOG): slams, clicks in the air, clicks on the pad, one event per capture, "
+                                          "then whether press length or both-buttons-at-once tells a slam from a real click (out/analysis/anti_slam.md)")
+    stp.add_argument("--count", type=int, default=10, help="captures per group (default 10)")
+    stp.add_argument("--groups", default="slam,air,pad", help="which groups, in order (default slam,air,pad)")
+    stp.add_argument("--save", metavar="FILE", help="save the raw captures here (default slamtest-DATE-TIME.json: a new file every run)")
+    stp.add_argument("--from", dest="from_file", metavar="FILE", nargs="+", help="no mouse: print the summary of saved sessions (several files are combined)")
     ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252; every us up to 127 on the click build, else steps of 4)")
     ll.add_argument("us", type=int)
     sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: the click builds, "
@@ -2793,6 +3009,8 @@ def build_parser():
     sy.add_argument("--reset", action="store_true", help="zero the counters first")
     pl = sub.add_parser("plockstat", help="the lean phase lock's corrections, parity retries and capture faults over a time window (builds with the plock module)")
     pl.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    pr = sub.add_parser("plockref", help="where the lean lock measures the phase: entry (at interrupt entry, default at power-up) or after (after the radio handler, the old way); live, not saved")
+    pr.add_argument("ref", nargs="?", choices=("entry", "after", "status"), default="status")
     ch = sub.add_parser("channels", help="acked and missed slots per hop-table channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]); --every S for a line per interval")
     ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch.add_argument("--reset", action="store_true", help="zero the counters first")
@@ -2864,6 +3082,9 @@ def main(argv=None):
                 ko1_link.do_link(a.seconds, a.rate, all_mice=a.all)
             except RuntimeError as e:
                 raise CfgError(str(e))
+            return
+        if a.cmd == "slamtest" and a.from_file:
+            slamtest_from(a.from_file)
             return
         dev, pid = open_device(a.via, a.node)
         wired = pid == PID_WIRED
@@ -3050,6 +3271,15 @@ def main(argv=None):
             else:
                 for line in pincfg_text(m.pinlog_dump_cfg()):
                     print(line)
+        elif a.cmd == "slamtest":
+            groups = [g.strip() for g in a.groups.split(",") if g.strip()]
+            bad = [g for g in groups if g not in SLAM_GROUPS]
+            if bad or not groups or a.count < 1:
+                raise CfgError(f"--groups takes {', '.join(SLAM_GROUPS)}; --count at least 1")
+            rate = m.polling()
+            if not rate:
+                raise CfgError("could not read the polling rate")
+            slamtest(m, groups, a.count, rate, save=a.save or time.strftime("slamtest-%Y%m%d-%H%M%S.json"))
         elif a.cmd == "abs":
             print(f"absolute positions {'on' if m.abs_positions(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "lock-track":
@@ -3131,6 +3361,8 @@ def main(argv=None):
             do_syncstat(m, a.seconds, a.reset)
         elif a.cmd == "plockstat":
             do_plockstat(m, a.seconds)
+        elif a.cmd == "plockref":
+            print(f"plock reference: {m.plock_ref(None if a.ref == 'status' else a.ref)}  (back to entry after power-up)")
         elif a.cmd == "lod-trace":
             vals = [int(x, 0) for x in a.values.split(",") if x.strip()]
             if not vals or any(not 0 <= v <= 255 or v == 0x87 for v in vals):

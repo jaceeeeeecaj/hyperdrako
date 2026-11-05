@@ -529,7 +529,7 @@ def build_clock_variant(src, mhz):
     import json
     cp = _import_out("clock_patch")
     ap_mod = _import_out("apply_patch")
-    out = src[:-4] + f"_G{mhz}.hex"
+    out = os.path.basename(src)[:-4] + f"_G{mhz}.hex"       # in the working directory, also when src is a stock image in official-firmware/
     spec = out[:-4] + ".json"
     with open(spec, "w") as f:
         json.dump(cp.make_spec(src, CLOCK_FREQ[mhz]), f, indent=1)
@@ -646,9 +646,8 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             print(f"  mouse with the sensor-read interrupts (418, 421) at hardware level {irq_level} (stock 7): {outs[0]}")
     elif selection:
         plan = selection["plan"]
-        if (clock != 64 and plan["rad"] is None) or (screen_timeout is not None and not plan["layout"]):
-            print(f"{name}: --clock needs a patched radio core and --screen-timeout needs the dock screen layout: this selection has "
-                  f"radio core {plan['rad'] or 'stock'}, layout {'on' if plan['layout'] else 'off'}.", file=sys.stderr)
+        if screen_timeout is not None and not plan["layout"]:
+            print(f"{name}: --screen-timeout needs the dock screen layout: this selection has layout off.", file=sys.stderr)
             return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc and clock != 64:

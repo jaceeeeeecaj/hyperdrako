@@ -57,6 +57,12 @@ D_H1, D_H2, D_DMIN, D_DMAX, D_STALE, D_NOE, D_LEN = 0, 32, 64, 66, 68, 70, 80
 # the last clear put it (minus the measured capture-to-clear distance, us, s8); P_OUTN = the deviation of a pending outlier (s8, 0 = none): a second
 # outlier is acted on only if it agrees with it within AGREE us (a real shift persists, random jumps rarely agree); P_SKIP = outliers skipped (u16)
 P_EXP, P_OUTN, P_SKIP = 80, 81, 82
+# P_REF (STATS + 84, live, 0 at power-up): where the lock measures the phase. 0 = at interrupt entry (the CC2 capture before the stock handler), 1 = after
+# the handler (the builds before 2026-11-05). The handler runs 4..15 us (plockstat on the mouse, 2026-11-05), so a measurement after it moves with the
+# handler's work, not with the slot grid; the entry capture does not. The learned offset follows the same reference (clear capture minus measurement).
+# No entry capture in a check (the sentinel): the after-handler count, as before.
+P_REF = 84
+REF_NONE = 0x1000                                               # r7 when the check has no entry capture
 OUTLIER, RECHECK, AGREE = 16, 8, 8                              # a deviation above this needs a second check (RECHECK interrupts later) to be acted on
 # D_H1: 16 x u16 bins (8 us, -64..+63, clamped) of the error measured after the stock handler (what the lock acts on); D_H2: the same measured at
 # interrupt entry (a capture triggered before the stock handler); D_DMIN / D_DMAX: the handler's running time, us (entry capture to after capture);
@@ -74,7 +80,7 @@ SETPER, SETPER_SITE = 0x0E06C240, 0x0E06C242         # set-period(r0 = period us
 GET_SITE, REPLY_DONE, SQUAL_POST, SQUAL_BYTE = 0x0E06F66C, sp.REPLY_DONE, sp.SQUAL_POST, sp.SQUAL_BYTE
 LAT_DEC_SITE, LAT_DEC_OLD = sp.LAT_DEC_SITE, sp.LAT_DEC_OLD
 UDIV_R2_R1_R0 = ".byte 0xb1, 0xfb, 0xf0, 0xf2"         # udiv r2, r1, r0 (Keystone's Thumb mode has no udiv); the checker disassembles it
-BROKEN = ("nocnt", "parity", "nodb", "shorts", "lead0", "noguard", "cc1", "pre", "elog", "hist", "noexp", "noout")
+BROKEN = ("nocnt", "parity", "nodb", "shorts", "lead0", "noguard", "cc1", "pre", "elog", "hist", "noexp", "noout", "ref")
 
 
 def _addr(r, a):
@@ -92,7 +98,7 @@ def wrad(broken=None):
     if broken == "pre":                                   # a full path at every interrupt: the ledger gate must catch it
         pre = ["b full"]
     L = _addr("ip", STATS) + pre + _addr("r3", RADIO_ISR) + ["bx r3",
-         "full:", "push {r4, r5, r6, lr}", "mov r4, ip"] + _addr("r1", CC6) + ["ldr r5, [r1]"]
+         "full:", "push {r3, r4, r5, r6, r7, lr}", "mov r4, ip"] + _addr("r1", CC6) + ["ldr r5, [r1]"]
     L += _addr("r1", RT) + ["mvn r0, #0", "str.w r0, [r1, #0x548]", "movs r0, #1", "str r0, [r1, #0x48]"]          # diagnostic: capture into CC2 at entry
     L += _addr("r3", RADIO_ISR) + ["movs r0, #0", "blx r3"] + _addr("r1", CC6) + ["ldr r0, [r1]", "cmp r0, #0", "beq lns"] + _inc16(D_STALE) + ["lns:",
          "cmp r5, #0", "beq done"]                                                           # not a slot end: try at the next interrupt
@@ -108,16 +114,18 @@ def wrad(broken=None):
           # the error log (status fields: a constant error is a bias between capture and clear, a scatter is a moving grid)
           # (branches, not IT blocks: Unicorn loses the IT state across repeated runs and then skips the instruction after the block)
           # diagnostic: the handler's running time and the error at entry, for the accepted checks
-          "llog:", "cmp r5, r2", "bhs lnoe", "subs r3, r0, r5", "bpl ld1", "add r3, r2", "ld1:",
+          "llog:", f"mov.w r7, #{REF_NONE:#x}", "cmp r5, r2", "bhs lnoe", "subs r3, r0, r5", "bpl ld1", "add r3, r2", "ld1:",
           f"ldrh r0, [r4, #{D_DMIN}]", "cmp r3, r0", "bhs ld2", f"strh r3, [r4, #{D_DMIN}]", "ld2:",
           f"ldrh r0, [r4, #{D_DMAX}]", "cmp r3, r0", "bls ld3", f"strh r3, [r4, #{D_DMAX}]", "ld3:",
-          "lsrs r0, r2, #1", "cmp r5, r0", "blo le1", "subs r5, r5, r2", "le1:", "ssat r5, #8, r5"] + _hist("r5", D_H2, "r0", "broken" if broken == "hist" else "lh2") + ["b lhs",
+          "lsrs r0, r2, #1", "cmp r5, r0", "blo le1", "subs r5, r5, r2", "le1:", "mov r7, r5", "ssat r5, #8, r5"] + _hist("r5", D_H2, "r0", "broken" if broken == "hist" else "lh2") + ["b lhs",
           "lnoe:", f"ldrh r0, [r4, #{D_NOE}]", "adds r0, #1", f"strh r0, [r4, #{D_NOE}]",
           # the error log, from r1 = the signed error (kept unclamped in r1 for what follows)
           "lhs:", "ssat r5, #8, r1", f"strb r5, [r4, #{P_ELAST}]", f"ldrsb r3, [r4, #{P_EMIN}]", "cmp r5, r3", "bge lmx", f"strb r5, [r4, #{P_EMIN}]",
           "lmx:", f"ldrsb r3, [r4, #{P_EMAX}]", "cmp r5, r3", "ble lh1", f"strb r5, [r4, #{P_EMAX}]", "lh1:"] + _hist("r5", D_H1, "r0", "lh1") + [
           # the decision: the deviation from the expected error, not from 0
-          "lchk:", f"ldrsb r3, [r4, #{P_EXP}]" if broken != "noexp" else "movs r3, #0", "subs r0, r1, r3", "ssat r0, #8, r0", "movs r6, r0", "bpl lda",
+          # the measurement (r1): the entry error unless P_REF = 1 or there is no entry capture; the clear's offset below is taken from the same one
+          "lchk:"] + ([] if broken == "ref" else [f"ldrb r3, [r4, #{P_REF}]", "cmp r3, #0", "bne lm1", f"cmp.w r7, #{REF_NONE:#x}", "beq lm1", "mov r1, r7", "lm1:"]) + [
+          f"ldrsb r3, [r4, #{P_EXP}]" if broken != "noexp" else "movs r3, #0", "subs r0, r1, r3", "ssat r0, #8, r0", "movs r6, r0", "bpl lda",
           "rsbs r6, r6, #0", "lda:",                                                  # r0 = the signed deviation (s8), r6 = its size
           f"cmp r6, #{db}", "blo lin", f"cmp r6, #{OUTLIER}", "bls lact"]
     if broken != "noout":                                 # an outlier: act only on a second one that agrees with the pending one
@@ -131,7 +139,7 @@ def wrad(broken=None):
           "lxg:", "subs r0, #1", "subs r0, r0, r1", "bpl lk1", "add r0, r2", "b lk2", "lk1:", "cmp r0, r2", "blo lk2", "subs r0, r0, r2", "lk2:",
           "rsbs r0, r0, #0", "ssat r0, #8, r0", f"strb r0, [r4, #{P_EXP}]"] + _inc16(P_ADJ) + [
           "back:", f"movs r0, #{0 if broken == 'nocnt' else PLOCK_N}", f"strb r0, [r4, #{P_CNT}]",
-          "done:", "pop {r4, r5, r6, pc}",
+          "done:", "pop {r3, r4, r5, r6, r7, pc}",
           "lpar:"] + _inc16(P_PAR) + ["b done", "lfail:", f"ldrb r0, [r4, #{P_FAIL}]", "adds r0, #1", f"strb r0, [r4, #{P_FAIL}]", "b back"]
     return L
 
@@ -163,7 +171,7 @@ def wget(wapl):
 
 def _wget_lines(wapl):
     return (["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]", "cmp r0, #2", "bne stock", "ldrb r0, [r4, #7]"] + _addr("r1", STATS)
-            + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa", "beq lq3", "cmp r0, #0xf5", "beq lq5", "cmp r0, #0xf4", "beq lq4", "cmp r0, #0xf3", "beq lq6", "cmp r0, #0xf2", "beq lq2", "cmp r0, #0xe8", "beq lhr", "subs r3, r0, #0xe0", "cmp r3, #4", "bls lhp",
+            + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa", "beq lq3", "cmp r0, #0xf5", "beq lq5", "cmp r0, #0xf4", "beq lq4", "cmp r0, #0xf3", "beq lq6", "cmp r0, #0xf2", "beq lq2", "cmp r0, #0xe8", "beq lhr", "cmp r0, #0xf1", "beq lre", "cmp r0, #0xf0", "beq lra", "cmp r0, #0xef", "beq lrq", "subs r3, r0, #0xe0", "cmp r3, #4", "bls lhp",
                "cmp r0, #0x80", "blo stock", "cmp r0, #0xbf", "bhi stock",
                "subs r6, r0, #0x80", "lsls r0, r6, #2", f"strh r0, [r1, #{P_LEAD}]", "b lapl",
                "lon:", "movs r0, #0", f"strb r0, [r1, #{P_OFF}]", "movs r6, #1", "b lapl",
@@ -178,6 +186,9 @@ def _wget_lines(wapl):
                "movs r3, #16", "pop {r4, r5, r6, pc}",
                "lhr:", "movs r0, #0", f"movs r3, #{D_LEN // 4}", "lhz:", "str r0, [r1], #4", "subs r3, #1", "bne lhz", "movw r0, #0xffff",
                f"strh r0, [r1, #{D_DMIN - D_LEN}]", "movs r0, #1", "b rep",
+               "lre:", "movs r0, #0", f"strb r0, [r1, #{P_REF}]", "b rep",
+               "lra:", "movs r0, #1", f"strb r0, [r1, #{P_REF}]", "b rep",
+               "lrq:", f"ldrb r0, [r1, #{P_REF}]", "movs r2, #0x52", "b rep3",                 # 3 bytes, [7] = 'R': a build without the switch answers 1 (the stock reply)
                "lq2:", f"ldrb r0, [r1, #{P_OUTN}]", f"ldrh r2, [r1, #{P_SKIP}]", "b rep3",
                "lq4:", f"ldrb r0, [r1, #{P_EXP}]", f"ldrh r2, [r1, #{P_PAR}]",
                "rep3:", "strb r0, [r4, #6]", "strb r2, [r4, #7]", "lsrs r2, r2, #8", "strb r2, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}",
@@ -202,19 +213,21 @@ def start_bytes(broken=None):
 
 
 CAVES = ((CAVE, CAVE_END), (sp.CAVE2, sp.CAVE2_END), (sp.TAIL, sp.TAIL_END))   # the copy1 and copy3 bodies (both retired: modes 3 and 5 exit), the tail
-REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2}
+REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2}
 # copy3 for the GET handler, the path and the click core; the TAIL (behind the stock image, proven executable by the click build) only for code whose
 # first run is a click (the edge hook and the report filter, as in the click build); everything else in copy1. Start-up code never falls back to the tail.
 
 
-def place_functions(funcs):
-    """funcs(addrs) -> [(name, asm lines)]. Two passes (calls between functions). -> ({cave start: code}, {name: address})."""
+def place_functions(funcs, spill=False):
+    """funcs(addrs) -> [(name, asm lines)]. Two passes (calls between functions). -> ({cave start: code}, {name: address}).
+    spill: copy1/copy3 code may also fall back to the tail (mutation builds only: they run in emulation and are never flashed, and a mutation can be larger
+    than the code it breaks)."""
     addrs = {}
     for _ in range(2):
         cur, blobs = {lo: lo for lo, _ in CAVES}, {lo: b"" for lo, _ in CAVES}
         for name, lines in funcs(addrs):
             pref = REGION.get(name, 0)
-            for lo, hi in ((CAVES[pref], CAVES[1 - pref]) if pref < 2 else (CAVES[2],)):   # the preferred body, else the other one when it is full
+            for lo, hi in ((CAVES[pref], CAVES[1 - pref]) + ((CAVES[2],) if spill else ()) if pref < 2 else (CAVES[2],)):   # the preferred body, else the other one when it is full
                 a = (cur[lo] + 3) & ~3
                 code = sp.assemble(lines, a)
                 if a + len(code) <= hi:
@@ -361,7 +374,7 @@ class Emu:
         uc.mem_write(RADIO_ISR & ~1, b"\x70\x47")
         uc.mem_write(0x2303F000, b"\x00\xbf\x00\xbf")
         self.count, self.lag, self.pending, self.clears, self.stray, self.periph = (lambda: 0), 0, {}, [], [], []
-        self.allowed = [(STATS + P_OFF, STATS + P_END), (STATS, STATS + D_LEN), (STATS + P_EXP, STATS + P_SKIP + 2), (AACB_TPMS, AACB_TPMS + 1), (0x2302E000, 0x23030000), (0x23020000, 0x23020040)]
+        self.allowed = [(STATS + P_OFF, STATS + P_END), (STATS, STATS + D_LEN), (STATS + P_EXP, STATS + P_REF + 1), (AACB_TPMS, AACB_TPMS + 1), (0x2302E000, 0x23030000), (0x23020000, 0x23020040)]
         self.faults = []
         self.count_entry = None
         self.cc2 = []
@@ -420,11 +433,11 @@ def _bin(v):
     return max(0, min(15, (max(-128, min(127, v)) + 64) >> 3))
 
 
-def model_wrad(cnt, cc6, conn, active, div, per, c, ok, log=(0, 0, 0), diag=None, ce=None, cal=(0, 0, 0), c2=0):
+def model_wrad(cnt, cc6, conn, active, div, per, c, ok, log=(0, 0, 0), diag=None, ce=None, cal=(0, 0, 0), c2=0, ref=0):
     """Reference: (clear, cnt after, d_adj, d_par, d_fail, (last, min, max) error log, diag) for one radio timer interrupt. ok = the capture landed;
     log = the signed error log before the interrupt; diag = {h1, h2 (16 bins), dmin, dmax, stale, noe} before it (updated copy returned);
     ce = the entry capture (CC2 after the handler), None = the sentinel; cal = (expected error, outlier pending, outliers skipped) before it, returned
-    as the eighth item; c2 = the capture taken just before a clear."""
+    as the eighth item; c2 = the capture taken just before a clear; ref = P_REF (0: the decision and the learned offset use the entry capture when there is one)."""
     d = {k: (list(v) if isinstance(v, list) else v) for k, v in (diag or {"h1": [0] * 16, "h2": [0] * 16, "dmin": 0xFFFF, "dmax": 0, "stale": 0, "noe": 0}).items()}
     exp, outn, skip = cal
     if cnt:
@@ -451,13 +464,14 @@ def model_wrad(cnt, cc6, conn, active, div, per, c, ok, log=(0, 0, 0), diag=None
     s_ = max(-128, min(127, sf))
     log = (s_, min(log[1], s_), max(log[2], s_))
     d["h1"][_bin(s_)] += 1
-    dv = max(-128, min(127, sf - exp))
+    m = sf if ref or ce is None or ce >= per else (ce if ce < per // 2 else ce - per)
+    dv = max(-128, min(127, m - exp))
     dev = abs(dv)
     if dev < PLOCK_DB:
         return False, PLOCK_N, 0, 0, 0, log, d, (exp, 0, skip)
     if dev > OUTLIER and not (outn and abs(dv - outn) <= AGREE):
         return False, RECHECK, 0, 0, 0, log, d, (exp, dv, (skip + 1) & 0xFFFF)
-    k = (c2 - sf) % per
+    k = (c2 - m) % per
     return True, PLOCK_N, 1, 0, 0, log, d, (max(-128, min(127, -k)), 0, skip)
 
 
@@ -477,6 +491,8 @@ def check_wrad(img, addrs, F, rng, cases=3000):
         e.count_entry, e.cc2 = None, [0xFFFFFFFF if ce is None else ce, c2]
         cal = (rng.choice((0, -10, -6, 5, rng.randrange(-60, 60))), rng.choice((0, 0, rng.randrange(-60, 60), 30, -40)), rng.randrange(50))
         e.b(STATS + P_EXP, cal[0] & 0xFF), e.b(STATS + P_OUTN, cal[1] & 0xFF), e.b(STATS + P_SKIP, cal[2], 2)
+        ref = rng.choice((0, 0, 1))
+        e.b(STATS + P_REF, ref)
         diag = {"h1": [rng.randrange(5) for _ in range(16)], "h2": [rng.randrange(5) for _ in range(16)], "dmin": rng.choice((0xFFFF, 30, 3)),
                 "dmax": rng.choice((0, 20, 90)), "stale": rng.randrange(9), "noe": rng.randrange(9)}
         e.uc.mem_write(STATS + D_H1, struct.pack("<16H", *diag["h1"]) + struct.pack("<16H", *diag["h2"])
@@ -494,9 +510,9 @@ def check_wrad(img, addrs, F, rng, cases=3000):
                tuple(s8(e.b(STATS + o)) for o in (P_ELAST, P_EMIN, P_EMAX)),
                {"h1": list(h[:16]), "h2": list(h[16:32]), "dmin": h[32], "dmax": h[33], "stale": h[34], "noe": h[35]},
                (s8(e.b(STATS + P_EXP)), s8(e.b(STATS + P_OUTN)), e.b(STATS + P_SKIP, n=2)))
-        want = model_wrad(cnt, cc6, conn, active, div, per, c, lag < 8, log, diag, ce, cal, c2)
+        want = model_wrad(cnt, cc6, conn, active, div, per, c, lag < 8, log, diag, ce, cal, c2, ref)
         if got != want:
-            F(f"WRAD case {i}: cnt {cnt} cc6 {cc6} link {conn}/{active} div {div} per {per} c {c} lag {lag}: got {got}, model {want}")
+            F(f"WRAD case {i}: cnt {cnt} cc6 {cc6} link {conn}/{active} div {div} per {per} c {c} lag {lag} ref {ref}: got {got}, model {want}")
             if sum(1 for _ in range(1)) and len(e.stray) > 1000:
                 break
     if e.stray:
@@ -549,14 +565,15 @@ class Timeline:
     """Closed loop: the read timer (mouse clock) against the radio slot ends (the dongle's clock, `ppm` off), the real WRAD at every radio timer interrupt
     (plus stray interrupts that are not slot ends), the real set-period at the start. Times in us of the mouse clock."""
 
-    def __init__(self, img, addrs, per, lead, ppm, lag, rng, stray=0.1, delay=0.5, pjump=0.0, jump=40):
+    def __init__(self, img, addrs, per, lead, ppm, lag, rng, stray=0.1, delay=0.5, pjump=0.0, jump=40, hjit=(0.0, 0.0), ref=0):
         """delay: the clear lands this long after the measurement (hardware, 2026-11-02: about 10 us); pjump: the share of slots whose measurement is off by
-        +-jump us for that slot only (hardware: about 5 % while moving)."""
+        +-jump us for that slot only (hardware: about 5 % while moving); hjit: the stock handler's running time, uniform in this range per interrupt (hardware,
+        2026-11-05: 4..15 us): the entry capture is taken before it, the after-handler count and the clear after it; ref: P_REF."""
         self.e, self.addrs, self.rng = Emu(img), addrs, rng
-        self.per, self.lead, self.ppm, self.stray, self.delay, self.pjump, self.jump = per, lead, ppm, stray, delay, pjump, jump
+        self.per, self.lead, self.ppm, self.stray, self.delay, self.pjump, self.jump, self.hjit = per, lead, ppm, stray, delay, pjump, jump, hjit
         self.clear_times = []
         e = self.e
-        e.b(AE8A_DIV, 1), e.b(STATS + P_LEAD, lead, 2)
+        e.b(AE8A_DIV, 1), e.b(STATS + P_LEAD, lead, 2), e.b(STATS + P_REF, ref)
         e.run(SETPER, {"r0": per})
         self.R = e.b(RT + 0x544, n=4)
         if not self.R:
@@ -564,8 +581,8 @@ class Timeline:
         self.t0 = rng.uniform(0, self.R)              # epoch of the last wrap
         e.lag = lag
         e.b(RSTATE + 1, 1), e.b(RSTATE + 2, 1)
-        self.shift = 0.0
-        e.count = lambda: int(self.c(self.shift))
+        self.shift, self.h = 0.0, 0.0
+        e.count = lambda: int(self.c(self.shift + self.h))
         self.now = 0.0
         self.reads = []
         self.fulls = 0
@@ -595,12 +612,13 @@ class Timeline:
             for cc6 in ((0, 1) if stray else (1,)):
                 e.clears = []
                 e.b(CC6, cc6, 4)
-                e.count_entry, e.cc2 = None, [int(self.c(self.shift)), int(self.c(self.shift + self.delay))]
+                self.h = self.rng.uniform(*self.hjit)
+                e.count_entry, e.cc2 = None, [int(self.c(self.shift)), int(self.c(self.shift + self.h + self.delay))]
                 c0 = e.b(STATS + P_CNT)
                 e.run(self.addrs["WRAD"], {"r0": 0})
                 self.fulls += c0 == 0
                 if e.clears:
-                    self.t0 = self.now + self.delay   # the clear lands `delay` after the measurement
+                    self.t0 = self.now + self.h + self.delay   # the clear lands `delay` after the after-handler measurement
                     self.clear_times.append(self.now)
             k += 1
         self.slots = k
@@ -663,6 +681,37 @@ def check_loop(img, addrs, F, rng, quick=False):
     return n, rows
 
 
+def check_jitter(img, addrs, F, rng, quick=False):
+    """The handler's running time varies (hardware, 2026-11-05: 4..15 us, ~373 corrections a second with the after-handler reference). Measured at entry
+    (P_REF = 0) the lock must correct at the drift rate and hold the read where its clears put it; the after-handler reference is run for comparison only."""
+    res = {}
+    for ref in (0, 1):
+        rows = []
+        for ppm in ((60,) if quick else (-80, 60)):
+            secs, settle = 0.4, 0.05e6
+            try:
+                tl = Timeline(img, addrs, 250, 80, ppm, 0, rng, delay=6.0, hjit=(4.0, 15.0), ref=ref).run(secs)
+            except ValueError as x:
+                F(f"jitter ref {ref}: {x}")
+                return res
+            if tl.e.faults or tl.e.stray:
+                F(f"jitter ref {ref}: {tl.e.faults[:1]} {tl.e.stray[:2]}")
+            cps = sum(1 for t in tl.clear_times if t > settle) / (secs - settle / 1e6)
+            ld = tl.leads(settle)
+            gaps = [b - a for a, b in zip(tl.reads, tl.reads[1:]) if a > settle]
+            rows.append((ppm, cps, min(ld), max(ld), min(gaps), max(gaps)))
+            if ref == 0:
+                if cps > abs(ppm) / PLOCK_DB * 1.5 + 8:
+                    F(f"jitter ref entry, {ppm:+d} ppm: {cps:.0f} corrections a second, the drift needs about {abs(ppm) / PLOCK_DB:.0f}")
+                lo_w, hi_w = 80 - 6 - 15, 80 - 4                     # the read sits lead - (handler + delay) of the clear that placed it
+                if min(ld) < lo_w - PLOCK_DB - 2 or max(ld) > hi_w + PLOCK_DB + 2:
+                    F(f"jitter ref entry, {ppm:+d} ppm: read-to-slot-end {min(ld):.1f}..{max(ld):.1f} us, want {lo_w}..{hi_w} +- {PLOCK_DB + 2}")
+        res[ref] = rows
+    if len(res) == 2 and sum(r[1] for r in res[0]) >= sum(r[1] for r in res[1]):
+        F(f"jitter: the entry reference corrects as often as the after-handler one ({res[0]} vs {res[1]}): the switch has no effect")
+    return res
+
+
 def check_get(img, addrs, F):
     """GET 0x96: the lock commands change CC0 and the lock period live; the reply format is what ko1 cfg reads."""
     e = Emu(img)
@@ -700,6 +749,10 @@ def check_get(img, addrs, F):
     r3, b = get(0xF3)
     if (r3, b, e.b(STATS + P_EMIN), e.b(STATS + P_EMAX)) != (3, bytes([0xFB, 0xF0, 0x07]), 0x7F, 0x80):
         F(f"GET 0x96 [0xF3]: reply {r3} {b.hex()}, min/max after {e.b(STATS + P_EMIN):#x}/{e.b(STATS + P_EMAX):#x}")
+    for code, ln, rep_, ref in ((0xEF, 3, bytes([0, 0x52, 0]), 0), (0xF0, 1, b"\x01", 1), (0xEF, 3, bytes([1, 0x52, 0]), 1), (0xF1, 1, b"\x00", 0), (0xEF, 3, bytes([0, 0x52, 0]), 0)):
+        r3, b = get(code)
+        if (r3, b[:ln], e.b(STATS + P_REF)) != (ln, rep_, ref):
+            F(f"GET 0x96 [{code:#x}]: reply {r3} {b[:ln].hex()}, P_REF {e.b(STATS + P_REF)}; want {ln} {rep_.hex()}, {ref}")
     if e.stray or e.faults:
         F(f"GET wrote outside its RAM / faulted: {e.stray[:3]} {e.faults[:1]}")
     return len(want)
@@ -750,11 +803,16 @@ def check(stock, img, F, quick=False, verbose=True, base_path=None, addrs=None):
     n2 = check_period(img, addrs, F, stock)
     n3, rows = check_loop(img, addrs, F, rng, quick)
     n4 = check_get(img, addrs, F)
+    jit = check_jitter(img, addrs, F, rng, quick)
     a, b = check_ledger(img, F, base_path, path)
     if verbose:
         print(f"WRAD against the model: {n1} cases; set-period / start: {n2} cases; closed loop: {n3} runs; GET 0x96: {n4} commands")
         for per, lead, ppm, lag, lo, hi, rate in rows:
             print(f"  loop {per:4d} us lead {lead:3d} ppm {ppm:+4d} lag {lag}: read -> slot end {lo:6.1f} .. {hi:6.1f} us, full path on {100 * rate:4.1f} % of interrupts")
+        for ref, rows in jit.items():
+            for ppm, cps, lo, hi, glo, ghi in rows:
+                print(f"  handler 4..15 us, ref {'entry' if ref == 0 else 'after'}, 250 us lead 80 ppm {ppm:+4d}: {cps:6.1f} corrections/s, read -> slot end {lo:5.1f} .. {hi:5.1f} us, "
+                      f"read gaps {glo:.1f} .. {ghi:.1f}")
         print("ledger against ABLODSDS (4 kHz, link up):")
         for k in a:
             print(f"  {k:34s} {a[k]['total']:5d} ({a[k]['total'] - b[k]['total']:+d}), MRAM {a[k]['mram'] - b[k]['mram']:+d}, periph {a[k]['periph'] - b[k]['periph']:+d}, pre {a[k].get('pre', 0)}")

@@ -117,3 +117,26 @@ What this shows:
 * **Cause still open (H).** The leading suspect is a fixed bias between the capture (where the lock measures) and the clear (where it acts) in the slow clock domain. The rival reading is a slot grid that moves for some other reason.
 * **New diagnostic.** The plock builds now log the signed error of every accepted check (last, min, max; `ko1 cfg plockstat` prints it). A constant value is a bias; a spread is a moving grid.
 * **Emulator issue found while adding the log.** Unicorn loses the IT-block state across repeated runs and skips the next instruction. The log uses branches for that reason.
+
+## 6. Second run (2026-11-05): the dongle is out, the handler time is in
+
+Same mouse build, dongle on `layout` only (stock radio core at 128 MHz: no SOF fix, no servo, no abs), lead 80 µs, 4 kHz, 20 s while moving:
+
+* 373 corrections/s, 290 parity retries/s, 0 faults: the rate does not depend on anything the dongle's patches do (V).
+* Accepted errors after the handler: −18..+1 µs, 62 % in −16..−9, against a learned offset of −6: most checks sit past the 4 µs deadband, always on the same side.
+* At interrupt entry the same checks fall in two bins (−24..−17: 64 %, −16..−9: 36 %). The handler ran 4..15 µs.
+
+So the after-handler error moves with the stock handler's own work (an 11 µs swing) and the lock corrects that. **Change (V in emulation):** the full path keeps the unclamped entry error (r7) and, when there is an entry capture and `P_REF` (STATS + 84) is 0, decides on it and learns the clear's offset from it (clear capture − entry capture). No entry capture: the after-handler count, as before. `P_REF` is live: GET 0x96 `0xF1` entry (the power-up default), `0xF0` after, `0xEF` query (3 bytes, [7] = 'R'); `ko1 cfg plockref entry|after|status`. Cost: the full path only (two more registers saved and the switch, a few instructions once per 65 interrupts; ledger worst idle slot end +158 against ABLODSDS, gate 170); the fast path is unchanged (idle mean pre 9, +14).
+
+Checks added: the WRAD model takes the reference (random per case), a mutation that ignores it (`ref`), the GET commands, and a closed loop with 4..15 µs handler jitter and a 6 µs clear delay (`check_jitter`):
+
+| reference | ppm | corrections/s | read → slot end |
+|---|---|---|---|
+| entry | −80 | 25.7 | 55.7..67.3 µs |
+| entry | +60 | 14.3 | 59.5..71.4 µs |
+| after | −80 | 48.6 | 59.0..69.8 µs |
+| after | +60 | 57.1 | 59.3..71.2 µs |
+
+**What this does not explain (U):** the simulated after-handler rate is ~50/s, not 373/s. Handler jitter is part of the hardware rate, not all of it. If entry on the mouse still shows hundreds a second, the entry error itself moves: interrupt latency (higher-priority interrupts in front of the radio timer) or a grid that really moves. The read also sits lead − (handler + delay) of the clear that placed it (55..71 µs for lead 80), as before: each correction re-rolls that by the handler time.
+
+To run: flash `--mouse-features=fix-a,fix-b,lod,sds,plock,path`, then `ko1 cfg plockstat --seconds 20` (entry), `ko1 cfg plockref after`, plockstat again, `ko1 cfg plockref entry`.

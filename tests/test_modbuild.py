@@ -33,7 +33,14 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
                                      (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
-                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {})])
+                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {}),
+                                     (("anti-slam",), {"anti-slam.window": "40"}), (("click-core", "anti-slam"), {}),
+                                     (("click-core", "anti-slam"), {"anti-slam.window": "60", "click-core.left": "fast"}),
+                                     (("click-core", "anti-slam"), {"anti-slam.minlift": "0", "click-core.right": "fast"}),
+                                     (("click-core", "anti-slam"), {"anti-slam.pair": "0", "anti-slam.lifted": "on"}),
+                                     (("click-core", "anti-slam"), {"click-core.left": "fast", "click-core.right": "fast", "anti-slam.pair": "12"}),
+                                     (("click-core", "anti-slam"), {"click-core.right": "stock"}),
+                                     (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"})])
 def test_each_module_and_mixes_pass_and_catch_their_mutations(mb, stock, on, opts, tmp_path):
     img, _, addrs = mb.compose(stock, on, opts)
     fails = []
@@ -64,6 +71,44 @@ def test_fixed_modules_cost_nothing(mb, stock, tmp_path):
     ko1_flash.write_hex(p, mb.IMAGE_BASE, mb.compose(stock, ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed"), {"fps-fixed": "13.3k"})[0])
     a, b = hl.mouse_rows(p), hl.mouse_rows(STOCK)
     assert all((a[k]["total"], a[k]["periph"]) == (b[k]["total"], b[k]["periph"]) for k in b)
+
+
+def test_anti_slam_is_the_stock_window_alone_and_a_hold_with_click_core(mb, stock):
+    """Alone at the default it changes nothing; the window is one immediate at the landing lockout; with click-core it adds a landing hook, a lift hook and the hold
+    test (lifted or window open), and with the window closed and the mouse down the core is indistinguishable from the selection without it (the check counts the
+    instructions). minlift, pair and lifted are click-core options: refused without it; pair also needs both buttons in fast / safe mode, and turns itself off
+    by default when one is stock."""
+    assert mb.compose(stock, ("anti-slam",))[0] == bytes(stock)
+    img, edits, _ = mb.compose(stock, ("anti-slam",), {"anti-slam.window": "40"})
+    assert [(e["address"], e["new_bytes"]) for e in edits] == [("0x0E068A5A", "28")]
+    assert img[mb.AS_SITE - mb.IMAGE_BASE:mb.AS_SITE - mb.IMAGE_BASE + 2] == bytes([40, 0x21])
+    with_as, _, addrs = mb.compose(stock, ("click-core", "anti-slam"))
+    without, _, _ = mb.compose(stock, ("click-core",))
+    assert "WLND" in addrs and "WLFT" in addrs and with_as != without
+    assert mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.window": "28"})[0] == with_as          # the default is the stock 28 ms
+    for bad in ("0", "256", "abc", "-3"):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("anti-slam",), {"anti-slam.window": bad})
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("click-core",), {"anti-slam.window": "40"})                 # an option for a module that is not selected
+    assert mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.minlift": str(mb.AS_MINLIFT)})[0] == with_as
+    assert mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.minlift": "0"})[0] != with_as
+    for bad in ("-1", "256", "x"):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.minlift": bad})
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("anti-slam",), {"anti-slam.minlift": "5"})                  # without click-core the stock lockout runs on every landing
+    assert mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.pair": str(mb.AS_PAIR), "anti-slam.lifted": "off"})[0] == with_as   # the defaults
+    assert mb.compose(stock, ("click-core", "anti-slam"), {"anti-slam.pair": "0"})[0] != with_as
+    for k, bad in (("anti-slam.pair", "32"), ("anti-slam.pair", "-1"), ("anti-slam.lifted", "yes")):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core", "anti-slam"), {k: bad})
+    for k, v in (("anti-slam.pair", "5"), ("anti-slam.lifted", "on")):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("anti-slam",), {k: v})
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("click-core", "anti-slam"), {"click-core.right": "stock", "anti-slam.pair": "5"})    # a stock button is not read by the core
+    assert mb.AntiSlam().pair(mb.Ctx(stock, ("click-core", "anti-slam"), {"click-core.right": "stock"})) == 0
 
 
 def test_bad_options_and_clashes_are_refused(mb, stock):
@@ -103,3 +148,7 @@ def test_features_plan_and_options():
     assert any("abs" in m for lvl, m in kf.warnings(on, frozenset({"layout", "sof", "servo"})) if lvl == "warning")
     assert not [m for lvl, m in kf.warnings(on, frozenset({"layout", "abs", "sof", "servo"})) if lvl == "warning"]
     assert kf.options_from({"mouse": {"features": "fps-fixed", "options": {"fps-fixed": "8k"}}}, None) == {"fps-fixed": "8k"}
+    on, _ = kf.resolve("mouse", "fix-a,fix-b,sds,click-core,anti-slam")
+    assert kf.mouse_plan(on, ROOT, {"anti-slam.window": "40"})["generate"]["modular"]
+    with pytest.raises(kf.FeatureError):
+        kf.resolve("mouse", "anti-slam,lock")                                           # the module and the legacy bundle clash, like the other modules

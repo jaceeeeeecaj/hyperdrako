@@ -1757,11 +1757,12 @@ def hd_load_cases(pat, F):
     return n
 
 
-def click_cases(pat, F, ckb=None, modes=None):
+def click_cases(pat, F, ckb=None, modes=None, solo=False):
     """Two-contact click modes: the cave function WCLK (called where the report tick starts the sensor burst) against a reference
     model, tick by tick on random contact levels (all four modes, every report rate): the click reports it makes (button index,
     pressed, and the action byte and binding pointer of the active profile), the logical state and the filter counters, that the burst
-    is still reached with its own arguments, and that the injection flag is set during a report and clear after."""
+    is still reached with its own arguments, and that the injection flag is set during a report and clear after. solo: only one button moves at a time (in
+    blocks of 40 ticks), the other is at rest (NC closed, NO open): the click-core module with anti-slam's pair veto, which acts only when both move."""
     import random
     from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
     rng = random.Random(11)
@@ -1792,6 +1793,9 @@ def click_cases(pat, F, ckb=None, modes=None):
                 for k in range(4):
                     if rng.random() < (0.35 if tick % 40 < 8 else 0.06):      # busy phases and quiet ones
                         pins[k] ^= 1
+                if solo:
+                    still = 1 - (tick // 40) % 2
+                    pins[2 * still], pins[2 * still + 1] = 0, 1
                 p0 = rng.getrandbits(32) & ~((1 << CK_PINS[0][1]) | (1 << CK_PINS[0][2])) | pins[0] << CK_PINS[0][1] | pins[1] << CK_PINS[0][2]
                 p2 = rng.getrandbits(32) & ~((1 << CK_PINS[1][1]) | (1 << CK_PINS[1][2])) | pins[2] << CK_PINS[1][1] | pins[3] << CK_PINS[1][2]
                 e.uc.mem_write(CK_PINS[0][0] + 0xC, struct.pack("<I", p0)); e.uc.mem_write(CK_PINS[1][0] + 0xC, struct.pack("<I", p2))
@@ -1887,7 +1891,7 @@ def click_hook_cases(stock, pat, F, ckb=None, modes=None):
     return n
 
 
-def click_edge_cases(stock, pat, F, ckb=None, modes=None):
+def click_edge_cases(stock, pat, F, ckb=None, modes=None, solo=False):
     """The button-edge hook WEDG at the start of the stock edge handler: against the stock handler, the registers and RAM at the point where the 8 displaced
     bytes end must be identical (the hook only adds the click core's work); and the core's work must equal the safe-rule model: for each button with
     mode fast or safe, state := NC if NC differs from NO else state, a change is reported through the report function (action byte, 1/0, button 2/3,
@@ -1905,6 +1909,9 @@ def click_edge_cases(stock, pat, F, ckb=None, modes=None):
         if modes:
             cks = [0 if m_ == 0 else v for m_, v in zip((ml, mr), cks)]
         pins = [rng.getrandbits(1) for _ in range(4)]                  # nc left, no left, nc right, no right
+        if solo:                                                         # (one button moves, the other is at rest: see click_cases)
+            still = trial % 2
+            pins[2 * still], pins[2 * still + 1] = 0, 1
         busy = rng.random() < 0.15
         regs = {f"r{i}": rng.getrandbits(32) for i in range(2, 9)}
         regs["r0"], regs["r1"] = rng.choice((2, 3, 0x82, 0x83, 4, 5, 0, 1, 0x7F)), rng.getrandbits(1)

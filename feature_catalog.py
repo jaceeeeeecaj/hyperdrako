@@ -70,9 +70,10 @@ MOUSE = {
                        "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "
                        "(on, 80 us at power-up); the lead must stay under half the report period minus 8 us (116 us at 4 kHz).",
                   cost={"slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65", "elsewhere": "+0"},
-                  settings=["lock", "lock-lead"], commands=["ko1 cfg plockstat"], replaces=["lock", "track"],
+                  settings=["lock", "lock-lead"], commands=["ko1 cfg plockstat", "ko1 cfg plockref"], replaces=["lock", "track"],
                   notes=["On the mouse since 2026-11-02. The first build cleared at nearly every check (a constant ~-10 us capture-to-clear offset, plus ~5 % one-slot jumps while moving; out/analysis/lean_lock.md section 5).",
-                         "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers."]),
+                         "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers.",
+                         "2026-11-05: with a stock dongle radio core the rate stayed at 373/s (the dongle is ruled out), and the stock radio handler's running time varied 4..15 us, which the after-handler measurement took for phase error. The lock now measures at interrupt entry by default; `ko1 cfg plockref entry|after` switches it live (not saved) for an A/B. Simulated with 4..15 us handler jitter: entry 14..26 corrections/s, after 49..57/s (out/analysis/lean_lock.md section 6)."]),
     "path": dict(title="Direct motion path", group="Timing", status="experimental", family="module", kind="fixed",
                  what="The read interrupt runs the motion callback itself when wireless, instead of handing the sample to a thread (wired keeps the thread). "
                       "Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
@@ -101,6 +102,33 @@ MOUSE = {
                        notes=["Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
                               "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
                               "The core is generated for the chosen modes: no mode decoding, no code for a stock button, no division (the legacy core: +92 per read tick with modes on)."]),
+    "anti-slam": dict(title="Anti-slam: the landing window of the buttons", group="Buttons", status="experimental", family="module", kind="fixed",
+                      what="Putting the mouse down hard, or jerking it up, can close a switch with no finger on it. The stock firmware already locks every button out for 28 ms after "
+                           "a landing (the lift-off thread; the stock debounce engine ignores edges for that long and looks at the pin again at the end; Speed Click's timer path makes "
+                           "the same decisions), but click-core's reports do not go through that engine, so they bypass it. This module makes the window's length an option and, with "
+                           "click-core: (1) holds a fast / safe press that starts inside the window: it is reported when the window is over if the contacts still say pressed, and never "
+                           "if they are back by then; (2) vetoes a press made while the other button is in the middle of a throw (its NC open, not yet reported pressed): a slam throws "
+                           "both plungers at once, a real click almost never does. The veto adds no wait to any other press; a vetoed press is looked at again after anti-slam.pair ms, "
+                           "so a real one is delayed, not lost. (3) Optionally (anti-slam.lifted) holds a press while the mouse is lifted. Only a lift that lasted anti-slam.minlift "
+                           "arms the window, so lift-flag flutter on the pad does not delay clicks by a whole window; a bounce inside a window re-arms it. Releases of reported presses "
+                           "are never held. The landing event is the vendor's own (the lifted flag going from 1 to 0).",
+                      cost={"window option": "+0 on every path (one immediate)", "with click-core: press change": "+13 instructions in the core (+16 with lifted, +5 without the veto)", "release": "+4 (+2 without the veto)", "unchanged tick": "+0",
+                            "lift / landing": "once per lift and per landing in the lift-off thread (off every deadline path): it waits out minlift / the window on its own semaphore",
+                            "elsewhere": "+0"},
+                      options={"anti-slam.window": "1..255 ms (default 28, the vendor's own landing lockout)",
+                               "anti-slam.minlift": "0..255 ms (default 5; with click-core): a shorter lift is flutter and arms no window; 0 = every lift does",
+                               "anti-slam.pair": "0..31 ms (default 5; with click-core, both buttons fast / safe): veto a press made while the other button is in the middle of a throw, look at it again after this long; 0 = no veto",
+                               "anti-slam.lifted": "on | off (default off; with click-core): also hold a press while the mouse is lifted (clicks in the air wait for the landing)"},
+                      replaces=[],
+                      notes=["Alone it only sets the window of the stock lockout (the default 28 ms changes nothing); the new behaviour needs click-core.",
+                             "Needs the lifted flag: profile +0x19 (the vendor's lifted press delay, 20 ms by default, not exposed by the panel as far as is known) must not be 0, or the firmware never sees a lift or a landing.",
+                             "The flag follows the sensor's Lift_Stat, a threshold on a quality that only halves when lifted (SQUAL about 145 on the pad, 60..72 lifted): landing may be reported "
+                             "at or after touch-down; the pair veto does not depend on the flag at all, so it also covers a slam that never trips the lift sensor.",
+                             "Pin logger, 2026-11-04: 34 of 40 slam throws moved the other button within 0.5 ms, against 1 of 22 real clicks; slam throws keep NO closed <= 2.5 ms, real clicks >= 43 ms.",
+                             "A real press made while the other button is mid-throw (a fast chord) is reported anti-slam.pair ms late; every other press has no added wait.",
+                             "With anti-slam.lifted=on a press made in the air waits for the landing plus the window; off by default, so clicks in the air are not delayed.",
+                             "Analysis, emulation of the stock lockout and of Speed Click's path, and the hardware test (pin logger): out/analysis/anti_slam.md, work/anti_slam_probe.py.",
+                             "Emulation only; not yet run on the mouse. The window (28 ms) and minlift (5 ms) defaults have no slam measurement behind them yet; the pair default (5 ms) rests on the pin-logger traces."]),
     # ---- legacy: the bundled generator (out/stats_patch.py), the main build
     "lock": dict(title="Phase lock (legacy)", group="Timing", status="legacy", family="legacy", kind="live",
                  what="The main build's phase lock: rewrites the read period at a slot end after a frame build, with restore and rescue rules.",
@@ -136,7 +164,6 @@ PLANNED = {
     "debounce-live": dict(title="Debounce, live", group="Buttons", what="The debounce times changeable on the mouse (`ko1 cfg set debounce`)."),
     "us-timers": dict(title="Microsecond button timers", group="Buttons", what="Sub-millisecond debounce resolution (1 ms floor on hardware)."),
     "fps-live": dict(title="Sensor frame rate, live", group="Sensor", what="Frame-rate presets changeable on the mouse (`ko1 cfg set fps`)."),
-    "anti-slam": dict(title="Anti-slam for clicks", group="Buttons", what="Suppress (defer) presses for a window after the mouse lands, so a slam does not click; never drops a real click. Task: AGENT_TASK_anti_slam.md."),
     "rx-module": dict(title="Dock screen status (module)", group="Dock", what="The status feed without the legacy layout."),
 }
 

@@ -75,14 +75,15 @@ def test_cfg_reads_the_counters():
             if p[7] == 0xE8:
                 n[3], n[6] = 1, 1
                 return bytes(n)
-            n[6:9] = {0xF5: bytes([2, 0x34, 0x01]), 0xF4: bytes([0, 7, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xFA, 0xF8, 0xFC]), 0xF2: bytes([0, 9, 0])}[p[7]]
+            n[6:9] = {0xF5: bytes([2, 0x34, 0x01]), 0xF4: bytes([0, 7, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xFA, 0xF8, 0xFC]), 0xF2: bytes([0, 9, 0]), 0xEF: bytes([0, 0x52, 0])}[p[7]]
             return bytes(n)
     m = ko1_cfg.Mouse(L(), 0, 1)
     assert m.plock_counters() == {"corrections": 0x134, "faults": 2, "parity": 7, "expected": 0, "outlier_pending": 0, "outliers_skipped": 9}
     out = []
     ko1_cfg.do_plockstat(m, 1, out=out.append, sleep=lambda s: None)
     text = "\n".join(out)
-    assert "lead 80 us" in out[0] and "min -8 us, max -4 us, last -6 us" in text and "learned offset +0 us" in text
+    assert m.plock_ref() == "entry"
+    assert "lead 80 us, measured entry" in out[0] and "min -8 us, max -4 us, last -6 us" in text and "learned offset +0 us" in text
     assert m.plock_errors() == {"last": -6, "min": -8, "max": -4}
     text = "\n".join(out)
     assert "-8..-1:40  +0..+7:2" in text and "+0..+7:42" in text and "handler time 3..61 us" in text and "still set after the handler: 5" in text, text

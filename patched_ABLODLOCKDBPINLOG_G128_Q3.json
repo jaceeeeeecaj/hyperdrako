@@ -1,0 +1,34 @@
+{
+ "profile": "IRQLEVEL_3",
+ "image_base": "0x0E067000",
+ "stock_sha256": "c97a921d892af1b4fe988d0f12ee3f4900c273c40811a6d22dc7738a48bf5662",
+ "mode": "pass",
+ "image_length": 150740,
+ "edits": [
+  {
+   "address": "0x0E0699D0",
+   "expected_old_bytes": "0421",
+   "new_bytes": "0021",
+   "reason": "IRQ 308 (button GPIOTE (inferred: its init connects the button edge handlers)): `movs r1, #4` -> priority argument 0 = hardware level 3 (flags 0)"
+  },
+  {
+   "address": "0x0E06C152",
+   "expected_old_bytes": "6ff00301",
+   "new_bytes": "4ff00001",
+   "reason": "IRQ 418 (read timer): `mvn r1, #3` -> priority argument 0 = hardware level 3 (flags 0)"
+  },
+  {
+   "address": "0x0E06BC16",
+   "expected_old_bytes": "07f0fdfd",
+   "new_bytes": "20f05df8",
+   "reason": "IRQ 421 (SPI end): `bl irq_connect` -> `bl 0xe08bcd4` (its priority register is shared with the SPIM interrupt-enable write)"
+  }
+ ],
+ "appended": [
+  {
+   "address": "0x0E08BCD4",
+   "bytes": "0021e7f79dbd",
+   "reason": "stub: movs r1, #0; b.w irq_connect (0xe073814): priority argument 0 = hardware level 3"
+  }
+ ]
+}

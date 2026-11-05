@@ -2045,3 +2045,80 @@ if __name__ == "__main__":
                 failed += 1
                 print("FAIL", name, "->", repr(e))
     sys.exit(1 if failed else 0)
+
+
+def _pl_ring(changes, ts_now):
+    """A pin-logger dump: the rest state at tick 1, then [(tick, {pin: level})] applied in order."""
+    bit = ko1_cfg.PL_BIT
+    lv = {"P0.08": 0, "P0.05": 1, "P2.10": 0, "P2.09": 1}
+    raw = bytearray(ko1_cfg.PL_BYTES)
+    raw[8:12] = ts_now.to_bytes(4, "little")
+    rows = [(1, dict(lv))]
+    for ts, ch in changes:
+        lv.update(ch)
+        rows.append((ts, dict(lv)))
+    for k, (ts, l) in enumerate(rows):
+        st = sum(v << bit[n] for n, v in l.items())
+        raw[ko1_cfg.PL_RING_AT + 8 * k:ko1_cfg.PL_RING_AT + 8 * k + 8] = st.to_bytes(4, "little") + ts.to_bytes(4, "little")
+    return bytes(raw)
+
+
+def test_slam_capture_reads_presses_and_the_summary_compares_them():
+    # 8 kHz: one tick 125 us. A slam: both NC open 1 tick apart, left also closes NO for 2 ticks, all back within 1 ms.
+    slam = _pl_ring([(100, {"P0.08": 1, }), (101, {"P2.10": 1}), (102, {"P0.05": 0}), (104, {"P0.05": 1}), (106, {"P0.08": 0}), (107, {"P2.10": 0})], 400)
+    c = ko1_cfg.slam_capture(slam, 125.0)
+    assert [p["full"] for p in c["L"]] == [True] and [p["full"] for p in c["R"]] == [False]
+    assert c["L"][0]["ms"] == 0.75 and c["L"][0]["travel_ms"] == 0.25 and c["L"][0]["no_ms"] == 0.25 and c["both_ms"] == 0.125
+    assert "both buttons, 0.12 ms apart" in ko1_cfg.slam_line(c) or "both buttons, 0.13 ms apart" in ko1_cfg.slam_line(c)
+    # a real click: left only, 40 ms; one still held when the capture ends
+    click = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (14, {"P0.05": 0}), (330, {"P0.05": 1}), (334, {"P0.08": 0})], 600), 125.0)
+    assert click["L"][0]["ms"] == 40.5 and click["both_ms"] is None and not click["R"]
+    held = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (12, {"P0.05": 0})], 210), 125.0)
+    assert held["L"][0]["held"] and held["L"][0]["ms"] == 25.0
+    lines = ko1_cfg.slam_summary([("slam", c), ("slam", c), ("air", click), ("pad", click)])
+    text = "\n".join(lines)
+    assert "Slam, no finger on the buttons (2 captures)" in text and "both buttons within 2 ms: 2" in text
+    assert "1. full throws: 2 of 4 slam presses" in text and "Safe mode alone is not enough" in text
+    assert "2. length separates them: the longest slam press is 0.75 ms, the shortest real click 40.50 ms" in text and "N = 20.6 ms" in text
+    assert "3. both buttons at once: 2 of 2 slams, 0 of 2 clicks. A usable sign" in text
+    # overlap: a slam as long as a click
+    long_slam = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (11, {"P0.05": 0}), (400, {"P0.05": 1}), (401, {"P0.08": 0})], 500), 125.0)
+    assert "length does not separate them" in "\n".join(ko1_cfg.slam_summary([("slam", long_slam), ("pad", click)]))
+    # NC only slams: safe mode already rejects them
+    nc_only = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (12, {"P0.08": 0})], 100), 125.0)
+    assert "Safe mode already rejects every slam" in "\n".join(ko1_cfg.slam_summary([("slam", nc_only), ("pad", click)]))
+    assert "no slam closed a contact" in "\n".join(ko1_cfg.slam_summary([("slam", ko1_cfg.slam_capture(_pl_ring([], 100), 125.0)), ("pad", click)]))
+
+
+def test_slamtest_session_runs_the_groups_in_turn_and_saves(tmp_path):
+    class M:
+        def __init__(self, dumps):
+            self.dumps, self.log = list(dumps), []
+        def pinlog_start(self):
+            self.log.append("start")
+        def pinlog_stop(self):
+            self.log.append("stop")
+        def pinlog_read(self):
+            return self.dumps.pop(0)
+    slam = _pl_ring([(100, {"P0.08": 1}), (101, {"P2.10": 1}), (102, {"P0.05": 0}), (104, {"P0.05": 1}), (106, {"P0.08": 0}), (107, {"P2.10": 0})], 400)
+    click = _pl_ring([(10, {"P0.08": 1}), (14, {"P0.05": 0}), (330, {"P0.05": 1}), (334, {"P0.08": 0})], 600)
+    m = M([slam, slam, slam, click, click])                         # the second slam capture is redone
+    answers = iter(["", "", "", "r", "", "", "", "", "s", "", "", "s"])    # slam 1; slam 2 redone, then taken; air 1; air 2 skipped; pad 1; pad 2 skipped
+    out, save = [], str(tmp_path / "s.json")
+    caps = ko1_cfg.slamtest(m, ["slam", "air", "pad"], 2, 8000, ask=lambda p: next(answers), say=out.append, save=save)
+    assert [g for g, _ in caps] == ["slam", "slam", "air", "pad"] and m.log.count("start") == 5
+    text = "\n".join(out)
+    assert "Click in the air" in text and "2. length separates them" in text and "saved to" in text
+    out2 = []
+    again = ko1_cfg.slamtest_from(save, say=out2.append)
+    assert [g for g, _ in again] == ["slam", "slam", "air", "pad"] and out2 == out[-len(out2):]
+    code, o = run(ko1_cfg.main, ["slamtest", "--from", save])
+    assert code == 0 and "3. both buttons at once: 2 of 2 slams" in o, o
+    out4 = []
+    ko1_cfg.slamtest(M([click]), ["pad"], 1, 8000, ask=lambda p: "", say=out4.append, save=save)      # an existing file is never overwritten
+    assert len(ko1_cfg.slamtest_from(save, say=lambda l: None)) == 4                                   # the first session is still there
+    newer = [f for f in os.listdir(tmp_path) if f.startswith("s-") and f.endswith(".json")]
+    assert len(newer) == 1 and len(ko1_cfg.slamtest_from([save, str(tmp_path / newer[0])], say=lambda l: None)) == 5
+    out3 = []
+    ko1_cfg.slamtest(M([]), ["slam"], 3, 4000, ask=lambda p: "q", say=out3.append)
+    assert "stopped early" in "\n".join(out3) and "set 8 kHz first" in "\n".join(out3)

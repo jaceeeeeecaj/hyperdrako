@@ -39,14 +39,15 @@ import abs_patch as ap  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "path": "PATH", "abs": "ABS", "click-core": "CLK"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
 class Ctx:
-    def __init__(self, stock, on, opts, broken=None):
-        self.stock, self.on, self.opts, self.broken = stock, frozenset(on), dict(opts or {}), broken
+    def __init__(self, stock, on, opts, broken=None, peer=None):
+        # peer: the (module, mutation) of the mutation check, whichever module it is for: a module that puts code into another's function reads it
+        self.stock, self.on, self.opts, self.broken, self.peer = stock, frozenset(on), dict(opts or {}), broken, peer
 
     def old(self, a, n):
         return bytes(self.stock[a - IMAGE_BASE:a - IMAGE_BASE + n])
@@ -55,6 +56,10 @@ class Ctx:
 # ------------------------------------------------------------------------------------------------ modules
 class Module:
     name, what, cost, options, mutations, cave = "", "", "", {}, (), False
+
+    def cave_for(self, on):
+        """Does this module put code in the caves in this selection? (anti-slam only does with click-core.)"""
+        return self.cave
 
     def edits(self, ctx):
         """[(address, old, new, fn, reason, data)]."""
@@ -352,7 +357,7 @@ class ClickCore(Module):
 
     def functions(self, ctx, addrs):
         f, b = self.flags(ctx), ctx.broken
-        core = _click_core_lines(f)
+        core = _click_core_lines(f, aslam=AntiSlam().core_opts(ctx) if "anti-slam" in ctx.on else None)
         if b == "filter":                                  # a wrong filter length: the reference model must catch it
             core = [x.replace("add.w r8, r0, #1", "add.w r8, r0, #2") for x in core]
         poll = ["push {r3, lr}"] + _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip", "pop {r3, lr}"] + _a("ip", sp.BURST | 1) + ["bx ip"]
@@ -384,9 +389,10 @@ class ClickCore(Module):
         against stock (drops the engine's own report for a fast / safe button, passes everything else), the edge hook against the stock handler and the
         safe-rule model; all with this build's fixed modes and RAM."""
         modes = [tuple(self.modes(ctx))]
-        n = sp.click_cases(img, F, CKB, modes)
+        solo = "anti-slam" in ctx.on            # anti-slam's pair veto acts when both buttons move: its own check covers that against its reference model
+        n = sp.click_cases(img, F, CKB, modes, solo=solo)
         n += sp.click_hook_cases(ctx.stock, img, F, CKB, modes)
-        n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes)
+        n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes, solo=solo)
         fac = img[sp.FACTORY_IMAGE - IMAGE_BASE:sp.FACTORY_IMAGE - IMAGE_BASE + 0x290]
         if any(fac[o] != 1 for o in sp.SPEED_DEFAULT_OFFS):
             F("click-core: Speed Click is not on in the factory settings image")
@@ -397,7 +403,7 @@ def _a(r, a):
     return [f"movw {r}, #{a & 0xFFFF:#x}", f"movt {r}, #{a >> 16:#x}"]
 
 
-def _click_core_lines(flags, ml=None, mr=None):
+def _click_core_lines(flags, ml=None, mr=None, aslam=None):
     """The click core specialised for the modes fixed at flash time (out/stats_patch.py's _click_core is the live original): no flags byte, no mode decoding,
     no code for a stock button, the fast filter length (ticks per ms >> 2) + 1 without a division (= the original's (3 t + 9) / 10 for t = 1, 2, 4, 8, the
     only rates set-period produces). RAM at CKB. Branches instead of IT blocks (out/plock_patch.py: the emulator's IT-block fault)."""
@@ -424,42 +430,511 @@ def _click_core_lines(flags, ml=None, mr=None):
               "kf:", "cmp r0, lr", "bne kf1", "movs r0, #0", f"strb r0, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
               "kf1:", f"ldrb r1, [r3, #{sp.CK_C}]", "adds r1, #1", "cmp r1, r8", "blo kf2", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg",
               "kf2:", f"strb r1, [r3, #{sp.CK_C}]", "mov r0, lr"]
-    L += ["ckchg:", "cmp r0, lr", "beq ckret", f"strb r0, [r3, #{sp.CK_S}]", "mov.w ip, #1", f"strb ip, [r7, #{sp.CK_INJ}]",
+    L += ["ckchg:", "cmp r0, lr", "beq ckret"]
+    if aslam:
+        L += _anti_slam_lines(aslam, ml, mr, len(act) == 2)
+    L += [f"strb r0, [r3, #{sp.CK_S}]", "mov.w ip, #1", f"strb ip, [r7, #{sp.CK_INJ}]",
           "mov r1, r0"] + _a("r3", 0x2300AE77) + ["ldrb r3, [r3]", "rsb r0, r3, r3, lsl #3", "adds r2, #2", "add.w r0, r0, r2, lsl #4"] + _a("ip", 0x2300AA21) + [
           "add r0, ip", "adds r3, r0, #4", "ldrb r0, [r0, #2]"] + _a("ip", sp.DISPATCH | 1) + ["blx ip", "mov.w ip, #0", f"strb ip, [r7, #{sp.CK_INJ}]",
           "ckret:", "pop {r2, pc}"]
     return L
 
 
+def _anti_slam_lines(o, ml, mr, both):
+    """anti-slam's part of the core's change path (ckchg, a state change: r0 the new state, lr the old one, r2 the button, r3 = CKB + button, r5 / r6 the
+    two buttons' pin words; r1 and ip are free). Never on an unchanged tick.
+    * Hold (`AS_HOLD`, the landing window; `AS_LIFTED` too with anti-slam.lifted=on): a change to pressed is not taken; the next tick sees the contacts again.
+    * Pair veto (anti-slam.pair = V ms, both buttons fast / safe): when a press is about to be reported and the OTHER button's NC is open while that button is not
+      a reported press, both are a slam: the press is not reported and its state becomes 2 (vetoed). No wait: a press with the other button at rest (or held)
+      goes out at once. A vetoed press still there after V ms (counted down in `AS_VC` in read ticks: 1 per visit, a fast button's filter length per visit; edges do
+      not count) is reported then; one whose contacts return to rest
+      goes back to 0 silently. Releases of reported presses always pass."""
+    m, V = o.get("mut"), o["pair"] if both else 0
+    L = [] if m == "release" else ["cmp r0, #0", "beq ckrel" if V else "beq ckpass"]
+    L += [f"ldrb ip, [r7, #{AS_HOLD - CKB}]"]                                                 # (anti-slam's bytes sit right after click-core's: r7-relative)
+    L += _a("r1", AS_LIFTED) + ["ldr r1, [r1]", "orrs ip, r1"] if o["lifted"] and m != "lifted" else ["cmp ip, #0"]
+    L += ["beq ckhd", f"strb r0, [r3, #{sp.CK_S}]", "b ckret"] if m == "drop" else ["bne ckret"]        # (the mutation "drop": the state flips, the report is lost)
+    L += ["ckhd:"]
+    if V:
+        L += ["cmp lr, #2", "beq ckvc"]
+        if m == "veto":
+            L += ["b ckpass"]
+        else:
+            L += ["cmp r2, #0", "bne cko0", f"ubfx ip, r6, #{sp.CK_PINS[1][1]}, #1", "b ckoc", "cko0:", f"ubfx ip, r5, #{sp.CK_PINS[0][1]}, #1",
+                  "ckoc:", "cmp ip, #0", "beq ckpass"]                                                     # the other button's NC at rest: a press, at once
+            L += [] if m == "held" else ["eor r1, r2, #1", "add r1, r1, r7", f"ldrb r1, [r1, #{sp.CK_S}]", "cmp r1, #1", "beq ckpass"]   # held (reported): a press
+        L += ["movs r1, #2", f"strb r1, [r3, #{sp.CK_S}]"] + _a("ip", sp.AACB_TPMS) + ["ldrb ip, [ip]", f"movs r1, #{V}", "mul r1, ip, r1"]        # V ms in read ticks
+        fast = [b for b, md in ((0, ml), (1, mr)) if md == 1]
+        if len(fast) == 2:                                   # a fast button reaches this path once per filter length (r8 ticks): it counts r8 at a time
+            step = ["subs ip, ip, r8"]
+        elif fast:
+            step = [f"cmp r2, #{fast[0]}", "bne ckv1", "subs ip, ip, r8", "b ckv2", "ckv1:", "subs ip, ip, #1", "ckv2:"]
+        else:
+            step = ["subs ip, ip, #1"]
+        vc = f"[r3, #{AS_VC - CKB}]"                                                             # r3 = CKB + button: this button's count
+        L += (["adds r1, #1"] if m == "vticks" else []) + [f"strb r1, {vc}", "b ckret",
+              "ckvc:", f"ldrb ip, [r7, #{sp.CK_EDGE}]", "cmp ip, #0", "bne ckret", f"ldrb ip, {vc}"] + step + [
+              "ble ckvz", f"strb ip, {vc}", "b ckret",
+              "ckvz:", "movs ip, #0", f"strb ip, {vc}", "b ckpass",                                  # the look-again time is over and the press is still there
+              "ckrel:", "cmp lr, #2", "bne ckpass"] + (["b ckpass"] if m == "silent" else ["movs r1, #0", f"strb r1, [r3, #{sp.CK_S}]", f"strb r1, {vc}", "b ckret"])
+    return L + ["ckpass:"]
+
+
+AS_HOLD = sp.STATS + 104                                  # 1 while the landing window is open (STATS + 104..111 is free: plock uses 0..83 and 176..190, click-core 96..102)
+AS_VC = sp.STATS + 106                                    # 2 bytes: per button, the read ticks (fast: filter lengths) left before a vetoed press is looked at again
+AS_REAL = sp.STATS + 105                                  # 1 after a real lift (one that lasted anti-slam.minlift), until a landing window runs out; a landing arms the window only then
+AS_LIFTED = 0x230083C0                                    # the vendor's lifted flag (word, 1 while lifted; F_lift / F_land write it, only when profile +0x19 != 0)
+AS_SITE, AS_SITE_OLD = 0x0E068A5A, bytes.fromhex("1c21")  # `movs r1, #0x1C` in the lift-off thread's landing branch: the length in ms of the lockout it starts on every button
+AS_CALL = 0x0E068AD2                                      # `bl 0x0E06A86C` (the profile loader), the last call of that branch
+AS_LIFT_CALL, AS_SETTER = 0x0E068A30, 0x0E06A8A8          # `bl 0x0E06A8A8` in the lift branch: the press-defer setter (the vendor's lifted press delay, profile +0x19)
+AS_SEM, AS_TAKE, AS_GIVE, AS_LOADER = 0x23005BD4, 0x0E07B3D8, 0x0E07B370, 0x0E06A86C     # the lift-off thread's semaphore; k_sem_take, k_sem_give; the loader
+AS_DEFAULT = 28
+AS_PAIR = 5                                               # ms; slam throws keep NO closed <= 2.5 ms (pin logger, 2026-11-04), real clicks >= 43 ms
+AS_MINLIFT = 5                                            # ms; the lift flag flutters for 1..3 frames on a busy surface (plan/12: <= 0.75 ms at 4 kHz, 6 of 22 lifts < 2 ms): H, no slam measured yet
+AS_GATE = {"button edge: left press": 16, "read timer interrupt": 16}                  # rows an anti-slam test on the change path may grow, in instructions (as_core_gate's worst press); every other row +0
+def as_core_gate(pair, lifted):
+    """Executed instructions anti-slam may add to one core run that reports a press / a release (window closed, not lifted, the other button at rest); +0 on a run
+    that reports nothing. Press: the window test 5, +3 for the lifted flag, +8 for the veto's look at the other button; release: 2, +2 with the veto."""
+    return {1: 5 + (3 if lifted else 0) + (8 if pair else 0), 0: 4 if pair else 2}
+
+
+def _as_ticks(ms):
+    return (ms * 125 + 3) // 4                            # ceil(ms * 31.25), the firmware's own ms to ticks (0x23000C60)
+
+
+class AntiSlam(Module):
+    """Anti-slam: the stock firmware already locks every button out for 28 ms after a landing (the lift-off thread, 0x0E068A52..0x0E068A68; the stock engine ignores
+    edges for that long and looks at the pin again at the end; Speed Click's timer path makes the same decisions, work/anti_slam_probe.py part 3). click-core's reports
+    do not go through that engine, so they bypass it. This module (1) makes the length an option (`anti-slam.window`, one immediate, +0 everywhere) and, with
+    click-core, (2) holds a press that starts inside the landing window (and, with `anti-slam.lifted=on`, while lifted) and (3) vetoes a press while the other
+    button is in the middle of a throw (`anti-slam.pair`): a slam throws both plungers at once (pin logger, 2026-11-04: 34 of 40 slam throws had the other button
+    move within 0.5 ms, 1 of 22 real clicks), and the veto adds no wait to any other press. Only a real lift (one that lasted `anti-slam.minlift`) arms the window.
+    See out/analysis/anti_slam.md."""
+    name = "anti-slam"
+    what = ("the landing window of the buttons: the stock lockout of 28 ms after a landing made an option (anti-slam.window, 1..255 ms), and, with click-core: a fast / "
+            "safe press that starts inside the window is deferred to its end (never reported if the contacts are back by then); a press made while the other button is "
+            "in the middle of a throw is a slam and is vetoed, with no wait on any other press (anti-slam.pair); optionally a press is held while lifted "
+            "(anti-slam.lifted); only a lift that lasted anti-slam.minlift arms the window; releases of reported presses are never held")
+    cost = ("window option +0 on every path; with click-core: the lift and landing branches of the lift-off thread (once per lift / landing, off every deadline path), and "
+            "on a state change only: a press +13 instructions (+16 with lifted; +5 without the veto), a release +4 (+2 without the veto); nothing on an unchanged tick")
+    options = {"anti-slam.window": f"1..255 ms (default {AS_DEFAULT}, the vendor's own landing lockout)",
+               "anti-slam.minlift": f"0..255 ms (default {AS_MINLIFT}): a lift shorter than this is lift-flag flutter and arms no window (0: every lift does); with click-core",
+               "anti-slam.pair": f"0..31 ms (default {AS_PAIR}): veto a press made while the other button is in the middle of a throw, and look at it again after this "
+                                 "long (0: no veto); with click-core, both buttons fast / safe",
+               "anti-slam.lifted": "on | off (default off): also hold a press while the mouse is lifted (clicks in the air wait for the landing); with click-core"}
+    mutations = ("drop", "release", "lifted", "window", "ticks", "regive", "clear", "real", "flutter", "minticks", "veto", "held", "vticks", "silent")
+
+    def cave_for(self, on):
+        return "click-core" in on
+
+    def _ms(self, ctx, key, default, lo, hi=255):
+        v = ctx.opts.get(key, default)
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}: {v!r} is not a whole number of milliseconds") from None
+        if not lo <= n <= hi:
+            raise ValueError(f"{key}: {n} ms is outside {lo}..{hi}")
+        return n
+
+    def _needs_core(self, ctx, key):
+        if key in ctx.opts and "click-core" not in ctx.on:
+            raise ValueError(f"{key} needs click-core (without it the stock lockout runs on every landing)")
+
+    def window(self, ctx):
+        return self._ms(ctx, "anti-slam.window", AS_DEFAULT, 1)
+
+    def minlift(self, ctx):
+        self._needs_core(ctx, "anti-slam.minlift")
+        return self._ms(ctx, "anti-slam.minlift", AS_MINLIFT, 0)
+
+    def pair(self, ctx):
+        """The veto's look-again time in ms, 0 when there is no veto in this build (off, or a button in stock mode)."""
+        self._needs_core(ctx, "anti-slam.pair")
+        n = self._ms(ctx, "anti-slam.pair", AS_PAIR, 0, 31)
+        if "click-core" not in ctx.on:
+            return 0
+        both = 0 not in ClickCore().modes(ctx)
+        if n and not both and "anti-slam.pair" in ctx.opts:
+            raise ValueError("anti-slam.pair needs both buttons in fast or safe mode (a stock button is not read by the click core)")
+        return n if both else 0
+
+    def lifted(self, ctx):
+        self._needs_core(ctx, "anti-slam.lifted")
+        v = str(ctx.opts.get("anti-slam.lifted", "off"))
+        if v not in ("on", "off"):
+            raise ValueError(f"anti-slam.lifted: {v!r} is not on or off")
+        return v == "on"
+
+    def core_opts(self, ctx):
+        """What the click core needs from this module: the options and, in a mutation check, the mutation."""
+        return {"pair": self.pair(ctx), "lifted": self.lifted(ctx), "mut": ctx.peer[1] if ctx.peer and ctx.peer[0] == "anti-slam" else None}
+
+    def edits(self, ctx):
+        w = self.window(ctx)
+        self.minlift(ctx), self.pair(ctx), self.lifted(ctx)  # validated here too: without click-core they are refused
+        if ctx.broken == "window":
+            w = w + 1 if w < 255 else w - 1                  # a wrong window
+        if ctx.old(AS_SITE, 2) != AS_SITE_OLD:
+            sys.exit(f"anti-slam: the landing lockout site {AS_SITE:#x} is not stock")
+        return [] if w == AS_DEFAULT else [(AS_SITE, AS_SITE_OLD, bytes([w, 0x21]), "ANTISLAM:window", f"landing lockout: {w} ms (stock {AS_DEFAULT})", False)]
+
+    def functions(self, ctx, addrs):
+        """WLND: called where the lift-off thread's landing branch ends. After a real lift (AS_REAL) it opens the window, waits for it on the thread's own semaphore (a new
+        lift wakes it early: then the token is put back for the thread's loop, the window closes and AS_REAL stays, so the next landing opens a whole window again: a bounce),
+        closes it, clears AS_REAL, and runs the profile loader as the stock code does. Without a real lift: the loader only.
+        WLFT: called in place of the lift branch's press-defer setter. Calls it (r0 as it came), then waits anti-slam.minlift on the same semaphore: a timeout is a real
+        lift (AS_REAL := 1); a landing first is flutter: the token goes back for the loop, AS_REAL is left as it is."""
+        w, m, b = self.window(ctx), self.minlift(ctx), ctx.broken
+        ticks = _as_ticks(w) + (1 if b == "ticks" else 0)
+        clr = lambda a: _a("ip", a) + ["movs r4, #0", "strb r4, [ip]"]
+        L = (["push {r4, lr}"] + ([] if b == "real" else _a("ip", AS_REAL) + ["ldrb r4, [ip]", "cmp r4, #0", "beq wload"])
+             + _a("ip", AS_HOLD) + ["movs r4, #1", "strb r4, [ip]"] + _a("r0", AS_SEM) + [f"movw r2, #{ticks}", "movs r3, #0"] + _a("ip", AS_TAKE | 1)
+             + ["blx ip", "cmp r0, #0", "bne wtime"]
+             + clr(AS_HOLD)
+             + ([] if b == "regive" else _a("r0", AS_SEM) + _a("ip", AS_GIVE | 1) + ["blx ip"]) + ["pop {r4, pc}",
+             "wtime:"] + ([] if b == "clear" else clr(AS_HOLD)) + clr(AS_REAL)
+             + ["wload:", "pop {r4, lr}"] + _a("ip", AS_LOADER | 1) + ["bx ip"])
+        mticks = _as_ticks(m) + (1 if b == "minticks" else 0)
+        T = ["push {r4, lr}"] + _a("ip", AS_SETTER | 1) + ["blx ip"]
+        if m:
+            T += (_a("r0", AS_SEM) + [f"movw r2, #{mticks}", "movs r3, #0"] + _a("ip", AS_TAKE | 1) + ["blx ip", "cmp r0, #0", "bne lreal"]
+                  + ([] if b == "flutter" else _a("r0", AS_SEM) + _a("ip", AS_GIVE | 1) + ["blx ip", "pop {r4, pc}"]) + ["lreal:"])
+        T += _a("ip", AS_REAL) + ["movs r4, #1", "strb r4, [ip]", "pop {r4, pc}"]
+        return [("WLND", L), ("WLFT", T)]
+
+    def hooks(self, ctx, addrs):
+        if ctx.old(AS_CALL, 4) != sp.assemble([f"bl #{AS_LOADER:#x}"], AS_CALL):
+            sys.exit(f"anti-slam: the call at {AS_CALL:#x} is not `bl` the profile loader")
+        if ctx.old(AS_LIFT_CALL, 4) != sp.assemble([f"bl #{AS_SETTER:#x}"], AS_LIFT_CALL):
+            sys.exit(f"anti-slam: the call at {AS_LIFT_CALL:#x} is not `bl` the press-defer setter")
+        return [(AS_CALL, ctx.old(AS_CALL, 4), sp.assemble([f"bl #{addrs['WLND']:#x}"], AS_CALL), "ANTISLAM:landing", "lift-off thread, landing branch: open the landing window, then the loader", False),
+                (AS_LIFT_CALL, ctx.old(AS_LIFT_CALL, 4), sp.assemble([f"bl #{addrs['WLFT']:#x}"], AS_LIFT_CALL), "ANTISLAM:lift", "lift-off thread, lift branch: the lifted press delay, then tell a real lift from flutter", False)]
+
+    def check(self, ctx, img, F):
+        w = self.window(ctx)
+        if bytes(img[AS_SITE - IMAGE_BASE:AS_SITE - IMAGE_BASE + 2]) != bytes([w, 0x21]):
+            F(f"anti-slam: the landing lockout is {img[AS_SITE - IMAGE_BASE]} ms, want {w}")
+        n = 1
+        if "click-core" in ctx.on:
+            n += self._landing(ctx, img, F, w)
+            n += self._lift(ctx, img, F, self.minlift(ctx))
+            n += self._core(ctx, img, F)
+        return n
+
+    def _hook_run(self, img, entry, ret, real, r0=0, seed=5):
+        """Run WLND / WLFT on the real image with k_sem_take returning `ret` and AS_REAL = real -> (emu, calls, takes, kept registers ok, stray writes)."""
+        import random
+        import unicorn.arm_const as C
+        rng = random.Random(seed)
+        e = sp.Emu(img, 0)
+        take = []
+        for a in (AS_TAKE, AS_GIVE, AS_LOADER, AS_SETTER):
+            e.stub(a)
+        e.ret[AS_TAKE] = ret
+        e.effect[AS_TAKE] = lambda uc: take.append((uc.reg_read(C.UC_ARM_REG_R0), uc.reg_read(C.UC_ARM_REG_R2), uc.reg_read(C.UC_ARM_REG_R3), e.ram(AS_HOLD, 1)[0]))
+        keep = {f"r{k}": rng.getrandbits(32) for k in range(4, 12)}
+        before = len(sp.STRAY)
+        e.uc.mem_write(AS_HOLD, b"\x00")
+        e.uc.mem_write(AS_REAL, bytes([real]))
+        e.run(entry, regs=dict(keep, r0=r0))
+        kept = all(e.uc.reg_read(getattr(C, f"UC_ARM_REG_{k.upper()}")) == v for k, v in keep.items())
+        return e, e.calls, take, kept, sp.STRAY[before:]
+
+    def _landing(self, ctx, img, F, w):
+        """WLND on the real image. After a real lift: the window is open while it waits (the semaphore's timeout is the window in ticks), closed after; on a timeout the
+        loader runs once and AS_REAL is cleared; on an early wake (a new lift) the token is put back, the loader does not run and AS_REAL stays (a bounce re-arms a whole
+        window). Without a real lift: the loader only, no wait, the window stays closed. Callee-saved registers survive; only AS_HOLD and AS_REAL are written."""
+        n = 0
+        for ret, real, kind in ((0xFFFFFFF5, 1, "timeout"), (0, 1, "early wake"), (0xFFFFFFF5, 0, "no real lift")):
+            e, calls, take, kept, stray = self._hook_run(img, ctx.addrs["WLND"], ret, real)
+            n += 1
+            calls_ = [c[0] for c in calls]
+            want = {"timeout": [AS_TAKE, AS_LOADER], "early wake": [AS_TAKE, AS_GIVE], "no real lift": [AS_LOADER]}[kind]
+            if calls_ != want:
+                F(f"anti-slam WLND ({kind}): calls {[hex(c) for c in calls_]}, want {[hex(c) for c in want]}")
+            want_take = [] if kind == "no real lift" else [(AS_SEM, _as_ticks(w), 0, 1)]
+            if take != want_take:
+                F(f"anti-slam WLND ({kind}): k_sem_take(sem, ticks, high, hold) = {[tuple(hex(v) for v in t) for t in take]}, want {want_take}")
+            if e.ram(AS_HOLD, 1)[0] != 0:
+                F(f"anti-slam WLND ({kind}): the window is still open afterwards")
+            want_real = {"timeout": 0, "early wake": 1, "no real lift": 0}[kind]
+            if e.ram(AS_REAL, 1)[0] != want_real:
+                F(f"anti-slam WLND ({kind}): real lift {e.ram(AS_REAL, 1)[0]} afterwards, want {want_real}")
+            if kind == "early wake" and calls[-1][1] != AS_SEM:
+                F("anti-slam WLND (early wake): the token put back is not for the lift-off thread's semaphore")
+            if not kept:
+                F(f"anti-slam WLND ({kind}): a callee-saved register is not preserved")
+            if stray:
+                F(f"anti-slam WLND ({kind}): writes outside its RAM: {stray[:3]}")
+        return n
+
+    def _lift(self, ctx, img, F, m):
+        """WLFT on the real image: the press-defer setter runs first with r0 as it came (the vendor's lifted press delay); then, with a minimum lift, a wait of that many ticks on
+        the lift-off thread's semaphore: a timeout sets AS_REAL; a landing first (flutter) puts the token back and leaves AS_REAL as it was. minlift 0: every lift is real."""
+        n = 0
+        for ret, kind in ((0xFFFFFFF5, "real lift"), (0, "flutter")):
+            for real in (0, 1):
+                e, calls, take, kept, stray = self._hook_run(img, ctx.addrs["WLFT"], ret, real, r0=20 + real, seed=6 + real)
+                n += 1
+                calls_ = [c[0] for c in calls]
+                want = [AS_SETTER] if not m else [AS_SETTER, AS_TAKE] + ([AS_GIVE] if kind == "flutter" else [])
+                if calls_ != want or calls[0][1] != 20 + real:
+                    F(f"anti-slam WLFT ({kind}, real {real}): calls {[(hex(c[0]), c[1]) for c in calls]}, want {[hex(c) for c in want]}, the setter with r0 {20 + real}")
+                if m and [t[:3] for t in take] != [(AS_SEM, _as_ticks(m), 0)]:
+                    F(f"anti-slam WLFT ({kind}): k_sem_take(sem, ticks, high) = {[tuple(hex(v) for v in t[:3]) for t in take]}, want {hex(AS_SEM)}, {_as_ticks(m)} ticks, 0")
+                if m and kind == "flutter" and calls[-1][1] != AS_SEM:
+                    F("anti-slam WLFT (flutter): the token put back is not for the lift-off thread's semaphore")
+                want_real = 1 if (not m or kind == "real lift") else real
+                if e.ram(AS_REAL, 1)[0] != want_real:
+                    F(f"anti-slam WLFT ({kind}, real {real} before): real lift {e.ram(AS_REAL, 1)[0]} afterwards, want {want_real}")
+                if e.ram(AS_HOLD, 1)[0] != 0:
+                    F(f"anti-slam WLFT ({kind}): the landing window was touched")
+                if not kept:
+                    F(f"anti-slam WLFT ({kind}): a callee-saved register is not preserved")
+                if stray:
+                    F(f"anti-slam WLFT ({kind}): writes outside its RAM: {stray[:3]}")
+        return n
+
+    def _core(self, ctx, img, F):
+        """The click core (WCLK) on the real image, tick by tick at every report rate:
+        * one button moving at a time (the other at rest), window closed, not lifted: exactly as the same selection without anti-slam, and the instructions it adds
+          counted (+0 on an unchanged tick, AS_CORE_GATE on a report): the veto adds no wait and nothing to an ordinary click;
+        * both buttons moving at random, the window and the lifted flag switching at random: against the reference model (hold, lifted, pair veto, the look-again
+          count, the silent end of a vetoed press)."""
+        import random
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+        ml, mr = ClickCore().modes(ctx)
+        V, lifted_on = self.pair(ctx), self.lifted(ctx)
+        ref_on = [m for m in ctx.on if m != "anti-slam"]
+        ref_img = compose(ctx.stock, ref_on, {k: v for k, v in ctx.opts.items() if k.split(".")[0] != "anti-slam"})[0]
+        n = 0
+
+        def pins_of(rng, ticks, solo):
+            """The input sequence: [(NC L, NO L, NC R, NO R)] per tick; solo: one button moves per block of 40 ticks, the other rests (NC 0, NO 1)."""
+            pins, out = [1, 0, 1, 0], []
+            for tick in range(ticks):
+                for k in range(4):
+                    if rng.random() < (0.35 if tick % 40 < 8 else 0.06):
+                        pins[k] ^= 1
+                if solo:
+                    still = 1 - (tick // 40) % 2
+                    pins[2 * still], pins[2 * still + 1] = 0, 1
+                out.append(list(pins))
+            return out
+
+        def trace(image, seed, tpms, ticks, holds, lifts, solo):
+            """-> per tick (reports, (CK_S, CK_C, CK_INJ, AS_VC), executed instructions), and the inputs (start state, pins)."""
+            from unicorn import UC_HOOK_CODE
+            rng = random.Random(seed)
+            e = sp.Emu(image, 0)
+            prof = rng.randrange(4)
+            table = bytes(rng.getrandbits(8) for _ in range(0x80))
+            e.uc.mem_write(0x2300AA21, table)
+            e.uc.mem_write(0x2300AE77, bytes([prof]))
+            e.uc.mem_write(sp.AACB_TPMS, bytes([tpms]))
+            e.stub(sp.BURST)
+            e.stub(sp.DISPATCH & ~1)
+            count = [0]
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, sz, _: count.__setitem__(0, count[0] + 1))
+            seen = []
+            e.effect[sp.DISPATCH & ~1] = lambda uc: seen.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)) + (e.ram(CKB + sp.CK_INJ, 1)[0],))
+            s0 = [rng.randrange(2) if m else 0 for m in (ml, mr)]
+            c0 = [rng.randrange(3), rng.randrange(3)]
+            e.uc.mem_write(CKB + sp.CK_S, bytes(s0))
+            e.uc.mem_write(CKB + sp.CK_C, bytes(c0))
+            e.uc.mem_write(AS_VC, b"\x00\x00")
+            seq = pins_of(rng, ticks, solo)
+            out = []
+            for tick, pins in enumerate(seq):
+                p0 = rng.getrandbits(32) & ~((1 << sp.CK_PINS[0][1]) | (1 << sp.CK_PINS[0][2])) | pins[0] << sp.CK_PINS[0][1] | pins[1] << sp.CK_PINS[0][2]
+                p2 = rng.getrandbits(32) & ~((1 << sp.CK_PINS[1][1]) | (1 << sp.CK_PINS[1][2])) | pins[2] << sp.CK_PINS[1][1] | pins[3] << sp.CK_PINS[1][2]
+                e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", p0))
+                e.uc.mem_write(sp.CK_PINS[1][0] + 0xC, struct.pack("<I", p2))
+                e.uc.mem_write(AS_HOLD, bytes([holds[tick]]))
+                e.uc.mem_write(AS_LIFTED, struct.pack("<I", lifts[tick]))
+                seen.clear()
+                e.calls.clear()
+                count[0] = 0
+                e.run(sp._bl_target(image, 0x0E07CCF2), regs={f"r{k}": rng.getrandbits(32) for k in range(9)})
+                out.append((list(seen), (list(e.ram(CKB + sp.CK_S, 2)), list(e.ram(CKB + sp.CK_C, 2)), e.ram(CKB + sp.CK_INJ, 1)[0], list(e.ram(AS_VC, 2))), count[0]))
+            return out, (prof, table, s0, c0, seq)
+
+        for tpms in (1, 2, 4, 8):
+            ticks = 400
+            zeros = [0] * ticks
+            # 1. one button at a time, window closed, mouse down: indistinguishable from the selection without anti-slam
+            plain, _ = trace(img, 40 + tpms, tpms, ticks, zeros, zeros, True)
+            refr, _ = trace(ref_img, 40 + tpms, tpms, ticks, zeros, zeros, True)
+            for t in range(ticks):
+                if plain[t][0] != refr[t][0] or plain[t][1][:3] != refr[t][1][:3]:
+                    F(f"anti-slam, one button moving, window closed: differs from the selection without it: tpms {tpms} tick {t}: {plain[t][:2]} against {refr[t][:2]}")
+                    break
+                extra = plain[t][2] - refr[t][2]
+                kinds = [w_ for _, w_, *_ in plain[t][0]]
+                allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
+                n += 1
+                if not 0 <= extra <= allowed:
+                    F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
+                    break
+            # 2. both buttons, window and lifted flag at random: the reference model
+            hrng = random.Random(100 + tpms)
+            holds, lifts, h, lf = [], [], 0, 0
+            for _ in range(ticks):
+                if hrng.random() < 0.04:
+                    h ^= 1
+                if hrng.random() < 0.04:
+                    lf ^= 1
+                holds.append(h)
+                lifts.append(lf)
+            real, (prof, table, s_, c_, seq) = trace(img, 70 + tpms, tpms, ticks, holds, lifts, False)
+            s_, c_, vc = list(s_), list(c_), [0, 0]
+            f_ticks = (3 * tpms + 9) // 10
+            for tick, pins in enumerate(seq):
+                want = []
+                for b in (0, 1):
+                    mode = (ml, mr)[b]
+                    nc, no, st = pins[2 * b], pins[2 * b + 1], s_[b]
+                    if mode == 2:
+                        w = nc if nc ^ no else st
+                    elif mode == 1:
+                        if nc == st:
+                            c_[b], w = 0, st
+                        else:
+                            c = c_[b] + 1
+                            if c >= f_ticks:
+                                c_[b], w = 0, nc
+                            else:
+                                c_[b], w = c, st
+                    else:
+                        w = 0
+                    if w == st:
+                        continue
+                    if w == 0 and st == 2:                                     # a vetoed press back at rest: never reported
+                        s_[b], vc[b] = 0, 0
+                        continue
+                    if w == 1:
+                        if holds[tick] or (lifted_on and lifts[tick]):
+                            continue
+                        if V and st == 2:
+                            vc[b] -= f_ticks if mode == 1 else 1
+                            if vc[b] > 0:
+                                continue
+                            vc[b] = 0
+                        elif V and pins[2 * (1 - b)] == 1 and s_[1 - b] != 1:  # the other button mid-throw: a slam
+                            s_[b] = 2
+                            vc[b] = V * tpms
+                            continue
+                    s_[b] = w
+                    a_ = 0x2300AA21 + 7 * prof + 16 * (b + 2)
+                    want.append((table[a_ + 2 - 0x2300AA21], w, b + 2, a_ + 4, 1))
+                got = [tuple(x) for x in real[tick][0]]
+                n += 1
+                if got != want or real[tick][1] != (s_, c_, 0, vc):
+                    F(f"anti-slam core, modes {ml}/{mr}, tpms {tpms}, tick {tick}, pins {pins}, window {holds[tick]}, lifted {lifts[tick]}: reports {got} want {want}; "
+                      f"state {real[tick][1]} want {(s_, c_, 0, vc)}")
+                    break
+        n += self._scenarios(ctx, img, F, ml, mr, V, lifted_on)
+        return n
+
+    def _scenarios(self, ctx, img, F, ml, mr, V, lifted_on):
+        """Plain traces, safe mode, 4 ticks per ms. Pin levels (README_pinlog.md): NC low at rest, high when the leaf leaves it; NO high at rest, low when the leaf
+        reaches it: (NC, NO) rest (0, 1), pressed (1, 0), travel (1, 1). The window: a press that begins inside it and is still held at its end is reported on the first
+        tick after it, a pulse that is over by then never is, a release inside it passes. Lifted (anti-slam.lifted=on) likewise. The veto: a slam on both buttons
+        (together, or one a tick later while the first is still travelling) is never reported; a click with the other button at rest, or held, goes out on its tick;
+        both buttons pressed together and held are reported V ms later."""
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2
+        rest, pressed, travel = (0, 1), (1, 0), (1, 1)
+        wclk = sp._bl_target(img, 0x0E07CCF2)
+        e = sp.Emu(img, 0)
+        e.uc.mem_write(0x2300AE77, b"\x00")
+        e.uc.mem_write(sp.AACB_TPMS, bytes([4]))
+        e.stub(sp.BURST)
+        e.stub(sp.DISPATCH & ~1)
+        rep, tick = [], [0]
+        e.effect[sp.DISPATCH & ~1] = lambda uc: rep.append((tick[0], uc.reg_read(UC_ARM_REG_R2) - 2, uc.reg_read(UC_ARM_REG_R1)))
+
+        def play(levels, window=None, lifted=None):
+            """levels: per tick ((NC, NO) left, (NC, NO) right) -> {button: (down ticks, up ticks)}."""
+            window, lifted = window or [0] * len(levels), lifted or [0] * len(levels)
+            e.uc.mem_write(CKB + sp.CK_S, b"\x00\x00")
+            e.uc.mem_write(CKB + sp.CK_C, b"\x00\x00")
+            e.uc.mem_write(AS_VC, b"\x00\x00")
+            rep.clear()
+            for t, lv in enumerate(levels):
+                tick[0] = t
+                e.uc.mem_write(AS_HOLD, bytes([window[t]]))
+                e.uc.mem_write(AS_LIFTED, struct.pack("<I", lifted[t]))
+                for bb in (0, 1):
+                    nc, no = lv[bb]
+                    e.uc.mem_write(sp.CK_PINS[bb][0] + 0xC, struct.pack("<I", (nc << sp.CK_PINS[bb][1]) | (no << sp.CK_PINS[bb][2])))
+                e.run(wclk, regs={})
+            return {bb: ([r[0] for r in rep if r[1] == bb and r[2] == 1], [r[0] for r in rep if r[1] == bb and r[2] == 0]) for bb in (0, 1)}
+
+        def one(b, seq):
+            return [(x, rest) if b == 0 else (rest, x) for x in seq]
+
+        def check(name, got, want):
+            if got != want:
+                F(f"anti-slam: {name}: {got} want {want}")
+        n = 0
+        for b, mode in ((0, ml), (1, mr)):
+            if mode != 2:
+                continue
+            o = 1 - b
+            check(f"a pulse inside the window (button {b})", play(one(b, [rest] * 5 + [pressed] * 4 + [rest] * 20), [1] * 20 + [0] * 9)[b], ([], []))
+            check(f"a press held through the window (button {b})", play(one(b, [rest] * 5 + [pressed] * 35 + [rest] * 10), [1] * 20 + [0] * 30)[b], ([20], [40]))
+            check(f"a release inside the window (button {b})", play(one(b, [rest] * 2 + [pressed] * 8 + [rest] * 20), [0] * 8 + [1] * 22)[b], ([2], [10]))
+            n += 3
+            air = play(one(b, [rest] * 5 + [pressed] * 35 + [rest] * 10), [0] * 50, [1] * 15 + [0] * 35)[b]
+            check(f"a click in the air (button {b}, lifted {'on' if lifted_on else 'off'})", air, ([15], [40]) if lifted_on else ([5], [40]))
+            check(f"a release while lifted (button {b})", play(one(b, [rest] * 2 + [pressed] * 8 + [rest] * 20), [0] * 30, [0] * 8 + [1] * 22)[b], ([2], [10]))
+            n += 2
+        if V and ml == mr == 2:
+            vt = V * 4
+            both = [(rest, rest)] * 5 + [(pressed, pressed)] * 8 + [(rest, rest)] * 30
+            check("a slam on both buttons at once", play(both), {0: ([], []), 1: ([], [])})
+            lag = [(rest, rest)] * 5 + [(travel, rest), (travel, travel), (pressed, travel), (pressed, pressed)] + [(pressed, pressed)] * 6 + [(rest, pressed), (rest, rest)] + [(rest, rest)] * 30
+            check("a slam, the right button a tick later", play(lag), {0: ([], []), 1: ([], [])})
+            held = [(rest, pressed)] * 10 + [(pressed, pressed)] * 40 + [(rest, pressed)] * 10 + [(rest, rest)] * 5
+            check("a click while the other button is held", play(held), {0: ([10], [50]), 1: ([0], [60])})
+            single = [(rest, rest)] * 5 + [(pressed, rest)] * 40 + [(rest, rest)] * 5
+            check("a click with the other button at rest", play(single), {0: ([5], [45]), 1: ([], [])})
+            chord = [(rest, rest)] * 5 + [(pressed, pressed)] * 80 + [(rest, rest)] * 5
+            check("both buttons pressed together and held", play(chord), {0: ([5 + vt], [85]), 1: ([5 + vt], [85])})
+            n += 5
+        return n
+
+
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Path(), Abs(), ClickCore())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Path(), Abs(), ClickCore(), AntiSlam())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
         if k.split(".")[0] not in on:
             raise ValueError(f"option {k} given but {k.split('.')[0]} is not selected")
     ctx = Ctx(stock, on, opts)
-    cave_mods = [MODULES[m] for m in on if MODULES[m].cave]
+    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)]
     def funcs(addrs):
         out = []
         for m in cave_mods:
-            c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None)
+            c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
             out += m.functions(c, addrs)
         return out
-    blobs, addrs = pp.place_functions(funcs) if cave_mods else ({}, {})
+    blobs, addrs = pp.place_functions(funcs, spill=bool(broken)) if cave_mods else ({}, {})
     ctx.addrs = addrs
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     spec_edits, raw = [], []
     for m in (MODULES[x] for x in on):
-        c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None)
+        c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
         c.addrs = addrs
         se = m.spec_edits(c)
         if se is not None:
@@ -467,7 +942,7 @@ def compose(stock, on, opts=None, broken=None):
             spec_edits += se
             raw += [(int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"]), m.name) for e in se]
             continue
-        E = list(m.edits(c)) + (list(m.hooks(c, addrs)) if m.cave else [])
+        E = list(m.edits(c)) + (list(m.hooks(c, addrs)) if m.cave_for(on) else [])
         for a, old, new, fn, why, data in E:
             spec_edits += pp.split_edit(cs, "MOD", fn, why, a, old, new, data)
             raw.append((a, old, new, m.name))
@@ -510,7 +985,7 @@ def name_of(on, opts=None):
 def spec(stock, on, opts=None):
     import verify_patch as vp
     img, edits, addrs = compose(stock, on, opts)
-    retired = ("copy1", "copy3") if any(MODULES[m].cave for m in on) else ()
+    retired = ("copy1", "copy3") if any(MODULES[m].cave_for(on) for m in on) else ()
     ls, lp = vp.emu_logs(IMAGE_BASE, stock, retired), vp.emu_logs(IMAGE_BASE, img, retired)
     name = name_of(on, opts)
     for e in edits:
@@ -528,7 +1003,7 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "path", "abs", "click-core")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "path", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
 
@@ -561,6 +1036,16 @@ def ledger_gate(stock, on, opts, img, F):
             d = base[k]["total"] - fixed[k]["total"]
             if d > CLICK_GATE.get(k, 0):
                 F(f"click-core: {k!r} {d:+d} (gate {CLICK_GATE.get(k, 0):+d})")
+    if "anti-slam" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "anti-slam"]))
+            noas = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noas[k]["total"]
+            allowed = AS_GATE.get(k, 0) if "click-core" in on else 0
+            if d > allowed or rows[k].get("periph", 0) != noas[k].get("periph", 0):
+                F(f"anti-slam: {k!r} {d:+d} against the same selection without it (gate {allowed:+d}; the window option alone is +0 everywhere)")
     if "abs" in on:
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")
