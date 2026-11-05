@@ -39,8 +39,8 @@ import abs_patch as ap  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "xtal", "path", "abs", "click-core", "anti-slam")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -56,6 +56,11 @@ class Ctx:
 # ------------------------------------------------------------------------------------------------ modules
 class Module:
     name, what, cost, options, mutations, cave = "", "", "", {}, (), False
+
+    @property
+    def retires(self):
+        """Does its code take the retired script bodies (copy1 / copy3)? A module whose code is all in the tail (xtal) does not."""
+        return self.cave
 
     def cave_for(self, on):
         """Does this module put code in the caves in this selection? (anti-slam only does with click-core.)"""
@@ -219,7 +224,7 @@ class Fps(Module):
         """The scripts' sensor write logs (verify_patch's emulator): against stock, the only differences are the five frame registers, at the preset's values."""
         import verify_patch as vp
         vals = dp.fps_values(self.index(ctx))
-        retired = ("copy1", "copy3") if any(MODULES[m].cave for m in ctx.on) else ()
+        retired = ("copy1", "copy3") if any(MODULES[m].retires for m in ctx.on) else ()
         rest = [m for m in ctx.on if m != "fps-fixed"]               # against the same selection without fps: the other modules' script changes are theirs
         base = compose(ctx.stock, rest, {k: v for k, v in ctx.opts.items() if k != "fps-fixed"})[0] if rest else ctx.stock
         ls, lp = vp.emu_logs(IMAGE_BASE, base, retired), vp.emu_logs(IMAGE_BASE, bytes(img), retired)
@@ -244,9 +249,23 @@ class Plock(Module):
     cost = "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
     mutations = pp.BROKEN
 
+    @staticmethod
+    def lead(ctx):
+        """plock.lead: the lead in effect at power-up (and for `lock-lead 0`), us; 8..116 in steps of 4 (default 80; above 116 the lock would do nothing
+        at 4 kHz). `ko1 cfg set lock-lead` still changes it until the next power-up."""
+        v = ctx.opts.get("plock.lead", pp.LEAD_DEFAULT)
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"plock.lead must be a number of us, not {v!r}") from None
+        if not 8 <= v <= 116 or v % 4:
+            raise ValueError(f"plock.lead must be 8..116 in steps of 4 (got {v}): above 116 the lock does nothing at 4 kHz")
+        return v
+
     def functions(self, ctx, addrs):
-        b = ctx.broken
-        return [("WRAD", pp.wrad(b)), ("WPER", pp.wper(b)), ("WAPL", pp.wapl_body(b)), ("WGET", pp.wget(addrs.get("WAPL", pp.CAVE)))]
+        b, ld = ctx.broken, self.lead(ctx)
+        return [("WRAD", pp.wrad(b)), ("WPER", pp.wper(b, addrs.get("WAPL"))), ("WAPL", pp.wapl_body(b, ld)), ("WGET", pp.wget(addrs.get("WAPL", pp.CAVE), addrs.get("WXTL"), ld)), ("WXCO", pp.wxco(b)),
+                ("WXTL", pp.wxtl(addrs.get("WXCO", pp.TAIL_DEFAULT)))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old
@@ -260,10 +279,35 @@ class Plock(Module):
         rng = random.Random(1)
         a = ctx.addrs
         n = pp.check_wrad(img, a, F, rng, 800)
-        n += pp.check_period(img, a, F, ctx.stock)
+        n += pp.check_period(img, a, F, ctx.stock, self.lead(ctx))
         n += pp.check_loop(img, a, F, rng, True)[0]
-        n += pp.check_get(img, a, F)
+        n += pp.check_get(img, a, F, self.lead(ctx))
+        n += pp.check_xtal(img, a, F)                       # the clock commands (plockclk)
         return n
+
+
+class Xtal(Module):
+    name, cave = "xtal", True
+    what = ("the crystal read clock: the 16 MHz the read timer counts (FLL16M) is requested at 30 ppm (bypass from HFXO) right after the start-up sequence's "
+            "HFXO request and given back right before the power-down path's HFXO release; stock leaves it in open loop (20000 ppm rated, ~2000 ppm and wandering "
+            "on the mouse). Code in the tail; runs at start-up and power-down only")
+    cost = "+0 on every hot path (two calls in the start-up and power-down sequences)"
+    mutations = ("xauto", "xacc")
+    retires = False
+
+    def functions(self, ctx, addrs):
+        b = ctx.broken
+        co = addrs.get("WXCO", pp.TAIL_DEFAULT)
+        own = [] if "plock" in ctx.on else [("WXCO", pp.wxco(b))]          # (plock brings WXCO for its commands)
+        return own + [("WXON", pp.wxon(co, b)), ("WXOF", pp.wxof(co))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        return [(pp.XON_SITE, o(pp.XON_SITE, 4), sp.assemble([f"bl #{addrs['WXON']:#x}"], pp.XON_SITE), "XTAL:xon", "start-up HFXO request -> WXON (+ fll16m at 30 ppm)", False),
+                (pp.XOFF_SITE, o(pp.XOFF_SITE, 4), sp.assemble([f"bl #{addrs['WXOF']:#x}"], pp.XOFF_SITE), "XTAL:xoff", "power-down HFXO release -> WXOF (fll16m back first)", False)]
+
+    def check(self, ctx, img, F):
+        return pp.check_xtal_hooks(img, ctx.addrs, F)
 
 
 class Path(Module):
@@ -907,14 +951,14 @@ class AntiSlam(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Path(), Abs(), ClickCore(), AntiSlam())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Xtal(), Path(), Abs(), ClickCore(), AntiSlam())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -949,12 +993,12 @@ def compose(stock, on, opts=None, broken=None):
     appended = []
     for lo, blob in blobs.items():
         if lo == sp.TAIL:                                  # behind the stock image: appended records (apply_patch / verify_patch), not edits
-            appended.append({"address": f"0x{lo:08X}", "bytes": blob.hex(), "what": "module code first run by a click (click-core hooks)"})
+            appended.append({"address": f"0x{lo:08X}", "bytes": blob.hex(), "what": "module code in the tail (click-core hooks, the xtal clock request)"})
             continue
         old = bytes(stock[lo - IMAGE_BASE:lo - IMAGE_BASE + len(blob)])
         spec_edits += pp.split_edit(cs, "MOD", "CAVE:code", "module code (retired script body)", lo, old, blob, False)
         raw.append((lo, old, blob, "cave"))
-    if blobs:
+    if any(lo != sp.TAIL for lo in blobs):                 # (code only in the tail, as xtal alone: nothing to retire)
         for e in pp.retire_edits():
             a, o_, n_ = int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"])
             spec_edits.append(dict(e, profile="MOD", fn="RETIRE:" + e["fn"].split(":")[-1]))
@@ -985,7 +1029,7 @@ def name_of(on, opts=None):
 def spec(stock, on, opts=None):
     import verify_patch as vp
     img, edits, addrs = compose(stock, on, opts)
-    retired = ("copy1", "copy3") if any(MODULES[m].cave_for(on) for m in on) else ()
+    retired = ("copy1", "copy3") if any(MODULES[m].cave_for(on) and MODULES[m].retires for m in on) else ()
     ls, lp = vp.emu_logs(IMAGE_BASE, stock, retired), vp.emu_logs(IMAGE_BASE, img, retired)
     name = name_of(on, opts)
     for e in edits:

@@ -4,3 +4,4 @@ dist/*
 build
 *.hex
 out/archive/*
+e2e_results/*

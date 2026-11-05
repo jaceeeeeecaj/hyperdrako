@@ -140,3 +140,118 @@ Checks added: the WRAD model takes the reference (random per case), a mutation t
 **What this does not explain (U):** the simulated after-handler rate is ~50/s, not 373/s. Handler jitter is part of the hardware rate, not all of it. If entry on the mouse still shows hundreds a second, the entry error itself moves: interrupt latency (higher-priority interrupts in front of the radio timer) or a grid that really moves. The read also sits lead − (handler + delay) of the clear that placed it (55..71 µs for lead 80), as before: each correction re-rolls that by the handler time.
 
 To run: flash `--mouse-features=fix-a,fix-b,lod,sds,plock,path`, then `ko1 cfg plockstat --seconds 20` (entry), `ko1 cfg plockref after`, plockstat again, `ko1 cfg plockref entry`.
+
+## 7. Third run (2026-11-05): the gap is in the clear, and a build to prove it
+
+`ko1 cfg plockstat`, entry build, 128 MHz, sensor IRQs at level 3, 10 s each:
+
+| reference | corrections/s | learned offset | main bin | gap |
+|---|---|---|---|---|
+| entry | 413.8 | −11 µs | entry −24..−17 (87 %) | ≈ −9 µs |
+| after | 400.7 | −3 µs | after −16..−9 (80 %) | ≈ −9 µs |
+
+The measuring point does not matter; the gap is the same with both. The learned offset comes from the capture fired with the clear, so the clear seems to take effect ≈ 9 µs after that capture (slow-domain sync, H). Each next check reads ≈ 9 µs short, past the deadband: a correction at almost every full path (~415 full paths a second at 3–4 radio-timer interrupts per slot end). New since the first runs: 5–7 % tails at −64..−25 / +16..+47 µs (13 outliers skipped a second); suspect: `--irq-level 3` (untested).
+
+**Diagnostic build (V in emulation).** `P_REF` is now the lock's mode, live (GET 0x96 `0xF1` entry, `0xF0` measure, `0xEE` learn, `0xEF` query with marker 'S'; `ko1 cfg plockref`):
+
+* **entry**: as section 6, minus the `after` choice. The measurement is always the entry capture when there is one.
+* **measure**: every check runs and logs, nothing is cleared. With `ko1 cfg plocktrace` (last / min / max every 0.1 s) it shows whether the grid holds still against the read timer.
+* **learn**: after a clear, the first check that reaches the decision sets the expected error (and is not acted on). Any capture-to-clear delay cancels.
+* **Post-clear histogram** (STATS + 0..31, was the after-handler histogram): the deviation of that first check, 2 µs bins −16..+15. Tight around −9: a constant gap.
+
+Removed for room: the after-handler histogram, the handler-time min/max and the stale-event counter (all answered). The full module mix fits (copy1 774/808, copy3 790/812).
+
+Closed loop with the hardware's numbers (handler 4..15 µs, clear capture 6 µs after the measurement, clear 9 µs after that capture, `check_modes`):
+
+| mode | ppm, jumps | corrections/s | post-clear peak |
+|---|---|---|---|
+| entry | +60, none | 134.3 (every full path: one interrupt per slot here) | −10..−9 µs |
+| learn | +60, none | 14.3 | −10..−9 µs |
+| learn | −80, 5 % ±40 µs | 20.0 | −10..−9 µs |
+| measure | both | 0 | — |
+
+Mutations `pc` (flag never cleared), `learn` (learn ignored) and `ref` (measure ignored) are caught.
+
+## 8. Fourth run (2026-11-05): a 0.2 % rate offset, and the frequency lock
+
+`plocktrace --every 0.003` in measure mode (samples ~23.6 ms apart): wherever an interval does not wrap, last = min and max is the start, so the phase
+falls monotonically, ~50 µs per sample after unwrapping by the 125 µs half slot: **~2.1 µs per ms, ~2100 ppm**, the slot grid fast against the read timer
+(V on the mouse). That reinterprets sections 5–7: the "−6 µs post-clear gap" was mostly the drift over the ~2.4 ms between checks (2.1 × 2.4 ≈ 5 µs);
+entry at ~415/s and learn at ~203/s were each at their ceiling (one correction per full path; learn spends every other one on learning). Whose clock is
+off is open (H: the read timer runs from the system clock, which is not locked to the crystal; 2100 ppm is past a crystal and past USB's 500 ppm).
+
+**Frequency lock (`out/plock_patch.py`, V in emulation):**
+
+* The read timer counts 16 MHz ticks (PRESCALER 0, stock 4): CC0/CC1/periods ×16. With the lock off CC0 = CC1 = 16 × period, the same timing as stock.
+* `P_F` (s16, 1/256 tick per period): every accepted check adds its deviation (clamped −16..+15 µs) << 3 (the integral); `P_DV` keeps the last
+  non-outlier deviation (the proportional term, << 6, zeroed by a clear).
+* The trim is applied at every full path whose count is ≥ 10 µs from CC0 (either side) and before CC1: CC1 = base + int(F + acc + DV << 6), CC0 = CC1 −
+  lead, an 8-bit accumulator carrying the fraction (sigma-delta). A trim moves the registers by ≤ 4.3 µs, so the margin keeps a read from being skipped
+  or repeated and CC1 from passing the count.
+* The phase clear stays for what the trim leaves. Modes: entry (the lock), measure (no clears, trim frozen: shows the residual drift). `0xED` reads the
+  trim; `ko1 cfg plockstat` prints it in ticks, µs and ppm.
+* Room: set-period tail-calls WAPL instead of carrying a copy of it; the post-clear histogram is gone. The full mix fits (copy1 790/808, copy3 798/812).
+
+Closed loop (`check_modes`: handler 4..15 µs, 3..4 interrupts per slot, clear capture 6 µs after the measurement, clear 2 µs after that):
+
+| grid | jumps | corrections/s after 0.4 s | trim (want) |
+|---|---|---|---|
+| +2100 ppm | none | 0 | +8.5 ticks (+8.4) |
+| −2100 ppm | none | 0 | −8.6 (−8.4) |
+| +2100 ppm | 5 % | 2.5 | +8.7 (+8.4) |
+| +300 ppm | 5 % | 2.5 | +1.2 (+1.2) |
+
+Gains KI 3 / KP 6 chosen from a sweep over 4 kHz with 3..4 interrupts a slot (the mouse) and 1..2 kHz with one. Simulator fixes found on the way: a jump is
+now a late or early interrupt (both captures and the clear move with it), not a wrong count; a compare fires once a period when the count reaches CC0 with
+CC0 in place. In the one-interrupt-a-slot loop with 5 % jumps, two agreeing jumps pass the outlier rule and the clear lands with the jump, displacing the
+phase for a couple of checks; those cases are gated at the jump size.
+
+To run: flash, `ko1 cfg plockstat --seconds 10` (trim near ±8.5 ticks if the 2100 ppm holds, corrections a few per second), then `ko1 cfg plockref measure`
+and `ko1 cfg plocktrace --seconds 2 --every 0.003` (with the trim frozen the phase should now barely move).
+
+## 9. Fifth run (2026-11-05): the offset is the read timer's clock, and a command to fix it at the source
+
+Frequency-lock build, 10 s windows: 52/s (mouse 128 MHz, stock-radio dongle, trim −7.25 ticks), 46/s (mouse 64 MHz, −8.84), 46/s (128 MHz, main dongle
+with servo, −9.25). The trim does not follow the global clock setting or the dongle; the measure traces (trim frozen) all show a slow swing of ±20–40 µs
+with a ~1 s period (±100 ppm) plus 30–60 µs spikes that snap back.
+
+**FLL16M in the stock image (V, read):** device `fll16m` (`0x0E085108`), Nordic's driver with two options at `0x0E0864A8`: {20000 ppm, open loop} and
+{30 ppm, bypass from HFXO}. Its mode is set through LRCCONF010 (`0x5301E000`, CLKCTRL[0].SRC at +0x444: 0 open loop, 2 bypass; TASKS_CLKSTART[0]); for
+bypass the work handler first requests HFXO. **Nothing in the image requests fll16m** (one literal, in the device list), so it stays in open loop.
+H: the read timer (global slow domain, `0x5F9A2000`) counts that 16 MHz; ±20000 ppm rated, ~2000 ppm and wandering seen.
+
+**The command (V in emulation against stubbed driver entries):** GET 0x96 `0xEB` calls the driver's `request` (api +0x1C) on fll16m with a spec
+{frequency 0, accuracy 30 ppm, precision 0} at STATS + 128 and a fresh spin-wait onoff client at STATS + 112 (the option resolver at `0x0E0818EC` maps
+30 ppm to option 1, bypass); `0xEA` calls `cancel_or_release` (api +0x24) with the same spec and client; `0xEC` reads the state, the client's flags and
+its result. Not at boot: only the command runs it; the code (WXTL) is appended in the tail, as the click build's. `ko1 cfg plockclk xtal|fll|status`.
+HFXO stays on while it is held (battery). U: what the driver does on the mouse (the request path, the work handler, the HFXO hand-over) is not emulated;
+a refused request is reported (`refused (err)`).
+
+Expected if H holds: after `plockclk xtal` the trim drifts to ~0 over a second and the measure trace is flat apart from the spikes.
+
+## 10. Sixth run (2026-11-05): the crystal fixes it; automatic request and deadband 8
+
+`plockclk xtal`: trim −10.84 → −0.03 / +0.03 ticks (±8 ppm); measure trace flat within ±1 µs between discrete steps (+31 → −47, −48 → −60, −60 → −54 µs,
+each held until the next) and single spikes. **The read timer counts FLL16M, and open loop was the 2000+ ppm (V).** In entry mode the phase holds at
+−13 ± 1–2 µs; the ~40 clears/s that remained came from the 4 µs deadband: learned offset −14, readings −13 with 2–3 µs entry jitter, so −10/−11 hit it.
+
+* **Deadband 8 µs.** The PI trim keeps the phase centred through the period; the clear is left for steps and agreeing spikes.
+* **Automatic xtal.** The start-up sequence's one call of the radio's HFXO request (`0x0E06CDFA` → `0x0E06CBD8`) goes to WXON (the request, then fll16m
+  at 30 ppm); the power-down path's one call of the HFXO release (`0x0E06B8FC` → `0x0E06CC24`) goes to WXOF (fll16m back first, then the release, as a tail
+  call). HFXO is on for the same span as stock. The code is in the tail (`plockclk xtal` ran from there on the mouse). `plockclk` still switches it.
+  Checked: the two sites call WXON / WXOF, against stubs (HFXO request / release called once, the driver request / release, P_XTL, return values kept);
+  mutations `xacc`, `xauto`.
+
+## 11. The clock fix on its own: mouse module `xtal`, dongle feature `xtal` (2026-11-05)
+
+* **Mouse:** the automatic request moved out of plock into the module `xtal` (out/modbuild.py `Xtal`): WXON / WXOF at the start-up / power-down crystal
+  calls, WXCO from plock when plock is in the build, its own otherwise. Its code is all in the tail, so alone it retires no sensor scripts. plock keeps
+  `plockclk` (WXTL). Checked: `check_xtal_hooks` (both sites, stubs, the request's device / spec / client), mutations `xauto`, `xacc`.
+* **Dongle:** the radio core has the same fll16m driver, never requested (one literal, the device list), and the same HFXO request function (the same 20
+  bytes as the mouse's, `0x0E0B1F74`, one call at `0x0E0B20B6`); there is **no HFXO release** in the image (V). MAIN power-on (LRCCONF +0x490 bit 0) is
+  requested only by the fll16m driver (`0x0E0B897A`), so nothing would clear it (V). Without RAM for a request record (dongle_ram.md), `out/xtal_patch.py`
+  redirects the one call to a 54-byte stub behind the image end: the HFXO request, then (only on 0) POWERON |= 1, CLKCTRL[0].SRC = bypass,
+  TASKS_CLKSTART[0] — the driver's own writes. Found by pattern; works on the stock core and every RX build (checked on stock, RXSERVO, RXFINE);
+  refuses a core that already has it. `ko1 install dongle --dongle-features=...,xtal`.
+* H to test: the dongle's SOF-sync timer counts the same open-loop clock, so the servo work in R3 (fine servo never held, ~9 level jumps/s) measured
+  with a ruler ~0.2 % off and wandering.

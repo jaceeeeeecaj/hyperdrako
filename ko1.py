@@ -539,6 +539,31 @@ def build_clock_variant(src, mhz):
     return out
 
 
+def build_xtal_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (or the stock radio core) -> X_X.hex in the working directory: the dongle's FLL16M switched to bypass from the crystal after the
+    start-up crystal request (out/xtal_patch.py: one call redirected, a 54-byte stub appended, checked by emulation). Returns the new path."""
+    import json
+    xp = _import_out("xtal_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_X.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(xp.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the xtal variant of {src} could not be applied; nothing was sent to the device")
+    try:
+        bad = xp.check(src, out)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the xtal check needs unicorn (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the xtal stub was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the xtal variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
 def build_irq_variant(src, level):
     """patched_X.hex -> patched_X_Q<level>.hex with the mouse's sensor-read interrupts (IRQ 418 read timer, IRQ 421 SPI end) at hardware level `level` (3..6; stock 7)
     (out/irq_level_patch.py: two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); returns the new path. Mouse builds only."""
@@ -602,7 +627,9 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     import ko1_flash
     app_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_APP.base)
     rad_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base)
-    if plan["tier"] in ("servo", "fine", "timelog", "abslite") and not plan["layout"]:
+    if plan["profile"] is None:                          # (xtal alone: a variant of the stock radio core, nothing else to build)
+        rc = 0
+    elif plan["tier"] in ("servo", "fine", "timelog", "abslite") and not plan["layout"]:
         rc = cmd_patch_rx(plan["profile"], stocks, skip_tests, True, False)
     else:
         rc = cmd_patch([plan["profile"]] + stocks + (["--skip-tests"] if skip_tests else []))
@@ -650,6 +677,9 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             print(f"{name}: --screen-timeout needs the dock screen layout: this selection has layout off.", file=sys.stderr)
             return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
+        if not rc and plan.get("xtal"):
+            outs[1] = build_xtal_variant(outs[1], skip_tests)
+            print(f"  dongle radio core with the crystal 16 MHz (FLL16M bypass at start-up): {outs[1]}")
         if not rc and clock != 64:
             outs[1] = build_clock_variant(outs[1], clock)
             print(f"  dongle radio core with the global clock at {clock} MHz: {outs[1]}")

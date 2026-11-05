@@ -63,6 +63,8 @@ def test_cfg_reads_the_counters():
     import ko1_cfg
 
     class L:
+        mark = 0x52
+
         def xfer(self, p, **kw):
             n = bytearray(p)
             n[3] = 3
@@ -75,7 +77,7 @@ def test_cfg_reads_the_counters():
             if p[7] == 0xE8:
                 n[3], n[6] = 1, 1
                 return bytes(n)
-            n[6:9] = {0xF5: bytes([2, 0x34, 0x01]), 0xF4: bytes([0, 7, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xFA, 0xF8, 0xFC]), 0xF2: bytes([0, 9, 0]), 0xEF: bytes([0, 0x52, 0])}[p[7]]
+            n[6:9] = {0xF5: bytes([2, 0x34, 0x01]), 0xF4: bytes([0, 7, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xFA, 0xF8, 0xFC]), 0xF2: bytes([0, 9, 0]), 0xEF: bytes([0, self.mark, 0])}[p[7]]
             return bytes(n)
     m = ko1_cfg.Mouse(L(), 0, 1)
     assert m.plock_counters() == {"corrections": 0x134, "faults": 2, "parity": 7, "expected": 0, "outlier_pending": 0, "outliers_skipped": 9}
@@ -87,3 +89,68 @@ def test_cfg_reads_the_counters():
     assert m.plock_errors() == {"last": -6, "min": -8, "max": -4}
     text = "\n".join(out)
     assert "-8..-1:40  +0..+7:2" in text and "+0..+7:42" in text and "handler time 3..61 us" in text and "still set after the handler: 5" in text, text
+
+
+def test_cfg_reads_the_diagnostic_build():
+    import ko1_cfg
+    import struct
+    state = {"mode": 0}
+
+    class L:
+        def xfer(self, p, **kw):
+            n = bytearray(p)
+            n[3] = 3
+            c = p[7]
+            if 0xE0 <= c <= 0xE4:
+                blk = struct.pack("<36H", *([0] * 3 + [50, 7] + [0] * 11), *([0] * 5 + [60] + [0] * 10), 0xFFFF, 0, 0, 0) + bytes(8)
+                n[3] = 16
+                n[6:22] = blk[16 * (c - 0xE0):16 * (c - 0xE0) + 16]
+                return bytes(n)
+            if c in (0xF1, 0xF0, 0xEE, 0xE8):
+                state["mode"] = {0xF1: 0, 0xF0: 1, 0xEE: 2}.get(c, state["mode"])
+                n[3], n[6] = 1, 1
+                return bytes(n)
+            n[6:9] = {0xF5: bytes([0, 0, 0]), 0xF4: bytes([0xF5, 0, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xEC, 0xEA, 0xEE]), 0xF2: bytes([0, 0, 0]),
+                      0xEF: bytes([state["mode"], 0x53, 0])}[c]
+            return bytes(n)
+    m = ko1_cfg.Mouse(L(), 0, 1)
+    assert m.plock_ref() == "entry" and m.plock_ref("measure") == "measure" and m.plock_ref("learn") == "learn"
+    import pytest
+    with pytest.raises(ko1_cfg.CfgError):
+        m.plock_ref("after")
+    out = []
+    ko1_cfg.do_plockstat(m, 1, out=out.append, sleep=lambda s: None)
+    text = "\n".join(out)
+    assert "measured learn" in out[0] and "-10..-9:50  -8..-7:7" in text and "-24..-17:60" in text and "handler time" not in text, text
+
+
+def test_cfg_reads_the_frequency_lock():
+    import ko1_cfg
+    import struct
+
+    class L:
+        def xfer(self, p, **kw):
+            n = bytearray(p)
+            n[3] = 3
+            c = p[7]
+            if 0xE0 <= c <= 0xE4:
+                blk = struct.pack("<36H", *([0] * 16), *([0] * 5 + [60] + [0] * 10), 0xFFFF, 0, 0, 0) + bytes(8)
+                n[3] = 16
+                n[6:22] = blk[16 * (c - 0xE0):16 * (c - 0xE0) + 16]
+                return bytes(n)
+            if c in (0xF1, 0xF0, 0xE8):
+                n[3], n[6] = 1, 1
+                return bytes(n)
+            n[6:9] = {0xF5: bytes([0, 2, 0]), 0xF4: bytes([0xF5, 0, 0]), 0xFA: bytes([1, 80, 0]), 0xF3: bytes([0xEC, 0xEA, 0xEE]), 0xF2: bytes([0, 0, 0]),
+                      0xEF: bytes([0, 0x54, 0]), 0xED: bytes([7]) + struct.pack("<h", -2176), 0xEC: bytes([1, 0, 0])}[c]
+            return bytes(n)
+    m = ko1_cfg.Mouse(L(), 0, 1)
+    assert m.plock_ref() == "entry" and m.plock_trim() == -8.5
+    import pytest
+    with pytest.raises(ko1_cfg.CfgError):
+        m.plock_ref("learn")
+    out = []
+    ko1_cfg.do_plockstat(m, 1, out=out.append, sleep=lambda s: None)
+    text = "\n".join(out)
+    assert m.plock_clock() == {"state": "xtal", "done": True, "result": 0} and "read clock: xtal (switched)" in text
+    assert "frequency trim -8.50 ticks per read (-0.531 us; -2125 ppm" in text and "-24..-17:60" in text and "first check after a clear" not in text, text

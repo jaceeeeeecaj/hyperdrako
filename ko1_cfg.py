@@ -657,15 +657,42 @@ class Mouse:
             out.update({"expected": s8(b[6]), "outlier_pending": s8(c[6]), "outliers_skipped": c[7] | c[8] << 8})
         return out
 
+    PLOCK_MODES = {0x52: ("entry", "after"), 0x53: ("entry", "measure", "learn"), 0x54: ("entry", "measure")}   # by the query's marker: switch, diagnostic, frequency-lock builds
+
     def plock_ref(self, value=None):
-        """Where the lean lock measures the phase (builds after 2026-11-05): 'entry' (at interrupt entry, before the stock radio handler; the default at
-        power-up) or 'after' (after the handler, as the builds before). value sets it first; live, not saved. Returns the current one."""
-        if value is not None:
-            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, {"entry": 0xF1, "after": 0xF0}[value]))
+        """The lean lock's mode (builds after 2026-11-05), live, not saved, 'entry' at power-up. Diagnostic builds: 'entry' (measured at interrupt entry,
+        offset from the clear capture), 'measure' (check and log, never clear), 'learn' (the first check after a clear sets the offset). The first switch
+        build had 'entry' / 'after' instead. value sets it first. Returns the current one."""
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
-        if n[3] != 3 or n[7] != 0x52:
-            raise CfgError("the mouse did not answer the reference query: it is not running a plock build with the switch (rebuild after 2026-11-05)")
-        return "after" if n[6] else "entry"
+        if n[3] != 3 or n[7] not in self.PLOCK_MODES:
+            raise CfgError("the mouse did not answer the mode query: it is not running a plock build with the switch (rebuild after 2026-11-05)")
+        modes = self.PLOCK_MODES[n[7]]
+        if value is not None:
+            if value not in modes:
+                raise CfgError(f"this build's modes are {', '.join(modes)}")
+            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, (0xF1, 0xF0, 0xEE)[modes.index(value)]))     # (0xEE: learn, diagnostic build only)
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        return modes[n[6]] if n[6] < len(modes) else f"unknown ({n[6]})"
+
+    def plock_trim(self):
+        """The frequency lock's period trim (builds with marker 'T'): ticks of 1/16 us per read period (signed, fractional), or None on other builds."""
+        q = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        if q[3] != 3 or q[7] != 0x54:
+            return None
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xED))
+        return struct.unpack("<h", bytes(n[7:9]))[0] / 256
+
+    def plock_clock(self, value=None):
+        """The read timer's 16 MHz source (frequency-lock builds after 2026-11-05): 'xtal' asks the fll16m driver for 30 ppm (bypass from HFXO, which then
+        stays on), 'fll' gives it back (open loop, the stock state). Live, not saved. Returns {state: 'xtal' | 'fll' | 'refused (err)', done: bool, result}."""
+        if value is not None:
+            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, {"xtal": 0xEB, "fll": 0xEA}[value]))
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEC))
+        if n[3] != 3:
+            raise CfgError("the mouse did not answer the clock query: it is not running a plock build with the clock command (rebuild after 2026-11-05)")
+        st = n[6] - 256 if n[6] > 127 else n[6]
+        return {"state": "xtal" if st == 1 else "fll" if st == 0 else f"refused ({st})", "done": st != 1 or (n[7] & 3) == 0,
+                "result": n[8] - 256 if n[8] > 127 else n[8]}
 
     def plock_errors(self):
         """The lean lock's error log (status field): the signed phase error, us, at the last accepted check, and the min / max since the previous call
@@ -692,6 +719,12 @@ class Mouse:
                 return None
             raw += bytes(n[6:22])
         h = struct.unpack("<36H", raw[:72])
+        q = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        post = q[3] == 3 and q[7] == 0x53
+        if q[3] == 3 and q[7] == 0x54:                     # the frequency-lock build: no post-clear histogram
+            return {"entry": list(h[16:32]), "dur_min": None, "dur_max": None, "stale": None, "noentry": h[35], "freq": True}
+        if post:                                           # the diagnostic build: block 0..31 is the post-clear deviation in 2 us bins; no handler time
+            return {"postclear": list(h[:16]), "entry": list(h[16:32]), "dur_min": None, "dur_max": None, "stale": None, "noentry": h[35]}
         return {"after": list(h[:16]), "entry": list(h[16:32]), "dur_min": None if h[32] == 0xFFFF else h[32], "dur_max": h[33], "stale": h[34], "noentry": h[35]}
 
     def lock_switches(self):
@@ -2456,13 +2489,38 @@ def do_plockstat(m, seconds, out=print, sleep=time.sleep):
         def bars(h):
             tot = sum(h) or 1
             return "  ".join(f"{-64 + 8 * i:+d}..{-57 + 8 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)"
-        use_a, use_e = (" (what the lock uses)", "") if ref != "entry" else ("", " (what the lock uses)")
-        out(f"  error measured after the handler{use_a}: {bars(dg['after'])}")
-        out(f"  error measured at interrupt entry{use_e}: {bars(dg['entry'])}")
-        out(f"  handler time {dg['dur_min']}..{dg['dur_max']} us; slot-end event still set after the handler: {dg['stale']}; checks without an entry capture: {dg['noentry']}")
-        out("  (entry tight and after spread: the handler's time moves the measurement; both spread: the checks are not all at slot ends)")
+        if dg.get("freq"):
+            out(f"  error measured at interrupt entry (what the lock uses): {bars(dg['entry'])}")
+            out(f"  checks without an entry capture: {dg['noentry']}")
+        elif "postclear" in dg:
+            h = dg["postclear"]
+            tot = sum(h)
+            out(f"  first check after a clear, deviation from the learned offset: "
+                + ("  ".join(f"{-16 + 2 * i:+d}..{-15 + 2 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)" if tot else "none (no clears)"))
+            out(f"  error measured at interrupt entry (what the lock uses): {bars(dg['entry'])}")
+            out(f"  checks without an entry capture: {dg['noentry']}")
+            out("  (post-clear tight away from 0: the clear lands that far from where its capture says; in measure mode the entry histogram is the free-running phase)")
+        else:
+            use_a, use_e = (" (what the lock uses)", "") if ref != "entry" else ("", " (what the lock uses)")
+            out(f"  error measured after the handler{use_a}: {bars(dg['after'])}")
+            out(f"  error measured at interrupt entry{use_e}: {bars(dg['entry'])}")
+            out(f"  handler time {dg['dur_min']}..{dg['dur_max']} us; slot-end event still set after the handler: {dg['stale']}; checks without an entry capture: {dg['noentry']}")
+            out("  (entry tight and after spread: the handler's time moves the measurement; both spread: the checks are not all at slot ends)")
         d["diag"] = dg
-    if on and d["corrections"] == 0:
+    try:
+        trim = m.plock_trim()
+    except CfgError:
+        trim = None
+    if trim is not None:
+        try:
+            ck = m.plock_clock()
+            out(f"  read clock: {ck['state']}" + ("" if ck["state"] != "xtal" else " (switched)" if ck["done"] and ck["result"] >= 0 else
+                f" (pending)" if not ck["done"] else f" (driver error {ck['result']})"))
+        except CfgError:
+            pass
+        out(f"  frequency trim {trim:+.2f} ticks per read ({trim / 16:+.3f} us; {trim / 16 / 250 * 1e6:+.0f} ppm if the rate is 4 kHz){'  (frozen: measure mode)' if ref == 'measure' else ''}")
+        d["trim"] = trim
+    if on and d["corrections"] == 0 and ref != "measure":
         out("  no corrections: the link was down, the rate has no lock (8 kHz, below 1 kHz), or the phase stayed inside the 4 us deadband all along")
     return d
 
@@ -3009,8 +3067,13 @@ def build_parser():
     sy.add_argument("--reset", action="store_true", help="zero the counters first")
     pl = sub.add_parser("plockstat", help="the lean phase lock's corrections, parity retries and capture faults over a time window (builds with the plock module)")
     pl.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
-    pr = sub.add_parser("plockref", help="where the lean lock measures the phase: entry (at interrupt entry, default at power-up) or after (after the radio handler, the old way); live, not saved")
-    pr.add_argument("ref", nargs="?", choices=("entry", "after", "status"), default="status")
+    pr = sub.add_parser("plockref", help="the lean lock's mode, live, not saved (entry at power-up): entry, measure (never clear), learn (offset from the first check after a clear); first switch build: entry, after")
+    pr.add_argument("ref", nargs="?", choices=("entry", "measure", "learn", "after", "status"), default="status")
+    pc = sub.add_parser("plockclk", help="the read timer's 16 MHz source: xtal (fll16m bypass from the crystal, 30 ppm; keeps HFXO on) or fll (open loop, stock); live until the next power-down (newer builds request xtal by themselves at start-up)")
+    pc.add_argument("clk", nargs="?", choices=("xtal", "fll", "status"), default="status")
+    pt = sub.add_parser("plocktrace", help="the lean lock's error log every --every s (last, min, max of the accepted checks): with `plockref measure`, the free-running phase")
+    pt.add_argument("--seconds", type=float, default=10)
+    pt.add_argument("--every", type=float, default=0.1)
     ch = sub.add_parser("channels", help="acked and missed slots per hop-table channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]); --every S for a line per interval")
     ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
     ch.add_argument("--reset", action="store_true", help="zero the counters first")
@@ -3361,6 +3424,24 @@ def main(argv=None):
             do_syncstat(m, a.seconds, a.reset)
         elif a.cmd == "plockstat":
             do_plockstat(m, a.seconds)
+        elif a.cmd == "plockclk":
+            ck = m.plock_clock(None if a.clk == "status" else a.clk)
+            if a.clk == "xtal":
+                for _ in range(50):
+                    if ck["done"]:
+                        break
+                    time.sleep(0.02)
+                    ck = m.plock_clock()
+            print(f"read clock: {ck['state']}" + ("" if ck["state"] != "xtal" else "  (switched)" if ck["done"] and ck["result"] >= 0 else
+                  "  (still pending after 1 s)" if not ck["done"] else f"  (driver error {ck['result']})") + "  (back to xtal at the next power-up on builds with the automatic request)")
+        elif a.cmd == "plocktrace":
+            print(f"mode {m.plock_ref()}; t s, last / min / max us of the accepted checks in each interval")
+            m.plock_errors()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < a.seconds:
+                time.sleep(a.every)
+                e = m.plock_errors()
+                print(f"{time.monotonic() - t0:6.2f}  " + (f"{e['last']:+4d} {e['min']:+4d} {e['max']:+4d}" if e["min"] <= e["max"] else "  (no check)"))
         elif a.cmd == "plockref":
             print(f"plock reference: {m.plock_ref(None if a.ref == 'status' else a.ref)}  (back to entry after power-up)")
         elif a.cmd == "lod-trace":

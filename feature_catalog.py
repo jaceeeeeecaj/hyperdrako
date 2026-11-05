@@ -70,10 +70,20 @@ MOUSE = {
                        "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "
                        "(on, 80 us at power-up); the lead must stay under half the report period minus 8 us (116 us at 4 kHz).",
                   cost={"slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65", "elsewhere": "+0"},
-                  settings=["lock", "lock-lead"], commands=["ko1 cfg plockstat", "ko1 cfg plockref"], replaces=["lock", "track"],
+                  settings=["lock", "lock-lead"], commands=["ko1 cfg plockstat", "ko1 cfg plockref", "ko1 cfg plocktrace", "ko1 cfg plockclk"], replaces=["lock", "track"],
+                  options={"plock.lead": "the lead at power-up, us: 8..116 in steps of 4 (default 80); `ko1 cfg set lock-lead` still changes it live"},
                   notes=["On the mouse since 2026-11-02. The first build cleared at nearly every check (a constant ~-10 us capture-to-clear offset, plus ~5 % one-slot jumps while moving; out/analysis/lean_lock.md section 5).",
                          "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers.",
-                         "2026-11-05: with a stock dongle radio core the rate stayed at 373/s (the dongle is ruled out), and the stock radio handler's running time varied 4..15 us, which the after-handler measurement took for phase error. The lock now measures at interrupt entry by default; `ko1 cfg plockref entry|after` switches it live (not saved) for an A/B. Simulated with 4..15 us handler jitter: entry 14..26 corrections/s, after 49..57/s (out/analysis/lean_lock.md section 6)."]),
+                         "2026-11-05: with a stock dongle radio core the rate stayed at 373/s (the dongle is ruled out), and the stock radio handler's running time varied 4..15 us, which the after-handler measurement took for phase error. The lock now measures at interrupt entry by default; `ko1 cfg plockref entry|after` switches it live (not saved) for an A/B. Simulated with 4..15 us handler jitter: entry 14..26 corrections/s, after 49..57/s (out/analysis/lean_lock.md section 6).",
+                         "Second run the same day: entry 414/s, after 401/s, both with a steady ~-9 us gap between the learned offset and the checks: the clear lands later than the capture fired with it. The build now has three live modes (`ko1 cfg plockref entry|measure|learn`): measure never clears (is the grid steady?), learn takes the offset from the first check after a clear (the candidate fix; simulated with a 9 us gap: 14..20 corrections/s against 134/s for entry). `ko1 cfg plockstat` shows the post-clear histogram, `ko1 cfg plocktrace` the error over time (section 7)."]),
+    "xtal": dict(title="Crystal read clock", group="Timing", status="experimental", family="module", kind="fixed",
+                 what="The sensor read timer counts FLL16M, which the stock firmware never requests: it stays in open loop (rated 20000 ppm; on the mouse ~2000 ppm off "
+                      "and wandering against the crystal-timed radio slots). This requests it at 30 ppm (bypass from the crystal) right after the radio's start-up "
+                      "crystal request and gives it back right before the power-down release, so the crystal is on for the same span as stock.",
+                 cost={"hot path": "+0", "start-up / power-down": "one driver request / release each"},
+                 notes=["2026-11-05 on the mouse (plock build, `ko1 cfg plockclk xtal`): the lock's learned trim went from -10.8 ticks (-2700 ppm) to 0.0 and the phase "
+                        "held within +-1 us with nothing correcting it. Without a lock it should take the periodic read/frame slips (~8 a second at 4 kHz) down to rare; "
+                        "not measured yet. The dongle has the same driver left the same way (to do)."]),
     "path": dict(title="Direct motion path", group="Timing", status="experimental", family="module", kind="fixed",
                  what="The read interrupt runs the motion callback itself when wireless, instead of handing the sample to a thread (wired keeps the thread). "
                       "Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
@@ -187,6 +197,14 @@ DONGLE = {
     "fine": dict(title="Fine servo", group="Radio", status="diagnostic", family="dongle", kind="live", what="1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
                  cost={"radio interrupt": "+34"}),
     "timelog": dict(title="Dongle timing log", group="Radio", status="diagnostic", family="dongle", kind="live", what="A measurement build (`ko1 cfg rxlog`); excludes servo."),
+    "xtal": dict(title="Crystal 16 MHz (dongle)", group="Radio", status="experimental", family="dongle", kind="fixed",
+                 what="The radio core's FLL16M (the clock of TIMER130 and of the SOF-sync timer TIMER131 the USB servo measures with) switched from open loop to "
+                      "bypass from the crystal, right after the start-up crystal request; the dongle never releases the crystal. Three LRCCONF register writes, "
+                      "as the clock driver's own mode switch, without its request record (no dongle RAM is proven free). A checked variant of whichever radio core "
+                      "is built (out/xtal_patch.py), the stock one too.",
+                 cost={"hot path": "+0", "start-up": "three register writes"},
+                 notes=["The mouse's same clock ran ~2000 ppm off and wandered (2026-11-05). On the dongle the servo work (R3: the fine servo never held, levels "
+                        "jumping ~9 times a second) measured with this clock: the first thing to re-test with it on."]),
 }
 
 BUILDS = {

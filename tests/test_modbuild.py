@@ -33,7 +33,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
                                      (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
-                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {}),
+                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "xtal"), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "xtal", "path"), {"plock.lead": "104"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {}),
                                      (("anti-slam",), {"anti-slam.window": "40"}), (("click-core", "anti-slam"), {}),
                                      (("click-core", "anti-slam"), {"anti-slam.window": "60", "click-core.left": "fast"}),
                                      (("click-core", "anti-slam"), {"anti-slam.minlift": "0", "click-core.right": "fast"}),

@@ -44,6 +44,7 @@ MOUSE = {
     "debounce-fixed": dict(what="fixed debounce times chosen at flash time (options debounce-fixed.pre/post/plock/relock: stock, 0..100 ms, post also panel; default pre 0, post panel): the profile loader stores them; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "fps-fixed": dict(what="a fixed frame-rate preset chosen at flash time (option fps-fixed=NAME, default 20k): the frame registers' immediates in the scripts; +0 on every path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "plock": dict(what="lean phase lock: the read period moves to CC1, the phase is held by a timer clear at most once every 65 slot ends, idle and moving alike (replaces lock + track); +9 instructions per slot end (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
+    "xtal": dict(what="crystal read clock: the 16 MHz the sensor read timer counts is requested at 30 ppm (bypass from the crystal) while the radio has the crystal on; stock leaves it in open loop (~2000 ppm off and wandering). +0 on every hot path (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "path": dict(what="direct motion path, always on: the read interrupt runs the motion callback itself when wireless (the click build's `path direct` without its setting; module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "click-core": dict(what="two-contact click modes fixed at flash time (options click-core.left / .right = fast | safe | stock, default safe): fast follows the top contact once it held 300 us, safe is a latch (bounce-proof). Needs Speed Click on (factory default in this build). Read tick +40 (one safe button) to +67 (safe + fast), press edge +26 (module)", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
     "anti-slam": dict(what="the landing window of the buttons (module): the stock firmware locks every button out for 28 ms after a landing; this makes the length an option (anti-slam.window = 1..255 ms, default 28, one immediate, +0 on every path) and, with click-core, holds a fast / safe press that starts inside the window until it is over (reported only if the contacts still say pressed), and vetoes a press made while the other button is mid-throw (anti-slam.pair, default 5 ms: looked at again after that long, no wait on any other press). anti-slam.lifted=on also holds presses while lifted (default off). Only a lift of anti-slam.minlift (default 5 ms) arms the window. Releases are never held. Press change +13 instructions in the core, release +4", needs=(), conflicts=("lock", "db", "track", "click", "rx", "abslite"), main=False),
@@ -58,9 +59,10 @@ DONGLE = {
     "servo": dict(what="the stock host-SOF servo at 4 kHz as a live setting (`ko1 cfg rxservo`); on from power-up unless --servo off", needs=("sof",), conflicts=("timelog",), main=True),
     "fine": dict(what="fine servo: holds the arrival phase with 1 us corrections, at 4 kHz, as a live setting that is off until `ko1 cfg rxservo fine on`; emulation only", needs=("servo", "abs"), main=False),
     "timelog": dict(what="dongle timing log (a measurement build: `ko1 cfg rxlog`)", needs=("sof", "abs"), conflicts=("servo",), main=False),
+    "xtal": dict(what="crystal 16 MHz on the radio core: FLL16M (the clock of its timers, the SOF-sync timer included) switched from open loop to bypass from the crystal right after the start-up crystal request (out/xtal_patch.py, a checked variant of whichever radio core is built, the stock one too)", needs=(), conflicts=("abslite",), main=False),
 }
 REGISTRY = {"mouse": MOUSE, "dongle": DONGLE}
-MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"})     # what out/modbuild.py composes: any subset with one of the module-only parts
+MODULAR = frozenset({"fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "xtal", "path", "abs", "click-core", "anti-slam"})     # what out/modbuild.py composes: any subset with one of the module-only parts
 BASE_PARTS = ("fix-a", "fix-b", "lod")                    # the sensor-script patches (spec files A, B, LOD)
 STATS_FEATS = ("lock", "db", "track", "click")            # what out/stats_patch.py spec --features builds
 SHIPPED_RX_BASES = ("ABLODLOCKDB", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKCLICK")      # out/rx_link_patch.py BASES that are main-family builds
@@ -364,6 +366,10 @@ def dongle_plan(on, servo="on"):
     """dict(app=<'RXLAYOUT'|None>, rad=<tier profile|None>, profile=<ko1 profile for cmd_patch|None>, tail_layout=bool)."""
     if not on:
         raise FeatureError("dongle: no patch is on, so there is nothing to build; the stock firmware is the official pair of hex files")
+    if "xtal" in on:                                     # a variant of whatever radio core the rest gives (the stock one when nothing else is on)
+        rest = set(on) - {"xtal"}
+        plan = dongle_plan(rest, servo) if rest else {"layout": False, "tier": None, "profile": None, "rad": None}
+        return dict(plan, xtal=True)
     layout = "layout" in on
     if "abslite" in on:
         return {"layout": layout, "tier": "abslite", "profile": "RXABSLITE", "rad": "RXABSLITE"}
