@@ -7,6 +7,9 @@
     usb_phase_sim.py sawtooth                          # the measured parameters must reproduce the stock 8 kHz sawtooth before anything else is trusted
     usb_phase_sim.py measured [--seconds S] [--runs N] # free run, coarse servo, band shifts, fine servo at set points 50..75, with the measured parameters
     usb_phase_sim.py sensitivity [--seconds S] [--runs N]   # drift size and sign, jitter, a heavier processing tail, offset, stretch overhead, gaps, lost frames
+    usb_phase_sim.py converge [--seconds S] [--trace N]     # AGENT_TASK_xhci_clock_sync.md: phase-error trace of the fine servo v4 at 4 and 8 kHz, its law against a PI law
+    usb_phase_sim.py gates [--seconds S] [--runs N]          # the same task: late / bunched / missed / interval p99 per dongle build, against the task's benchmark gates
+    usb_phase_sim.py v8 [--seconds S] [--runs N]             # v7 against the v8 estimator design under bursts, grid jumps and a slow mouse (out/analysis/sof_sync_research.md)
 
 A model, not a measurement: every number it prints depends on the parameters in `Params`, and the ones marked U below have never been measured. Replace them with `ko1 cfg rxlog` results.
 `Measured` (the sawtooth, measured and sensitivity commands) holds the rxlog values instead, on the time base of the log: phases are RX phases, the arrival is RX, not the firmware's frame end.
@@ -348,6 +351,143 @@ def cmd_sensitivity(a):
     return 0
 
 
+# ---- AGENT_TASK_xhci_clock_sync.md: the fine servo against the interrupt's SOF (v4), 4 and 8 kHz, its law against a PI law, and the host-side figures ko1 cfg link shows
+XTAL = dict(timer_ppm=0.0, isr_late_p=0.03)            # the dongle's `xtal` feature: TIMER131 counts the crystal (M: the fine servo first held with it). Late SOF hooks as measured at 4 kHz (H: the same at 8 kHz)
+
+
+def host_figures(rows, hz):
+    """What `ko1 cfg link` reports, from the collect times: late = interval >= 1.5 periods, bunched = under half a period, missed = report ticks with no report (README_e2e_polling.md)."""
+    per = 1e6 / hz
+    t = sorted(r[3] + r[0] for r in rows)                             # frame end + wait: the collect time, on the frame end's time base (a constant offset from RX)
+    iv = [b - a for a, b in zip(t, t[1:])]
+    if not iv:
+        return {}
+    late = sum(1 for x in iv if x >= 1.5 * per)
+    bunched = sum(1 for x in iv if x < 0.5 * per)
+    missed = sum(max(0, round(x / per) - 1) for x in iv)
+    iv.sort()
+    q = lambda x: iv[min(len(iv) - 1, int(x * len(iv)))]
+    return {"late": 100.0 * late / len(iv), "bunched": 100.0 * bunched / len(iv), "missed": 100.0 * missed / (len(iv) + missed), "p50": q(0.5), "p99": q(0.99), "p999": q(0.999), "n": len(iv)}
+
+
+FIGHEAD = f"{'':44s} {'late %':>7s} {'bunch %':>7s} {'miss %':>7s} {'ivl p50':>7s} {'ivl p99':>7s} {'p99.9':>6s} {'wait':>6s} {'w p99':>6s} {'mv/s':>6s}"
+
+
+def fig_line(label, p, seconds, runs, **loop):
+    f, w, mv, sec = {}, [], 0, 0.0
+    acc = {k: 0.0 for k in ("late", "bunched", "missed", "p50", "p99", "p999")}
+    for s in range(1, runs + 1):
+        rows, moves = measured_run(p, seconds, s, **loop)
+        keep = rows[len(rows) // 4:]                                   # acquisition is `converge`'s question
+        h = host_figures(keep, p.hz)
+        for k in acc:
+            acc[k] += h[k] / runs
+        w += [r[0] for r in keep]
+        mv += sum(1 for b, i in moves if i >= len(rows) // 4)
+        sec += (keep[-1][3] - keep[0][3]) / 1e6
+    w.sort()
+    return (f"{label:44s} {acc['late']:7.2f} {acc['bunched']:7.2f} {acc['missed']:7.2f} {acc['p50']:7.1f} {acc['p99']:7.1f} {acc['p999']:6.1f} {sum(w) / len(w):6.1f} {w[int(0.99 * len(w))]:6.1f} {mv / sec:6.1f}")
+
+
+def cmd_gates(a):
+    print("Simulation with the measured parameters, NOT a measurement: what `ko1 cfg link` would show for each dongle build, against the task's gates (4 kHz: late < 0.05 %, bunched < 0.05 %, missed 0, p99 <= 255;")
+    print(f"8 kHz: late < 0.30 %, bunched < 0.30 %, missed < 0.05 %, p99 <= 135). Every slot carries a frame (RF loss is a different question). Dongle on `xtal`, 3 % late SOF hooks. {a.runs} runs of {a.seconds:g} s, first quarter dropped.")
+    print("wait = RX to collected, us. Intervals in us, from the collect times.")
+    for hz in (4000, 8000):
+        p = replace(Measured(hz=hz, duty=1.0), **{k: v for k, v in XTAL.items() if k == "timer_ppm"})
+        lp = XTAL["isr_late_p"]
+        print(f"\n{hz} Hz, mouse 18 ppm fast\n{FIGHEAD}")
+        print(fig_line("free run (servo not running)", p, a.seconds, a.runs, sof_started=False))
+        print(fig_line("coarse servo (stock 8 kHz / RXSERVO 4 kHz)", p, a.seconds, a.runs, isr_capture=True))
+        if hz == 4000:
+            print(fig_line("fine v3, d 30 (thread SOF, 4 kHz only)", p, a.seconds, a.runs, isr_capture=True, fine_sp=30))
+        for sp in (30, 40, 50):
+            print(fig_line(f"fine v5, d {sp} (interrupt SOF)", p, a.seconds, a.runs, isr_capture=True, fine_sp=sp, fine_isr=True, isr_late_p=lp))
+        print(fig_line("fine v5, d 40, mouse SLOW 18 ppm (falls back)", replace(p, drift_ppm=18.0), a.seconds, a.runs, isr_capture=True, fine_sp=40, fine_isr=True, isr_late_p=lp))
+        for label, guard in (("v4", False), ("v5", True)):           # the measured bursts (M 2026-11-07): 1..2 per 10 s, most SOF pairs rejected for 50..100 ms, d jumping to 71..74 on v4
+            print(fig_line(f"fine {label}, d 30, SOF bursts 0.15/s", p, a.seconds, a.runs, isr_capture=True, fine_sp=30, fine_isr=True, fine_guard=guard, isr_late_p=lp, isr_burst_per_s=0.15))
+    return 0
+
+
+def converge_trace(p, sp, start_rx, seconds, seed, ki=0.0, isr=True, window=0.025):
+    """Phase error against the set point in true-time d terms, per window: (t_s, mean, min, max). The firmware's d is the frame's capture minus the interrupt's SOF capture, 1 us after the edge."""
+    target = sp + 1.0 + p.rx_offset
+    probe = []
+    rows, moves = measured_run(p, seconds, seed, start=start_rx - p.rx_offset, isr_capture=True, fine_sp=sp, fine_isr=isr, fine_ki=ki, isr_late_p=XTAL["isr_late_p"], probe=probe)
+    out, t0, cur = [], rows[0][3], []
+    for r in rows:
+        e = ((r[1] - target + 62.5) % 125) - 62.5
+        k = int((r[3] - t0) / 1e6 / window)
+        if k >= len(out) + 1 and cur:
+            out.append(((len(out) + 0.5) * window, sum(cur) / len(cur), min(cur), max(cur)))
+            cur = []
+        cur.append(e)
+    return out, rows, moves, probe
+
+
+def cmd_converge(a):
+    print("Simulation with the measured parameters, NOT a measurement. Phase error = true arrival minus the set point (us), mean per 25 ms window; 3 us rms of the jitter is in every sample.")
+    print("P: the firmware's law (sigma-delta on the clamped error, threshold 64; out/rx_fine_patch.py). PI: the same plus an integral of the error as a steady drive, ki the integral's weight (model only).")
+    print("Steady state = from 1 s on. `d - set point` is the bias a PI removes, in the firmware's own 1 us ticks; the true error adds the tick's truncation. rms, corrections per second.")
+    p = replace(Measured(duty=1.0), timer_ppm=0.0)
+    for hz in (4000, 8000):
+        q = replace(p, hz=hz)
+        sp = 40
+        for law, ki in (("P (firmware)", 0.0), ("PI ki 1/64", 1 / 64), ("PI ki 1/16", 1 / 16)):
+            for start, what in ((sp + 1 + q.rx_offset - 25, "25 us early"), (sp + 1 + q.rx_offset + 8, "8 us late")):
+                tr, rows, moves, probe = converge_trace(q, sp, start, a.seconds, 3, ki)
+                ss = [((r[1] - (sp + 1 + q.rx_offset) + 62.5) % 125) - 62.5 for r in rows if r[3] - rows[0][3] >= 1e6]
+                fw = probe[len(probe) // 3:]
+                fw_mean = sum(fw) / len(fw)
+                m = sum(ss) / len(ss)
+                rms = (sum(x * x for x in ss) / len(ss)) ** 0.5
+                settle = next((x[0] for x in tr if abs(x[1]) <= 1.0), None)
+                cps = sum(1 for b, i in moves if rows[i][3] - rows[0][3] >= 1e6) / (a.seconds - 1)
+                print(f"\n{hz} Hz, set point d {sp}, {law}, start {what}: d - set point {fw_mean:+.2f} (firmware's view), true error mean {m:+.2f} us, rms {rms:.2f}, {cps:.1f} corrections/s, |mean| <= 1 us after {settle if settle is None else f'{settle * 1000:.0f} ms'}")
+                if a.trace:
+                    print("  t ms   mean    min    max")
+                    for t, mean, lo, hi in tr[:a.trace]:
+                        print(f"  {t * 1000:5.0f} {mean:+6.2f} {lo:+6.1f} {hi:+6.1f}")
+    return 0
+
+
+V8_CASES = (("clean", 0.0, {}), ("hardware-like: bursts 0.15/s + grid jumps 0.15/s", 0.0, dict(isr_burst_per_s=0.15, grid_jump_per_s=0.15)), ("grid jumps x5", 0.0, dict(grid_jump_per_s=0.75)),
+            ("bursts x5", 0.0, dict(isr_burst_per_s=0.75)), ("SLOW mouse +18 ppm, bursts", 18.0, dict(isr_burst_per_s=0.15)))
+
+
+def v8_line(p, runs, seconds, **kw):
+    late = mis = 0.0
+    w, big, sec, near, n = [], 0, 0.0, 0, 0
+    for seed in range(1, runs + 1):
+        rows, moves = measured_run(p, seconds, seed, isr_capture=True, isr_late_p=XTAL["isr_late_p"], **kw)
+        k = len(rows) // 20
+        h = host_figures(rows[k:], p.hz)
+        late += h["late"] / runs
+        mis += h["missed"] / runs
+        w += [r[0] for r in rows[k:]]
+        big += sum(1 for b, i in moves if b > 8 and i >= k)
+        sec += (rows[-1][3] - rows[k][3]) / 1e6
+        ph = [((r[1] - (30 + 1 + p.rx_offset) + 62.5) % 125) - 62.5 for r in rows[k:]]
+        near += sum(1 for e in ph if abs(e) <= 5)
+        n += len(ph)
+    w.sort()
+    return f"late {late:5.2f} %  missed {mis:5.2f} %  wait p99 {w[int(.99 * len(w))]:6.1f}  p99.9 {w[int(.999 * len(w))]:6.1f}  large moves/s {big / sec:4.2f}  within 5 us {100 * near / n:5.1f} %"
+
+
+def cmd_v8(a):
+    print("Simulation with the measured parameters, NOT a measurement. Set point d 30, dongle on xtal, 2 % late SOF hooks, every slot carries a frame. v7: the fine servo with its guards (stock's servo")
+    print("underneath). v8: one gated phase estimator, stock's servo bypassed while set, a computed stretch to the set point when the estimate is more than F8_JUMP_AT away (sof_servo_model.fine8_eval).")
+    print(f"{a.runs} runs of {a.seconds:g} s; the first 5 % dropped. Grid jumps: the mouse's grid stepping by itself by -60..60 us, as seen on hardware (cause U).")
+    for hz in (4000, 8000):
+        base = replace(Measured(duty=1.0, hz=hz), timer_ppm=0.0)
+        for label, drift, extra in V8_CASES:
+            p = replace(base, drift_ppm=drift) if drift else base
+            print(f"\n{hz} Hz, {label}")
+            print("  v7:", v8_line(p, a.runs, a.seconds, fine_sp=30, fine_isr=True, **extra))
+            print("  v8:", v8_line(p, a.runs, a.seconds, fine8_sp=30, **extra))
+    return 0
+
+
 def cmd_table(a):
     print("wait from radio END to the host's collect, us. All from the model, unmeasured parameters; see `params`.\nmiss % = collected later than the poll an immediate submit reaches; late % = more than 60 us behind the median; ivl p99 = report interval error against the grid; mv/s = grid moves")
     seeds = range(a.seed, a.seed + a.runs)
@@ -401,8 +541,17 @@ def main(argv=None):
         m = sub.add_parser(name)
         m.add_argument("--seconds", type=float, default=8.0)
         m.add_argument("--runs", type=int, default=6)
+    g = sub.add_parser("gates")
+    g.add_argument("--seconds", type=float, default=10.0)
+    g.add_argument("--runs", type=int, default=4)
+    g = sub.add_parser("converge")
+    g.add_argument("--seconds", type=float, default=4.0)
+    g.add_argument("--trace", type=int, default=24, help="windows of the trace to print per case (25 ms each)")
+    g = sub.add_parser("v8")
+    g.add_argument("--seconds", type=float, default=20.0)
+    g.add_argument("--runs", type=int, default=6)
     a = ap.parse_args(argv)
-    return {"table": cmd_table, "curve": cmd_curve, "params": cmd_params, "sawtooth": cmd_sawtooth, "measured": cmd_measured, "sensitivity": cmd_sensitivity}[a.cmd](a)
+    return {"v8": cmd_v8, "gates": cmd_gates, "converge": cmd_converge, "table": cmd_table, "curve": cmd_curve, "params": cmd_params, "sawtooth": cmd_sawtooth, "measured": cmd_measured, "sensitivity": cmd_sensitivity}[a.cmd](a)
 
 
 if __name__ == "__main__":

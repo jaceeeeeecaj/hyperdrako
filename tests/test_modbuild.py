@@ -33,13 +33,15 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
                                      (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
-                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "xtal"), {}), (("fix-a", "fix-b", "lod", "sds", "plock", "xtal", "path"), {"plock.lead": "104"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {}),
+                                     (("abs",), {}), (("fix-a", "fix-b", "lod", "sds", "xtal"), {}), (("fix-a", "fix-b", "lod", "sds", "ce-static", "fps-fixed"), {"fps-fixed": "13.3k-b"}), (("fix-a", "fix-b", "lod", "sds", "plock", "xtal", "path"), {"plock.lead": "104"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "abs", "click-core"), {}),
                                      (("anti-slam",), {"anti-slam.window": "40"}), (("click-core", "anti-slam"), {}),
                                      (("click-core", "anti-slam"), {"anti-slam.window": "60", "click-core.left": "fast"}),
                                      (("click-core", "anti-slam"), {"anti-slam.minlift": "0", "click-core.right": "fast"}),
                                      (("click-core", "anti-slam"), {"anti-slam.pair": "0", "anti-slam.lifted": "on"}),
                                      (("click-core", "anti-slam"), {"click-core.left": "fast", "click-core.right": "fast", "anti-slam.pair": "12"}),
                                      (("click-core", "anti-slam"), {"click-core.right": "stock"}),
+                                     (("path", "eager-wake"), {}), (("path", "eager-wake"), {"eager-wake.idle": "3"}),
+                                     (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
                                      (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"})])
 def test_each_module_and_mixes_pass_and_catch_their_mutations(mb, stock, on, opts, tmp_path):
     img, _, addrs = mb.compose(stock, on, opts)
@@ -109,6 +111,19 @@ def test_anti_slam_is_the_stock_window_alone_and_a_hold_with_click_core(mb, stoc
     with pytest.raises(ValueError):
         mb.compose(stock, ("click-core", "anti-slam"), {"click-core.right": "stock", "anti-slam.pair": "5"})    # a stock button is not read by the core
     assert mb.AntiSlam().pair(mb.Ctx(stock, ("click-core", "anti-slam"), {"click-core.right": "stock"})) == 0
+
+
+def test_eager_wake_needs_path_and_its_window(mb, stock):
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("eager-wake",))                                        # the arming runs in the direct path
+    for bad in ("0", "201", "x"):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("path", "eager-wake"), {"eager-wake.idle": bad})
+    img, _, addrs = mb.compose(stock, ("path", "eager-wake"))
+    assert mb.compose(stock, ("path", "eager-wake"), {"eager-wake.idle": "8"})[0] == img          # 8 is the default
+    assert img[mb.EW_VEC - mb.IMAGE_BASE:mb.EW_VEC - mb.IMAGE_BASE + 4] == (addrs["WEWV"] | 1).to_bytes(4, "little")
+    assert all(addrs[f] >= mb.sp.TAIL for f in ("WEWV", "WEWA", "WEWI"))
+    assert mb.compose(stock, ("path",))[0] != img and mb.compose(stock, ("path",))[0][mb.EW_VEC - mb.IMAGE_BASE:mb.EW_VEC - mb.IMAGE_BASE + 4] == (mb.EW_SHIM | 1).to_bytes(4, "little")
 
 
 def test_bad_options_and_clashes_are_refused(mb, stock):

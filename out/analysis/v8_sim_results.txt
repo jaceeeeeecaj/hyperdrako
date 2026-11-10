@@ -1,0 +1,44 @@
+# python3 work/usb_phase_sim.py v8, 2026-11-09
+Simulation with the measured parameters, NOT a measurement. Set point d 30, dongle on xtal, 2 % late SOF hooks, every slot carries a frame. v7: the fine servo with its guards (stock's servo
+underneath). v8: one gated phase estimator, stock's servo bypassed while set, a computed stretch to the set point when the estimate is more than F8_JUMP_AT away (sof_servo_model.fine8_eval).
+6 runs of 20 s; the first 5 % dropped. Grid jumps: the mouse's grid stepping by itself by -60..60 us, as seen on hardware (cause U).
+
+4000 Hz, clean
+  v7: late  0.00 %  missed  0.00 %  wait p99   95.7  p99.9   98.2  large moves/s 0.00  within 5 us  89.2 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.7  p99.9   98.1  large moves/s 0.00  within 5 us  89.9 %
+
+4000 Hz, hardware-like: bursts 0.15/s + grid jumps 0.15/s
+  v7: late  0.06 %  missed  0.06 %  wait p99   95.9  p99.9  172.2  large moves/s 0.18  within 5 us  80.3 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.7  p99.9   98.6  large moves/s 0.11  within 5 us  89.8 %
+
+4000 Hz, grid jumps x5
+  v7: late  0.20 %  missed  0.20 %  wait p99  101.0  p99.9  179.3  large moves/s 0.68  within 5 us  67.5 %
+  v8: late  0.01 %  missed  0.01 %  wait p99   96.1  p99.9  130.9  large moves/s 0.61  within 5 us  88.7 %
+
+4000 Hz, bursts x5
+  v7: late  0.00 %  missed  0.00 %  wait p99   95.7  p99.9   98.1  large moves/s 0.00  within 5 us  89.2 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.8  p99.9   98.2  large moves/s 0.00  within 5 us  89.7 %
+
+4000 Hz, SLOW mouse +18 ppm, bursts
+  v7: late  4.90 %  missed  4.67 %  wait p99  175.6  p99.9  180.0  large moves/s 16.59  within 5 us   0.0 %
+  v8: late  0.02 %  missed  0.02 %  wait p99   92.7  p99.9   95.7  large moves/s 1.29  within 5 us  37.1 %
+
+8000 Hz, clean
+  v7: late  0.00 %  missed  0.00 %  wait p99  217.8  p99.9  220.9  large moves/s 0.00  within 5 us  89.3 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.4  p99.9   97.9  large moves/s 0.00  within 5 us  90.0 %
+
+8000 Hz, hardware-like: bursts 0.15/s + grid jumps 0.15/s
+  v7: late  0.00 %  missed  0.00 %  wait p99  219.2  p99.9  222.2  large moves/s 0.11  within 5 us  81.8 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.5  p99.9   98.2  large moves/s 0.09  within 5 us  89.9 %
+
+8000 Hz, grid jumps x5
+  v7: late  0.01 %  missed  0.01 %  wait p99  220.4  p99.9  232.2  large moves/s 0.57  within 5 us  69.0 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.6  p99.9  100.3  large moves/s 0.46  within 5 us  89.5 %
+
+8000 Hz, bursts x5
+  v7: late  0.00 %  missed  0.00 %  wait p99  217.8  p99.9  220.9  large moves/s 0.00  within 5 us  89.2 %
+  v8: late  0.00 %  missed  0.00 %  wait p99   95.5  p99.9   98.0  large moves/s 0.00  within 5 us  89.9 %
+
+8000 Hz, SLOW mouse +18 ppm, bursts
+  v7: late  0.24 %  missed  0.24 %  wait p99  186.0  p99.9  192.8  large moves/s 19.25  within 5 us   0.0 %
+  v8: late  0.02 %  missed  0.02 %  wait p99   92.5  p99.9   95.6  large moves/s 1.36  within 5 us  36.7 %

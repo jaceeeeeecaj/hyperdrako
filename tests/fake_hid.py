@@ -227,6 +227,26 @@ class SimMouse:
                     rl[2] = 0; n[3] = 1; n[6] = 0
                 else:
                     q = rl[2]; n[3] = 3; n[6:9] = rl[q:q + 3]; rl[2] = q + 3
+            elif p[7] in (0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7) and getattr(self, "pinscan", False):    # the pin scan (block as out/stats_patch.py PS_*)
+                ps = self.ps
+                if p[7] in (0xD1, 0xD2, 0xD3, 0xD4, 0xD7):                   # every one restores first: touched masks cleared, disarmed
+                    ps[0] = 0; ps[24:40] = bytes(16)
+                if p[7] in (0xD1, 0xD2):
+                    n[3] = 1; n[6] = 1
+                elif p[7] in (0xD3, 0xD4, 0xD7):
+                    mode = {0xD7: 0, 0xD3: 1, 0xD4: 2}[p[7]]
+                    ps[1] = mode; ps[4:8] = bytes(4); ps[40:104] = bytes(64)
+                    cnt = 0
+                    for k, np_ in enumerate((12, 12, 12, 14)):
+                        m = sum(1 << q for q in range(np_) if mode and self.ps_cnf[k][q] == 2)
+                        ps[24 + 4 * k:28 + 4 * k] = m.to_bytes(4, "little"); cnt += bin(m).count("1")
+                    ps[0] = 1; n[3] = 1; n[6] = cnt
+                elif p[7] == 0xD6:
+                    ps[2] = 0; n[3] = 1; n[6] = 0
+                    if ps[0]:                                                 # counting: the tick count moves between two reads
+                        ps[4] = (ps[4] + 1) & 0xFF
+                else:
+                    q = ps[2]; n[3] = 3; n[6:9] = ps[q:q + 3]; ps[2] = q + 3
             elif p[7] in (0xD0, 0xD1, 0xD2, 0xD5, 0xD6) and getattr(self, "pinlog", False):          # the button-pin logger
                 pl = self.pl
                 if p[7] == 0xD0:

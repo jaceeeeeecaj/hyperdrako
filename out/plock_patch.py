@@ -293,21 +293,24 @@ def start_bytes(broken=None):
 
 
 CAVES = ((CAVE, CAVE_END), (sp.CAVE2, sp.CAVE2_END), (sp.TAIL, sp.TAIL_END))   # the copy1 and copy3 bodies (both retired: modes 3 and 5 exit), the tail
-REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2}
+REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2, "WEWV": 2, "WEWA": 2, "WEWI": 2}
 # copy3 for the GET handler, the path and the click core; the TAIL (behind the stock image, proven executable by the click build) only for code whose
 # first run is a click (the edge hook and the report filter, as in the click build); everything else in copy1. Start-up code never falls back to the tail.
+# Placed there on purpose although they can run at start-up: xtal (WXTL/WXCO/WXON/WXOF, the start-up HFXO request) and eager-wake (WEWV, every GPIOTE
+# interrupt; WEWA): the irq-level stub and xtal already run tail code at start-up on the user's mouse, and the stock caves are full with plock + click-core.
 
 
 def place_functions(funcs, spill=False):
     """funcs(addrs) -> [(name, asm lines)]. Two passes (calls between functions). -> ({cave start: code}, {name: address}).
     spill: copy1/copy3 code may also fall back to the tail (mutation builds only: they run in emulation and are never flashed, and a mutation can be larger
-    than the code it breaks)."""
+    than the code it breaks; the tail then also may run past its 800 proven bytes, which a mutation build never needs to be executable on a mouse)."""
+    caves = CAVES[:2] + ((CAVES[2][0], CAVES[2][1] + 0x400),) if spill else CAVES
     addrs = {}
     for _ in range(2):
-        cur, blobs = {lo: lo for lo, _ in CAVES}, {lo: b"" for lo, _ in CAVES}
+        cur, blobs = {lo: lo for lo, _ in caves}, {lo: b"" for lo, _ in caves}
         for name, lines in funcs(addrs):
             pref = REGION.get(name, 0)
-            for lo, hi in ((CAVES[pref], CAVES[1 - pref]) + ((CAVES[2],) if spill else ()) if pref < 2 else (CAVES[2],)):   # the preferred body, else the other one when it is full
+            for lo, hi in ((caves[pref], caves[1 - pref]) + ((caves[2],) if spill else ()) if pref < 2 else (caves[2],)):   # the preferred body, else the other one when it is full
                 a = (cur[lo] + 3) & ~3
                 code = sp.assemble(lines, a)
                 if a + len(code) <= hi:
@@ -316,7 +319,7 @@ def place_functions(funcs, spill=False):
             addrs[name] = a
             blobs[lo] += code
             cur[lo] = a + len(code)
-    for lo, hi in CAVES:
+    for lo, hi in caves:
         if lo + len(blobs[lo]) > hi:
             raise ValueError(f"cave overflow at {lo:#x}: {len(blobs[lo])} bytes, room {hi - lo}")
     return {lo: b for lo, b in blobs.items() if b}, addrs

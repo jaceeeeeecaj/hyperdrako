@@ -15,7 +15,9 @@ What changes (IN.hex can be the stock image or any patched build of the mouse; i
   * IRQ 418: the instruction that loads the priority argument (`mvn r1, #3`, a dedicated instruction) becomes `mov.w r1, #P`, same size.
   * IRQ 421: its priority register is SHARED with the SPIM interrupt-enable write (`movs r1, #4 ... str r1, [spim, #0x304]`), so that instruction cannot change. The `bl irq_connect`
     becomes `bl stub`; the stub (6 bytes, erased flash behind the image end, inside the first 800 bytes of the tail that the click build already proves executable) is
-    `movs r1, #P ; b.w irq_connect`. It needs 8 free bytes there: the main click build has 494, the LAT build 4 (refused).
+    `movs r1, #P ; b.w irq_connect`. It needs 8 free bytes there: the main click build has 494, the LAT build 4. When the tail is full (the fullest module
+    selections fill all 800 bytes) ko1 passes free space in a retired script body (out/modbuild.py free_cave: copy1 / copy3 bytes no module uses, dead because
+    modes 3 and 5 exit) and the stub goes there as an in-place edit instead; without that space it is refused.
   * P = (level - 11) & 7 with flags 0. All three interrupts get the SAME level, so they still cannot preempt one another (no new re-entrancy of send() between tick, decode and button).
 Safety bound: the kernel's irq_lock raises BASEPRI to 0x60 (hardware level 3; `msr basepri_max` sites are counted from the image). A level below 3 would not be masked by it, and these
 interrupts call kernel services (k_sem_give, k_msgq_put): refused. Levels 3..6 stay masked exactly like level 7 is today; what changes is only who can preempt whom outside kernel locks.
@@ -128,7 +130,8 @@ def lock_level(path):
     return lock, vals.count(lock) if lock else 0, total
 
 
-def make_spec(path, level):
+def make_spec(path, level, cave=None):
+    """cave = (address, length): free space in a retired script body (out/modbuild.py free_cave), used for the stub only when the tail has no room."""
     if level not in LEVELS:
         if level < 3:
             raise SystemExit("level must be 3..6: the kernel's irq_lock masks hardware levels >= 3 (BASEPRI 0x60); a more urgent level would not be masked and these interrupts call kernel services")
@@ -147,11 +150,18 @@ def make_spec(path, level):
     stub_needed = [irq for irq, s in sites.items() if s["writer"] is None]
     if stub_needed:
         stub_at = (end + 3) & ~3
-        if stub_at + 8 > TAIL_END:
-            raise SystemExit(f"no room for the 8-byte stub: the image ends at {end:#x}, the proven tail ends at {TAIL_END:#x} ({TAIL_END - stub_at} bytes left); use a build with more free tail (the main click build has 494)")
+        in_cave = stub_at + 8 > TAIL_END
+        if in_cave:
+            if not cave or cave[1] < 8 or cave[0] & 3:
+                raise SystemExit(f"no room for the 8-byte stub: the image ends at {end:#x}, the proven tail ends at {TAIL_END:#x} ({max(0, TAIL_END - stub_at)} bytes left), and no free retired-cave space was given; use a build with more free tail (the main click build has 494)")
+            stub_at = cave[0]
         stub = struct.pack("<H", 0x2100 | prio) + enc_branch(stub_at + 2, ic, False)
-        appended.append({"address": f"0x{stub_at:08X}", "bytes": stub.hex(),
-                         "reason": f"stub: movs r1, #{prio}; b.w irq_connect ({ic:#x}): priority argument {prio} = hardware level {level}"})
+        why = f"stub: movs r1, #{prio}; b.w irq_connect ({ic:#x}): priority argument {prio} = hardware level {level}"
+        if in_cave:                                    # an in-place edit of dead bytes in a retired script body (the tail is full)
+            edits.append({"address": f"0x{stub_at:08X}", "expected_old_bytes": data[stub_at - base:stub_at - base + 8].hex(), "new_bytes": (stub + b"\x00\xbf").hex(),
+                          "reason": why + " (in the retired copy1/copy3 script body: the tail is full)"})
+        else:
+            appended.append({"address": f"0x{stub_at:08X}", "bytes": stub.hex(), "reason": why})
         for irq in stub_needed:
             s = sites[irq]
             edits.append({"address": f"0x{s['bl']:08X}", "expected_old_bytes": s["bl_bytes"].hex(), "new_bytes": enc_branch(s["bl"], stub_at, True).hex(),
@@ -181,9 +191,9 @@ def emulate(img_base, img, start, stop, regs, steps=64):
     return writes
 
 
-def site_nvic_byte(path, irq, level_note=None):
+def site_nvic_byte(path, irq, level_note=None, cave=None):
     """Emulate the connect sequence at the IRQ's call site in the image `path`; returns the NVIC IPR byte it writes for that IRQ (None if no write seen)."""
-    base, data, end, sites, ic, _ = locate_any(path)
+    base, data, end, sites, ic, _ = locate_any(path, cave)
     s = sites[irq]
     start = s["writer"][0] if s["writer"] else s["bl"] - 4                 # the instruction that loads r0 right before the call when r1 has no writer next to it
     w = emulate(base, data, start, s["bl"] + 4, {"r1": 4, "r2": 0})        # r1 = 4: the shared value IRQ 421's site carries in from the SPIM interrupt-enable write
@@ -192,7 +202,7 @@ def site_nvic_byte(path, irq, level_note=None):
     return vals[-1] if vals else None
 
 
-def locate_any(path):
+def locate_any(path, cave=None):
     """locate(), but tolerate the stub form (the bl of IRQ 421 already points at a stub): used by check() on the patched output."""
     base, img = ko1_flash.load_hex(path)
     data = bytes(img)
@@ -207,7 +217,7 @@ def locate_any(path):
             if irq not in TARGETS:
                 continue
             tgt = int(i.op_str[1:], 0)
-            if tgt != ic and not (tgt >= base + len(data) - 64 and tgt < base + len(data)):
+            if tgt != ic and not (tgt >= base + len(data) - 64 and tgt < base + len(data)) and not (cave and tgt == cave[0]):
                 continue
             writer = None
             for w in reversed(win[-3:]):
@@ -218,10 +228,11 @@ def locate_any(path):
     return base, data, base + len(data), sites, ic, None
 
 
-def check(inp, out, level):
+def check(inp, out, level, cave=None):
     b0, d0, end0, sites0, ic0, calls0 = locate(inp)
-    b1, d1, end1, sites1, ic1, _ = locate_any(out)
-    spec_edits = {int(e["address"], 16): bytes.fromhex(e["new_bytes"]) for e in make_spec(inp, level)["edits"]}
+    b1, d1, end1, sites1, ic1, _ = locate_any(out, cave)
+    spec = make_spec(inp, level, cave)
+    spec_edits = {int(e["address"], 16): bytes.fromhex(e["new_bytes"]) for e in spec["edits"]}
     fails = []
     if (b0, ic0) != (b1, ic1):
         fails.append(f"layout differs: {b0:#x}/{ic0:#x} vs {b1:#x}/{ic1:#x}")
@@ -234,13 +245,13 @@ def check(inp, out, level):
     if len(d1) < len(d0):
         fails.append("the image shrank")
     appended = d1[len(d0):]
-    for e in make_spec(inp, level)["appended"]:
+    for e in spec["appended"]:
         a, want = int(e["address"], 16), bytes.fromhex(e["bytes"])
         if bytes(d1[a - b1:a - b1 + len(want)]) != want:
             fails.append(f"the stub at {a:#x} is not what the spec says")
     nvic = {}
     for irq in TARGETS:
-        v = site_nvic_byte(out, irq)
+        v = site_nvic_byte(out, irq, cave=cave)
         nvic[irq] = v
         if v != level << 5:
             fails.append(f"IRQ {irq}: the connect sequence in the output writes NVIC priority byte {v if v is None else hex(v)}, want {level << 5:#x} (hardware level {level})")

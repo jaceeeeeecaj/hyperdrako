@@ -160,6 +160,18 @@ PL_SHIFTS = (0, 9, 19)                                                          
 PL_PINS = (0x05, 0x01, 0x08, 0x49, 0x4B, 0x4A, 0x43, 0x45, 0x29, 0x27, 0x23, 0x22)         # port * 32 + pin of the 12 button-record inputs
 PL_CFG = PL_RING                                                                              # the PIN_CNF dump (12 words) lands at STATS + 12
 PL_REPORTED = 0x2300A91E                                                                      # halfword: bit n = button index n is reported as pressed (set by the click report path 0x0E087508, cleared on release); bits 2 and 3 (left, right) are logged as state bits 2 and 3
+# pin scan (diagnostic build ABLODLOCKDBPINSCAN, the "pinscan" feature: the pin logger's hook and placement with other code): per-pin change
+# counters over every pin of the ports the image already reads (P0, P1, P2, P6), to find the sensor's MOTION pin (out/analysis/eager_wake.md).
+# Layout in the unused counters region of the stats block: 0 armed, 1 mode, 2 read pointer (= PL_PTR, the logger's read commands), 4..7 tick
+# count, 8..23 last IN per port, 24..39 pins whose input buffer the scan connected (per port), 40..103 one saturating byte counter per pin (16 per port)
+PS_ARMED, PS_MODE, PS_TS, PS_LAST, PS_TOUCH, PS_CNT = 0, 1, 4, 8, 24, 40
+PS_PORTS = (0, 1, 2, 6)                                                                       # port numbers (base 0x5F938000 + 0x200 n; IN +0x0C, PIN_CNF[p] +0x80 + 4p)
+PS_NPINS = (12, 12, 12, 14)                                                                   # pins per port on the nRF54H20 (H, datasheet): PIN_CNF is only read or written below these
+PS_GPIO = 0x5F938000
+PS_END = PS_CNT + 16 * len(PS_PORTS)                                                          # 104
+PS_RESET = 0x00000002                                                                         # PIN_CNF reset value: input, buffer disconnected, no pull, GPIO control: the only pins the scan touches
+PS_SET = {1: 0x00000000, 2: 0x0000000C}                                                       # mode 1: buffer connected; mode 2: connected + pull-up (restored to PS_RESET on stop)
+assert PS_END <= 164 and 2 == PL_PTR
 LOCK_LAST, LOCK_RESCUE = 188, 190   # count at the last slot end (halfword); rescues (byte: read timer found past CC0)
 STATS_END = 0x2300B867              # first byte of radio TX queue 3: the block may never write here or beyond
 USABLE = STATS_END - STATS          # 191 bytes
@@ -237,7 +249,10 @@ def _capture(p, fail, tries=8):
 _PERSIST = False                     # set by cave_functions: DB builds keep lock settings in the saved image
 _TRACK = False                       # set by cave_functions: idle tracking ("track" feature)
 _CLICK = False                       # set by cave_functions: persistent switches and two-contact click modes ("click" feature)
-_PINLOG = False                      # set by cave_functions: button-pin logger ("pinlog" feature, a diagnostic build)
+_PINLOG = False                      # set by cave_functions: button-pin logger ("pinlog" feature, a diagnostic build); also set for "pinscan" (same hook and placement)
+_PINSCAN = False                     # set by cave_functions: pin scan ("pinscan" feature, a diagnostic build)
+_PSC_ADDR = 0                        # address of WPSC (the scan commands in the tail), from the first placement pass
+PS_BROKEN = None                     # tests only: build a deliberately wrong pin scan ("nores", "anypin", "nosat") that the checker must reject
 _RADIOLOG = False                    # set by cave_functions: radio-slot logger ("radiolog" feature, a diagnostic build)
 IDLE_DEADBAND, IDLE_MIN_REMAIN = 4, 16   # us: no retime under this phase error; no retime when a read is due within this
 
@@ -376,10 +391,12 @@ def _lock_cmds_persist():
         lq3_tail = ["cmp r2, #0", "it eq", f"moveq r2, #{LEAD_DEFAULT}", "b rep3"]
         flag_cmds = (["ltrk1:", "movs r0, #1", f"strb r0, [r1, #{TRACKB}]", "b rep",
                       "ltrk0:", "movs r0, #0", f"strb r0, [r1, #{TRACKB}]", "b rep",
-                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else []) + (_pinlog_cmds() if _PINLOG else []) \
+                      "ltrkq:", f"ldrb r0, [r1, #{TRACKB}]", "b rep"] if _TRACK else []) + (_pinlog_cmds() if _PINLOG and not _PINSCAN else []) \
             + (_radiolog_cmds() if _RADIOLOG else [])
         top = 0xbf
-        if _PINLOG:
+        if _PINSCAN:                              # 0xD1..0xD7: the scan's commands, in the tail (WPSC: code first run by a user command)
+            track_cmds += ["subs r3, r0, #0xd1", "cmp r3, #6", "it ls", f"bls.w #{_PSC_ADDR:#x}"]
+        elif _PINLOG:
             track_cmds += ["cmp r0, #0xd0", "beq lpl0", "cmp r0, #0xd1", "beq lpl1", "cmp r0, #0xd2", "beq lpl2", "cmp r0, #0xd5", "beq lpl5",
                            "cmp r0, #0xd6", "beq lpl6"]
         if _RADIOLOG:
@@ -434,12 +451,13 @@ def _lock_cmds_ram(base):
 
 def cave_functions(features=("stats", "lock"), addrs=None):
     """name -> asm lines. `addrs` (from a first pass) resolves calls between cave functions."""
-    global _PERSIST, _TRACK, _CLICK, _PINLOG, _RADIOLOG, _SYNC, _LAT, _CHAN, _SENS
+    global _PERSIST, _TRACK, _CLICK, _PINLOG, _PINSCAN, _RADIOLOG, _SYNC, _LAT, _CHAN, _SENS
     _PERSIST = "db" in features and "stats" not in features      # STATSDB: no cave room; its lock stays live
     _TRACK = "track" in features
     _CLICK = "click" in features
     _dp().CE_RETIRED = _CLICK
-    _PINLOG = "pinlog" in features
+    _PINSCAN = "pinscan" in features
+    _PINLOG = "pinlog" in features or _PINSCAN
     _RADIOLOG = "radiolog" in features
     _LAT = "lat" in features                  # diagnostic: read-to-queue latency log and the direct-call switch (profile ABLODLOCKDBTRACKCLICKLAT)
     _CHAN = "chan" in features              # diagnostic: per-channel send / unacked counters (profile ABLODLOCKDBTRACKCLICKCHAN)
@@ -448,11 +466,14 @@ def cave_functions(features=("stats", "lock"), addrs=None):
     addrs = addrs or {}
 
     f = _stats_functions() if "stats" in features else (_lock_only_functions(addrs) if "lock" in features else {})
-    global _FLG_ADDR
+    global _FLG_ADDR, _PSC_ADDR
     _FLG_ADDR = addrs.get("WFLG", TAIL)
+    _PSC_ADDR = addrs.get("WPSC", TAIL)
     f["WGET"] = _wget(features, addrs.get("DBGET", CAVE2), addrs.get("WLTC" if "lat" in features else "WSYC", TAIL))
     if _PINLOG:
-        f["WPL"] = _pinlog_sample()
+        f["WPL"] = _pinscan_sample() if _PINSCAN else _pinlog_sample()
+    if _PINSCAN:
+        f["WPSC"] = _pinscan_cmds()
     if _CLICK:
         f["WCKR"] = _click_core()
         f["WCLK"] = _click_poll()
@@ -539,14 +560,14 @@ def _wget(features, dbget, syc=None):
         L += dp.wget_db_lines(dbget, fps=_PERSIST)
         # wide encodings for every branch to a label, so Keystone never relaxes one (see assemble())
         import re
-        wide = "stock|dbcmd|dbrep|dbset" + ("|lpl0|lpl1|lpl2|lpl5|lpl6|rep|rep3" if _PINLOG else "") \
+        wide = "stock|dbcmd|dbrep|dbset" + ("|rep|rep3" if _PINSCAN else "|lpl0|lpl1|lpl2|lpl5|lpl6|rep|rep3" if _PINLOG else "") \
             + ("|lrl0|lrl1|lrl5|lrl6|rep|rep3" if _RADIOLOG else "") \
             + ("|[A-Za-z0-9_]+" if _CLICK else "")
         L = [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+(" + wide + r")$", r"\1.w \2", x)
              for x in L]
     L += ["stock:", f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + [
           "ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]
-    if _PINLOG:                                   # (data last: the assembler's call-target check disassembles the code in order)
+    if _PINLOG and not _PINSCAN:                  # (data last: the assembler's call-target check disassembles the code in order)
         L += ["lptab:", ".byte " + ", ".join(str(x) for x in PL_PINS)]
     return L
 
@@ -667,6 +688,78 @@ def _pinlog_cmds():
             f"movt ip, #{PL_PORTS[0] >> 16:#x}", "add r2, ip", "and r0, r0, #31", "add.w r2, r2, r0, lsl #2", "ldr.w r0, [r2, #0x80]",
             "add.w r2, r1, r3, lsl #2", f"str r0, [r2, #{PL_CFG}]", "adds r3, #1", f"cmp r3, #{len(PL_PINS)}", "bne lpl2l",
             "movs r0, #1", "b rep"])
+
+
+def _pinscan_sample():
+    """Pin scan: the cave function WPL of the PINSCAN build, at the logger's place (in front of the report tick's sensor-burst call,
+    0x0E07CCF2). While armed it reads IN of P0, P1, P2 and P6 and adds one to the byte counter (saturating at 255) of every pin 0..15 whose
+    level differs from the last tick's. Same contract as the logger's: the burst gets the caller's r0..r3 and return address, r4..r7 are kept."""
+    assert PS_PORTS == (0, 1, 2, 6)
+    L = ["push {r0, r1, r2, r3, r4, lr}"] + _stats("r4") + ["bl pscan", "pop {r0, r1, r2, r3}", "pop {r4, lr}", f"b.w #{BURST:#x}",
+         "pscan:", f"ldrb r0, [r4, #{PS_ARMED}]", "cmp r0, #0", "beq psret",
+         "push {r5, r6, r7, lr}", f"ldr r1, [r4, #{PS_TS}]", "adds r1, #1", f"str r1, [r4, #{PS_TS}]"] + _addr("r5", PS_GPIO)
+    for k, port in enumerate(PS_PORTS):
+        L += [f"ldr.w r0, [r5, #{0x200 * port + 0xC:#x}]", f"movs r1, #{k}", "bl psport"]
+    L += ["pop {r5, r6, r7, lr}", "psret:", "bx lr",
+          # psport: r0 = IN of port index r1; counts each pin 0..15 that changed since the last tick; clobbers r2, r3, r6, r7
+          "psport:", "add.w r2, r4, r1, lsl #2", f"ldr r7, [r2, #{PS_LAST}]", f"str r0, [r2, #{PS_LAST}]", "eors r7, r0", "uxth r7, r7",
+          "add.w r2, r4, r1, lsl #4", f"adds r2, #{PS_CNT}",
+          "psbit:", "cbz r7, psdone", "rbit r3, r7", "clz r3, r3", "ldrb r6, [r2, r3]"] + ([] if PS_BROKEN == "nosat" else ["cmp r6, #0xff", "beq psnext"]) + ["adds r6, #1",
+          "strb r6, [r2, r3]",
+          "psnext:", "subs r3, r7, #1", "ands r7, r3", "b psbit",
+          "psdone:", "bx lr"]
+    return L
+
+
+def _pinscan_cmds():
+    """Tail function WPSC: the GET 0x96 commands of the pin scan, entered from WGET for 0xD1..0xD7 with WGET's frame (push {r4, r5, r6, lr},
+    r4 = packet, r0 = [7], r1 = STATS); replies and returns like WGET. r2, r3, r5, r6, ip, lr free; r7, r8 pushed here.
+    0xD7 start, read only; 0xD3 start and connect the input buffer of every untouched pin (PIN_CNF exactly PS_RESET); 0xD4 the same with the
+    pull-up on. A start first restores what an earlier start touched, clears the counters and the tick count, takes the current levels as the
+    last sample, then arms; reply = the number of pins it touched. 0xD1 stop: disarm, then put every touched pin back to PS_RESET; reply 1.
+    0xD5 / 0xD6 are the logger's read commands (3 bytes at STATS + pointer)."""
+    assert PS_PORTS == (0, 1, 2, 6) and PS_NPINS == (12, 12, 12, 14)
+
+    def gpio(k, out, lbl):           # out = base of the port at index k (3 -> P6); uses ip
+        return [f"mov {out}, {k}", f"cmp {k}, #3", f"bne {lbl}", f"movs {out}, #6", f"{lbl}:", f"lsls {out}, {out}, #9",
+                f"movw ip, #{PS_GPIO & 0xFFFF:#x}", f"movt ip, #{PS_GPIO >> 16:#x}", f"add {out}, ip"]
+
+    def npins(k, lbl):               # r8 = pins on the port at index k
+        return ["mov.w r8, #12", f"cmp {k}, #3", f"bne {lbl}", "mov.w r8, #14", f"{lbl}:"]
+    return (["cmp r0, #0xd7", "beq lps0", "cmp r0, #0xd3", "beq lps3", "cmp r0, #0xd4", "beq lps4", "cmp r0, #0xd5", "beq lpl5",
+             "cmp r0, #0xd6", "beq lpl6", "b lps1",                                      # 0xD1, 0xD2: stop
+             "lps0:", "movs r6, #0", "b lpsst",
+             "lps3:", "movs r6, #1", "b lpsst",
+             "lps4:", "movs r6, #2",
+             "lpsst:", "movs r0, #0", f"strb r0, [r1, #{PS_ARMED}]", "bl lpsrs", "push {r7, r8}",
+             f"strb r6, [r1, #{PS_MODE}]", "movs r0, #0", f"str r0, [r1, #{PS_TS}]", f"movs r3, #{PS_CNT}",
+             "lpsz:", "str r0, [r1, r3]", "adds r3, #4", f"cmp r3, #{PS_END}", "bne lpsz",
+             "movs r2, #0",
+             "lpsk:"] + gpio("r2", "r5", "lpsk1") + npins("r2", "lpsk2") + ["movs r3, #0",
+             "lpsp:", "cmp r6, #0", "beq lpsn", "add.w lr, r5, r3, lsl #2", "ldr.w r7, [lr, #0x80]"]
+             + (["tst r7, #2", "beq lpsn"] if PS_BROKEN == "anypin" else [f"cmp r7, #{PS_RESET}", "bne lpsn"]) + [
+             f"movs r7, #{PS_SET[1]}", "cmp r6, #2", "bne lpsw", f"movs r7, #{PS_SET[2]}", "lpsw:", "str.w r7, [lr, #0x80]",
+             "add.w lr, r1, r2, lsl #2", f"ldr.w r7, [lr, #{PS_TOUCH}]", "mov.w ip, #1", "lsl.w ip, ip, r3", "orr.w r7, r7, ip",
+             f"str.w r7, [lr, #{PS_TOUCH}]", "adds r0, #1",
+             "lpsn:", "adds r3, #1", "cmp r3, r8", "bne lpsp",
+             "ldr r7, [r5, #0xc]", "add.w lr, r1, r2, lsl #2", f"str.w r7, [lr, #{PS_LAST}]",
+             "adds r2, #1", f"cmp r2, #{len(PS_PORTS)}", "bne lpsk",
+             "movs r3, #1", f"strb r3, [r1, #{PS_ARMED}]", "pop {r7, r8}", "b rep",
+             "lps1:", "movs r0, #0", f"strb r0, [r1, #{PS_ARMED}]", "nop.w" if PS_BROKEN == "nores" else "bl lpsrs", "movs r0, #1", "b rep",
+             "lpl6:", "movs r0, #0", f"strb r0, [r1, #{PL_PTR}]", "b rep",
+             "lpl5:", f"ldrb r3, [r1, #{PL_PTR}]", "add r6, r1, r3", "ldrb r0, [r6]", "ldrb r2, [r6, #1]", "ldrb r6, [r6, #2]",
+             "orr r2, r2, r6, lsl #8", "adds r3, #3", f"strb r3, [r1, #{PL_PTR}]", "b rep3",
+             # lpsrs: every pin in the touched masks (limited to the port's pins) back to PS_RESET, masks cleared; keeps r0, r1, r6
+             "lpsrs:", "push {r7, r8, lr}", "movs r2, #0",
+             "lpsrk:"] + gpio("r2", "r5", "lpsr1") + npins("r2", "lpsr2") + [
+             "mov.w ip, #1", "lsl.w ip, ip, r8", "sub.w r8, ip, #1",
+             "add.w lr, r1, r2, lsl #2", f"ldr.w r7, [lr, #{PS_TOUCH}]", "and.w r7, r7, r8", "movs r3, #0", f"str.w r3, [lr, #{PS_TOUCH}]",
+             "lpsrp:", "cbz r7, lpsrn", "lsrs r7, r7, #1", "blo lpsrq", "add.w lr, r5, r3, lsl #2", f"mov.w ip, #{PS_RESET}",
+             "str.w ip, [lr, #0x80]",
+             "lpsrq:", "adds r3, #1", "b lpsrp",
+             "lpsrn:", "adds r2, #1", f"cmp r2, #{len(PS_PORTS)}", "bne lpsrk", "pop {r7, r8, pc}",
+             "rep3:", "strb r0, [r4, #6]", "strb r2, [r4, #7]", "lsrs r2, r2, #8", "strb r2, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}",
+             "rep:", "strb r0, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
 
 
 def _click_core():
@@ -1115,6 +1208,8 @@ def build_cave(features=("stats", "lock")):
 def _cave_of(name):
     if _CLICK:                       # copy1: the GET wrapper; copy3: the radio wrapper and the debounce getters; the rest in CE's script D
         return TAIL if name in TAIL_FUNCS else CAVE if name in ("WGET", "WLIFT") else CAVE2 if name in ("WRAD", "DBGET", "WSND") else CAVE3
+    if _PINSCAN and name == "WPSC":
+        return TAIL
     return CAVE2 if name in CAVE2_FUNCS + (("WFPS", "WLIFT") if _PINLOG else ()) else CAVE
 
 
@@ -1122,6 +1217,8 @@ def _place(features, known):
     blobs = {CAVE: bytearray(), CAVE2: bytearray()}
     if "click" in features:
         blobs[CAVE3] = bytearray()
+        blobs[TAIL] = bytearray()
+    if "pinscan" in features:
         blobs[TAIL] = bytearray()
     addrs = {}
     global _LHD_ADDR
@@ -1160,7 +1257,7 @@ def site_edits(addrs, features=("stats", "lock")):
     if "click" in features:           # CE mode (script D, table entry 4): retired, its flash becomes cave
         e.append(("retire_modes", DISPATCH_TBB + 4, bytes([DISPATCH_EXIT_IDX])))
         e.append(("retire_calls", 0x0E07D032, assemble(["b #0x0e07cfca", "nop"], 0x0E07D032)))
-    if "pinlog" in features:
+    if "pinlog" in features or "pinscan" in features:
         e.append(("burst_call", 0x0E07CCF2, bl(0x0E07CCF2, addrs["WPL"])))
     if "click" in features:
         e.append(("burst_call", 0x0E07CCF2, bl(0x0E07CCF2, addrs["WCLK"])))
@@ -1279,23 +1376,25 @@ def make_edits(stock, features=("stats", "lock")):
 
 
 def in_cave(a):
-    return CAVE <= a < CAVE_END or CAVE2 <= a < CAVE2_END or (_CLICK and (CAVE3 <= a < CAVE3_END or TAIL <= a < TAIL_END))
+    return CAVE <= a < CAVE_END or CAVE2 <= a < CAVE2_END or (_CLICK and (CAVE3 <= a < CAVE3_END or TAIL <= a < TAIL_END)) \
+        or (_PINSCAN and TAIL <= a < TAIL_END)
 
 
 def cmd_spec(a):
     stock_path = a.stock
     stock = load_image(stock_path)
     features = tuple(x for x in a.features.split(",") if x)
-    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "radiolog", "sync", "lat", "chan", "sens"} or ("sync" in features and "click" not in features) \
+    if not set(features) <= {"stats", "lock", "db", "track", "click", "pinlog", "pinscan", "radiolog", "sync", "lat", "chan", "sens"} or ("sync" in features and "click" not in features) \
             or ("chan" in features and ("click" not in features or {"sync", "lat", "sens"} & set(features))) \
             or ("sens" in features and ("click" not in features or {"sync", "lat", "chan"} & set(features))) \
             or ("lat" in features and ("click" not in features or "sync" in features)) or ("stats" in features and "lock" not in features) \
             or not ({"lock", "db"} & set(features)) or ("track" in features and not {"lock", "db"} <= set(features)
                                                           or "track" in features and "stats" in features) \
             or ("click" in features and "track" not in features) \
-            or ("pinlog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "radiolog"} & set(features))) \
-            or ("radiolog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "pinlog"} & set(features))):
-        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track, lock,db,track,click, lock,db,pinlog or lock,db,radiolog")
+            or ("pinlog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "radiolog", "pinscan"} & set(features))) \
+            or ("pinscan" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "radiolog", "pinlog"} & set(features))) \
+            or ("radiolog" in features and (not {"lock", "db"} <= set(features) or {"stats", "track", "click", "pinlog", "pinscan"} & set(features))):
+        sys.exit("--features: lock, stats,lock, db, lock,db, stats,lock,db, lock,db,track, lock,db,track,click, lock,db,pinlog, lock,db,pinscan or lock,db,radiolog")
     import debounce_patch as dp
     for n in dp.NAMES:
         v = getattr(a, "db_" + n, None)
@@ -1309,7 +1408,7 @@ def cmd_spec(a):
     dropped = len(base["edits"]) - len(kept)
     name = ((a.base.upper() if a.base.lower() != "none" else "") + ("STATS" if "stats" in features else
             "LOCK" if "lock" in features else "") + ("DB" if "db" in features else "") + ("TRACK" if "track" in features else "")
-            + ("CLICK" if "click" in features else "") + ("SYNC" if "sync" in features else "") + ("LAT" if "lat" in features else "") + ("CHAN" if "chan" in features else "") + ("SENS" if "sens" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
+            + ("CLICK" if "click" in features else "") + ("SYNC" if "sync" in features else "") + ("LAT" if "lat" in features else "") + ("CHAN" if "chan" in features else "") + ("SENS" if "sens" in features else "") + ("PINLOG" if "pinlog" in features else "") + ("PINSCAN" if "pinscan" in features else "") + ("RADIOLOG" if "radiolog" in features else ""))
     all_edits = [dict(e, profile=name) for e in kept] + [dict(e, profile=name) for e in edits]
     # base write-log differences that came from copy1/copy3 no longer apply
     spec = {k: v for k, v in base.items() if k not in ("edits",)}
@@ -2153,6 +2252,80 @@ def pinlog_cases(pat, F):
     return n
 
 
+def pinscan_cases(pat, F):
+    """Pin scan: the cave function WPL of the PINSCAN build against a reference: random levels on P0, P1, P2, P6, random last levels and
+    counters (some at 255), armed or not. The burst must still be reached once with the caller's arguments and registers."""
+    import random
+    rng = random.Random(78)
+    wpl = _bl_target(pat, 0x0E07CCF2)
+    n = 0
+    for trial in range(600):
+        armed = rng.choice((0, 1, 1, 2))
+        ins = [rng.getrandbits(32) for _ in PS_PORTS]
+        last = [v ^ (rng.getrandbits(32) & rng.choice((0, 0x1, 0x8001, 0xFFFF, 0xFFFFFFFF, rng.getrandbits(32)))) for v in ins]
+        cnt = bytes(rng.choice((0, 1, 254, 255, rng.getrandbits(8))) for _ in range(16 * len(PS_PORTS)))
+        ts = rng.choice((0, 5, 0xFFFFFFFF, rng.getrandbits(32)))
+        e = Emu(pat, 0)
+        for port, v in zip(PS_PORTS, ins):
+            e.uc.mem_write(PS_GPIO + 0x200 * port + 0xC, struct.pack("<I", v))
+        e.uc.mem_write(STATS + PS_ARMED, bytes([armed]))
+        e.uc.mem_write(STATS + PS_TS, struct.pack("<I", ts))
+        e.uc.mem_write(STATS + PS_LAST, struct.pack("<4I", *last))
+        e.uc.mem_write(STATS + PS_CNT, cnt)
+        e.stub(BURST)
+        regs = {r: rng.getrandbits(32) for r in ("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7")}
+        e.run(wpl, regs=regs)
+        n += 1
+        want_cnt, want_last, want_ts = bytearray(cnt), list(last), ts
+        if armed:
+            want_ts = (ts + 1) & 0xFFFFFFFF
+            for k, v in enumerate(ins):
+                ch = (v ^ last[k]) & 0xFFFF
+                for b in range(16):
+                    if ch >> b & 1 and want_cnt[16 * k + b] < 255:
+                        want_cnt[16 * k + b] += 1
+                want_last[k] = v
+        got = (e.ram(STATS + PS_ARMED, 1)[0], struct.unpack("<I", e.ram(STATS + PS_TS, 4))[0], list(struct.unpack("<4I", e.ram(STATS + PS_LAST, 16))),
+               bytes(e.ram(STATS + PS_CNT, 16 * len(PS_PORTS))))
+        if got != (armed, want_ts, want_last, bytes(want_cnt)):
+            F(f"pinscan sample: armed={armed}: ts {got[1]:#x} want {want_ts:#x}, last {'ok' if got[2] == want_last else 'WRONG'}, "
+              f"counters {'ok' if got[3] == bytes(want_cnt) else 'WRONG at ' + str([i for i in range(len(cnt)) if got[3][i] != want_cnt[i]][:6])}")
+        kept = {r: e.uc.reg_read(getattr(__import__("unicorn.arm_const", fromlist=["x"]), "UC_ARM_REG_" + r.upper())) for r in regs}
+        if len(e.calls) != 1 or e.calls[0][0] != BURST or e.calls[0][1:] != (regs["r0"], regs["r1"]) \
+                or any(kept[r] != regs[r] for r in ("r2", "r3", "r4", "r5", "r6", "r7")):
+            F(f"pinscan: the sensor burst must be reached once with the caller's registers: {e.calls}")
+    return n
+
+
+def pinscan_model(cmd, blob, cnf, ins):
+    """Reference for the scan's commands: (STATS block after, PIN_CNF after {(k, pin): value}, reply byte). cnf holds pins 0..15 of each port."""
+    b, c = bytearray(blob), dict(cnf)
+    touch = list(struct.unpack_from("<4I", b, PS_TOUCH))
+    for k, np_ in enumerate(PS_NPINS):                 # restore what an earlier start touched (limited to the port's pins)
+        for p in range(np_):
+            if touch[k] >> p & 1:
+                c[k, p] = PS_RESET
+    struct.pack_into("<4I", b, PS_TOUCH, 0, 0, 0, 0)
+    b[PS_ARMED] = 0
+    if cmd in (0xD1, 0xD2):
+        return b, c, 1
+    mode = {0xD7: 0, 0xD3: 1, 0xD4: 2}[cmd]
+    b[PS_MODE] = mode
+    struct.pack_into("<I", b, PS_TS, 0)
+    b[PS_CNT:PS_END] = bytes(PS_END - PS_CNT)
+    n, touch = 0, [0, 0, 0, 0]
+    for k, np_ in enumerate(PS_NPINS):
+        for p in range(np_):
+            if mode and c[k, p] == PS_RESET:
+                c[k, p] = PS_SET[mode]
+                touch[k] |= 1 << p
+                n += 1
+        struct.pack_into("<I", b, PS_LAST + 4 * k, ins[k])
+    struct.pack_into("<4I", b, PS_TOUCH, *touch)
+    b[PS_ARMED] = 1
+    return b, c, n & 0xFF
+
+
 def radiolog_cases(pat, F):
     """Radio-slot logger: the radio wrapper (WRAD) at a slot end against a reference model of the logger block: random pre/post
     states, links, phases, read periods and histogram contents, armed or not, the capture landing late or never. The original ISR
@@ -2620,17 +2793,18 @@ def cmd_check(a):
     persist = db and not stats                  # where the lock keeps on/off and lead (see cave_functions)
     _CHK_PERSIST[0] = persist
     feats = tuple(x for x, y in (("stats", stats), ("lock", lock), ("db", db)) if y)
-    track = click = pinlog = radiolog = sync = lat = chan = sens = False
+    track = click = pinlog = pinscan = radiolog = sync = lat = chan = sens = False
     found = ()
     if lock and db and not stats:
-        for extra in (("track", "click", "lat"), ("track", "click", "sync"), ("track", "click", "chan"), ("track", "click", "sens"), ("track", "click"), ("track",), ("pinlog",), ("radiolog",)):
+        for extra in (("track", "click", "lat"), ("track", "click", "sync"), ("track", "click", "chan"), ("track", "click", "sens"), ("track", "click"), ("track",), ("pinlog",), ("pinscan",), ("radiolog",)):
             want_cave = build_cave(feats + extra)[0]
             if all(pat[a0 - IMAGE_BASE:a0 - IMAGE_BASE + len(c0)] == c0 for a0, c0 in want_cave):
                 track, click, pinlog, radiolog = "track" in extra, "click" in extra, "pinlog" in extra, "radiolog" in extra
+                pinscan = "pinscan" in extra
                 sync, lat, chan, sens = "sync" in extra, "lat" in extra, "chan" in extra, "sens" in extra
                 found = extra
                 break
-        build_cave(feats + (("click",) if click else ()) + (("sync",) if sync else ()) + (("lat",) if lat else ()) + (("chan",) if chan else ()) + (("sens",) if sens else ()))     # leave the module state matching the image (the click build retires CE mode)
+        build_cave(feats + (("click",) if click else ()) + (("sync",) if sync else ()) + (("lat",) if lat else ()) + (("chan",) if chan else ()) + (("sens",) if sens else ()) + (("pinscan",) if pinscan else ()))     # leave the module state matching the image (the click build retires CE mode)
     _CHK_CLICK[0] = click
 
     def stats_checks():
@@ -2922,6 +3096,8 @@ def cmd_check(a):
             nsim += track_sim(pat, F, counting=int(stats))
         if pinlog:
             nl += pinlog_cases(pat, F)
+        if pinscan:
+            nl += pinscan_cases(pat, F)
         if radiolog:
             nl += radiolog_cases(pat, F)
         if click:
@@ -3456,6 +3632,58 @@ def cmd_check(a):
             struct.pack_into("<I", exp, PL_CFG + 4 * k, cfg[k])
         if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 1 or r3 != 1 or saves(e):
             F(f"pinlog PIN_CNF dump: reply {rep_[6]} len {r3} RAM changed {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != exp[i]]}")
+    if pinscan:
+        import random
+        rng = random.Random(9)
+        for trial in range(160):
+            cmd = rng.choice((0xD7, 0xD3, 0xD4, 0xD1, 0xD2, 0xD3, 0xD4))
+            blob = bytearray(rng.getrandbits(8) for _ in range(STATS_LEN))
+            if rng.random() < 0.5:                       # a clean block (fresh power-up) half the time
+                blob[:PS_END] = bytes(PS_END)
+            cnf = {(k, p): rng.choice((PS_RESET, PS_RESET, 0, 0xC, 3, 0x6, PS_RESET | 0x10000000, PS_RESET | 0x30000, rng.getrandbits(32)))
+                   for k in range(len(PS_PORTS)) for p in range(16)}
+            ins = [rng.getrandbits(32) for _ in PS_PORTS]
+            gw = []
+
+            def seed(e):
+                from unicorn import UC_HOOK_MEM_WRITE
+                for (k, p), v in cnf.items():
+                    e.uc.mem_write(PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p, struct.pack("<I", v))
+                for k, v in enumerate(ins):
+                    e.uc.mem_write(PS_GPIO + 0x200 * PS_PORTS[k] + 0xC, struct.pack("<I", v))
+                e.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a_, sz, v, _: gw.append((a_, sz, v)), begin=PS_GPIO, end=PS_GPIO + 0xFFF)
+            e, rep_, r3 = get(pat, 2, cmd, bytes(blob), lock_state=(True, 0), pre=seed)
+            want_b, want_c, want_rep = pinscan_model(cmd, blob, cnf, ins)
+            got_c = {(k, p): struct.unpack("<I", e.uc.mem_read(PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p, 4))[0] for (k, p) in cnf}
+            bad_w = [(hex(a_), sz, hex(v)) for a_, sz, v in gw if sz != 4 or not any(a_ == PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p
+                                                                                     for k in range(len(PS_PORTS)) for p in range(PS_NPINS[k]))]
+            if bytes(e.ram(STATS, STATS_LEN)) != bytes(want_b) or got_c != want_c or rep_[6] != want_rep or r3 != 1 or saves(e) or bad_w:
+                F(f"pinscan command {cmd:#x}: reply {rep_[6]} want {want_rep}, len {r3}, RAM diff at {[i for i in range(STATS_LEN) if e.ram(STATS, STATS_LEN)[i] != want_b[i]][:8]}, "
+                  f"PIN_CNF diff {[(k, p, hex(got_c[k, p]), hex(want_c[k, p])) for k, p in cnf if got_c[k, p] != want_c[k, p]][:4]}, other GPIO writes {bad_w[:4]}")
+        # a start, then a stop: every PIN_CNF back where it was
+        cnf = {(k, p): (PS_RESET if (k + p) % 3 else 0xC) for k in range(len(PS_PORTS)) for p in range(16)}
+        state = {}
+
+        def seed2(e):
+            for (k, p), v in (state.get("cnf") or cnf).items():
+                e.uc.mem_write(PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p, struct.pack("<I", v))
+        e, _, _ = get(pat, 2, 0xD4, bytes(STATS_LEN), lock_state=(True, 0), pre=seed2)
+        state["cnf"] = {(k, p): struct.unpack("<I", e.uc.mem_read(PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p, 4))[0] for (k, p) in cnf}
+        e2, rep_, _ = get(pat, 2, 0xD1, bytes(e.ram(STATS, STATS_LEN)), lock_state=(True, 0), pre=seed2)
+        back = {(k, p): struct.unpack("<I", e2.uc.mem_read(PS_GPIO + 0x200 * PS_PORTS[k] + 0x80 + 4 * p, 4))[0] for (k, p) in cnf}
+        if back != cnf or rep_[6] != 1:
+            F(f"pinscan start then stop: PIN_CNF not restored at {[(k, p) for k, p in cnf if back[k, p] != cnf[k, p]][:6]}")
+        for ptr in (0, 3, 60, 101):                       # the logger's read commands
+            b2 = bytearray(rng.getrandbits(8) for _ in range(STATS_LEN)); b2[PL_PTR] = ptr
+            e, rep_, r3 = get(pat, 2, 0xD5, bytes(b2), lock_state=(True, 0))
+            exp = bytearray(b2); exp[PL_PTR] = ptr + 3
+            if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or bytes(rep_[6:9]) != bytes(b2[ptr:ptr + 3]) or r3 != 3:
+                F(f"pinscan read at {ptr}: reply {bytes(rep_[6:9]).hex()} want {bytes(b2[ptr:ptr + 3]).hex()} len {r3}")
+        b2 = bytearray(rng.getrandbits(8) for _ in range(STATS_LEN))
+        e, rep_, r3 = get(pat, 2, 0xD6, bytes(b2), lock_state=(True, 0))
+        exp = bytearray(b2); exp[PL_PTR] = 0
+        if bytes(e.ram(STATS, STATS_LEN)) != bytes(exp) or rep_[6] != 0 or r3 != 1:
+            F(f"pinscan reset pointer: reply {rep_[6]} len {r3}")
     if radiolog:
         import random
         rng = random.Random(6)
@@ -3561,7 +3789,7 @@ def cmd_check(a):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     hook_sites = ({0x0E07CCF2, 0x0E07D1FE, 0x0E0706B6, 0x0E07D01E, 0x0E07D02C, 0x0E07D032, 0x0E07D060, 0x0E06F66C}
-                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or click else set()) | ({HD_LOAD_CALL, ABS_ACC_SITE, ABS_SEND_SITE, *SDS_SITES.values()} if click else set()) | ({LAT_DEC_SITE} if click else set()) | ({LAT_ISR_SITE, LAT_THR_SITE} if lat else set())) | ({g + 2 for g in dp.GETTERS}
+                  if stats else {0x0E06F66C} | ({0x0E07CCF2} if pinlog or pinscan or click else set()) | ({HD_LOAD_CALL, ABS_ACC_SITE, ABS_SEND_SITE, *SDS_SITES.values()} if click else set()) | ({LAT_DEC_SITE} if click else set()) | ({LAT_ISR_SITE, LAT_THR_SITE} if lat else set())) | ({g + 2 for g in dp.GETTERS}
                      | {x for v in (dp.FPS_SITES if not stats else dp.HF_SITES).values() for x in v} if db else set())
     import rx_link_patch as rxl                  # the receiver-screen feed adds two call sites into the copy3 tail
     if rxl.present(stock, pat):
@@ -3585,7 +3813,8 @@ def cmd_check(a):
     print(f"{kind} build: tick op: {n} cases (counting on/off x gating states x2 images); decode op; send/reinit/script/"
           f"motion wrappers; radio ISR wrapper {nr} cases; phase lock {nl} cases; closed-loop {nsim} slots; "
           f"debounce {nd} cases; GET 0x96 stock + {STATS_LEN // PAGE if stats else 0} pages + reset + on/off; "
-          f"dispatch table; reference scan")
+          f"dispatch table; reference scan" + ("; pin scan: 600 tick cases, 160 command cases with every PIN_CNF write, start/stop restore, read commands"
+                                               if pinscan else ""))
     for pc, addr, size in sorted(set(STRAY))[:10]:
         F(f"cave code at 0x{pc:08X} wrote {size} byte(s) at 0x{addr:08X}, outside the stats block (ends 0x{STATS_END:08X})")
     print(f"stray-write guard: every cave write checked against 0x{STATS:08X}..0x{STATS_END - 1:08X}, stack, reply packet")
@@ -3612,10 +3841,15 @@ def main(argv=None):
     for n in ("pre", "post", "plock", "relock"):
         sp.add_argument("--db-" + n, help="debounce default for " + n + ": ms, 'stock' or 'panel'")
     sp.add_argument("-o", "--output")
+    sp.add_argument("--pinscan-broken", choices=("nores", "anypin", "nosat"), help=argparse.SUPPRESS)
     c = sub.add_parser("check"); c.add_argument("stock"); c.add_argument("patched")
+    c.add_argument("--pinscan-broken", choices=("nores", "anypin", "nosat"), help=argparse.SUPPRESS)   # tests: recognise a planted pin-scan fault's layout (the checks stay the reference's)
     a = ap.parse_args(argv)
+    global PS_BROKEN
     if a.cmd == "spec":
+        PS_BROKEN = a.pinscan_broken
         cmd_spec(a); return 0
+    PS_BROKEN = a.pinscan_broken
     return cmd_check(a)
 
 

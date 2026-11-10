@@ -39,8 +39,8 @@ import abs_patch as ap  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "xtal", "path", "abs", "click-core", "anti-slam")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "path", "eager-wake", "abs", "click-core", "anti-slam")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -286,6 +286,60 @@ class Plock(Module):
         return n
 
 
+# ce-static: Competition's sensor tuning in script B (2 kHz and up, CE off, both DPI axes <= 6999), without Competition's frame timing (page 6:
+# 53/6D/6E), its DPI downshift cap (page 0: 4F/52) and its extras (3200 CPI preload, 20 ms wait, page-0 rest writes). Script C (the > 6999 DPI variant,
+# whose body Competition's script D runs) differs from B on exactly these 14 registers besides those (emulated write logs, 2026-11-05). Each write is
+# `movs r1, #value; movs r0, #reg; bl sensor_write`: (address of the movs r1, page, reg, B's value, C's value).
+CE_STATIC = ((0x0E083984, 5, 0x51, 0x40, 0x10), (0x0E0839A4, 5, 0x5F, 0x90, 0x80), (0x0E0839B4, 5, 0x6D, 0xB8, 0xA7), (0x0E0839BC, 5, 0x6E, 0xCF, 0xCD),
+             (0x0E083A2C, 9, 0x40, 0x01, 0x03), (0x0E083A3C, 9, 0x44, 0x88, 0x98), (0x0E083A44, 9, 0x47, 0x00, 0x18), (0x0E083A4C, 9, 0x4F, 0x0C, 0x00),
+             (0x0E083A54, 9, 0x51, 0x04, 0x11), (0x0E083A5C, 9, 0x55, 0x3F, 0x54), (0x0E083A64, 9, 0x56, 0x3F, 0x54), (0x0E083A6C, 9, 0x59, 0x0F, 0x20),
+             (0x0E083A74, 9, 0x5A, 0x0F, 0x20), (0x0E083A7C, 9, 0x73, 0x0C, 0x0E))
+
+
+class CeStatic(Module):
+    name = "ce-static"
+    what = ("Competition's sensor tuning without Competition: script B writes script C's values on pages 5 (51 5F 6D 6E) and 9 (40 44 47 4F 51 55 56 59 5A 73); "
+            "frame timing (page 6), the DPI downshift cap (page 0) and Competition's preload / 20 ms wait are not touched")
+    cost = "+0 (mode change only)"
+    mutations = ("value",)
+
+    def edits(self, ctx):
+        E = []
+        for k, (a, page, reg, vb, vc) in enumerate(CE_STATIC):
+            if ctx.old(a, 4) != bytes([vb, 0x21, reg, 0x20]):
+                sys.exit(f"ce-static: site {a:#x} is not `movs r1, #{vb:#x}; movs r0, #{reg:#x}` (page {page})")
+            v = vc + (1 if ctx.broken == "value" and k == 0 else 0)
+            E.append((a, bytes([vb, 0x21]), bytes([v, 0x21]), "CES:B", f"script B page {page} reg {reg:#x}: {vb:#x} -> {v:#x} (script C's value)", False))
+        return E
+
+    def check(self, ctx, img, F):
+        """The scripts' sensor write logs: against the same selection without ce-static, script B differs only in these 14 writes, at script C's values,
+        and every other script is unchanged."""
+        import verify_patch as vp
+        retired = ("copy1", "copy3") if any(MODULES[m].retires for m in ctx.on) else ()
+        rest = [m for m in ctx.on if m != "ce-static"]
+        base = compose(ctx.stock, rest, ctx.opts)[0] if rest else ctx.stock
+        ls, lp = vp.emu_logs(IMAGE_BASE, base, retired), vp.emu_logs(IMAGE_BASE, bytes(img), retired)
+        want = {(page, reg): vc for _, page, reg, _, vc in CE_STATIC}
+        n = 0
+        for script in ls:
+            if len(ls[script]) != len(lp[script]):
+                F(f"ce-static: script {script} has {len(lp[script])} accesses, {len(ls[script])} without it")
+                continue
+            for x, y in zip(ls[script], lp[script]):
+                n += 1
+                _, kind, page, reg, v = y
+                if script == "B" and kind == "W" and (page, reg) in want:
+                    if v != want[(page, reg)]:
+                        F(f"ce-static: script B writes page {page} reg {reg:#x} = {v:#x}, want {want[(page, reg)]:#x}")
+                elif x != y:
+                    F(f"ce-static: script {script} access {x} became {y}")
+        hits = sum(1 for _, kind, page, reg, _v in lp.get("B", []) if kind == "W" and (page, reg) in want)
+        if hits != len(want):
+            F(f"ce-static: script B writes {hits} of the {len(want)} registers")
+        return n
+
+
 class Xtal(Module):
     name, cave = "xtal", True
     what = ("the crystal read clock: the 16 MHz the read timer counts (FLL16M) is requested at 30 ppm (bypass from HFXO) right after the start-up sequence's "
@@ -320,6 +374,12 @@ class Path(Module):
         L = pp.wpth()
         if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
             L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
+        if "eager-wake" in ctx.on:                          # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's per-read count
+            L = (_a("r2", sp.LAT_CBPTR) + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, r4, r5, lr}", "mov r4, r3", f"bl #{sp.LAT_TRANSPORT:#x}",
+                 "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get('WEWI', sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
+                 "ppop:", "pop {r0, r4, r5, lr}", "pgv:", f"b.w #{sp.LAT_SEM_GIVE:#x}"])
+            if ctx.broken == "wired":
+                L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
         return [("WPTH", L)]
 
     def hooks(self, ctx, addrs):
@@ -351,6 +411,195 @@ class Path(Module):
                     F(f"path: callback {bool(cb)} transport {tr}: {hit} {e.faults[:1]}, want {want}")
                 n += 1
         return n
+
+
+EW_IDLE, EW_CH = 112, 113                                 # STATS offsets: empty reads in a row; channel + 1 (0 none yet, 0xFF none free)
+EW_GPIOTE, EW_INTENSET, EW_INTENCLR, EW_EVT, EW_CFG = 0x5F934000, 0x354, 0x358, 0x100, 0x510      # GPIOTE130; INTEN group 5 = this core's line (IRQ 308)
+EW_CONFIG = 0x00020901                                   # event mode, PSEL 9, port 0, polarity HiToLo: P0.09 = the sensor's MOTION (out/analysis/eager_wake.md 10)
+EW_VEC, EW_SHIM = 0x0E067510, 0x0E078C58                # IRQ 308's vector word and the stock shim it holds (r0 = GPIOTE, r1 = driver data, then the nrfx handler)
+EW_ALLOC, EW_INST, EW_NRF_OK = 0x0E078B30, 0x23003B44, 0x0BAD0000    # nrfx channel allocator, the GPIOTE130 instance {base, 1}, its success code
+EW_SPI_BUSY, EW_API = 0x2300AAC7, 0x23009D28             # spi_burst's in-flight flag; [EW_API] = the sensor driver's ops, +0x40 = the tick op
+EW_IDLE_DEFAULT = 8
+
+
+def _ew_idle(ctx):
+    v = ctx.opts.get("eager-wake.idle", str(EW_IDLE_DEFAULT))
+    if not v.isdigit() or not 1 <= int(v) <= 200:
+        raise ValueError("eager-wake.idle: 1..200 empty reads")
+    return int(v)
+
+
+def _ew_wewi(ctx, addrs):
+    """WEWI, called by WPTH after the direct callback (wireless only): a read with dx = dy = 0 counts toward the idle window, one with motion clears it; at
+    exactly eager-wake.idle empty reads in a row it tail-calls WEWA, which arms the MOTION edge. Steady motion: the sample word, one test, one store."""
+    br = ctx.broken
+    n = _ew_idle(ctx)
+    moving = [] if br == "nozero" else ["movs r3, #0", f"strb r3, [r2, #{EW_IDLE}]"]
+    assert 0 < sp.STATS - (sp.LAT_SAMPLE + 2) < 4096
+    return (_a("r2", sp.STATS) + [f"subw r1, r2, #{sp.STATS - (sp.LAT_SAMPLE + 2):#x}", "ldr r1, [r1]", "cbz r1, ewi"] + moving + ["bx lr",
+            "ewi:", f"ldrb r3, [r2, #{EW_IDLE}]", "cmp r3, #0xff", "beq ewr", "adds r3, #1", f"strb r3, [r2, #{EW_IDLE}]", f"cmp r3, #{n}", "bne ewr",
+            f"b.w #{addrs.get('WEWA', sp.TAIL):#x}", "ewr:", "bx lr"])
+
+
+class EagerWake(Module):
+    """Layer A of AGENT_TASK_eager_motion_wake.md: the first read after a pause starts on the sensor's MOTION edge (P0.09) instead of the next read tick."""
+    name, cave = "eager-wake", True
+    what = ("eager motion wake: after eager-wake.idle empty reads (default 8) the falling edge of the sensor's MOTION pin (P0.09) starts a sensor read at once, "
+            "through the read tick's own call; the frame then leaves in the next radio slot. One shot per pause; the read timer and the radio grid are not touched. Needs path")
+    cost = "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (button edges) +7..17 before the stock handler; an eager read = one tick op"
+    options = {"eager-wake.idle": f"empty reads in a row before the MOTION edge is armed, 1..200 (default {EW_IDLE_DEFAULT})"}
+    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc")
+
+    def functions(self, ctx, addrs):
+        br = ctx.broken
+        clr = [] if br == "noclr" else ["movs r3, #1", "lsls r3, r1", f"str.w r3, [r2, #{EW_INTENCLR:#x}]"]
+        guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
+        wewv = (_a("r0", sp.STATS) + [f"ldrb r1, [r0, #{EW_CH}]", "subs r1, #1", "cmp r1, #8", "bhs.w ewvs"] + _a("r2", EW_GPIOTE) + [
+                f"ldr.w r3, [r2, #{EW_INTENSET:#x}]", "lsrs r3, r1", "lsls r3, r3, #31", "beq.w ewvs",
+                "add.w r3, r2, r1, lsl #2", f"ldr.w ip, [r3, #{EW_EVT:#x}]", "cmp.w ip, #0", "beq.w ewvs",
+                "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + [
+                "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + guard + [
+                "push {r4, lr}", f"sub.w r3, r0, #{sp.STATS - EW_API:#x}", "ldr r3, [r3]", "cbz r3, ewvn", "ldr r3, [r3, #0x40]", "cbz r3, ewvn", "blx r3",
+                "ewvn:", "pop {r4, lr}",
+                "ewvb:", "ewvs:", f"b.w #{EW_SHIM:#x}"])
+        cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
+        alloc = (["sub sp, #8"] + _a("r0", EW_INST) + ["mov r1, sp", f"bl #{EW_ALLOC:#x}", "ldrb r1, [sp]", "add sp, #8", "lsls r0, r0, #16", "beq ewaok"]   # (nrfx: 0x0BAD0000 = success, 0x0BAD0001.. errors)
+                 if br != "noalloc" else ["movs r1, #0", "b ewaok"])
+        wewa = (["push {r4, r5, r6, lr}"] + _a("r4", sp.STATS) + _a("r5", EW_GPIOTE) + [f"ldrb r0, [r4, #{EW_CH}]", "cmp r0, #0xff", "beq ewar", "cbnz r0, ewah"] + alloc + [
+                "movs r0, #0xff", f"strb r0, [r4, #{EW_CH}]", "b ewar",
+                "ewaok:", "adds r0, r1, #1", f"strb r0, [r4, #{EW_CH}]", "add.w r3, r5, r1, lsl #2"] + _a("r0", cfg) + [
+                f"str.w r0, [r3, #{EW_CFG:#x}]", "b ewaa",
+                "ewah:", "subs r1, r0, #1",
+                "ewaa:", "add.w r3, r5, r1, lsl #2", "movs r0, #0", f"str.w r0, [r3, #{EW_EVT:#x}]", f"ldr.w r0, [r3, #{EW_EVT:#x}]",
+                "movs r0, #1", "lsls r0, r1", f"str.w r0, [r5, #{EW_INTENSET:#x}]",
+                "ewar:", "pop {r4, r5, r6, pc}"])
+        return [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
+
+    def hooks(self, ctx, addrs):
+        old = struct.pack("<I", EW_SHIM | 1)
+        if ctx.old(EW_VEC, 4) != old:
+            sys.exit("eager-wake: IRQ 308's vector is not the stock shim")
+        return [(EW_VEC, old, struct.pack("<I", addrs["WEWV"] | 1), "EAGER:vector", "IRQ 308 (GPIOTE130): the MOTION edge wrapper, then the stock shim", True)]
+
+    def check(self, ctx, img, F):
+        return ew_check(ctx, img, F)
+
+
+def ew_model_vec(ch, inten, evt, busy, api_ok, idle):
+    """Reference for one GPIOTE interrupt through WEWV: (event after, INTENCLR written, idle after, tick op called)."""
+    if not 1 <= ch <= 8 or not (inten >> (ch - 1)) & 1 or not evt:
+        return evt, None, idle, False
+    return 0, 1 << (ch - 1), 0, bool(api_ok and not busy)
+
+
+def ew_model_arm(word, idle, ch, n, alloc):
+    """Reference for the per-read part in WPTH (and WEWA): (idle after, ch after, CONFIG written (ch, value) or None, armed bit or None).
+    alloc = the allocator's (ok, channel)."""
+    if word:
+        return 0, ch, None, None
+    if idle == 0xFF:
+        return idle, ch, None, None
+    idle += 1
+    if idle != n or ch == 0xFF:
+        return idle, ch, None, None
+    cfg = None
+    if ch == 0:
+        ok, c = alloc
+        if not ok:
+            return idle, 0xFF, None, None
+        ch, cfg = c + 1, (c, EW_CONFIG)
+    return idle, ch, cfg, ch - 1
+
+
+def ew_check(ctx, img, F):
+    """WEWV and the WPTH arming on the real code against the two models: every combination of channel state, enable bit, event, busy flag and driver ops
+    for the wrapper (which must always end in the stock shim with r4..r11 and lr intact); random samples, idle counts, channel states and allocator
+    results for the arming; no write outside the module's RAM and the GPIOTE registers it owns."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng = random.Random(41)
+    n_ok = 0
+    TICK = 0x23021101                                      # a fake tick op: bx lr
+    G = EW_GPIOTE
+    for ch in (0, 1, 3, 8, 9, 0xFF):
+        for inten in (0, 0xFF, 0x04, 0x80):
+            for evt in (0, 1):
+                for busy in (0, 1):
+                    for api_ok in (0, 1):
+                        e = pp.Emu(img)
+                        e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+                        idle = rng.randrange(256)
+                        e.uc.mem_write(sp.STATS + EW_IDLE, bytes([idle, ch]))
+                        c0 = (ch - 1) if 1 <= ch <= 8 else 0
+                        e.uc.mem_write(G + EW_INTENSET, struct.pack("<I", inten))
+                        e.uc.mem_write(G + EW_EVT + 4 * c0, struct.pack("<I", evt))
+                        e.uc.mem_write(EW_SPI_BUSY, bytes([busy]))
+                        e.uc.mem_write(TICK - 1, b"\x70\x47")
+                        e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+                        e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api_ok else 0))
+                        e.uc.mem_write(EW_SHIM, b"\x70\x47")
+                        hits = []
+                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s, _: hits.append("tick"), begin=TICK - 1, end=TICK - 1)
+                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s, _: hits.append(("shim", [uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in range(4, 12)],
+                                                                                         uc.reg_read(C.UC_ARM_REG_LR))), begin=EW_SHIM, end=EW_SHIM)
+                        regs = {f"r{k}": 0x1000 * k + 7 for k in range(4, 12)}
+                        e.periph = []
+                        e.run(ctx.addrs["WEWV"], regs)
+                        w_evt, w_clr, w_idle, w_tick = ew_model_vec(ch, inten, evt, busy, api_ok, idle)
+                        got_evt = struct.unpack("<I", e.uc.mem_read(G + EW_EVT + 4 * c0, 4))[0]
+                        clrs = [v for a, v in e.periph if a == G + EW_INTENCLR]
+                        ram = e.uc.mem_read(sp.STATS + EW_IDLE, 2)
+                        bad_w = [(hex(a), v) for a, v in e.periph if a not in (G + EW_INTENCLR, G + EW_EVT + 4 * c0)]
+                        shim = [h for h in hits if isinstance(h, tuple)]
+                        ok = (got_evt == w_evt and clrs == ([w_clr] if w_clr is not None else []) and tuple(ram) == (w_idle, ch)
+                              and hits.count("tick") == int(w_tick) and not bad_w and not e.stray
+                              and len(shim) == 1 and shim[0][1] == [regs[f"r{k}"] for k in range(4, 12)] and shim[0][2] == 0x2303F001 and not e.faults)
+                        if not ok:
+                            F(f"eager-wake vector: ch {ch} inten {inten:#x} evt {evt} busy {busy} ops {api_ok}: event {got_evt} want {w_evt}, INTENCLR {clrs} want {w_clr}, "
+                              f"RAM {bytes(ram).hex()} want idle {w_idle}, tick {hits.count('tick')} want {int(w_tick)}, shim {len(shim)}, "
+                              f"other writes {bad_w[:3]} {e.stray[:2]} {e.faults[:1]}")
+                        n_ok += 1
+    # the arming, through WPTH with a registered callback on the wireless path
+    n = _ew_idle(ctx)
+    for trial in range(300):
+        word = rng.choice((0, 0, 0, 1, 0x10000, rng.getrandbits(32)))
+        idle = rng.choice((0, n - 1, n - 1, n, 0xFE, 0xFF, rng.randrange(256)))
+        ch = rng.choice((0, 0, 1, 5, 8, 0xFF))
+        alloc = (rng.random() < 0.8, rng.randrange(8))
+        e = pp.Emu(img)
+        e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+        e.allowed.append((0x2302F000, 0x23030000))
+        CB = 0x23021001
+        e.uc.mem_write(CB - 1, b"\x70\x47")
+        e.uc.mem_write(sp.LAT_CBPTR, struct.pack("<I", CB))
+        e.uc.mem_write(sp.LAT_TRANSPORT, b"\x01\x20\x70\x47")          # movs r0, #1 ; bx lr: wireless
+        e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+        e.uc.mem_write(sp.STATS + EW_IDLE, bytes([idle, ch]))
+        allocs = []
+
+        def stub_alloc(uc, a, s, _, alloc=alloc):
+            allocs.append((uc.reg_read(C.UC_ARM_REG_R0),))
+            uc.mem_write(uc.reg_read(C.UC_ARM_REG_R1), bytes([alloc[1]]))
+            uc.reg_write(C.UC_ARM_REG_R0, EW_NRF_OK if alloc[0] else 0x0BAD0002)
+            uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
+        e.uc.hook_add(UC_HOOK_CODE, stub_alloc, begin=EW_ALLOC, end=EW_ALLOC)
+        e.periph = []
+        e.run(ctx.addrs["WPTH"], {"r0": 0x23005C34})
+        w_idle, w_ch, w_cfg, w_arm = ew_model_arm(word, idle, ch, n, alloc)
+        ram = e.uc.mem_read(sp.STATS + EW_IDLE, 2)
+        cfgs = [(((a - G - EW_CFG) // 4), v) for a, v in e.periph if G + EW_CFG <= a < G + EW_CFG + 32]
+        arms = [v for a, v in e.periph if a == G + EW_INTENSET]
+        evts = [(a - G - EW_EVT) // 4 for a, v in e.periph if G + EW_EVT <= a < G + EW_EVT + 32]
+        others = [hex(a) for a, v in e.periph if not (G + EW_CFG <= a < G + EW_CFG + 32 or a == G + EW_INTENSET or G + EW_EVT <= a < G + EW_EVT + 32)]
+        ok = (tuple(ram) == (w_idle, w_ch) and cfgs == ([w_cfg] if w_cfg else []) and arms == ([1 << w_arm] if w_arm is not None else [])
+              and evts == ([w_arm] if w_arm is not None else []) and not others and not e.stray and not e.faults
+              and (len(allocs) == 1) == (idle != 0xFF and not word and idle + 1 == n and ch == 0) and all(x[0] == EW_INST for x in allocs))
+        if not ok:
+            F(f"eager-wake arming: word {word:#x} idle {idle} ch {ch} alloc {alloc}: RAM {tuple(ram)} want {(w_idle, w_ch)}, CONFIG {cfgs} want {w_cfg}, "
+              f"INTENSET {arms} want {w_arm}, events cleared {evts}, allocs {len(allocs)}, other {others[:3]} {e.stray[:2]} {e.faults[:1]}")
+        n_ok += 1
+    return n_ok
 
 
 class Abs(Module):
@@ -951,19 +1200,21 @@ class AntiSlam(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), Debounce(), Fps(), Plock(), Xtal(), Path(), Abs(), ClickCore(), AntiSlam())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), ClickCore(), AntiSlam())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "eager-wake.idle"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
         if k.split(".")[0] not in on:
             raise ValueError(f"option {k} given but {k.split('.')[0]} is not selected")
+    if "eager-wake" in on and "path" not in on:
+        raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
     ctx = Ctx(stock, on, opts)
     cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)]
     def funcs(addrs):
@@ -1016,7 +1267,23 @@ def compose(stock, on, opts=None, broken=None):
     spec_edits.sort(key=lambda e: int(e["address"], 16))
     img = pp.apply(stock, spec_edits + [{"address": a["address"], "new_bytes": a["bytes"]} for a in appended])
     addrs["_appended"] = appended
+    addrs["_caves"] = {lo: len(b) for lo, b in blobs.items()}
     return img, spec_edits, addrs
+
+
+def free_cave(stock, on, opts=None, need=8):
+    """(address, bytes) of free, untouched space in a retired script body (copy1, then copy3) that holds this selection's code, or None. For post-passes
+    that run at start-up and find the tail full (out/irq_level_patch.py): the space is dead code (modes 3 and 5 exit), and the stock-image caves are
+    where start-up code belongs."""
+    img, _, addrs = compose(stock, on, opts)
+    used = addrs.get("_caves", {})
+    for lo, hi in pp.CAVES[:2]:
+        if lo not in used:
+            continue
+        a = (lo + used[lo] + 3) & ~3
+        if a + need <= hi and img[a - IMAGE_BASE:hi - IMAGE_BASE] == stock[a - IMAGE_BASE:hi - IMAGE_BASE]:
+            return a, hi - a
+    return None
 
 
 def name_of(on, opts=None):
@@ -1047,9 +1314,10 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "path", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "path", "eager-wake", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
+EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
 
 
 def ledger_gate(stock, on, opts, img, F):
@@ -1060,15 +1328,15 @@ def ledger_gate(stock, on, opts, img, F):
     import ko1_flash
     sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
-    nolock_on = [m for m in on if m not in ("plock", "path")]
+    nolock_on = [m for m in on if m not in ("plock", "path", "eager-wake")]
     with tempfile.TemporaryDirectory() as t:
         p, b, f = os.path.join(t, "p.hex"), os.path.join(t, "b.hex"), os.path.join(t, "f.hex")
         ko1_flash.write_hex(p, IMAGE_BASE, img)
         ko1_flash.write_hex(b, IMAGE_BASE, sub(nolock_on))
         ko1_flash.write_hex(f, IMAGE_BASE, sub(fixed_on))
         rows, base, fixed, st = hl.mouse_rows(p), hl.mouse_rows(b), hl.mouse_rows(f), hl.mouse_rows(STOCK_PATH)
-        if "plock" in on:
-            pp.check_ledger(img, F, b, "path" in on)
+        if "plock" in on:                                  # (eager-wake's own cost in the direct path is held by its gate below, not plock's)
+            pp.check_ledger(sub([m for m in on if m != "eager-wake"]) if "eager-wake" in on else img, F, b, "path" in on)
     for k, c in rows.items():
         if c.get("missing") or c.get("fault") or c.get("hit_limit"):
             F(f"ledger row {k!r}: {c.get('missing')} {c.get('fault')}")
@@ -1099,12 +1367,24 @@ def ledger_gate(stock, on, opts, img, F):
             d = rows[k]["total"] - noabs[k]["total"]
             if d > 0 or (k in ABS_LESS and d >= 0) or rows[k].get("pre", 0) > noabs[k].get("pre", 0):
                 F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
+    if "eager-wake" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "eager-wake"]))
+            noew = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noew[k]["total"]
+            if d > EW_GATE.get(k, 0) or rows[k].get("periph", 0) != noew[k].get("periph", 0):
+                F(f"eager-wake: {k!r} {d:+d} against the same selection without it (gate {EW_GATE.get(k, 0):+d})")
+        rows_path = noew
+    else:
+        rows_path = rows
     if "path" in on and "plock" not in on:
-        d = rows["sample to queue (thread hop)"]["total"] - base["sample to queue (thread hop)"]["total"]
+        d = rows_path["sample to queue (thread hop)"]["total"] - base["sample to queue (thread hop)"]["total"]
         if d > 16:
             F(f"path: sample to queue {d:+d} (gate +16)")
-        for k in rows:
-            if k.startswith("slot") and rows[k]["total"] != base[k]["total"]:
+        for k in rows_path:
+            if k.startswith("slot") and rows_path[k]["total"] != base[k]["total"]:
                 F(f"path: {k!r} changed")
     return rows, st
 

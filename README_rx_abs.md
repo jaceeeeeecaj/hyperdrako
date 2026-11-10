@@ -96,3 +96,17 @@ only the two allowed writes); the callback in Unicorn for every state (states ot
 Flashing: the same rules as `RXABS` (back up the receiver first; always the pair `patched_RXLAYOUT_APP.hex` + `patched_RXABSSOF_RAD.hex`, never a patched Cpurad with the stock Cpuapp). It replaces `RXABS` on the receiver; to go back, flash `patched_RXLAYOUT_APP.hex` + `patched_RXABS_RAD.hex`
 (or the stock pair from the backup). Not verified on hardware: that nothing else on the dongle uses CC1 or CC2 of that timer (static: five code references, all CC0/CC3), and the effect on the mouse's slot-grid corrections. A fault in the new interrupt function would stop the receiver
 enumerating on USB, and there is no known host-side recovery for that (SoC debug port only); the stock-image tail is proven executable by `RXHOOK0` / `RXABS`.
+
+## Dongle variant `coalesce` (experimental, off unless selected)
+
+A new motion report is merged into the newest **queued** HID report (never the one on the bus) when the buttons are equal and the sums fit, so a backlog after
+missed host polls stops growing, and a full ring no longer drops reports. While the host polls on time every byte equals stock. Details, checks and limits:
+`out/rx_coalesce_patch.py` (docstring), `AGENT_TASK_rx_abs_correctness.md` section 2, `FEATURES.md`. It does not need `abs` and is applied to whichever radio core
+the selection builds (after `relink`, before `xtal` and the clock).
+
+```
+./ko1 features build dongle --dongle-features=layout,abs,sof,servo,relink,coalesce        # build and check only, nothing is flashed
+sudo ./ko1 install dongle --dongle-features=layout,abs,sof,servo,relink,coalesce          # backs up the receiver, flashes the pair, verifies
+python3 out/rx_coalesce_patch.py backlog official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex      # stock against coalesce on a host stall, in emulation
+```
+Same safety rules as every receiver build: back up first, always the pair. To go back, flash the same selection without `coalesce`.

@@ -22,7 +22,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATALOG_VERSION = 1
-UPDATED = "2026-11-02"
+UPDATED = "2026-11-10"
 
 RULES = [
     "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
@@ -76,6 +76,14 @@ MOUSE = {
                          "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers.",
                          "2026-11-05: with a stock dongle radio core the rate stayed at 373/s (the dongle is ruled out), and the stock radio handler's running time varied 4..15 us, which the after-handler measurement took for phase error. The lock now measures at interrupt entry by default; `ko1 cfg plockref entry|after` switches it live (not saved) for an A/B. Simulated with 4..15 us handler jitter: entry 14..26 corrections/s, after 49..57/s (out/analysis/lean_lock.md section 6).",
                          "Second run the same day: entry 414/s, after 401/s, both with a steady ~-9 us gap between the learned offset and the checks: the clear lands later than the capture fired with it. The build now has three live modes (`ko1 cfg plockref entry|measure|learn`): measure never clears (is the grid steady?), learn takes the offset from the first check after a clear (the candidate fix; simulated with a 9 us gap: 14..20 corrections/s against 134/s for entry). `ko1 cfg plockstat` shows the post-clear histogram, `ko1 cfg plocktrace` the error over time (section 7)."]),
+    "ce-static": dict(title="Competition tuning, static", group="Sensor", status="experimental", family="module", kind="fixed",
+                      what="Script B (the sensor script at 2 kHz and up with Competition off, both DPI axes <= 6999) writes script C's values on page 5 (51 5F 6D 6E) "
+                           "and page 9 (40 44 47 4F 51 55 56 59 5A 73): the registers that make Competition's sensor tuning, as found by comparing the emulated "
+                           "write logs of B and C. Competition's frame timing (page 6: 53 6D 6E), its DPI downshift cap (page 0: 4F 52) and its extras (3200 CPI "
+                           "preload, 20 ms wait, page-0 rest writes) are left as they are. 14 one-byte edits.",
+                      cost={"hot path": "+0", "where": "script B"},
+                      notes=["The registers are undocumented for the PAW3950; the effect on tracking and latency is not measured. Above 6999 DPI the stock firmware "
+                             "already runs script C, so this changes nothing there. Test live first: `ko1 cfg poke-script C --pages 05,09`."]),
     "xtal": dict(title="Crystal read clock", group="Timing", status="experimental", family="module", kind="fixed",
                  what="The sensor read timer counts FLL16M, which the stock firmware never requests: it stays in open loop (rated 20000 ppm; on the mouse ~2000 ppm off "
                       "and wandering against the crystal-timed radio slots). This requests it at 30 ppm (bypass from the crystal) right after the radio's start-up "
@@ -89,6 +97,18 @@ MOUSE = {
                       "Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
                  cost={"sample to queue": "+16 instructions, and no thread switch", "SPI end interrupt": "the callback (~89) moves into it"},
                  replaces=["the click bundle's live path switch"]),
+    "eager-wake": dict(title="Eager motion wake", group="Timing", status="experimental", family="module", kind="fixed",
+                       what="The first count after a pause no longer waits for the next sensor read tick. After a run of empty reads the falling edge of the sensor's "
+                            "MOTION pin (P0.09, found with the pin scan) starts a read at once, through the read tick's own call: same SPI burst, same decode, same "
+                            "direct path, so every count is reported exactly once. The frame then leaves in the next radio slot (at 4 kHz there are two slots per "
+                            "read). One shot per pause; the read timer and the radio grid are never touched; wired mode is unchanged. Model at 4 kHz: first count "
+                            "205 -> 111 us mean, p99 328 -> 177 (data ready to radio start; out/analysis/eager_wake.md).",
+                       cost={"every read": "+10 instructions moving, +12 still (in the direct path)", "GPIOTE interrupt (button edges)": "+7..17 before the stock handler",
+                             "an eager read": "one extra sensor read at the start of a movement", "elsewhere": "+0"},
+                       options={"eager-wake.idle": "empty reads in a row before the edge is armed, 1..200 (default 8)"},
+                       notes=["Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
+                              "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
+                              "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."]),
     "abs": dict(title="Absolute positions (module)", group="Motion", status="experimental", family="module", kind="fixed",
                 what="Running position totals instead of deltas, so a lost frame costs no counts and a retry needs no ACK for position. The stock sums are never cleared "
                      "on the radio path (they are the totals); the radio's motion queue holds one token at most (a sample queues one only when the queue is empty), "
@@ -97,7 +117,7 @@ MOUSE = {
                 cost={"motion send": "-5", "idle sample": "-1", "frame build": "+0 (wheel frame -3)", "slot end, read, SPI": "+0", "wired sample": "-6"},
                 replaces=["abslite", "the click bundle's live abs switch"],
                 notes=["Always on: flash it with a dongle that has `abs` (RXABS, RXABSSOF, RXSERVO). A stock or RXSOF-only dongle reads totals as movement.",
-                       "Open (dongle): the dongle keeps its baseline across a mouse reset (power switch, cable unplugged); the first frame after it can jump. See out/abs_patch.py `dongle`.",
+                       "The dongle keeps its baseline across a mouse reset (power switch, cable unplugged), so the first frame after it can jump (out/abs_patch.py `dongle`); build the dongle with `relink` to fix it.",
                        "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
                        "Not yet run on the mouse."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
@@ -185,7 +205,7 @@ DONGLE = {
                      "NEEDS this; this does not need anything on the mouse. Independent of sof and servo since 2026-11-02: leave it out with a delta-only mouse.",
                 cost={"dispatcher (radio thread)": "+15 per delta frame, +37 per totals frame; +0 when left out"},
                 notes=["With a module mouse without abs it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO). The mouse's `abs` module needs it.",
-                       "Open: the baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fix: invalidate the baseline when the link drops."]),
+                       "The baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fixed by the dongle feature `relink` (experimental)."]),
     "sof": dict(title="SOF phase fix", group="Radio", status="current", family="dongle", kind="fixed",
                 what="The USB interrupt captures the SOF-sync timer itself instead of after the thread hop. Needs nothing else (before 2026-11-02 it was built on abs).",
                 cost={"USB interrupt": "+8 per SOF"}),
@@ -194,9 +214,36 @@ DONGLE = {
                   cost={"USB interrupt": "+18 per SOF (with sof)"}),
     "abslite": dict(title="Absolute positions, lite (dongle)", group="Radio", status="rejected", family="dongle", kind="fixed",
                     what="The receiver side of the mouse's standalone abslite; drops sof and servo.", notes=["Rejected with the mouse's abs lite."]),
-    "fine": dict(title="Fine servo", group="Radio", status="diagnostic", family="dongle", kind="live", what="1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
-                 cost={"radio interrupt": "+34"}),
+    "fine": dict(title="Fine servo (v8 estimator)", group="Radio", status="diagnostic", family="dongle", kind="live",
+                 what="On from power-up in its build (adaptive; `ko1 cfg rxservo fine off` until a replug). One gated phase estimator owns the SOF servo at 4 and 8 kHz: 1 us stretches from the estimate, one computed stretch onto the set point when it is "
+                      "more than 15 us away, bad samples counted and never acted on; stock's +40 / 200 - d / +50 never run while it is set. State in 32 bytes of RAM at 0x23028000 behind a magic word. "
+                      "v9 measures the processing time (evaluation -> endpoint armed, p99.9) and the poll position, and with --adaptive walks the set point toward 125 + poll - p99.9 - 8 us within the rate's ceiling. "
+                      "v8 held at 4 and 8 kHz on hardware 2026-11-09; v9 is emulation only (out/analysis/sof_sync_research.md).",
+                 cost={"radio interrupt": "103..129 tail instructions per evaluated frame while it is on (v7: 112..116)", "dwc2 thread": "about 50 per mouse report armed (v9)",
+                       "USB interrupt": "about 25 per IN transfer complete (v9)", "RAM": "64 bytes at 0x23028000"}),
     "timelog": dict(title="Dongle timing log", group="Radio", status="diagnostic", family="dongle", kind="live", what="A measurement build (`ko1 cfg rxlog`); excludes servo."),
+    "relink": dict(title="Forget the abs baseline at link-up", group="Radio", status="experimental", family="dongle", kind="fixed",
+                   what="The dongle's abs baseline outlived a mouse reset: the mouse's totals restart at 0, so its first frame handed on new - old baseline (a cursor jump) "
+                        "unless a step of 16384 resynced. This clears the baseline's valid byte in the radio interrupt's link-up block (once per link, through the "
+                        "veneer RXSERVO and RXFINE already use, told apart by lr), so the first frame of every new link only sets the baseline. A checked variant "
+                        "of whichever abs radio core is built, applied before xtal and the clock variant.",
+                   cost={"per frame": "+0", "link-up": "~8 instructions once per link"},
+                   notes=["Emulation: the real radio interrupt at every rate and servo setting on RXABS, RXABSSOF, RXSERVO, RXSERVOOFF, RXFINE and RXTIMELOG (baseline invalid, "
+                          "everything else as the base build leaves it), and the reset scenario on the real dispatcher (16 of 16 trials jumped without it, 0 with it). "
+                          "Not yet run on hardware. H: every mouse reset goes through a link loss and a new link on the dongle.",
+                          "Deliberately not a timer: with the link up the totals are continuous, and a resync after a pause would drop the first frame's counts."]),
+    "coalesce": dict(title="Report coalescing (dongle)", group="Radio", status="experimental", family="dongle", kind="fixed",
+                     what="The HID report ring (25 entries) keeps the report on the bus as its oldest entry until the host collects it, and every newer entry waits one "
+                          "poll per entry ahead of it; after missed polls the backlog stays as long as the mouse sends one report per poll. This merges a new motion "
+                          "report into the newest queued entry (never the one in flight) when the button bits are equal, bytes 6..7 are 0 and the wheel / dx / dy sums "
+                          "fit; otherwise the report is queued as stock does. A button edge always keeps its own report. With the host on time (ring depth 0..1) every "
+                          "byte equals stock. A checked variant of whichever radio core is built (out/rx_coalesce_patch.py), the stock one too; after relink, before xtal.",
+                     cost={"consumer thread": "18..26 instructions per motion report, ~65 on a merge", "interrupts": "+0", "RAM": "none"},
+                     notes=["Emulation: the real consumer, ring and IN-complete code against a reference model on random stall / burst traces (counts, button edges, "
+                            "the in-flight report kept; equal to stock byte for byte while the host is on time); six mutations caught. A 20-poll stall left stock "
+                            "with a standing backlog of 20 reports, this with 1 (out/rx_coalesce_patch.py backlog). Not run on hardware.",
+                            "H: how often the host misses polls on the user's machine, and so whether this is ever felt; the timing log (README_rxlog.md) shows the "
+                            "queue depth after a missed poll."]),
     "xtal": dict(title="Crystal 16 MHz (dongle)", group="Radio", status="experimental", family="dongle", kind="fixed",
                  what="The radio core's FLL16M (the clock of TIMER130 and of the SOF-sync timer TIMER131 the USB servo measures with) switched from open loop to "
                       "bypass from the crystal, right after the start-up crystal request; the dongle never releases the crystal. Three LRCCONF register writes, "

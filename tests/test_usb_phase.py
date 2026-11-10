@@ -139,7 +139,7 @@ def test_rxfine_spec_regenerates_is_listed_and_is_not_main():
     sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(ROOT, "out", "SHA256SUMS")) if len(l.split()) == 2}
     for on, nm in ((True, "RXFINE"), (False, "RXFINEOFF")):
         spec = f.spec_for(stock, on)
-        assert spec == json.load(open(os.path.join(ROOT, "out", f"patch_spec_{nm}_RAD.json"))) and spec["fine_default"] == "off"
+        assert spec == json.load(open(os.path.join(ROOT, "out", f"patch_spec_{nm}_RAD.json"))) and spec["fine_default"].startswith("adaptive")
         for rel in (f"patched_{nm}_RAD.hex", f"patch_spec_{nm}_RAD.json"):
             path = os.path.join(ROOT, rel if rel.endswith(".hex") else "out/" + rel)
             assert sums[rel] == hashlib.sha256(open(path, "rb").read()).hexdigest(), rel
@@ -156,7 +156,86 @@ def test_fine_law_holds_only_from_below():
             if d >= sp:
                 f = sm.Fine(sp=sp, acc=63)
                 assert sm.fine_band(f, d) == 0 and f.count == 0
-    assert sm.fine_band(sm.Fine(sp=sm.FINE_SP_MAX + 1, acc=63), 0) == 0 and sm.fine_band(sm.Fine(sp=20, acc=63, shift=5), 0) == 0 and sm.fine_band(sm.Fine(sp=20, acc=63, rate=0x80), 0) == 0
+    assert sm.fine_band(sm.Fine(sp=sm.FINE_SP_MAX + 1, acc=63), 0) == 0 and sm.fine_band(sm.Fine(sp=20, acc=63, shift=5), 0) == 0 and sm.fine_band(sm.Fine(sp=20, acc=63, rate=0x20), 0) == 0 and sm.fine_band(sm.Fine(sp=20, acc=63, rate=0x80), 0) == sm.FINE_BYTE   # v4: 4 and 8 kHz
+
+
+def test_fine_v4_converges_at_both_rates_and_pi_does_not_win():
+    """AGENT_TASK_xhci_clock_sync.md B: the firmware's law decays to a sub-tick bias at 4 and 8 kHz; v3 never acted at 8 kHz; a PI law with a delay-only byte overshoots (model only)."""
+    from dataclasses import replace
+    p = replace(sim.Measured(duty=1.0), timer_ppm=0.0)
+    for hz in (4000, 8000):
+        q = replace(p, hz=hz)
+        start = 40 + 1 + q.rx_offset - 25
+        tr, rows, moves, probe = sim.converge_trace(q, 40, start, 1.5, 3)
+        assert any(abs(x[1]) <= 1.0 for x in tr[:8]), tr[:8]                     # within 200 ms from 25 us early
+        fw = probe[len(probe) // 3:]
+        bias = sum(fw) / len(fw)
+        assert -0.6 < bias < 0.1, bias                                           # drift / gain: about -0.3 at 4 kHz, -0.1 at 8 kHz
+        tr, rows, moves, probe = sim.converge_trace(q, 40, start, 1.5, 3, ki=1 / 64)
+        fw = probe[len(probe) // 3:]
+        assert sum(fw) / len(fw) > bias, "the PI law was expected to sit later than the firmware's law"
+    assert not sm.fine_active(sm.Fine(sp=30, rate=0x80, isr=False)) and sm.fine_active(sm.Fine(sp=30, rate=0x80)) and not sm.fine_active(sm.Fine(sp=30, rate=0x20))
+
+
+def test_fine_v5_guard_stops_burst_moves():
+    """The measured bursts of late SOF interrupts (2026-11-07): v4 lets wrapped samples reach stock's 2-hit coarse branches; v5's 16-hit threshold does not, and a slow mouse still falls back."""
+    from dataclasses import replace
+    for hz in (4000, 8000):
+        p = replace(sim.Measured(duty=1.0, hz=hz), timer_ppm=0.0)
+        big = {}
+        for guard in (False, True):
+            rows, moves = sim.measured_run(p, 20.0, 2, isr_capture=True, fine_sp=30, fine_isr=True, fine_guard=guard, isr_late_p=0.02, isr_burst_per_s=0.15)
+            big[guard] = sum(1 for b, i in moves if b > 8 and rows[i][3] - rows[0][3] > 0.5e6)      # after acquisition from the random start phase, where a large move is right
+        assert big[False] >= 2 and big[True] == 0, (hz, big)
+        slow = sim.measured_stats(replace(p, drift_ppm=18.0), 6.0, 1, isr_capture=True, fine_sp=30, fine_isr=True)
+        assert slow["big"] > 0, slow                                                # a real displacement still gets stock's move, 16 samples later
+
+
+def test_v8_estimator_holds_recovers_and_beats_v7_on_a_slow_mouse():
+    """out/analysis/sof_sync_research.md: the estimator holds through bursts and grid jumps, lands a computed stretch on the set point, and a slow mouse no longer sits in stock's regime."""
+    from dataclasses import replace
+    p = replace(sim.Measured(duty=1.0), timer_ppm=0.0)
+    rows, moves = sim.measured_run(p, 8.0, 3, isr_capture=True, isr_late_p=0.02, fine8_sp=30, isr_burst_per_s=0.3, grid_jump_per_s=0.3)
+    ph = [((r[1] - (31 + p.rx_offset) + 62.5) % 125) - 62.5 for r in rows[len(rows) // 20:]]
+    assert sum(abs(e) <= 5 for e in ph) / len(ph) > 0.8
+    slow = replace(p, drift_ppm=18.0)
+    late = {}
+    for name, kw in (("v7", dict(fine_sp=30, fine_isr=True)), ("v8", dict(fine8_sp=30))):
+        r, _ = sim.measured_run(slow, 6.0, 2, isr_capture=True, isr_late_p=0.02, **kw)
+        late[name] = sim.host_figures(r[len(r) // 20:], 4000)["late"]
+    assert late["v8"] < 0.2 < late["v7"], late
+    c = sm.Loop(hz=4000, drift_ppm=-18, start_d=75, latency=10, arrival_jitter=3, fine8_sp=30, timer_ppm=0, seed=5)
+    rows = sm.run_loop(c, 1.0)
+    assert [r[3] for r in rows if r[3] > 8][:1] and abs(sorted(r[1] for r in rows[len(rows) // 2:])[len(rows) // 4] - 31) < 3      # one computed stretch, then held near the set point
+
+
+def test_v9_adaptive_set_point_finds_the_tail_and_respects_the_ceilings():
+    """The p99.9 tracker settles on the measured processing tail; the set point walks 1 us per F9_EVERY reports toward 125 + poll - p99.9 - margin, clamped per rate; other endpoints and long waits are left out."""
+    rng = random.Random(4)
+    p = sim.Measured()
+    xs = sorted(sim.proc_measured(p, rng) for _ in range(50000))
+    for rate, ceil in ((0x40, 50), (0x80, 40)):
+        s9 = sm.Stats9(pq=20 << 16, cq=-(1 << 16), adaptive=1)
+        sp, path = 30, []
+        for _ in range(60000):
+            P = int(sim.proc_measured(p, rng))
+            r = sm.f9_arm(s9, sm.F9_EP, (100 + P) % 250, 100, sp, rate)
+            if r is not None:
+                assert abs(r - sp) <= 1 and (r == sp or abs(s9.target - sp) >= sm.F9_DEAD)
+                sp = r
+            path.append(sp)
+        assert abs((s9.pq >> 16) - xs[int(0.999 * len(xs))]) <= 2 and s9.target == min(ceil, 125 - 1 - (s9.pq >> 16) - sm.F9_MARGIN) and abs(sp - s9.target) < sm.F9_DEAD, (s9, sp)
+    s9 = sm.Stats9(pq=110 << 16, adaptive=1)
+    assert sm.f9_target(s9, 0x40) == 15 and sm.f9_target(s9, 0x20) == 15        # a slow dongle: the floor; another rate: never moved
+    before = sm.replace(s9)
+    assert sm.f9_arm(s9, 0x82, 50, 0, 30, 0x40) is None and s9 == before         # not the mouse's endpoint
+    quiet = sm.Stats9()
+    assert sm.f9_arm(quiet, sm.F9_EP, 40, 0, 30, 0x40) is None and quiet == sm.Stats9()                     # neither adaptive nor measure: the hooks do nothing
+    c = sm.Stats9(measure=1, cq=0)
+    for _ in range(200):
+        sm.f9_collect(c, 1, 249, 0)                                                                         # one tick before the next SOF capture reads as -1, not +124
+    assert c.cq < 0
+    assert sm.f9_arm(s9, sm.F9_EP, 140, 0, 30, 0x40) is None and s9.n_big == 1      # waited behind another report
 
 
 def test_measured_simulation_reproduces_the_teeth_and_falls_back():
@@ -174,24 +253,34 @@ def test_measured_simulation_reproduces_the_teeth_and_falls_back():
 
 def test_rxfine_cfg_commands():
     import ko1_cfg
+    import rx_fine_patch as rf
+    blk = rf.pack(sm.Fine8(sp=26, phi=30 * 256 + 128, shadow=12 * 256, acc=-77, state=2, run=3, jump=44, last_d=29, last_e=-512, n_rej=5, n_sof=6, n_corr=7, n_jump=8, n_move=9, n_bypass=10))
     class L:
         def __init__(self):
             self.sent = []
         def xfer(self, p, rounds=3, poll=5):
+            if p[5] == 0x6C:
+                return (bytes([0xA0, 0, 0, 0, 6, 0x6C, 0, 0]) + rf.pack9(sm.Stats9(pq=61 << 16, cq=-(1 << 16) + 0x8000, adaptive=1, target=50, n_arm=11, n_coll=12, n_big=1, upd=3, hist=(1, 2, 3, 4, 5, 6)))).ljust(64, b"\0")
             self.sent.append(bytes(p))
-            return bytes([0xA0, 0, 0, 0, 6, 0x6B, 26, 20, 0xF0, 249, 0x34, 0x12]).ljust(64, b"\0")
+            return (bytes([0xA0, 0, 0, 0, 6, 0x6B, 26, 1]) + blk[:32] + bytes([6, 0x4E, 40, 1, 0])).ljust(64, b"\0")
     m = ko1_cfg.Mouse.__new__(ko1_cfg.Mouse)
     m.l = L()
     m.rxservo_fine(26)
     m.rxservo_fine(0)
+    m.rxservo_fine(30, adaptive=True)
+    m.rxservo_fine(30, measure=True)
+    assert m.l.sent[-2][5:9] == bytes([0x6A, 30, 1, 0]) and m.l.sent[-1][5:9] == bytes([0x6A, 30, 0, 1]) and m.l.sent[0][5:9] == bytes([0x6A, 26, 0, 0])
     for bad in (14, 51, 75, -1):
         try:
             m.rxservo_fine(bad)
         except ko1_cfg.CfgError:
             continue
         raise AssertionError(bad)
-    assert len(m.l.sent) == 2
-    assert m.rxservo_fine_status() == {"setpoint": 26, "last_d": 20, "error": 6, "integrator": -16, "age": 243, "blind_skipped": 0x34, "corrections": 0x12}
+    assert len(m.l.sent) == 4
+    assert m.rxservo_fine_status() == {"setpoint": 26, "magic_ok": True, "state": "locked", "phi_us": 30.5, "shadow_us": 12.0, "run": 3, "integrator": -77, "last_d": 29, "last_error_us": -2.0,
+                                       "jump_byte": 44, "rejected": 5, "sof_unusable": 6, "corrections": 7, "jumps": 8, "moves": 9, "evaluations": 10, "link_ups": 2, "channel": 0x4E, "last_byte": 40, "pending": 1, "switched_off": False,
+                                       "adaptive": True, "measure": True, "target": 50, "processing_p999_us": 61.0, "poll_us": -0.5, "reports": 11, "collects": 12, "waited_behind": 1,
+                                       "processing_hist": {"<30": 1, "30-40": 2, "40-50": 3, "50-60": 4, "60-80": 5, ">=80": 6}}
 
 
 def test_fine_watch_summary():
@@ -200,13 +289,18 @@ def test_fine_watch_summary():
         n = 0
         def rxservo_fine_status(self):
             M.n += 1
-            return {"setpoint": 20, "last_d": 18 + M.n % 3, "age": None if M.n % 2 else 4, "blind_skipped": 0, "corrections": M.n * 2}
+            k = M.n
+            return {"setpoint": 30, "magic_ok": k != 3, "state": "locked" if k > 2 else "acquiring", "phi_us": 30.0 + k % 2, "last_error_us": 0.5, "integrator": 0, "last_d": 29 + k % 3,
+                    "corrections": (0xFFF0 + 2 * k) & 0xFFFF, "jumps": int(k >= 6), "moves": int(k >= 4), "rejected": k, "sof_unusable": 2 * k, "evaluations": (400 * k) & 0xFFFF,
+                    "last_byte": 1, "link_ups": 1 if k >= 5 else 0, "channel": 3 if k >= 7 else 5}
     now = [0.0]
     def clock():
         now[0] += 0.1
         return now[0]
     r = ko1_cfg.fine_watch(M(), 1.0, sleep=lambda s: None, clock=clock)
-    assert r["setpoint"] == 20 and r["d_min"] >= 18 and r["d_max"] <= 20 and r["age_max"] == 4 and r["corrections_per_s"] > 0
+    assert r["setpoint"] == 30 and 29 <= r["d_min"] <= r["d_max"] <= 31 and r["corrections_per_s"] > 0                   # the 16-bit corrections counter wraps during the run
+    assert (r["jumps"], r["moves"], r["link_ups_seen"], r["channel_changes"], r["magic_bad_samples"]) == (1, 1, 1, 1, 1)
+    assert 60 < r["locked_pct"] < 100 and r["rejected_pct"] == 0.25 and r["sof_unusable_pct"] == 0.5
 
 
 def test_fine_watch_raw_saves_outside_main():

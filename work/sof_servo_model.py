@@ -33,13 +33,15 @@ GAP_LO, GAP_SPAN = 0x78, 0x0A                         # two SOF captures 120..13
 BYTE_TARGET, BYTE_LATE, BYTE_NO_SOF = 0xC8, 0x28, 0x32   # 200 - d, 40, 50
 SOF_INVALID = 0xFF
 # the fine servo (out/rx_fine_patch.py): a sigma-delta on the proportional error, inside the band branch only. A reference for the patch, not stock behaviour.
-FINE_RATE = 0x40                                      # 4 kHz only: the mouse's apply and restore path for that rate is the one run in emulation (mode byte 1)
-FINE_BYTE = 1                                         # every correction: one slot, 1 us
+FINE_RATE = 0x40                                      # 4 kHz: the rate of the first three versions
+FINE_RATES = (0x40, 0x80)                             # v4 also holds 8 kHz, where stock's own servo already sends 0xAA every few seconds (M: the sawtooth). The mouse restores the stretch in both slot modes (V, emulated)
+FINE_BYTE = 1                                       # every correction: one slot, 1 us
 FINE_T = 64                                           # integrator threshold: a loop time constant of 64 evaluations, 16 ms at 4 kHz
 FINE_E_LO, FINE_E_HI = -8, 7                          # error clamp (ssat #4): one wild sample moves the integrator by at most this
 FINE_WINDOW = 12                                      # d above the set point by more than this: not ours, the integrator is cleared and stock's branches decide
 FINE_SP_MIN, FINE_SP_MAX = 15, 50                     # d units, from the fresh capture in rf_eval, which lies in the same interrupt as RX. The top keeps RX 65 with 15 us between the two captures (first misses at RX 70); `age` bounds that gap. Below the bottom, noise wraps d to 124 and stock's +40 brings the sawtooth back (simulated at d 10)
 FINE_STALE = 0xFF
+FINE_HITS = 16                                        # v5: with the fine servo active and holding, stock's coarse branches (d 75..124) need this many out-of-band samples in a row instead of 2. A band sample resets the count, a rejected pair leaves it
 RX_OFFSET = 10                                        # RX phase = d + this for stock's arrival capture (H, fit of the 8 kHz teeth; the older reading is 34..40: out/analysis/phase_alignment_sim.md)
 
 
@@ -54,20 +56,37 @@ class Fine:
     count: int = 0
     tag: int = 0                                      # CC5 1..7: the low bits of the arrival rf_eval last wrote
     age: int = 0                                      # CC5 24..31: capture minus stock's arrival, or FINE_STALE when stock did not refresh it
-    blind: int = 0                                    # CC4 16..23: blind +50s skipped
+    rej: int = 0                                      # CC4 16..23, wraps at 256. v4: evaluations whose interrupt SOF pair failed stock's 120..130 gap check (a late USB interrupt, or one still pending). v3: blind +50s skipped
     fresh: bool = True                                # False: the first RXFINE, which trusted stock's arrival; kept to reproduce that hardware run
+    hold: bool = False                                # v5, CC4 bit 7: the last band sample was in the fine servo's window (d <= sp + FINE_WINDOW). Off: stock's 2-hit rule (a slow mouse, or above the set point)
+    guard: bool = True                                # v5: FINE_HITS for stock's coarse branches while active, and `last` records every evaluated sample. False: v4
+    isr: bool = True                                  # v4: cur and prev come from the USB interrupt's captures (CC1, CC2) at each evaluation, not from the usbd thread. False: v3 (thread, blind +50 skipped), 4 kHz only
+    ki: float = 0.0                                   # MODEL ONLY, never built: an integral term on top of the law (out/analysis/xhci_clock_sync.md). 0 = the firmware's law
+    integ: float = 0.0
 
 
 def fine_active(f):
-    return bool(f.sp) and f.sp <= FINE_SP_MAX and not f.shift and f.rate == FINE_RATE
+    return bool(f.sp) and f.sp <= FINE_SP_MAX and not f.shift and f.rate in (FINE_RATES if f.isr else (FINE_RATE,))
 
 
-def fine_eval(f, g, now):
-    """rf_eval, before stock's evaluation: stock refreshes arrival only for frames with t <= 51, so a late frame would be judged on an old one (measured: age 212). The evaluation gets a fresh capture instead."""
+def fine_eval(f, g, now, cc1=None, cc2=None, usb_pending=False, usb_sof=True):
+    """rf_eval, before stock's evaluation: stock refreshes arrival only for frames with t <= 51, so a late frame would be judged on an old one (measured: age 212). The evaluation gets a fresh capture instead.
+    v4: cur and prev are reloaded from the USB interrupt's captures, so a frame that beats the usbd thread is judged against the latest SOF instead of finding cur = 0xFF. cc1, cc2: those registers (None: the thread is up to date)."""
     if not fine_active(f) or not f.fresh:
         return
     f.age = FINE_STALE if (g.arrival & 0x7F) == f.tag else (now - g.arrival) & 0xFF
     g.arrival, f.tag = now & 0xFF, now & 0x7F
+    if f.isr:
+        s = g.sof
+        if cc1 is not None:
+            s.cur, s.prev = cc1 & 0xFF, cc2 & 0xFF
+        if f.guard and usb_pending and usb_sof:       # v6: the newest SOF is not captured yet (IRQ 134 pending or active, and GINTSTS.SOF still set): prev = cur, so the pair fails the gap check and is counted
+            s.prev = s.cur
+        gap = (s.cur - s.prev) + (250 if s.cur < s.prev else 0)
+        if not GAP_LO <= gap <= GAP_LO + GAP_SPAN:
+            f.rej = (f.rej + 1) & 0xFF
+        elif f.guard:                                 # v5: every sample stock will evaluate is shown, the out-of-band ones too (v4 showed band samples only)
+            f.last = phase_diff(g.arrival, s.cur)
 
 
 def fine_band(f, d, fix=FINE_BYTE):
@@ -77,14 +96,195 @@ def fine_band(f, d, fix=FINE_BYTE):
     f.last = d
     e = f.sp - d
     if e < -FINE_WINDOW:
-        f.acc = 0
+        f.acc, f.integ, f.hold = 0, 0.0, False
         return 0
-    acc = max(f.acc + min(FINE_E_HI, max(FINE_E_LO, e)), -FINE_T)
+    f.hold = True
+    ec = min(FINE_E_HI, max(FINE_E_LO, e))
+    if f.ki:                                          # model only: the integral learns the drift as a steady drive, so the mean error goes to zero instead of drift / gain. Clamped at 0 (the byte cannot pull the grid earlier) and at one correction per evaluation
+        f.integ = min(max(f.integ + ec, 0.0), FINE_T / f.ki)
+        ec = ec + f.ki * f.integ
+    acc = max(f.acc + ec, -FINE_T)
     if acc >= FINE_T:
         f.acc, f.count = acc - FINE_T, (f.count + 1) & 0xFF
         return fix
     f.acc = acc
     return 0
+
+
+# ---- v8: one gated phase estimator owns the decision; stock's servo does not run while it is set (out/analysis/sof_sync_research.md). Integers only, as the firmware will do it.
+F8_Q = 256                                            # phase in 1/256 us
+F8_PER = 125 * F8_Q                                   # one microframe
+F8_ALPHA = 3                                          # locked: phi += e >> 3
+F8_GATE = 8 * F8_Q                                    # |innovation| above this: the sample does not touch the estimate
+F8_AGREE = 16                                         # samples outside the gate that agree with each other (within F8_GATE of their own running estimate): the grid really moved, adopt it
+F8_JUMP_AT = 15                                       # the estimate further than this from the set point, either side: one computed stretch lands on it (a stretch moves the phase either way, mod 125)
+F8_T = FINE_T * F8_Q                                  # sigma-delta threshold: one 1 us stretch per 64 us of summed error, as v4..v7
+F8_E_LO, F8_E_HI = FINE_E_LO * F8_Q, FINE_E_HI * F8_Q
+F8_OFF, F8_ACQ, F8_LOCK, F8_JUMP = 0, 1, 2, 3
+
+
+def f8_wrap(x):
+    """Into [-62.5, 62.5) us, Q8."""
+    return (x + F8_PER // 2) % F8_PER - F8_PER // 2
+
+
+@dataclass
+class Fine8:
+    """v8 state (dongle RAM 0x23028000.., checked by a magic word). Counters wrap at 16 bits."""
+    sp: int = 0
+    rate: int = FINE_RATE
+    shift: int = 0
+    state: int = F8_ACQ                               # ACQ: no estimate yet; LOCK: phi holds; JUMP: a computed stretch in flight
+    phi: int = 0                                      # Q8, 0..F8_PER
+    shadow: int = 0                                   # Q8: running estimate of the samples outside the gate
+    run: int = 0                                      # how many of them agree, in a row
+    acc: int = 0                                      # Q8 sigma-delta sum
+    jump: int = 0                                     # the byte of the computed stretch in flight
+    last_d: int = 0
+    last_e: int = 0                                   # last innovation, Q8, clamped to a signed 16-bit
+    n_rej: int = 0                                    # samples outside the gate
+    n_sof: int = 0                                    # SOF pair unusable (gap, pending SOF) or d over 124: no evidence either way
+    n_corr: int = 0
+    n_jump: int = 0
+    n_move: int = 0                                   # times the estimate was moved to the shadow (the grid moved, or acquisition)
+    n_bypass: int = 0                                 # evaluations where stock's servo would have run and did not
+
+
+def fine8_active(f):
+    return bool(f.sp) and f.sp <= FINE_SP_MAX and not f.shift and f.rate in FINE_RATES
+
+
+def fine8_eval(f, g, now, cc1=None, cc2=None, usb_pending=False, usb_sof=True):
+    """The whole evaluation while v8 is set: stock's branches never run. Returns the outcome name."""
+    s = g.sof
+    f.n_bypass = (f.n_bypass + 1) & 0xFFFF
+    g.arrival = now & 0xFF
+    if cc1 is not None:
+        s.cur, s.prev = cc1 & 0xFF, cc2 & 0xFF
+    gap = (s.cur - s.prev) + (250 if s.cur < s.prev else 0)
+    d = phase_diff(g.arrival, s.cur)
+    if f.state == F8_JUMP:                            # a computed stretch is in flight until the mouse takes it (stock's ack path clears the flag)
+        if g.flag:
+            return "f8-wait"
+        f.phi = (f.phi + f.jump * F8_Q) % F8_PER
+        f.state, f.run, f.acc = F8_LOCK, 0, 0
+    if not GAP_LO <= gap <= GAP_LO + GAP_SPAN or (usb_pending and usb_sof) or d > D_MAX:
+        f.n_sof = (f.n_sof + 1) & 0xFFFF
+        return "f8-nosof"
+    f.last_d = d
+    e = f8_wrap(d * F8_Q - f.phi)
+    f.last_e = max(-32768, min(32767, e))
+    if f.state == F8_ACQ or abs(e) > F8_GATE:        # outside the estimate (or none yet): only the shadow learns from it
+        f.n_rej = (f.n_rej + (f.state == F8_LOCK)) & 0xFFFF
+        e2 = f8_wrap(d * F8_Q - f.shadow)
+        if f.run and abs(e2) <= F8_GATE:
+            f.shadow = (f.shadow + (e2 >> 2)) % F8_PER
+            f.run += 1
+        else:
+            f.shadow, f.run = d * F8_Q, 1
+        if f.run < F8_AGREE:
+            return "f8-acq" if f.state == F8_ACQ else "f8-rej"
+        f.phi, f.run, f.acc, f.state = f.shadow, 0, 0, F8_LOCK
+        f.n_move = (f.n_move + 1) & 0xFFFF
+        if abs(f8_wrap(f.phi - f.sp * F8_Q)) > F8_JUMP_AT * F8_Q:
+            return f8_jump(f, g)
+        return "f8-move"
+    f.run = 0
+    f.phi = (f.phi + (e >> F8_ALPHA)) % F8_PER
+    err = f8_wrap(f.sp * F8_Q - f.phi)               # > 0: the phase is early, a stretch is due
+    if abs(err) > F8_JUMP_AT * F8_Q:
+        return f8_jump(f, g)
+    if err < -FINE_WINDOW * F8_Q:
+        f.acc = 0
+        return "f8-above"
+    f.acc = min(max(f.acc + min(F8_E_HI, max(F8_E_LO, err)), -F8_T), 2 * F8_T)       # bounded both ways: a correction can wait for the mouse's ack while the sum keeps growing
+    if f.acc >= F8_T and not g.flag:
+        f.acc -= F8_T
+        g.byte, g.flag = FINE_BYTE, 1
+        f.n_corr = (f.n_corr + 1) & 0xFFFF
+        return "f8-corr"
+    return "f8-hold"
+
+
+def f8_jump(f, g):
+    """One stretch that lands on the set point: (sp - phi) mod 125, rounded, 1..124. Needs the flag free; otherwise again at the next sample."""
+    if g.flag:
+        return "f8-busy"
+    b = ((f.sp * F8_Q - f.phi) % F8_PER + F8_Q // 2) // F8_Q % 125
+    if not b:
+        return "f8-hold"
+    f.jump, f.state = b, F8_JUMP
+    g.byte, g.flag = b, 1
+    f.n_jump = (f.n_jump + 1) & 0xFFFF
+    return "f8-jump"
+
+
+# ---- v9: the set point from measured stage durations (out/analysis/sof_sync_research.md principle 4). Integer for integer as out/rx_fine_patch.py does it.
+F9_Q16 = 1 << 16
+F9_UP, F9_DOWN = 1 << 14, 16                          # P(99.9 %) tracker: up 0.25 us when a sample is above, down 1/1024 of that when not -> P(sample > q) = 16 / (16384 + 16), about 0.1 %
+F9_MED = 1 << 8                                       # poll-position median tracker: 1/256 us either way (1/16 wandered +-2.5 us at 4000 reports/s on hardware)
+F9_DEAD = 2                                           # the set point steps only when the target is at least this far: no chasing of 1 us noise
+F9_P0, F9_C0 = 60 << 16, 4 << 16                      # starting values: the measured tail (rxlog, about 60 us) and poll position (about 4 us after the SOF hook)
+F9_MARGIN = 8                                         # us between the slowest report (p99.9) and the poll
+F9_EVERY = 256                                        # reports between two set point steps of 1 us
+F9_CEIL = {0x40: 50, 0x80: 40}                        # hard ceilings per rate (the 8 kHz backlog in the model at d 50)
+F9_BINS = (30, 40, 50, 60, 80)                        # processing-time histogram edges, us: 6 bins
+F9_EP = 0x81                                          # the mouse's IN endpoint (every HID endpoint descriptor in the image); the driver's endpoint config holds its address at +0x18
+F9_ADDR_OFF = 0x18
+
+
+@dataclass
+class Stats9:
+    pq: int = F9_P0                                   # Q16 us, processing time p99.9 (radio evaluation -> endpoint armed)
+    cq: int = F9_C0                                   # Q16 us, poll position after the SOF capture (median)
+    adaptive: int = 0
+    measure: int = 0                                  # the hooks run only with adaptive or measure set (otherwise v9 adds nothing to the driver thread or the USB interrupt)
+    target: int = 0                                   # the last computed set point
+    n_arm: int = 0
+    n_coll: int = 0
+    n_big: int = 0                                    # processing samples of 125 us or more, left out (a report that waited behind another)
+    upd: int = 0
+    hist: tuple = (0, 0, 0, 0, 0, 0)
+
+
+def f9_target(s, rate):
+    t = 125 + (s.cq >> 16) - (s.pq >> 16) - F9_MARGIN     # cq is signed (arithmetic shift)
+    return max(FINE_SP_MIN, min(F9_CEIL.get(rate, FINE_SP_MIN), t))
+
+
+def f9_arm(s, addr, t_arm, arrival, sp, rate):
+    """The dwc2 thread arms an IN endpoint: one processing sample when it is the mouse's. Returns the set point to write (adaptive, v8 on, a step due) or None."""
+    if addr != F9_EP or not (s.adaptive or s.measure):
+        return None
+    p = ((t_arm & 0xFF) - arrival) % 250              # the low byte, as v8 reads every TIMER131 value: on hardware the upper bits are not the 0..249 count (M, v9 first run: the poll read about 6650)
+    if p >= 125:
+        s.n_big = (s.n_big + 1) & 0xFFFF
+        return None
+    s.n_arm = (s.n_arm + 1) & 0xFFFF
+    b = sum(p >= e for e in F9_BINS)
+    h = list(s.hist)
+    h[b] = (h[b] + 1) & 0xFFFF
+    s.hist = tuple(h)
+    s.pq = min(s.pq + F9_UP, 125 << 16) if (p << 16) > s.pq else max(s.pq - F9_DOWN, 0)
+    s.upd += 1
+    if s.upd < F9_EVERY:
+        return None
+    s.upd = 0
+    s.target = f9_target(s, rate)
+    if not s.adaptive or not sp or rate not in F9_CEIL:
+        return None
+    return sp + (s.target - sp >= F9_DEAD) - (s.target - sp <= -F9_DEAD)
+
+
+def f9_collect(s, xfercompl, t_c, cc1):
+    """The USB interrupt's IN branch: the host took the mouse's report. The poll position against the latest SOF capture."""
+    if not xfercompl or not (s.adaptive or s.measure):
+        return
+    c = ((t_c & 0xFF) - (cc1 & 0xFF)) % 250 % 125
+    if c > 62:                                        # signed around the SOF capture: the host polls about 1 us before the next SOF capture (M, v9 4 kHz: 124 folded), which is -1, not +124
+        c -= 125
+    s.n_coll = (s.n_coll + 1) & 0xFFFF
+    s.cq = s.cq + F9_MED if (c << 16) > s.cq else s.cq - F9_MED if (c << 16) < s.cq else s.cq
 
 
 @dataclass
@@ -117,6 +317,7 @@ class Dongle:
     retry: int = 0                                    # 0x23006FA8
     retry_max: int = 4                                # 0x23006FA4
     fine: object = None                               # a Fine: the patch's branch. None: stock
+    fine8: object = None                              # a Fine8: v8, which replaces both the fine servo and stock's decision while set
 
 
 def on_sof(s, capture, cc1=None, cc2=None, interval=None):
@@ -165,13 +366,17 @@ def evaluate(d, flag_before_valid=None):
     return "band"
 
 
-def servo(g, now=0):
-    """0x2300215A..0x230021EA: one evaluation; changes flag, byte, hits, cur. Returns the outcome name. now: the timer at this frame, for the fine servo's capture."""
+def servo(g, now=0, cc1=None, cc2=None, usb_pending=False, usb_sof=True):
+    """0x2300215A..0x230021EA: one evaluation; changes flag, byte, hits, cur. Returns the outcome name. now: the timer at this frame, for the fine servo's capture; cc1, cc2: the USB interrupt's SOF captures (v4)."""
     s = g.sof
+    if g.fine8 is not None and fine8_active(g.fine8):
+        r = fine8_eval(g.fine8, g, now, cc1, cc2, usb_pending, usb_sof)
+        s.cur = SOF_INVALID                           # the firmware leaves through stock's do-nothing exit (0x230021B8), which clears cur
+        return r
     if g.fine is not None:
-        fine_eval(g.fine, g, now & 0xFF)
-        if s.cur == SOF_INVALID and g.fine.fresh and fine_active(g.fine):       # no SOF handled: stock would send a blind +50, which threw the hold about 9 times a second on the hardware
-            g.fine.blind = (g.fine.blind + 1) & 0xFF
+        fine_eval(g.fine, g, now & 0xFF, cc1, cc2, usb_pending, usb_sof)
+        if s.cur == SOF_INVALID and g.fine.fresh and not g.fine.isr and fine_active(g.fine):       # v3: no SOF handled, stock would send a blind +50, which threw the hold about 9 times a second on the hardware. v4 reloads cur from the interrupt's capture instead
+            g.fine.rej = (g.fine.rej + 1) & 0xFF
             return "blind-skip"
     if s.cur == SOF_INVALID:
         g.byte, g.flag = BYTE_NO_SOF, 1
@@ -189,7 +394,8 @@ def servo(g, now=0):
                 g.byte, g.flag = b, 1
     elif res != "invalid":
         g.hits = (g.hits + 1) & 0xFF
-        if g.hits > 1:
+        guarded = g.fine is not None and g.fine.isr and g.fine.guard and g.fine.hold and fine_active(g.fine)
+        if g.hits > (FINE_HITS - 1 if guarded else 1):
             g.byte, g.flag, g.hits = (BYTE_LATE if res == "late" else BYTE_TARGET - d), 1, 0
     s.cur = SOF_INVALID
     return res
@@ -205,6 +411,10 @@ class Frame:
     hdr: int = 0                                      # 0x23006F22: bit 0 up sequence, bit 1 ack of the down sequence
     timer: int = 0                                    # SOF-sync timer at the capture
     period: int = 125                                 # 0x2300801A
+    cc1: int = None                                   # SOF-sync timer CC1, CC2: the USB interrupt's latest and previous SOF captures (RXABSSOF). None: what the thread last stored in cur, prev
+    cc2: int = None
+    usb_pending: bool = False                         # the USB interrupt (IRQ 134) is pending or active at this frame
+    usb_sof: bool = True                              # dwc2 GINTSTS.SOF set at this frame: with usb_pending, the newest SOF is not in CC1 yet (CC1 holds the one before)
 
 
 def on_end(g, f):
@@ -247,7 +457,7 @@ def on_end(g, f):
             if g.flag and acked:
                 g.flag, g.hits, outcome = 0, 0, "acked"
             else:
-                outcome = servo(g, f.timer)
+                outcome = servo(g, f.timer, f.cc1, f.cc2, f.usb_pending, f.usb_sof)
         if not ((f.hdr ^ g.seq_up) & 1):
             g.seq_up ^= 1
         if not (((g.seq_down + 1) ^ (f.hdr >> 1)) & 1):
@@ -319,6 +529,16 @@ class Loop:
     measure_shift: float = 0.0                        # a firmware change, not stock: the arrival is read `shift` us early, so the band moves `shift` us later
     fine_sp: int = 0                                  # a firmware change: the fine servo's set point in d units; 0 = absent
     fine_fresh: bool = True                           # False: without rf_eval's capture
+    fine_isr: bool = False                            # True: v4, cur and prev reloaded from the USB interrupt's captures at each evaluation (False keeps the v3 runs of phase_alignment_sim reproducible)
+    fine_ki: float = 0.0                              # model only: Fine.ki
+    fine_guard: bool = True                           # v5 (with fine_isr); False: v4
+    fine8_sp: int = 0                                 # v8: the estimator's set point (d units); 0 = absent. Implies the interrupt SOF and the burst model
+    grid_jump_per_s: float = 0.0                      # the mouse's grid stepping by itself by -60..60 us (M 2026-11-07: about one per 5..10 s, cause U)
+    probe: list = None                                # a list: each band sample's d - set point, as the firmware sees it, is appended (converge)
+    isr_burst_per_s: float = 0.0                      # bursts in which the USB interrupt runs late by 0..isr_burst_max us, drawn per SOF (M: 1..2 per 10 s, each 50..100 ms, most pairs rejected; cause U)
+    isr_burst_ms: float = 80.0
+    isr_burst_max: float = 80.0
+    isr_late_p: float = 0.0                           # share of SOFs whose interrupt capture runs 8..14 us late (M: about 3 % of the frames at RX 60..69 saw a SOF hook about 12 us late, cause U)
     ontime: float = 1.0                               # share of frames with t <= 51, the only ones that refresh arrival; the rest are second-slot frames (4 kHz: U, the first fine run measured age 212)
     stretch_extra: float = 0.0                        # us a taken correction moves the grid beyond its byte; 4.5 fits the measured 8 kHz teeth (U: not explained, 4 kHz unmeasured)
     seed: int = 1
@@ -329,7 +549,20 @@ def run_loop(c, seconds=2.0):
     rng = random.Random(c.seed)
     code = HZ[c.hz]
     slot, per_report = RATES[code]
-    g = Dongle(sof=Sof(state=3 if c.sof_started else 0), fine=Fine(sp=c.fine_sp, rate=code, fresh=c.fine_fresh) if c.fine_sp else None)
+    g = Dongle(sof=Sof(state=3 if c.sof_started else 0), fine=Fine(sp=c.fine_sp, rate=code, fresh=c.fine_fresh, isr=c.fine_isr, ki=c.fine_ki, guard=c.fine_guard) if c.fine_sp else None)
+    if c.fine8_sp:
+        g.fine8 = Fine8(sp=c.fine8_sp, rate=code)
+    jrng = random.Random(c.seed * 13 + 5)
+    irng = random.Random(c.seed * 31 + 7)             # its own stream: runs without fine_isr draw exactly what they drew before
+    brng = random.Random(c.seed * 17 + 3)
+    bursts, tb = [], 0.0
+    while c.isr_burst_per_s and tb < seconds * 1e6:
+        tb += brng.expovariate(c.isr_burst_per_s) * 1e6
+        bursts.append(tb)
+    in_burst = lambda t: any(b <= t < b + c.isr_burst_ms * 1e3 for b in bursts)
+    isr_lat_at = lambda t: min(c.latency, 1.0) + (irng.uniform(0, c.isr_burst_max) if in_burst(t) else irng.uniform(8, 14) if irng.random() < c.isr_late_p else 0.0)
+    isr_lat = lambda: isr_lat_at(0.0)
+    isr_n, isr_next, isr_cc1, isr_cc2 = 0, isr_lat(), None, None
     m = Mouse(cc3=slot, period=slot)
     sof_us = 125.0
     t = c.start_d + sof_us * 40                       # first frame end, against SOF number 0 at t = 0
@@ -350,10 +583,19 @@ def run_loop(c, seconds=2.0):
             on_sof(g.sof, timer(cap_t), *((timer(tim_cc1), timer(tim_cc2)) if c.isr_capture else ()))
             next_sof += sof_us
             n_sof += 1
+        if c.grid_jump_per_s and jrng.random() < c.grid_jump_per_s * period / 1e6:
+            t += jrng.uniform(-60, 60)
+            ta = t + rng.gauss(0, c.arrival_jitter)
+        while (c.fine_isr or c.fine8_sp) and isr_n * sof_us + isr_next <= ta:     # the USB interrupt's captures by this frame: CC2 = the old CC1, CC1 = now
+            isr_cc2, isr_cc1 = isr_cc1, timer(isr_n * sof_us + isr_next)
+            isr_n, isr_next = isr_n + 1, isr_lat_at(isr_n * sof_us)
         if carries and not lost:
             late_frame = c.ontime < 1.0 and rng.random() >= c.ontime
-            f = Frame(cc4=19, cc5=25 + slot if late_frame else 25, crc=1, hdr=(m.seq << 1) | (len(out) & 1), timer=timer(ta - c.measure_shift), period=slot)
+            f = Frame(cc4=19, cc5=25 + slot if late_frame else 25, crc=1, hdr=(m.seq << 1) | (len(out) & 1), timer=timer(ta - c.measure_shift), period=slot,
+                      **({"cc1": isr_cc1, "cc2": isr_cc2, "usb_pending": isr_n * sof_us <= ta} if (c.fine_isr or c.fine8_sp) and isr_cc2 is not None else {}))
             _, oc, _ = on_end(g, f)
+            if c.probe is not None and oc == "band" and g.fine is not None and g.fine8 is None:
+                c.probe.append(g.fine.last - g.fine.sp)
             byte = ack_payload(g)[1] if g.flag else 0
             if g.flag and mouse_ack(m, ack_header(g), ack_payload(g)):
                 stretch = m.cc3 - m.period + c.stretch_extra
@@ -488,6 +730,9 @@ class DongleCode:
         self.h(V["cc4"], f.cc4)
         self.w(TIM + 0x554, f.cc5)
         self.w(SOFT + 0x540, f.timer)
+        if f.cc1 is not None:                         # RXABSSOF's interrupt captures; only the fine servo v4 reads them in this ISR
+            self.w(SOFT + 0x544, f.cc1)
+            self.w(SOFT + 0x548, f.cc2)
         self.h(V["period"], f.period)
         self.h(V["period2"], f.period * 2)
         word = 0x02000300 if f.special else 0x00000700
@@ -541,10 +786,10 @@ class MouseCode:
         self.run(0x2300217C, 0x230021E4 if payload[0] == 0xAA or ((m.seq ^ (hdr >> 1)) & 1) else 0x230022C0, {"r4": r4})
         return {off: self.r(self.TIM + off) for off in (0x540, 0x544, 0x548, 0x54C, 0x550, 0x554, 0x558)}, self.r(self.SEQ, 1), self.r(self.MOVED, 1)
 
-    def restore(self, m):
+    def restore(self, m, mode=1):
         self.wr(self.TIM + 0x54C, m.cc3)
         self.wr(self.PERIOD, m.period, 2)
-        self.wr(self.MODE, 1, 1)
+        self.wr(self.MODE, mode, 1)
         self.run(0x23002A2A, 0x23002970, {"r2": 0x2300B20E})
         return self.r(self.TIM + 0x54C), self.r(self.TIM + 0x548), self.r(self.TIM + 0x544), self.r(self.TIM + 0x554), self.r(self.TIM + 0x558)
 

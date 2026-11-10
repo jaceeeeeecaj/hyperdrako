@@ -1,6 +1,6 @@
 {
  "version": 1,
- "updated": "2026-11-02",
+ "updated": "2026-11-10",
  "rules": [
   "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
   "Never offer legacy features for a new selection. They exist for the main build (ABLODLOCKDBTRACKCLICKRX) and for A/B comparison; `replaced_by` names what to use instead.",
@@ -254,6 +254,39 @@
      "module_cost_declared": "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
     },
     {
+     "id": "ce-static",
+     "title": "Competition tuning, static",
+     "group": "Sensor",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Script B (the sensor script at 2 kHz and up with Competition off, both DPI axes <= 6999) writes script C's values on page 5 (51 5F 6D 6E) and page 9 (40 44 47 4F 51 55 56 59 5A 73): the registers that make Competition's sensor tuning, as found by comparing the emulated write logs of B and C. Competition's frame timing (page 6: 53 6D 6E), its DPI downshift cap (page 0: 4F 52) and its extras (3200 CPI preload, 20 ms wait, page-0 rest writes) are left as they are. 14 one-byte edits.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "script B"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "The registers are undocumented for the PAW3950; the effect on tracking and latency is not measured. Above 6999 DPI the stock firmware already runs script C, so this changes nothing there. Test live first: `ko1 cfg poke-script C --pages 05,09`."
+     ],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
      "id": "xtal",
      "title": "Crystal read clock",
      "group": "Timing",
@@ -320,6 +353,47 @@
      "module_cost_declared": "sample to queue +16 (and no thread switch); the callback moves into the SPI-end interrupt"
     },
     {
+     "id": "eager-wake",
+     "title": "Eager motion wake",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The first count after a pause no longer waits for the next sensor read tick. After a run of empty reads the falling edge of the sensor's MOTION pin (P0.09, found with the pin scan) starts a read at once, through the read tick's own call: same SPI burst, same decode, same direct path, so every count is reported exactly once. The frame then leaves in the next radio slot (at 4 kHz there are two slots per read). One shot per pause; the read timer and the radio grid are never touched; wired mode is unchanged. Model at 4 kHz: first count 205 -> 111 us mean, p99 328 -> 177 (data ready to radio start; out/analysis/eager_wake.md).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "path"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "every read": "+10 instructions moving, +12 still (in the direct path)",
+      "GPIOTE interrupt (button edges)": "+7..17 before the stock handler",
+      "an eager read": "one extra sensor read at the start of a movement",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "eager-wake.idle": "empty reads in a row before the edge is armed, 1..200 (default 8)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
+      "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
+      "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."
+     ],
+     "module_cost_declared": "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (button edges) +7..17 before the stock handler; an eager read = one tick op"
+    },
+    {
      "id": "abs",
      "title": "Absolute positions (module)",
      "group": "Motion",
@@ -355,7 +429,7 @@
      "replaced_by": [],
      "notes": [
       "Always on: flash it with a dongle that has `abs` (RXABS, RXABSSOF, RXSERVO). A stock or RXSOF-only dongle reads totals as movement.",
-      "Open (dongle): the dongle keeps its baseline across a mouse reset (power switch, cable unplugged); the first frame after it can jump. See out/abs_patch.py `dongle`.",
+      "The dongle keeps its baseline across a mouse reset (power switch, cable unplugged), so the first frame after it can jump (out/abs_patch.py `dongle`); build the dongle with `relink` to fix it.",
       "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
       "Not yet run on the mouse."
      ],
@@ -814,7 +888,7 @@
      "replaced_by": [],
      "notes": [
       "With a module mouse without abs it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO). The mouse's `abs` module needs it.",
-      "Open: the baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fix: invalidate the baseline when the link drops."
+      "The baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fixed by the dongle feature `relink` (experimental)."
      ]
     },
     {
@@ -895,12 +969,12 @@
     },
     {
      "id": "fine",
-     "title": "Fine servo",
+     "title": "Fine servo (v8 estimator)",
      "group": "Radio",
      "status": "diagnostic",
      "family": "dongle",
      "kind": "live",
-     "what": "1 us arrival-phase corrections at 4 kHz; emulation only, never held on hardware.",
+     "what": "On from power-up in its build (adaptive; `ko1 cfg rxservo fine off` until a replug). One gated phase estimator owns the SOF servo at 4 and 8 kHz: 1 us stretches from the estimate, one computed stretch onto the set point when it is more than 15 us away, bad samples counted and never acted on; stock's +40 / 200 - d / +50 never run while it is set. State in 32 bytes of RAM at 0x23028000 behind a magic word. v9 measures the processing time (evaluation -> endpoint armed, p99.9) and the poll position, and with --adaptive walks the set point toward 125 + poll - p99.9 - 8 us within the rate's ceiling. v8 held at 4 and 8 kHz on hardware 2026-11-09; v9 is emulation only (out/analysis/sof_sync_research.md).",
      "selectable": false,
      "in_main_build": false,
      "needs": [
@@ -909,7 +983,10 @@
      ],
      "conflicts": [],
      "cost": {
-      "radio interrupt": "+34"
+      "radio interrupt": "103..129 tail instructions per evaluated frame while it is on (v7: 112..116)",
+      "dwc2 thread": "about 50 per mouse report armed (v9)",
+      "USB interrupt": "about 25 per IN transfer complete (v9)",
+      "RAM": "64 bytes at 0x23028000"
      },
      "options": {},
      "settings": [],
@@ -942,6 +1019,65 @@
      "replaces": [],
      "replaced_by": [],
      "notes": []
+    },
+    {
+     "id": "relink",
+     "title": "Forget the abs baseline at link-up",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The dongle's abs baseline outlived a mouse reset: the mouse's totals restart at 0, so its first frame handed on new - old baseline (a cursor jump) unless a step of 16384 resynced. This clears the baseline's valid byte in the radio interrupt's link-up block (once per link, through the veneer RXSERVO and RXFINE already use, told apart by lr), so the first frame of every new link only sets the baseline. A checked variant of whichever abs radio core is built, applied before xtal and the clock variant.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "abs"
+     ],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "per frame": "+0",
+      "link-up": "~8 instructions once per link"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real radio interrupt at every rate and servo setting on RXABS, RXABSSOF, RXSERVO, RXSERVOOFF, RXFINE and RXTIMELOG (baseline invalid, everything else as the base build leaves it), and the reset scenario on the real dispatcher (16 of 16 trials jumped without it, 0 with it). Not yet run on hardware. H: every mouse reset goes through a link loss and a new link on the dongle.",
+      "Deliberately not a timer: with the link up the totals are continuous, and a resync after a pause would drop the first frame's counts."
+     ]
+    },
+    {
+     "id": "coalesce",
+     "title": "Report coalescing (dongle)",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The HID report ring (25 entries) keeps the report on the bus as its oldest entry until the host collects it, and every newer entry waits one poll per entry ahead of it; after missed polls the backlog stays as long as the mouse sends one report per poll. This merges a new motion report into the newest queued entry (never the one in flight) when the button bits are equal, bytes 6..7 are 0 and the wheel / dx / dy sums fit; otherwise the report is queued as stock does. A button edge always keeps its own report. With the host on time (ring depth 0..1) every byte equals stock. A checked variant of whichever radio core is built (out/rx_coalesce_patch.py), the stock one too; after relink, before xtal.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "consumer thread": "18..26 instructions per motion report, ~65 on a merge",
+      "interrupts": "+0",
+      "RAM": "none"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real consumer, ring and IN-complete code against a reference model on random stall / burst traces (counts, button edges, the in-flight report kept; equal to stock byte for byte while the host is on time); six mutations caught. A 20-poll stall left stock with a standing backlog of 20 reports, this with 1 (out/rx_coalesce_patch.py backlog). Not run on hardware.",
+      "H: how often the host misses polls on the user's machine, and so whether this is ever felt; the timing log (README_rxlog.md) shows the queue depth after a missed poll."
+     ]
     },
     {
      "id": "xtal",

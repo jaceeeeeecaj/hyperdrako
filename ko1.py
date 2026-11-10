@@ -3,7 +3,7 @@
 ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
 
   ko1 fetch [--receiver]            download the official mouse (or 8K receiver) firmware (SHA-256 checked)
-  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG (or a spec .json), then check it
+  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG (or a spec .json), then check it
   ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
@@ -30,7 +30,7 @@ STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
 PROFILES = ("ABSLITE", "ABLODSDS", "ABLODSDSPLOCK", "ABLODSDSPLOCKPATH", "A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODSTATSDB",
-            "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBTRACKCLICKSENS", "ABLODLOCKDBTRACKCLICKSENSRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBRADIOLOG")
+            "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBTRACKCLICKSENS", "ABLODLOCKDBTRACKCLICKSENSRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBPINSCAN", "ABLODLOCKDBRADIOLOG")
 RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
     "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
             "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d"),
@@ -79,7 +79,7 @@ def spec_path(profile):
         return p
     if os.path.exists(profile):
         return profile
-    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
+    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
 
 
 def check_deps():
@@ -105,7 +105,7 @@ def cmd_patch(argv):
         prog="ko1 patch",
         description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
     ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
-                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json (default AB); "
+                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json (default AB); "
                          "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
     ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",
@@ -279,7 +279,7 @@ def cmd_patch_rx_tail(profile, stocks, no_check, layout=True):
     print(f"\nOK. Back up the receiver first:  ko1 fw --device receiver dump -o receiver_backup --like {RX_STOCK['APP'][0]} --like {RX_STOCK['RAD'][0]}")
     app_file = "patched_RXLAYOUT_APP.hex" if layout else next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_APP.base)
     print(f"then:  ko1 fw --device receiver flash {app_file} {out} --dry-run")
-    print("Measure: `ko1 cfg rxlog probe` first, then start / show (README_rxlog.md)." if profile == "RXTIMELOG" else "Use: `ko1 cfg rxservo fine on|off|status`, off until you set it (README_rxfine.md)." if profile.startswith("RXFINE") else "Use: `ko1 cfg rxservo on|off|status` (README_rxservo.md).")
+    print("Measure: `ko1 cfg rxlog probe` first, then start / show (README_rxlog.md)." if profile == "RXTIMELOG" else "Use: `ko1 cfg rxservo fine status|watch|on|off`. On by default: adaptive from the first link-up after power-up; `fine off` holds until a replug (README_rxfine.md)." if profile.startswith("RXFINE") else "Use: `ko1 cfg rxservo on|off|status` (README_rxservo.md).")
     return 0
 
 
@@ -477,6 +477,7 @@ MOUSE_BUILDS = {
     "sync": ("ABLODLOCKDBTRACKCLICKSYNCRX", "diagnostic: the dongle's slot-grid correction frames -> `ko1 cfg syncstat`"),
     "lat": ("ABLODLOCKDBTRACKCLICKLATRX", "diagnostic: read-to-callback latency histograms -> `ko1 cfg latstat`, `ko1 cfg latpath`"),
     "pinlog": ("ABLODLOCKDBPINLOG", "diagnostic: button-pin logger -> `ko1 cfg pinlog start|show|cfg` (no click modes, no phase lock)"),
+    "pinscan": ("ABLODLOCKDBPINSCAN", "diagnostic: pin scan, change counts on every pin of P0/P1/P2/P6 -> `ko1 cfg pinscan start|show|diff` (finds the sensor MOTION pin; no click modes, no phase lock)"),
     "radiolog": ("ABLODLOCKDBRADIOLOG", "diagnostic: radio slot logger -> `ko1 cfg radiolog start|show` (no phase lock)"),
 }
 
@@ -564,7 +565,110 @@ def build_xtal_variant(src, skip_tests=False):
     return out
 
 
-def build_irq_variant(src, level):
+def build_relink_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (an abs radio core) -> X_L.hex in the working directory: the abs baseline invalidated at link-up, so a mouse reset cannot jump the cursor
+    (out/rx_relink_patch.py: the link-up veneer's literal redirected, a 32..36-byte stub appended, checked by emulating the real radio interrupt). Returns the new path."""
+    import json
+    rp = _import_out("rx_relink_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_L.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(rp.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the relink variant of {src} could not be applied; nothing was sent to the device")
+    try:
+        bad = rp.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the relink check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the relink stub was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the relink variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def build_coalesce_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_C.hex in the working directory: a new motion report is merged into the newest queued
+    HID report (out/rx_coalesce_patch.py: the consumer's type-2 case redirected, a 174-byte stub appended, checked on the real consumer, ring and IN-complete code).
+    Returns the new path."""
+    import json
+    cp = _import_out("rx_coalesce_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_C.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(cp.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the coalesce variant of {src} could not be applied; nothing was sent to the device")
+    try:
+        bad = cp.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the coalesce check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the coalesce stub was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the coalesce variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def build_fine_variant(src, setpoint, adaptive=False, skip_tests=False):
+    """patched_RXFINE*_RAD.hex -> ..._S<sp>[A].hex: the fine servo's power-up default changed to a static set point (or adaptive from it); two bytes, checked (out/rx_fine_patch.py variant)."""
+    import ko1_flash
+    import hashlib
+    fp = _import_out("rx_fine_patch")
+    default_on = not os.path.basename(src).startswith("patched_RXFINEOFF")
+    base_img = ko1_flash.load_hex(src)[1]
+    labels = fp.assemble(default_on)[1]
+    try:
+        img = fp.variant(base_img, labels, setpoint, adaptive)
+    except ValueError as e:
+        sys.exit(f"the fine servo default could not be set in {src}: {e}; nothing was sent to the device")
+    if not skip_tests:
+        bad = fp.check_variant(base_img, img, labels, setpoint, adaptive, default_on)
+        if bad:
+            sys.exit(f"the fine servo default variant of {src} failed its check: {bad[0]}; nothing was sent to the device")
+    out = os.path.basename(src)[:-4] + f"_S{setpoint}{'A' if adaptive else ''}.hex"
+    ko1_flash.write_hex(out, fp.ra.IMAGE_BASE, img)
+    print(f"  fine servo power-up default: {'adaptive from' if adaptive else 'static'} set point {setpoint}: {out}  sha256 {hashlib.sha256(img).hexdigest()[:8]}")
+    return out
+
+
+def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine_setpoint=None, fine_adaptive=False):
+    """The post-passes of a dongle plan on its radio core, in their fixed order: the fine servo's default (first: it checks bytes at RXFINE's own addresses), relink, coalesce, xtal, the clock.
+    Returns the final radio core path."""
+    if fine_setpoint is not None:
+        if plan.get("tier") != "fine":
+            sys.exit("--fine-setpoint needs the fine servo in the dongle selection (--dongle-features=+fine)")
+        rad = build_fine_variant(rad, fine_setpoint, fine_adaptive, skip_tests)
+    if plan.get("relink"):
+        rad = build_relink_variant(rad, skip_tests)
+        print(f"  dongle radio core with the abs baseline forgotten at link-up (relink): {rad}")
+    if plan.get("coalesce"):
+        rad = build_coalesce_variant(rad, skip_tests)
+        print(f"  dongle radio core with motion reports merged into the newest queued report (coalesce): {rad}")
+    if plan.get("xtal"):
+        rad = build_xtal_variant(rad, skip_tests)
+        print(f"  dongle radio core with the crystal 16 MHz (FLL16M bypass at start-up): {rad}")
+    if clock != 64:
+        rad = build_clock_variant(rad, clock)
+        print(f"  dongle radio core with the global clock at {clock} MHz: {rad}")
+    return rad
+
+
+def mouse_free_cave(plan, stock):
+    """Free space in a retired script body of a module selection (out/modbuild.py free_cave), for a post-pass that finds the tail full; None otherwise."""
+    if not (plan or {}).get("generate", {}).get("modular"):
+        return None
+    mb = _import_out("modbuild")
+    return mb.free_cave(mb.sp.load_image(stock), plan["generate"]["features"], plan["generate"].get("options"))
+
+
+def build_irq_variant(src, level, cave=None):
     """patched_X.hex -> patched_X_Q<level>.hex with the mouse's sensor-read interrupts (IRQ 418 read timer, IRQ 421 SPI end) at hardware level `level` (3..6; stock 7)
     (out/irq_level_patch.py: two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); returns the new path. Mouse builds only."""
     import json
@@ -573,8 +677,8 @@ def build_irq_variant(src, level):
     out = src[:-4] + f"_Q{level}.hex"
     spec = out[:-4] + ".json"
     with open(spec, "w") as f:
-        json.dump(ip.make_spec(src, level), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or ip.check(src, out, level):
+        json.dump(ip.make_spec(src, level, cave), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or ip.check(src, out, level, cave):
         sys.exit(f"the interrupt-level variant (level {level}) of {src} failed its check; nothing was sent to the device")
     os.remove(spec)
     return out
@@ -627,7 +731,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     import ko1_flash
     app_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_APP.base)
     rad_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base)
-    if plan["profile"] is None:                          # (xtal alone: a variant of the stock radio core, nothing else to build)
+    if plan["profile"] is None:                          # (xtal / coalesce alone: a variant of the stock radio core, nothing else to build)
         rc = 0
     elif plan["tier"] in ("servo", "fine", "timelog", "abslite") and not plan["layout"]:
         rc = cmd_patch_rx(plan["profile"], stocks, skip_tests, True, False)
@@ -638,7 +742,8 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     return rc, [app, rad]
 
 
-def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None):
+def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
+                   fine_setpoint=None, fine_adaptive=False):
     ask = ask or input
     import time
     import ko1_flash
@@ -669,7 +774,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             outs[0] = build_clock_variant(outs[0], clock)
             print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
         if not rc and irq_level is not None:
-            outs[0] = build_irq_variant(outs[0], irq_level)
+            outs[0] = build_irq_variant(outs[0], irq_level, mouse_free_cave(selection["plan"], stocks[0]))
             print(f"  mouse with the sensor-read interrupts (418, 421) at hardware level {irq_level} (stock 7): {outs[0]}")
     elif selection:
         plan = selection["plan"]
@@ -677,12 +782,8 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             print(f"{name}: --screen-timeout needs the dock screen layout: this selection has layout off.", file=sys.stderr)
             return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
-        if not rc and plan.get("xtal"):
-            outs[1] = build_xtal_variant(outs[1], skip_tests)
-            print(f"  dongle radio core with the crystal 16 MHz (FLL16M bypass at start-up): {outs[1]}")
-        if not rc and clock != 64:
-            outs[1] = build_clock_variant(outs[1], clock)
-            print(f"  dongle radio core with the global clock at {clock} MHz: {outs[1]}")
+        if not rc:
+            outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive)
         if not rc and screen_timeout is not None:
             outs[0] = build_screen_variant(outs[0], screen_timeout)
             print(f"  dock screen timeout {screen_timeout}: {outs[0]}")
@@ -808,6 +909,7 @@ def cmd_features(argv):
     ap.add_argument("--features-file", metavar="FILE", default=None)
     ap.add_argument("--resolve", action="store_true")
     ap.add_argument("--servo", choices=("on", "off"), default="on")
+    ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK, help="build dongle: the radio core's global clock (MHz), as `ko1 install --clock`")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true", help="build: skip the independent checks")
     a = ap.parse_args(argv)
     if a.action == "catalog":                         # every feature: status (current / experimental / legacy / planned ...), cost, options, settings, replacements
@@ -859,6 +961,8 @@ def cmd_features(argv):
     else:
         stocks = a.stocks if len(a.stocks) == 2 else ensure_stock([RX_STOCK["APP"], RX_STOCK["RAD"]])
         rc, outs = build_dongle_selection(plans["dongle"], stocks, a.no_check)
+        if not rc:
+            outs[1] = build_dongle_variants(plans["dongle"], outs[1], a.no_check, a.clock)
     if rc:
         print("the build or its checks failed; nothing was written for flashing.", file=sys.stderr)
         return 1
@@ -891,6 +995,10 @@ def cmd_install(argv):
                          f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
     ap.add_argument("--servo", choices=("on", "off"), default="on",
                     help="dongle: the host-SOF servo at 4 kHz from power-up (default on); `ko1 cfg rxservo` still switches it until the next power-up")
+    ap.add_argument("--fine-setpoint", type=int, default=None, metavar="D",
+                    help="dongle with +fine: the fine servo's power-up default becomes a STATIC set point D (15..50, d units) instead of adaptive; the measurement hooks stay idle. "
+                         "Two bytes of the built image, checked. `ko1 cfg rxservo fine on|off` still switches it until the next power-up (README_rxfine.md)")
+    ap.add_argument("--fine-adaptive", action="store_true", help="with --fine-setpoint: adaptive from D instead of static")
     ap.add_argument("--irq-level", type=int, choices=(3, 4, 5, 6), default=None, metavar="N",
                     help="mouse: hardware interrupt level of the sensor-read chain (read timer IRQ 418, SPI end IRQ 421) and of the button interrupt (IRQ 308) with it, so their calls to the radio queue never interleave (stock 7 = the lowest, preemptible by everything). 3 is the most urgent "
                          "level the kernel's interrupt lock still masks. Built into the firmware (two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); to change it, "
@@ -907,6 +1015,9 @@ def cmd_install(argv):
     ap.add_argument("--resolve", action="store_true",
                     help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
     a = ap.parse_args(argv)
+    if a.fine_setpoint is not None and not 15 <= a.fine_setpoint <= 50:
+        print("--fine-setpoint is limited to 15..50 (d units)", file=sys.stderr)
+        return 2
     if a.servo == "off" and a.target == "mouse":
         ap.error("--servo is for the dongle; use install dongle or install all")
     if a.irq_level is not None and a.target == "dongle":
@@ -943,7 +1054,7 @@ def cmd_install(argv):
     for name in ("mouse", "dongle") if target == "all" else (target,):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
-                              selection=sel.get(name)):
+                              selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

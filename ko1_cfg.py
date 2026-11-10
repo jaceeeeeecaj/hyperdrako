@@ -535,23 +535,38 @@ class Mouse:
         n = self._rs_req(0x69)
         return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
 
-    def rxservo_fine(self, setpoint):
-        """The fine servo's set point in d units, 15..50, or 0 for off (receiver build RXFINE). Held in the timer: lost at power-off. `rxservo_set` also turns it off."""
+    def rxservo_fine(self, setpoint, adaptive=False, measure=False):
+        """The fine servo's set point in d units, 15..50, or 0 for off (receiver build RXFINE). Held in the timer: lost at power-off. `rxservo_set` also turns it off.
+        adaptive (v9): the dongle then moves the set point itself, 1 us at a time, toward 125 + poll position - processing p99.9 - 8 us, within 15..50 (4 kHz) / 15..40 (8 kHz); `setpoint` is where it starts."""
         if setpoint and not 15 <= setpoint <= 50:
             raise CfgError("the set point is limited to 15..50 (d units): lower does not hold, and higher is too near the miss cliff, README_rxfine.md")
         try:
-            self.l.xfer(pkt(0, 1, 6, 0x6A, setpoint), rounds=3, poll=5)
+            self.l.xfer(pkt(0, 1, 6, 0x6A, setpoint, int(bool(adaptive)), int(bool(measure))), rounds=3, poll=5)
         except CfgError:
             raise CfgError("the receiver refused: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`), or the servo has a shift (`ko1 cfg rxservo on`, then set this)") from None
 
     def rxservo_fine_status(self):
+        """v8 status (out/rx_fine_patch.py): the estimator's RAM block as the dongle holds it, plus the link-up count, the radio channel and stock's correction byte and pending flag."""
         try:
             n = self.l.xfer(pkt(0, 1, 6, 0x6B), rounds=3, poll=5)
         except CfgError:
             raise CfgError("the receiver did not answer: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`)") from None
-        age = None if n[9] == 0xFF else n[9] - 6 if n[9] > 200 else n[9]             # 0xFF: stock did not refresh arrival for this frame. Else a byte difference on a timer that wraps at 250
-        acc = n[8] - 256 if n[8] > 127 else n[8]
-        return {"setpoint": n[6], "last_d": n[7], "error": n[6] - n[7] if n[6] else 0, "integrator": acc, "age": age, "blind_skipped": n[10], "corrections": n[11]}
+        (magic, phi, shadow, acc, state, run, jump, last_d, last_e, n_rej, n_sof, n_corr, n_jump, n_move, n_bypass, _) = struct.unpack("<IHHiBBBBhHHHHHHH", bytes(n[8:40]))
+        return {"setpoint": n[6], "magic_ok": bool(n[7]), "state": {1: "acquiring", 2: "locked", 3: "stretch in flight"}.get(state, f"? {state}"),
+                "phi_us": round(phi / 256, 2), "shadow_us": round(shadow / 256, 2), "run": run, "integrator": acc, "last_d": last_d, "last_error_us": round(last_e / 256, 2), "jump_byte": jump,
+                "rejected": n_rej, "sof_unusable": n_sof, "corrections": n_corr, "jumps": n_jump, "moves": n_move, "evaluations": n_bypass,       # 16-bit counters, wrapping
+                "link_ups": n[40] & 3, "channel": n[41], "last_byte": n[42], "pending": n[43], "switched_off": bool(n[44] & 1), **self._fine_stages()}       # switched_off: `fine off` since power-up, so the on-by-default setup will not come back until a replug
+
+    def _fine_stages(self):
+        """v9 (cmd 0x6C): the stage measurement. Processing = the frame's evaluation to the mouse's endpoint armed (p99.9 tracked, histogram); poll = where the host takes it after the SOF (median).
+        Empty on an older dongle (it does not answer 0x6C)."""
+        try:
+            n = self.l.xfer(pkt(0, 1, 6, 0x6C), rounds=3, poll=5)
+        except CfgError:
+            return {}
+        pq, cq, ad, tgt, n_arm, n_coll, n_big, upd, meas, _, *hist = struct.unpack("<IiBBHHHHBB6H", bytes(n[8:40]))
+        return {"adaptive": bool(ad), "measure": bool(meas or ad), "target": tgt, "processing_p999_us": round(pq / 65536, 2), "poll_us": round(cq / 65536, 2), "reports": n_arm, "collects": n_coll, "waited_behind": n_big,
+                "processing_hist": dict(zip(("<30", "30-40", "40-50", "50-60", "60-80", ">=80"), hist))}
 
     def rxlog_start(self, mask=None, div=1):
         """Clear the block and log; the log stops by itself when the block is full. Run `rxlog_probe` first: the block's RAM is not proven free."""
@@ -621,6 +636,53 @@ class Mouse:
         raw = self.pinlog_read()
         cfg = {PL_NAMES[i]: int.from_bytes(raw[PL_RING_AT + 4 * i:PL_RING_AT + 4 * i + 4], "little") for i in range(len(PL_NAMES))}
         return cfg
+
+    # ---- pin scan (ABLODLOCKDBPINSCAN, a diagnostic build)
+    def _ps_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the pin-scan command: it is not running ABLODLOCKDBPINSCAN "
+                       "(`ko1 install mouse --build pinscan`)")
+
+    def pinscan_start(self, mode=1):
+        """Restore what an earlier scan touched, clear the counters and start. mode 0: read only; 1: also connect the input buffer of every
+        untouched pin (PIN_CNF at its reset value) while scanning; 2: the same with the pull-up on. Returns the number of pins it connected.
+        A repeated start is harmless (it restores first), so the request may be retried."""
+        n = self._ps_req({0: 0xD7, 1: 0xD3, 2: 0xD4}[mode], 1)[6]
+        blk = self.pinscan_read(PS_CNT, PS_STABLE)          # (while counting, only the control bytes and the connected masks hold still)
+        touched = len(pinscan_connected(blk))
+        if blk[0] != 1 or blk[1] != mode or touched != n:
+            raise CfgError("the pin scan did not start as asked: the mouse is probably not running ABLODLOCKDBPINSCAN "
+                           "(`ko1 install mouse --build pinscan`)")
+        return n
+
+    def pinscan_stop(self):
+        """Stop counting and put every pin the scan connected back to its reset configuration (the counts stay readable)."""
+        self._ps_req(0xD1, 1)
+
+    def pinscan_read(self, nbytes=None, stable=None):
+        """The first `nbytes` of the scan's block, read three at a time with the same single-try / two-reads-agree rule as pinlog_read. While the
+        scan is counting, the tick count, the levels and the counters move between two reads: pass `stable` (the byte indices that must
+        agree) to read the parts that hold still."""
+        nbytes = nbytes or PS_BYTES
+        last = None
+        for _ in range(8):
+            try:
+                self._ps_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < nbytes:
+                    out += bytes(self._ps_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:nbytes])
+            if last is not None and all(out[i] == last[i] for i in (stable if stable is not None else range(nbytes))):
+                return out
+            last = out
+        raise CfgError("the pin scan could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
 
     def lock_persistence(self):
         """How long lock settings last on this build: DB builds without stats save them."""
@@ -1730,6 +1792,80 @@ PL_BIT = {PL_NAMES[i]: PL_SHIFT[p >> 5] + (p & 31) for i, p in enumerate(PL_PINS
 PL_BIT["L rep"], PL_BIT["R rep"] = 2, 3                 # the firmware's own "button reported as pressed" bits (left, right)
 PL_COLS = PL_NAMES + ("L rep", "R rep")
 PL_RING_AT, PL_ENTRIES, PL_BYTES = 12, 19, 165
+# pin scan (ABLODLOCKDBPINSCAN; layout as out/stats_patch.py PS_*): 0 armed, 1 mode, 4..7 ticks, 8..23 last levels, 24..39 connected pins, 40.. counters
+PS_PORTS, PS_NPINS = (0, 1, 2, 6), (12, 12, 12, 14)
+PS_TS, PS_LAST, PS_TOUCH, PS_CNT, PS_BYTES = 4, 8, 24, 40, 104
+PS_MODES = {"readonly": 0, "connect": 1, "pullup": 2}
+PS_RUNS = "pinscan_runs.json"
+PS_MOTION_MIN = 50                 # MOTION changes nearly every tick while moving (thousands in a few seconds); fewer changes than this is something else
+PS_STABLE = (0, 1, 2, 3) + tuple(range(PS_TOUCH, PS_CNT))      # bytes that hold still while the scan counts
+
+
+def pinscan_connected(raw):
+    """Names of the pins the running scan connected (the masks are cleared when it stops: read them before)."""
+    return [f"P{port}.{p:02d}" for k, (port, np_) in enumerate(zip(PS_PORTS, PS_NPINS))
+            for p in range(np_) if int.from_bytes(raw[PS_TOUCH + 4 * k:PS_TOUCH + 4 * k + 4], "little") >> p & 1]
+
+
+def pinscan_decode(raw):
+    """{"ticks", "mode", "counts": {pin: changes}, "levels": {pin: 0/1}, "connected": [pins]} for every pin of the scanned ports."""
+    ticks = int.from_bytes(raw[PS_TS:PS_TS + 4], "little")
+    counts, levels = {}, {}
+    for k, (port, np_) in enumerate(zip(PS_PORTS, PS_NPINS)):
+        last = int.from_bytes(raw[PS_LAST + 4 * k:PS_LAST + 4 * k + 4], "little")
+        for p in range(np_):
+            name = f"P{port}.{p:02d}"
+            counts[name] = raw[PS_CNT + 16 * k + p]
+            levels[name] = last >> p & 1
+    return {"ticks": ticks, "mode": raw[1], "counts": counts, "levels": levels, "connected": pinscan_connected(raw)}
+
+
+def pinscan_text(run, slot_us):
+    secs = run["ticks"] * slot_us / 1e6
+    mode = {v: k for k, v in PS_MODES.items()}.get(run["mode"], "?")
+    lines = [f"run '{run.get('label', '')}': {run['ticks']} ticks ({secs:.1f} s), mode {mode}, {len(run['connected'])} pins connected by the scan for the run"]
+    if run["connected"]:
+        lines.append("connected for the run: " + " ".join(run["connected"]))
+    moved = [(n, c) for n, c in run["counts"].items() if c]
+    if not run["ticks"]:
+        lines.append("no ticks counted: the hook never ran (is the mouse awake and reading the sensor?)")
+    if not moved:
+        lines.append("no pin changed level")
+    else:
+        lines.append(f"{'pin':>6s} {'changes':>8s}  level  connected")
+        for n, c in moved:
+            lines.append(f"{n:>6s} {c if c < 255 else '255+':>8}  {run['levels'][n]:>5d}  {'yes' if n in run['connected'] else ''}")
+    return lines
+
+
+def pinscan_diff_text(runs):
+    """One column per saved run; the pins that changed in any run. A pin that changed in every run labelled moving* and in no run labelled
+    idle* is marked as the MOTION candidate."""
+    if not runs:
+        return ["no saved runs: `ko1 cfg pinscan show --label moving` (or idle) after each run"]
+    pins = [n for n in runs[0]["counts"] if any(r["counts"].get(n) for r in runs)]
+    mov = [i for i, r in enumerate(runs) if r.get("label", "").lower().startswith("mov")]
+    idl = [i for i, r in enumerate(runs) if r.get("label", "").lower().startswith("idle")]
+    head = f"{'pin':>6s} " + " ".join(f"{(str(i + 1) + ':' + r.get('label', ''))[:9]:>9s}" for i, r in enumerate(runs)) + "  verdict"
+    lines = [head]
+    for n in pins:
+        cs = [r["counts"].get(n, 0) for r in runs]
+        if mov and idl and all(cs[i] >= PS_MOTION_MIN for i in mov) and not any(cs[i] for i in idl):
+            v = "MOTION candidate: changes when moving, never when idle"
+        elif mov and idl and all(cs[i] for i in mov) and not any(cs[i] for i in idl):
+            v = f"moving only, but too rare for MOTION (under {PS_MOTION_MIN} per run: a contact or the wheel)"
+        elif all(cs):
+            v = "changes in every run (not motion: LED, PWM, a floating input)"
+        elif mov and idl and any(cs[i] for i in idl):
+            v = "changes when idle too"
+        else:
+            v = ""
+        lines.append(f"{n:>6s} " + " ".join(f"{(c if c < 255 else '255+'):>9}" for c in cs) + f"  {v}")
+    if not pins:
+        lines.append("no pin changed in any run")
+    if not (mov and idl):
+        lines.append("label runs 'moving' and 'idle' (show --label ...) to get a verdict")
+    return lines
 
 
 RL_BYTES, RL_SUM, RL_H0, RL_RING, RL_EVT = 168, 20, 32, 136, 3
@@ -2526,32 +2662,46 @@ def do_plockstat(m, seconds, out=print, sleep=time.sleep):
 
 
 def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
-    """Sample the fine servo's status for `seconds` while the mouse moves: where d sits, and corrections per second. With byte 1 that rate is the drift in ppm, if a stretch of 1 us moves the grid by 1 us."""
+    """Sample v8's status for `seconds` while the mouse moves: where the estimate and d sit, how much is rejected, and every correction, computed stretch, estimate move, relink and hop.
+    The dongle's counters are 16 bits; at 50 samples a second they cannot wrap unseen."""
     t0, a = clock(), m.rxservo_fine_status()
-    ds, ages, stale, last = [], [], 0, a
-    moved = blind = 0
+    ds, ph, last = [], [], a
+    tot = dict.fromkeys(("corrections", "jumps", "moves", "rejected", "sof_unusable", "evaluations", "reports", "collects", "waited_behind"), 0)
+    sps = []
+    locked = links = hops = magic_bad = 0
     while clock() - t0 < seconds:
         sleep(0.02)
         s = m.rxservo_fine_status()
         ds.append(s["last_d"])
-        moved += (s["corrections"] - last["corrections"]) & 0xFF      # both counters are 8 bits; at this sampling rate they cannot wrap unseen
-        blind += (s["blind_skipped"] - last["blind_skipped"]) & 0xFF
+        ph.append(s["phi_us"])
+        for k in tot:
+            tot[k] += (s.get(k, 0) - last.get(k, 0)) & 0xFFFF
+        sps.append(s["setpoint"])
+        locked += s["state"] == "locked"
+        magic_bad += not s["magic_ok"]
+        hops += s["channel"] != last["channel"]                            # the dongle radio's FREQUENCY changed: a hop (two that return to the same channel within 20 ms are missed)
+        links += (s["link_ups"] - last["link_ups"]) & 3
         last = s
         if trace is not None:
-            trace.append((round(clock() - t0, 3), s["last_d"], s["integrator"], s["age"], s["corrections"], s["blind_skipped"]))
-        if s["age"] is None:
-            stale += 1
-        else:
-            ages.append(s["age"])
+            trace.append((round(clock() - t0, 3), s["last_d"], s["phi_us"], s["last_error_us"], s["state"], s["integrator"], s["corrections"], s["jumps"], s["moves"], s["rejected"], s["sof_unusable"],
+                          s["last_byte"], s["link_ups"], s["channel"], int(s["magic_ok"]), s["setpoint"], s.get("processing_p999_us"), s.get("poll_us")))
     t = clock() - t0
     ds.sort()
-    return {"setpoint": a["setpoint"], "samples": len(ds), "d_min": ds[0], "d_median": ds[len(ds) // 2], "d_max": ds[-1], "age_max": max(ages, default=None), "age_median": sorted(ages)[len(ages) // 2] if ages else None, "stale_pct": round(100.0 * stale / len(ds), 1),
-            "corrections_per_s": round(moved / t, 2), "blind_skipped_per_s": round(blind / t, 2)}
+    ph.sort()
+    q = lambda v, x: v[min(len(v) - 1, int(x * len(v)))]
+    ev = max(tot["evaluations"], 1)
+    return {"setpoint": a["setpoint"], "samples": len(ds), "d_min": ds[0], "d_median": ds[len(ds) // 2], "d_max": ds[-1], "phi_p1": q(ph, 0.01), "phi_median": q(ph, 0.5), "phi_p99": q(ph, 0.99),
+            "locked_pct": round(100.0 * locked / len(ds), 1), "corrections_per_s": round(tot["corrections"] / t, 2), "jumps": tot["jumps"], "moves": tot["moves"],
+            "rejected_pct": round(100.0 * tot["rejected"] / ev, 2), "sof_unusable_pct": round(100.0 * tot["sof_unusable"] / ev, 2), "evaluations_per_s": round(tot["evaluations"] / t),
+            "link_ups_seen": links, "channel_changes": hops, "magic_bad_samples": magic_bad,
+            **({"setpoint_min": min(sps), "setpoint_max": max(sps), "adaptive": last.get("adaptive"), "target": last.get("target"), "processing_p999_us": last.get("processing_p999_us"),
+                "poll_us": last.get("poll_us"), "reports_per_s": round(tot["reports"] / t), "collects_per_s": round(tot["collects"] / t), "waited_behind_pct": round(100.0 * tot["waited_behind"] / max(tot["reports"] + tot["waited_behind"], 1), 2)}
+               if "target" in last else {})}
 
 
 def fine_save(path, trace):
     with open(path, "w") as f:
-        json.dump({"columns": ["t", "last_d", "integrator", "age", "corrections", "blind_skipped"], "samples": trace}, f)
+        json.dump({"columns": ["t", "last_d", "phi_us", "last_error_us", "state", "integrator", "corrections", "jumps", "moves", "rejected", "sof_unusable", "last_byte", "link_ups", "channel", "magic_ok", "setpoint", "processing_p999_us", "poll_us"], "samples": trace}, f)
     return f"saved {path}: {len(trace)} samples"
 
 
@@ -3008,8 +3158,10 @@ def build_parser():
     rs.add_argument("state", nargs="?", choices=("on", "off", "status", "watch"), help="after `fine`: the fine servo (receiver builds RXFINE, RXFINEOFF), default off; on, off, status, or watch: sample the hold for --seconds. README_rxfine.md")
     rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -30..30 us, default 0")
     rs.add_argument("--seconds", type=float, default=10.0, help="fine watch: how long to sample, default 10")
-    rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, last d, integrator, age, corrections)")
+    rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, d, estimate, error, state, integrator, counters, last byte, link-ups, channel, magic)")
     rs.add_argument("--setpoint", type=int, default=30, metavar="D", help="fine on: arrival to hold, in d units (arrival - SOF, us), 15..50, default 30. It changes behaviour on the air and is off after every power-up")
+    rs.add_argument("--measure", action="store_true", help="fine on (v9): measure processing and poll position without moving the set point (the hooks run only with --measure or --adaptive)")
+    rs.add_argument("--adaptive", action="store_true", help="fine on (v9): the dongle moves the set point itself toward the measured edge (processing p99.9 and poll position, 8 us margin), within 15..50 / 15..40 at 8 kHz; --setpoint is the start")
     tl = sub.add_parser("rxlog", help="dongle timing log (receiver build RXTIMELOG, measurement only): probe, start, stop, status, show; README_rxlog.md")
     tl.add_argument("action", choices=("probe", "start", "stop", "status", "show"), help="probe: read-only check of the log's RAM (run it twice, a minute apart, before the first start); "
                     "start: clear and log until the block is full; show: stop and print the result")
@@ -3020,6 +3172,15 @@ def build_parser():
     pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
                     help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
     pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
+    ps = sub.add_parser("pinscan", help="pin scan (ABLODLOCKDBPINSCAN, diagnostic): change counts on every pin of P0/P1/P2/P6, to find the sensor's MOTION pin")
+    ps.add_argument("action", choices=("start", "stop", "show", "diff", "clear"),
+                    help="start: clear and count; show: stop, print and save the run under --label; diff: compare the saved runs; clear: forget them")
+    ps.add_argument("--mode", choices=tuple(PS_MODES), default="connect",
+                    help="start: readonly (only pins the firmware already reads), connect (default: also connect the input buffer of untouched pins "
+                         "for the run; put back on stop / show), pullup (connect with the pull-up on, for an open-drain MOTION output)")
+    ps.add_argument("--label", default="", help="show: name of the run, e.g. moving or idle (diff looks for these)")
+    ps.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into seconds (default 1000)")
+    ps.add_argument("--file", default=PS_RUNS, help=f"where show saves the runs and diff reads them (default {PS_RUNS})")
     stp = sub.add_parser("slamtest", help="guided slam test on the pin logger (ABLODLOCKDBPINLOG): slams, clicks in the air, clicks on the pad, one event per capture, "
                                           "then whether press length or both-buttons-at-once tells a slam from a real click (out/analysis/anti_slam.md)")
     stp.add_argument("--count", type=int, default=10, help="captures per group (default 10)")
@@ -3280,7 +3441,7 @@ def main(argv=None):
                     print(line)
         elif a.cmd == "rxservo" and a.action == "fine":
             if a.state in ("on", "off"):
-                m.rxservo_fine(a.setpoint if a.state == "on" else 0)
+                m.rxservo_fine(a.setpoint if a.state == "on" else 0, a.adaptive and a.state == "on", a.measure and a.state == "on")
             if a.state == "watch":
                 trace = [] if a.raw else None
                 print(fine_watch(m, a.seconds, trace=trace))
@@ -3289,8 +3450,8 @@ def main(argv=None):
             print(m.rxservo_fine_status())
             st = m.rxservo_status()
             print(st)
-            if st["rate_code"] != 0x40:
-                print("note: the fine servo only acts at 4 kHz; this link is at another rate")
+            if st["rate_code"] not in (0x40, 0x80):
+                print("note: the fine servo only acts at 4 and 8 kHz (4 kHz only before v4); this link is at another rate")
         elif a.cmd == "rxservo":
             if a.action != "status":
                 m.rxservo_set(a.action == "on", a.shift if a.action == "on" else 0)
@@ -3334,6 +3495,41 @@ def main(argv=None):
             else:
                 for line in pincfg_text(m.pinlog_dump_cfg()):
                     print(line)
+        elif a.cmd == "pinscan":
+            import json
+            if a.action == "start":
+                n = m.pinscan_start(PS_MODES[a.mode])
+                print(f"counting ({a.mode}: {n} untouched pins connected for the run); move or keep still, no clicks, then "
+                      "`ko1 cfg pinscan show --label moving|idle --rate <your polling rate>`")
+            elif a.action == "stop":
+                m.pinscan_stop()
+                print("stopped; pins restored")
+            elif a.action == "show":
+                conn = pinscan_connected(m.pinscan_read(PS_CNT, PS_STABLE))      # (before the stop, which clears them)
+                m.pinscan_stop()
+                run = pinscan_decode(m.pinscan_read())
+                run.update(label=a.label, rate=a.rate, connected=conn)
+                for line in pinscan_text(run, 1000000.0 / a.rate):
+                    print(line)
+                try:
+                    runs = json.load(open(a.file))["runs"]
+                except (OSError, ValueError, KeyError):
+                    runs = []
+                runs.append(run)
+                json.dump({"runs": runs}, open(a.file, "w"), indent=1)
+                print(f"saved as run {len(runs)} in {a.file}; `ko1 cfg pinscan diff` compares the runs")
+            elif a.action == "diff":
+                try:
+                    runs = json.load(open(a.file))["runs"]
+                except (OSError, ValueError, KeyError):
+                    runs = []
+                for line in pinscan_diff_text(runs):
+                    print(line)
+            else:
+                import os as _os
+                if _os.path.exists(a.file):
+                    _os.remove(a.file)
+                print(f"saved runs cleared ({a.file})")
         elif a.cmd == "slamtest":
             groups = [g.strip() for g in a.groups.split(",") if g.strip()]
             bad = [g for g in groups if g not in SLAM_GROUPS]
