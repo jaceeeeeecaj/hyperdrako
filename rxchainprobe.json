@@ -1,0 +1,93 @@
+{
+ "dongle-map": {
+  "ok": true,
+  "data": {
+   "timer020_shorts": 8,
+   "timer020_inten": 917504,
+   "timer020_cc": [
+    0,
+    0,
+    230,
+    250,
+    19,
+    2,
+    0,
+    0
+   ],
+   "timer020_publish_compare": [
+    0,
+    0,
+    2147483648,
+    2147483649,
+    0,
+    0,
+    0,
+    0
+   ],
+   "timer020_subscribe": {
+    "0x08c": 2147483650,
+    "0x0d0": 2147483650
+   },
+   "dppic020_chen": 3,
+   "radio_0x180_0x1fc": {},
+   "timer020_cc7_samples": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "text": "read: DPPIC020 channels on [0, 1], TIMER020 publish words ['0x0', '0x0', '0x80000000', '0x80000001', '0x0', '0x0', '0x0', '0x0'], CC7 untouched; RADIO 0x180..0x1FC nonzero at [] (which RADIO events those are: check against the nRF54H20 register map before routing one)"
+ },
+ "timer021-registers": {
+  "ok": true,
+  "data": {
+   "readback": [
+    3,
+    5,
+    64000
+   ],
+   "want": [
+    3,
+    5,
+    64000
+   ]
+  },
+  "text": "TIMER021's registers hold what is written"
+ },
+ "timer021-runs": {
+  "ok": true,
+  "data": {
+   "ticks": 1041065,
+   "seconds": 1.041,
+   "mhz": 0.9998
+  },
+  "text": "TIMER021 runs, about 1.000 MHz against the host clock (1.000 expected)"
+ },
+ "dongle-dppi": {
+  "ok": true,
+  "data": {
+   "readback": [
+    2147483658,
+    2147483658
+   ],
+   "capture": 21333,
+   "compare": 21333,
+   "chen_before": 2
+  },
+  "text": "DPPIC020 channel 10 routes on the dongle: TIMER021's compare captured exactly at 21333"
+ },
+ "dongle-dwt": {
+  "ok": true,
+  "data": {
+   "demcr": 0,
+   "dwt_ctrl": 1207959552,
+   "cyccnt": [
+    0,
+    0
+   ]
+  },
+  "text": "the cycle counter exists and is stopped (TRCENA / CYCCNTENA off: enabling it is one write each, not done here)"
+ }
+}

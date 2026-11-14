@@ -29,6 +29,7 @@ Labels as everywhere in this repo: `V` verified in the binary (address or script
 | 9 | [AGENT_TASK_dongle_screen.md](AGENT_TASK_dongle_screen.md) | Receiver app-core (`Cpuapp`) map: the dock's screen and button; idle auto-sleep plus remapping the dock button to a screen on/off toggle | 3 (gate G2) |
 | 10 | [AGENT_TASK_rx_display_layout.md](AGENT_TASK_rx_display_layout.md) | Dock screen layout: drop the CRDRAKO line, MOTION SYNC → PHASE LOCK, CE MODE → channel/quality (mouse + screen-core builds, no Cpurad change); receiver build verifier like the mouse's | 9 |
 | 11 | [AGENT_TASK_rx_abs_correctness.md](AGENT_TASK_rx_abs_correctness.md) | Absolute positions correct end to end: the request (ARC 0, decimated ACKs, coalescing, 50 ms resync) checked against the code; `relink` (dongle baseline forgotten at link-up) and `coalesce` (new motion report merged into the newest queued HID report) built | 3 (gate G2) |
+| 12 | [AGENT_TASK_dongle_display.md](AGENT_TASK_dongle_display.md) | Dock display engine: baked scenes (animation, watch face, widgets bound to live metrics) on the Cpuapp; later a capped host API. **No hot-path or main-interrupt change or load** | 3 (gate G2), 9, 10 |
 
 * **Tasks 1–3 first.** Until the instability is explained, every new feature is tested on a link that may
   glitch for unrelated reasons.

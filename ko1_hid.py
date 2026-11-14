@@ -80,7 +80,7 @@ class _HidrawDevice:
         try:
             self.fd = os.open(path, os.O_RDWR)
         except PermissionError:
-            raise HidOpenError(f"{path}: permission denied. Run `ko1_flash.py udev-rule` for a "
+            raise HidOpenError(f"{path}: permission denied. Run `ko1 fw udev-rule` for a "
                                "udev rule (then replug the mouse), or use sudo.")
         except OSError as e:
             raise HidOpenError(f"{path}: {e.strerror or e}")
@@ -350,9 +350,12 @@ def wait_for_node(vid, pid, timeout, what):
 
 def udev_rule_text():
     if sys.platform.startswith("linux"):
-        return ('# /etc/udev/rules.d/99-crdrako.rules, then: '
-                'sudo udevadm control --reload && sudo udevadm trigger  (and replug the mouse)\n'
-                'KERNEL=="hidraw*", ATTRS{idVendor}=="373e", MODE="0660", TAG+="uaccess"')
+        return ('# Save as /etc/udev/rules.d/70-crdrako.rules (70, not 99: the uaccess tag only works in a file that sorts before 73-seat-late.rules),\n'
+                '# then: sudo udevadm control --reload && sudo udevadm trigger, and replug the mouse / receiver.\n'
+                'KERNEL=="hidraw*", ATTRS{idVendor}=="373e", MODE="0660", TAG+="uaccess"\n'
+                '# uaccess needs systemd-logind or elogind. Without one (or if it still says permission denied), use a group instead of the line above:\n'
+                '#   KERNEL=="hidraw*", ATTRS{idVendor}=="373e", MODE="0660", GROUP="plugdev"\n'
+                '# and: sudo groupadd -f plugdev && sudo usermod -aG plugdev $USER, then log out and in.')
     return ("udev rules are Linux-only; nothing to install on this OS.\n"
             "Windows: no setup, but close the CRDRAKO web panel first.\n"
             "macOS: allow your terminal under Privacy & Security > Input Monitoring if opening fails.")

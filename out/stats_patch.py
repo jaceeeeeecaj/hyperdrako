@@ -184,6 +184,8 @@ CAVE2, CAVE2_END = 0x0E084978, 0x0E084CA4        # copy3 body (unused, retired t
 CAVE3, CAVE3_END = 0x0E083F4E, 0x0E084324        # sensor script D (CE mode); a cave only in the click build, which retires CE mode
 STOCK_END = 0x0E08BCD4                           # the stock mouse image ends here; the rest of its 4 KiB page reads as erased flash (probe, 2026-10-23: 4908 bytes of 0xFF)
 TAIL, TAIL_END = 0x0E08BCE0, 0x0E08C000          # code APPENDED behind the stock image (click build): inside the page the image already ends in
+EXT, EXT_END = 0x0E08C000, 0x0E09F000            # behind that page: written by the bootloader and executable (M, 2026-11-14, spaceprobe: markers at 0x0E08C000,
+                                                 # 0x0E08D000, 0x0E090000, 0x0E09F000 all ran; dump: erased to 0x0E100000). The flasher's 2x-size check allows to ~0x0E0B0A00
 TAIL_FUNCS = ("WDSP", "WEDG", "WSYN", "WSYC", "WCHS", "WSNS", "WLT0", "WLD", "WLTH", "WLTC", "WLTB", "WFLG", "WPTH")                    # functions placed there: only code that first runs on a click (never at start-up, in case the mouse's tail is not executable)
 TAILADDR = {}                                    # name -> address of the functions placed in the tail (filled by _place, for calls between them)
 

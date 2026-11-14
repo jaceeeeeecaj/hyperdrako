@@ -42,6 +42,7 @@ STUBS = {0x0E07B370: 0, 0x0E06E448: 1, 0x0E084E98: 8, 0x0E07D932: 0, 0x0E07D938:
 STUB_NAMES = "k_sem_give, the transport and state queries, the event flags, the two driver tails, the button timer start (k_work_reschedule), k_msgq_put (button event thread)"
 SEND, QUEUE_GET = 0x0E084EA0, 0x0E089328 + 0x14F7A1A4  # the radio queue is not set up in the emulator: what send is given comes back from queue get, so the row builds a real motion frame. Neither is counted
 DATA_FLASH, DATA_RAM = 0x0E08967C, 0x23003858          # .data of the mouse image
+STOCK_END = 0x0E08BCD4                                 # the stock image ends here: .data is never longer (code appended behind it is not .data)
 OPS_TABLE, PAW_DRV = 0x0E086454, 0x23009D24            # the sensor driver's ops table and the object that points at it
 AE8A_DIV, AACB_TPMS = 0x2300AE8A, 0x2300AACB           # report divider, report ticks per ms (4 = 4 kHz)
 TICK_GATES = {0x2300BD2D: 1, 0x2300A8F4: 0, 0x2300BD2C: 0, 0x2300BD23: 0, 0x2300BD22: 0xB7}   # driver up, not suspended, no read in flight, healthy: the tick starts a burst
@@ -116,7 +117,7 @@ class Run:
         fl, ram, n = BLOCK[dev]
         uc.mem_write(ram, buf[fl - base:fl - base + n])
         if dev == "mouse":
-            uc.mem_write(DATA_RAM, buf[DATA_FLASH - base:])
+            uc.mem_write(DATA_RAM, buf[DATA_FLASH - base:STOCK_END - base])
         self.queued, self.sends = None, []
         self.now, self.pending = 0, {}                         # report-timer count (us into the period); capture channel -> reads left before it lands
         uc.hook_add(UC_HOOK_CODE, self._code)

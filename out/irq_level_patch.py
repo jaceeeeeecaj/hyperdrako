@@ -130,8 +130,20 @@ def lock_level(path):
     return lock, vals.count(lock) if lock else 0, total
 
 
+def tail_cave(path):
+    """An image that runs past the proven page (fixed-address blocks behind it, e.g. spaceprobe): the last 8 bytes of the page, when they are still erased.
+    -> (address, 8) or None. The stub then goes there as an in-place edit, inside the proven page."""
+    base, img = ko1_flash.load_hex(path)
+    a = TAIL_END - 8
+    if base + len(img) > TAIL_END and bytes(img[a - base:a - base + 8]) == b"\xff" * 8:
+        return (a, 8)
+    return None
+
+
 def make_spec(path, level, cave=None):
-    """cave = (address, length): free space in a retired script body (out/modbuild.py free_cave), used for the stub only when the tail has no room."""
+    """cave = (address, length): free space in a retired script body (out/modbuild.py free_cave), used for the stub only when the tail has no room.
+    Without one, an image that runs past the proven page uses that page's last 8 erased bytes (tail_cave)."""
+    cave = cave or tail_cave(path)
     if level not in LEVELS:
         if level < 3:
             raise SystemExit("level must be 3..6: the kernel's irq_lock masks hardware levels >= 3 (BASEPRI 0x60); a more urgent level would not be masked and these interrupts call kernel services")
@@ -229,6 +241,7 @@ def locate_any(path, cave=None):
 
 
 def check(inp, out, level, cave=None):
+    cave = cave or tail_cave(inp)
     b0, d0, end0, sites0, ic0, calls0 = locate(inp)
     b1, d1, end1, sites1, ic1, _ = locate_any(out, cave)
     spec = make_spec(inp, level, cave)

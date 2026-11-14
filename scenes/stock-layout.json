@@ -1,0 +1,20 @@
+{
+ "about": "The dock's own look (its 7 px font and label layout) with more on it: live DPI, battery and polling from the dongle, and the mouse's LOD, debounce and sleep settings (fed by the panel or ko1 screen feed).",
+ "elements": [
+  {"type": "text", "name": "DPI label", "x": 8, "y": 1, "font": "stock", "text": "DPI"},
+  {"type": "number", "name": "DPI", "var": "dpi", "x": 127, "y": 1, "font": "stock", "align": "right"},
+  {"type": "text", "name": "Battery label", "x": 8, "y": 10, "font": "stock", "text": "BATTERY"},
+  {"type": "text", "name": "%", "x": 120, "y": 10, "font": "stock", "text": "%"},
+  {"type": "number", "name": "Battery", "var": "battery", "x": 117, "y": 10, "font": "stock", "align": "right"},
+  {"type": "text", "name": "Polling label", "x": 8, "y": 19, "font": "stock", "text": "POLLING RATE"},
+  {"type": "number", "name": "Polling", "var": "polling", "x": 127, "y": 19, "font": "stock", "align": "right"},
+  {"type": "text", "name": "LOD label", "x": 8, "y": 28, "font": "stock", "text": "LOD (0.1 MM)"},
+  {"type": "number", "name": "LOD", "var": "cfg_lod", "x": 127, "y": 28, "font": "stock", "align": "right"},
+  {"type": "text", "name": "Debounce label", "x": 8, "y": 37, "font": "stock", "text": "DEBOUNCE US"},
+  {"type": "number", "name": "Debounce", "var": "cfg_debounce_post", "x": 127, "y": 37, "font": "stock", "align": "right"},
+  {"type": "text", "name": "Sleep label", "x": 8, "y": 46, "font": "stock", "text": "SLEEP MIN"},
+  {"type": "number", "name": "Sleep", "var": "cfg_sleep", "x": 127, "y": 46, "font": "stock", "align": "right"},
+  {"type": "clock", "name": "Time", "x": 8, "y": 55, "font": "stock", "format": "HH:MM:SS"}
+ ],
+ "assets": {}
+}

@@ -255,3 +255,56 @@ check (eager-wake 492, click-core 1824, anti-slam 3223 ...) and every mutation p
 Not verified: anything on hardware; the race where an edge lands in the 3 instructions between the wrapper's test and the stock handler's INTEN
 read (reading of the code: the stock handler then clears the event and dispatches to an unregistered pin, nothing is called; H); sleep (H: the
 tick op's own gates refuse while the sensor is off).
+
+## 13. The CONFIG value was wrong: no build before 2026-11-14 watched P0.09 (M + V, 2026-11-14)
+
+`motion-edge` (plan/17 WP6) re-armed the edge on every read for 20 s (80012 reads counted on the mouse) and received **0 edge interrupts** while moving.
+The stock nrfx config (`0x0E07881A`: `movw r0, #0x1ff0; and.w r0, r0, r6, lsl #4; orr.w r0, r0, sb, lsl #16`; mode `orr #1` separately) puts the
+absolute pin number (port * 32 + pin) in bits 4..12 and the polarity in 16..17. Section 11 assumed PSEL in bits 8..12: `0x00020901` is pin 16 of port 4.
+Correct for P0.09, falling edge: **`0x00020091`**. Consequence: `eager-wake` never did anything on hardware in any build; whatever was felt with it was
+not the eager read. The emulation checks could not see this (the checker used the same constant); `tests/test_motion_edge.py` now ties the value to the
+stock code's layout. Not yet measured with the corrected value.
+
+### Run with the corrected CONFIG (M, 2026-11-15, build 3fcfce2f with ce-static)
+
+Channel 2, CONFIG `0x00020091` (P0.09, falling, event) as written; the MOTION level sampled at each read: low 29512, high 50609 in 20 s (the pin
+toggles); EVENTS_IN of our channel 1 (GPIOTE sees the edges); **0 entries into the IRQ 308 wrapper** in 20 s. So the edge reaches GPIOTE and the
+interrupt never reaches IRQ 308's vector. (The "our INTEN bit clear" of that run was read after the stop command, which clears it: no evidence.) Open:
+is IRQ 308 enabled and pending in the NVIC, does GPIOTE's INTPEND (group 5, +0x35C) show our channel, do button clicks enter the wrapper at all.
+Next build (fe5994d7): GET 0x96 code 0xD6 reads ISER / ISPR of IRQ 308, its priority and INTPEND; the host reads everything while still armed.
+
+### IRQ 308 is off while awake (M + V, 2026-11-15)
+
+Readout while armed (build fe5994d7): our INTENSET bit set, CONFIG right, **NVIC: IRQ 308 not enabled, not pending, priority byte 0x00**; 0 wrapper
+entries. Stock code: `0x0E0699CC` sets 308's priority (`0x0E073814(0x134, 4, 0)`) and enables it (`0x0E0737D0`, ISER); `0x0E0697EC` disables it
+(`0x0E0737EC`, ICER). Priority 0 means the enabling function had not run since power-up: stock uses the GPIOTE interrupt only around sleep (H: the
+wake path); awake, the buttons are not interrupt-driven. **So eager-wake's design (a hook on IRQ 308 while awake) can never fire as built.**
+motion-edge now enables 308 itself for the run only (0xD8: priority = IRQ 418's byte, ISER; 0xD9: ICER), build 834562af. Side effect while on: the
+button channels (3, 4) have their INTEN bits set, so a click runs the stock GPIOTE handler as it does around sleep. Not for production until the
+registered button callbacks are read.
+
+### IRQ 308 is not a connected line on this core (M, 2026-11-15, build 680e5af8, marker 0x92)
+
+The start command wrote IRQ 308's priority byte (= IRQ 418's) and its ISER bit; read back while armed: **not enabled, priority 0x00**. The NVIC
+ignores both writes (RAZ/WI): IRQ 308 is not connected on the radio core, so no GPIOTE130 interrupt can reach this core while it runs (stock's
+enable / disable calls around sleep write to a line that does nothing here, or another core takes the wake). **eager-wake cannot work in any
+interrupt form; drop it from the daily build** (+10 instructions per read for nothing). The edge interrupt for WP6 is impossible the same way.
+
+Replacement for WP6: **strobe mode** (marker 0x93, build f7f43ed8; GET 0x96 0xDA starts it). Each read samples the MOTION level right after its own
+transfer (in WEWI); low = a frame with motion ended in the short window since the transfer released the pin. 544 bits per snapshot; the analyser
+fits the frame period on the contrast of low samples against all samples (low share x F = the window width; previous runs: about 35 %, so ~26 us
+at 75 us frames). At a read period of a whole number of frames (16k at 4 kHz) the sign of the period error cannot be told; 13.3k's 3-read pattern
+tells it.
+
+### First strobe run (M, 2026-11-15, f7f43ed8, fps-fixed=13.3k-b + ce-static, 4 kHz)
+
+31552 reads in 58 snapshots, MOTION low after 35.6 % of transfers (window ~26 us). Folded spectrum: one strong peak at 1704 Hz (x257 over the median),
+so the frame rate is **~13704 fps (72.97 us), 2.7 % faster than the preset's nominal 75 us** (the other alias, 14296, is 7 % off). At 3.43 frames
+per read the frame-to-read offset runs through a ~7-read pattern that comes round every ~0.1 s; the low share per snapshot does not swing (sd 2.0 %
+against 2.1 % by chance). **So at this frame rate the frame phase cannot make multi-second latency blocks; the user's blocks come from elsewhere.**
+The whole-run coherent contrast is low (0.12, against 0.61 for a stable synthetic period): the period wanders over seconds (being measured:
+`motion_phase.py run.json --fps auto`, period per 8-snapshot window).
+Wander (same run, `--fps auto`): whole-run period 72.989 us; per window of 8 snapshots (~3 s each): +95 -283 +47 -154 +223 -223 -728 ppm, range
+**~950 ppm** (window resolution ~67 ppm), and the contrast inside each window is only 0.22..0.33 (0.61 for a stable period): the sensor's frame
+clock wanders by several hundred ppm within seconds. **Q12 answered for this preset:** the frame phase against the read is effectively uniform over
+0..73 us and moves every ~0.1 s; it adds 0..73 us (mean ~36) of latency, as fast jitter, never as multi-second blocks.

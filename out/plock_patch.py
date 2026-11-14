@@ -292,8 +292,9 @@ def start_bytes(broken=None):
     return code
 
 
-CAVES = ((CAVE, CAVE_END), (sp.CAVE2, sp.CAVE2_END), (sp.TAIL, sp.TAIL_END))   # the copy1 and copy3 bodies (both retired: modes 3 and 5 exit), the tail
-REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2, "WEWV": 2, "WEWA": 2, "WEWI": 2}
+CAVES = ((CAVE, CAVE_END), (sp.CAVE2, sp.CAVE2_END), (sp.TAIL, sp.TAIL_END), (sp.EXT, sp.EXT_END))   # the copy1 and copy3 bodies (both retired: modes 3 and 5 exit), the tail, the extension
+# The extension (index 3) takes what does not fit the others: every function falls back to it last, so a selection is no longer limited by the 2.4 KiB of caves.
+REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2, "WEWV": 2, "WEWA": 2, "WEWI": 2, "WPRB": 2, "WPIQ": 2, "WMEV": 3}
 # copy3 for the GET handler, the path and the click core; the TAIL (behind the stock image, proven executable by the click build) only for code whose
 # first run is a click (the edge hook and the report filter, as in the click build); everything else in copy1. Start-up code never falls back to the tail.
 # Placed there on purpose although they can run at start-up: xtal (WXTL/WXCO/WXON/WXOF, the start-up HFXO request) and eager-wake (WEWV, every GPIOTE
@@ -302,15 +303,16 @@ REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLN
 
 def place_functions(funcs, spill=False):
     """funcs(addrs) -> [(name, asm lines)]. Two passes (calls between functions). -> ({cave start: code}, {name: address}).
-    spill: copy1/copy3 code may also fall back to the tail (mutation builds only: they run in emulation and are never flashed, and a mutation can be larger
-    than the code it breaks; the tail then also may run past its 800 proven bytes, which a mutation build never needs to be executable on a mouse)."""
-    caves = CAVES[:2] + ((CAVES[2][0], CAVES[2][1] + 0x400),) if spill else CAVES
+    Each function goes to its preferred region, else the other script body, else the extension (sp.EXT). spill is kept for the callers' signature:
+    since the extension exists, mutation builds (larger than the code they break) need nothing extra."""
+    caves = CAVES
     addrs = {}
     for _ in range(2):
         cur, blobs = {lo: lo for lo, _ in caves}, {lo: b"" for lo, _ in caves}
         for name, lines in funcs(addrs):
             pref = REGION.get(name, 0)
-            for lo, hi in ((caves[pref], caves[1 - pref]) + ((caves[2],) if spill else ()) if pref < 2 else (caves[2],)):   # the preferred body, else the other one when it is full
+            order = (caves[pref], caves[1 - pref], caves[3]) if pref < 2 else (caves[pref], caves[3]) if pref == 2 else (caves[3],)   # preferred, the other body, the extension
+            for lo, hi in order:
                 a = (cur[lo] + 3) & ~3
                 code = sp.assemble(lines, a)
                 if a + len(code) <= hi:

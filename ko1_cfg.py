@@ -756,6 +756,136 @@ class Mouse:
         return {"state": "xtal" if st == 1 else "fll" if st == 0 else f"refused ({st})", "done": st != 1 or (n[7] & 3) == 0,
                 "result": n[8] - 256 if n[8] > 127 else n[8]}
 
+    RLOCK_FIELDS = (("locked", 0, 1), ("off", 1, 1), ("lead_set", 2, 2), ("period", 4, 2), ("slot", 6, 2), ("build_at", 8, 2), ("neg_room", 10, 2), ("blank", 12, 1),
+                    ("hold_run", 13, 1), ("corr_run", 14, 1), ("ticks_per_ms", 15, 1), ("corrections", 16, 2), ("holdovers", 18, 2), ("faults", 20, 2), ("handovers", 22, 2),
+                    ("last_correction", 24, 2), ("poll", 26, 1), ("armed", 27, 1), ("late", 28, 2), ("max_entry", 30, 2))
+
+    def rlock_status(self):
+        """The rlock module's status block (out/rlock_patch.py, STATS + 148..179): state, the timing in effect and the 16-bit counters (wrapping).
+        corrections: periods lengthened or shortened by a measured grid move (about the dongle's stretch rate); holdovers: reads with no frame-build
+        capture since the read before; faults: hand-backs to the stock timer (8 holdovers in a row, a rate change, 32 corrections in a row);
+        handovers: times the read moved onto TIMER021; late: reads whose handler started at or after their frame build (entry delay >= lead: the
+        read missed that build); max_entry: the largest entry delay since power-up, us. Builds before 2026-11-13 evening return plock's bytes (0)
+        for the last two."""
+        raw = b""
+        for code in (0xDE, 0xDF):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] != 16:
+                raise CfgError("the mouse did not answer the rlock status query: it is not running a build with the rlock module")
+            raw += bytes(n[6:22])
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RLOCK_FIELDS}
+        d["last_correction"] -= 65536 if d["last_correction"] > 32767 else 0
+        d["lead"] = 2 * d["build_at"] if d["locked"] else d["lead_set"] or None        # (unlocked with no live lead: the build's rlock.lead)
+        return d
+
+    def motion_edge(self, code):
+        """The motion-edge detector's commands through rlock's GET 0x96 handler (out/modbuild.py MotionEdge, out/rlock_patch.py ME_*): 0xD0..0xD4 the
+        80-byte block in 16-byte chunks, 0xD8 start a snapshot, 0xD9 stop. -> the reply bytes. A build without the module answers a chunk with the
+        stock 1-byte reply, which is refused here."""
+        want = 16 if 0xD0 <= code <= 0xD7 else 1
+        for _ in range(4):                                 # (a reply of another 0x96 request, e.g. a panel polling SQUAL, can arrive instead: ask again)
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                break
+            time.sleep(0.03)
+        if n[3] != want:
+            raise CfgError(f"the mouse did not answer the motion-edge command {code:#x} (reply length {n[3]}, want {want}; bytes {bytes(n[3:12]).hex(' ')}): "
+                           "it is not running a build with the motion-edge module (`--mouse-features=...,rlock,path,eager-wake,motion-edge`; the "
+                           "built file's name contains MEDG). If it is, close any other program talking to the mouse (the web panel, the vendor app) and try again")
+        return bytes(n[6:6 + want])
+
+    def motion_diag(self):
+        """The detector's diagnostics (builds from 2026-11-14 evening: None before): GPIOTE interrupts through eager-wake's wrapper, reads (mode on) that
+        saw the MOTION pin low / high (u16, wrapping), and the live registers: eager-wake's channel (0 none yet, 0xFF none free, else ch + 1), its idle
+        count, the MOTION level now, the layout marker, INTENSET (this core's group), the channel's CONFIG and EVENTS_IN."""
+        try:
+            d, r = self.motion_edge(0xD5), self.motion_edge(0xD7)
+        except CfgError:
+            return None
+        if r[3] not in (0x91, 0x92):
+            return None
+        nv, plo, phi = struct.unpack_from("<HHH", d, 0)
+        inten, cfg, evt = struct.unpack_from("<III", r, 4)
+        out = {"gpiote_irqs": nv, "pin_low_reads": plo, "pin_high_reads": phi, "ch": r[0], "idle": r[1], "pin": r[2], "ver": r[3],
+               "intenset": inten, "config": cfg, "event": evt}
+        try:                                               # (builds from 2026-11-15: the NVIC state of IRQ 308 and VTOR)
+            v = self.motion_edge(0xD6)
+            iser, ispr, pend, ipr = struct.unpack_from("<IIII", v, 0)
+            out.update(nvic_enabled=iser >> (308 % 32) & 1, nvic_pending=ispr >> (308 % 32) & 1, intpend=pend, prio=ipr & 0xFF)
+        except CfgError:
+            pass
+        return out
+
+    def motion_block(self):
+        return b"".join(self.motion_edge(0xD0 + k) for k in range(5))
+
+    def probe(self, op, addr, val=0):
+        """The `probe` module's register peek / poke (out/modbuild.py Probe): op 0 read32, 1 write32 + read back, 2 write8 + read back, 3 two task
+        triggers back to back (addr, val), 4 the TIMER021 interrupt count, 5 two captures back to back and both low halves. Peripheral and system
+        control addresses only. Raises ko1_probe.ProbeLost when no reply comes (the mouse most likely reset on a refused access)."""
+        import ko1_probe as kp
+        self._ptag = getattr(self, "_ptag", 0) % 255 + 1
+        req = pkt(self.t, 11, 1, 0x96, self.profile, op, *struct.pack("<II", addr & 0xFFFFFFFF, val & 0xFFFFFFFF), self._ptag)
+        for _ in range(3):
+            try:
+                n = self.l.xfer(req)
+            except CfgRejected:
+                raise
+            except CfgError as x:
+                raise kp.ProbeLost(str(x)) from None
+            if n[3] == 7 and n[6] == 0x50 and n[12] == self._ptag:
+                if n[7] == 0xEE:
+                    raise kp.Refused(f"the probe refuses op {op} at {addr:#010x} (peripheral and system control addresses only)")
+                return struct.unpack("<I", bytes(n[8:12]))[0]
+            if n[3] == 1:
+                raise CfgError("the mouse does not answer the probe: it is not running a build with the probe module (`--mouse-features=...,probe`)")
+            time.sleep(0.05)                       # a stale reply (another tag): ask again
+        raise kp.ProbeLost("no reply carried this request's tag")
+
+    RULER_FIELDS = (("magic", 0, 4), ("rearms", 4, 2), ("age_rejects", 6, 2), ("samples", 8, 2), ("k16", 10, 2), ("age_min", 12, 2), ("age_max", 14, 2), ("age_last", 16, 2),
+                    ("gap_max", 18, 2), ("long_gaps", 20, 2), ("gap_last_long", 22, 2))
+
+    def rxruler_status(self):
+        """The dongle's ruler (out/rx_ruler_patch.py, group 6 cmd 0x6E): armed (RADIO CRCOK routed to TIMER021), and its RAM block. samples: evaluations
+        that used the hardware arrival; age: the evaluation's distance from the frame's CRCOK, us (min / max since power-up, last); k16: the tracked mean
+        age (1/16 us) that the arrival is moved by, so d keeps v8's meaning; rearms: route set again (after power-up and link restarts); age_rejects:
+        samples refused for an implausible age (a stale capture)."""
+        n = self.l.xfer(pkt(0, 1, 6, 0x6E), rounds=3, poll=5)
+        if n[6] != 0x52:
+            raise CfgError("the dongle does not answer the ruler status: its radio core is not a build with `ruler` (`--dongle-features=+fine,+ruler`)")
+        raw = bytes(n[8:36])                       # (older ruler builds: 20 bytes; the gap fields then read 0)
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RULER_FIELDS}
+        d["armed"], d["ram_ok"] = bool(n[7]), d["magic"] == 0x524C5552
+        return d
+
+    def rxprobe(self, op, addr, val=0):
+        """The dongle's register peek / poke (out/rx_probe_patch.py, dongle feature `rxprobe`): group 6 cmd 0x6D to the radio core, the mouse probe's ops
+        0, 1, 2, 3, 5. Peripheral, system control and DWT addresses only. Raises ko1_probe.ProbeLost when no reply comes (the dongle most likely reset)."""
+        import ko1_probe as kp
+        self._rtag = getattr(self, "_rtag", 0) % 255 + 1
+        req = pkt(0, 10, 6, 0x6D, op, *struct.pack("<II", addr & 0xFFFFFFFF, val & 0xFFFFFFFF), self._rtag)
+        marked = untagged = 0
+        for _ in range(3):
+            try:
+                n = self.l.xfer(req, rounds=3, poll=5)
+            except CfgRejected:
+                raise
+            except CfgError as x:
+                raise kp.ProbeLost(str(x)) from None
+            if n[6] == 0x50:
+                marked += 1
+                if n[12] == self._rtag:
+                    if n[7] == 0xEE:
+                        raise kp.Refused(f"the dongle probe refuses op {op} at {addr:#010x} (peripheral, system control and DWT addresses only)")
+                    return struct.unpack("<I", bytes(n[8:12]))[0]
+                untagged += n[12] == 0
+            time.sleep(0.05)                       # a stale reply (another tag): ask again
+        if not marked:
+            raise CfgError("the dongle does not answer the probe: its radio core is not a build with `rxprobe` (`--dongle-features=+rxprobe`)")
+        if untagged == marked:
+            raise CfgError("the dongle's probe answered without the tag: the request reached it shortened (the application core forwards fewer than 16 bytes)")
+        raise kp.ProbeLost("no reply carried this request's tag")
+
     def plock_errors(self):
         """The lean lock's error log (status field): the signed phase error, us, at the last accepted check, and the min / max since the previous call
         (each call starts a new window). A constant value means a bias between where the lock measures and where it clears; a spread means the slot grid
@@ -2589,6 +2719,166 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+def rxruler_text(a, seconds, b):
+    """Lines for `ko1 cfg rxruler`: the state now (b) and the counters' rates over the window (a -> b)."""
+    per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
+    L = [f"ruler: {'armed (RADIO CRCOK -> TIMER021)' if b['armed'] else 'NOT armed (no evaluation since power-up, or v8 off)'}" + ("" if b["ram_ok"] else "; RAM block not set up yet")]
+    L.append(f"  over {seconds:g} s: samples {per('samples'):.1f}/s on the hardware arrival, age rejects {per('age_rejects'):.1f}/s, re-arms {(b['rearms'] - a['rearms']) & 0xFFFF} (total {b['rearms']})")
+    if b["ram_ok"] and b["samples"]:
+        L.append(f"  evaluation age (CRCOK -> evaluation): last {b['age_last']} us, since power-up {b['age_min']}..{b['age_max']} us, tracked mean {b['k16'] / 16:.1f} us "
+                 "(d is the arrival moved by this mean: the interrupt's spread is no longer in it)")
+    if b["ram_ok"] and b.get("gap_max"):
+        L.append(f"  arrivals: longest gap since power-up {b['gap_max']} us; gaps >= 5 ms: {(b['long_gaps'] - a['long_gaps']) & 0xFFFF} in the window (total {b['long_gaps']}, last "
+                 f"{b['gap_last_long']} us). A long gap here is on the radio side (mouse or air); a host-side gap without one is the dongle -> USB side")
+    if per("age_rejects") > 0.1 * max(per("samples"), 1):
+        L.append("  many age rejects: the capture is often not this frame's CRCOK (a stale one): report it, the servo is starved of samples")
+    return L
+
+
+def rlockstat_text(a, seconds, b):
+    """Lines for `ko1 cfg rlockstat`: the state now (b) and the counters' rates over the window (a -> b)."""
+    per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
+    L = [f"rlock: {'LOCKED on TIMER021' if b['locked'] else 'switched off (stock timer)' if b['off'] else 'not locked (stock timer; waiting for the grid, a 1..8 kHz rate and wireless)'}"]
+    if b["locked"]:
+        L.append(f"  report period {b['period']} us, slot {b['slot']} us, read {b['lead']} us before the frame build (lead setting {b['lead_set'] or 'the build default'}; "
+                 f"limit slot - 32 = {b['slot'] - 32})")
+    L.append(f"  over {seconds:g} s: corrections {per('corrections'):.1f}/s (the dongle's stretches; last {b['last_correction']:+d} us), holdovers {per('holdovers'):.1f}/s, "
+             f"faults {(b['faults'] - a['faults']) & 0xFFFF}, hand-overs {(b['handovers'] - a['handovers']) & 0xFFFF} (total {b['handovers']})")
+    L.append(f"  reads started after their frame build: {per('late'):.1f}/s (they miss it); largest entry delay since power-up {b['max_entry']} us")
+    if b["locked"] and b["period"] == b["slot"] and per("holdovers") > 0:
+        L.append(f"  at one read per slot a late read also costs the next read a holdover: holdovers {per('holdovers'):.1f}/s against late {per('late'):.1f}/s "
+                 "(holdovers well above late = frame builds really missing)")
+    if (b["faults"] - a["faults"]) & 0xFFFF:
+        L.append("  a fault hands the read back to the stock timer until the grid is alive again: expected at a link loss, a rate change, sleep; not in steady motion")
+    return L
+
+
+def save_json(path, obj):
+    """(module level: main() imports json locally further down, which makes the name local to all of it)"""
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=1)
+
+
+def motion_diag_text(a, b):
+    """What the diagnostics say (a at the start of the run, b at the end), for a run that filled no snapshot."""
+    if b is None:
+        return ["  this build has no detector diagnostics (or the old GPIOTE value): flash the build from 2026-11-14 evening (motion-edge, eager-wake fixed)"]
+    d = lambda k: (b[k] - a[k]) & 0xFFFF if a else b[k]
+    ch, cfg = b["ch"], b["config"]
+    L = [f"  build marker {b['ver']:#04x} ({'start enables IRQ 308' if b['ver'] >= 0x92 else 'start does NOT enable IRQ 308: an older build'})"]
+    L += [f"  diagnostics: GPIOTE interrupts through the wrapper {d('gpiote_irqs')} during the run; reads with MOTION low {d('pin_low_reads')}, high {d('pin_high_reads')}"]
+    if ch == 0:
+        L.append("  eager-wake's channel: not allocated yet (no read has armed it)")
+    elif ch == 0xFF:
+        L.append("  eager-wake's channel: the nrfx allocator had no free GPIOTE channel, so nothing is armed (the cause)")
+    else:
+        c = ch - 1
+        pin, port, pol, mode = cfg >> 4 & 0x1F, cfg >> 9 & 0xF, cfg >> 16 & 3, cfg & 3
+        L.append(f"  channel {c} (read while armed): CONFIG {cfg:#010x} = mode {mode} ({'event' if mode == 1 else 'NOT event'}), P{port}.{pin:02d}, polarity "
+                 f"{['none', 'rising', 'falling', 'toggle'][pol]}; INTENSET {b['intenset']:#010x} (our bit {'set' if b['intenset'] >> c & 1 else 'clear'}), "
+                 f"EVENTS_IN {b['event']}; MOTION now {'high' if b['pin'] else 'low'}")
+        if (port, pin) != (0, 9) or mode != 1:
+            L.append("  the channel is not set to P0.09 in event mode: the CONFIG write did not take (or another owner rewrote it)")
+        elif b["event"] and not b["intenset"] >> c & 1:
+            L.append("  the edge event is set but our interrupt is disarmed: the edge comes, the interrupt did not reach the wrapper (or came while disarmed)")
+        elif b["event"] and b["intenset"] >> c & 1:
+            L.append("  event set and interrupt armed, yet the wrapper saw nothing: the GPIOTE interrupt is not delivered to this core on this group (INTEN group 5)")
+    if d("pin_low_reads") and not d("pin_high_reads"):
+        L.append("  MOTION was low at every read: the pin never rises while moving at this frame rate, so there is no falling edge to catch (a level, not an edge)")
+    elif d("pin_high_reads") and not d("pin_low_reads"):
+        L.append("  MOTION was high at every read: the sensor's MOTION output is not seen on P0.09 in this mode")
+    if "intpend" in b:
+        c = b["ch"] - 1 if 1 <= b["ch"] <= 8 else None
+        L.append(f"  NVIC, IRQ 308: {'enabled' if b['nvic_enabled'] else 'NOT enabled'}, {'PENDING' if b['nvic_pending'] else 'not pending'}, priority byte "
+                 f"{b['prio']:#04x}; GPIOTE INTPEND {b['intpend']:#010x}" + (f" (our channel {'pending' if b['intpend'] >> c & 1 else 'not pending'})" if c is not None else ""))
+        if c is not None and b["intpend"] >> c & 1 and not b["nvic_pending"] and b["nvic_enabled"]:
+            L.append("  GPIOTE says our interrupt is pending but IRQ 308 is not: this group's line is not wired to IRQ 308 on this core")
+        if not b["nvic_enabled"] and b["ver"] >= 0x92:
+            L.append("  this build's start wrote IRQ 308's priority and enable bit, and both read back 0: the NVIC ignores them, so IRQ 308 is not a "
+                     "connected line on this core (GPIOTE130's interrupt cannot reach it)")
+        elif not b["nvic_enabled"]:
+            L.append("  IRQ 308 is not enabled in the NVIC on this core: GPIOTE130's interrupt never reaches it (the buttons are not interrupt-driven here)")
+        elif b["nvic_pending"]:
+            L.append("  IRQ 308 is pending but not taken: masked by priority (BASEPRI / a higher handler that never ends) or the core is not taking it")
+    if not d("gpiote_irqs"):
+        L.append("  no GPIOTE interrupt at all reached the wrapper (click a button during the run: a click must count here)")
+    return L
+
+
+def motion_head_text(h0, h, seconds):
+    """Why a run filled no snapshot, from the detector's own counters (the block's first 16 bytes at the start and at the end)."""
+    d = lambda b: {"dm": b[0], "n": b[1], "gap": b[2], "nlk": b[3], "ridx": struct.unpack_from("<I", b, 4)[0]}
+    a, b = d(h0), d(h)
+    reads = (b["ridx"] - a["ridx"]) & 0xFFFFFFFF
+    L = [f"  detector at the end: mode {b['dm']}, {b['n']} entries in the current snapshot, {reads} reads counted while on "
+         f"({reads / seconds:.0f}/s), reads since the last edge {b['gap']}{'+' if b['gap'] == 255 else ''}, edges while rlock was not locked {b['nlk']}"]
+    if reads == 0:
+        L.append("  no read was counted: the per-read part never ran with the mode on (the direct path did not run: wired, or not moving?)")
+    elif b["n"] == 0 and b["nlk"] == 0:
+        L.append("  reads were counted and the edge re-armed every read, but no MOTION edge interrupt arrived at all: the GPIOTE channel for P0.09 "
+                 "never fired (eager-wake's channel not allocated or not delivering), or the MOTION pin never rose between reads")
+    elif b["n"] == 0:
+        L.append("  edges arrived only while rlock was not locked")
+    else:
+        L.append(f"  edges arrived but too few to fill a snapshot of 34 in {seconds:g} s: about one edge per {reads / max(b['n'], 1):.0f} reads")
+    return L
+
+
+def do_motionphase(m, seconds, fps, out=print, sleep=time.sleep, clock=time.monotonic, strobe=True):
+    """`ko1 cfg motionphase`: snapshots of the MOTION edge against the read for `seconds` (the mouse must be moving), then the analysis
+    (work/motion_phase.py). -> the run (R, T, fps, the snapshots as hex, rlock's status before and after), for --raw."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+    import motion_phase as mp
+    a = m.rlock_status()
+    if not a["locked"]:
+        raise CfgError("rlock is not locked (rlockstat): the edge times are only meaningful on TIMER021; move the mouse on a live link and try again")
+    m.motion_block()                                       # (refuses a build without the module before anything is started)
+    out("measuring: move the mouse steadily" + ("" if strobe else "; do not click while it runs (the edge mode switches the GPIOTE interrupt on for the run)"))
+    if strobe:
+        dg = m.motion_diag() if hasattr(m, "motion_diag") else None
+        if dg is not None and dg["ver"] < 0x93:
+            raise CfgError("this build has no strobe mode (build marker below 0x93): flash the current motion-edge build, or use --edges")
+    START, FULL = (0xDA, 4) if strobe else (0xD8, 2)
+    snaps, polls = [], 0
+    h0 = m.motion_edge(0xD0)
+    dg0 = m.motion_diag() if hasattr(m, "motion_diag") else None
+    m.motion_edge(START)
+    head = h0
+    t_end = clock() + seconds
+    try:
+        while clock() < t_end:
+            head = m.motion_edge(0xD0)
+            polls += 1
+            if head[0] == FULL:
+                b = head + b"".join(m.motion_edge(0xD1 + k) for k in range(4))
+                snaps.append(b.hex())
+                m.motion_edge(START)
+            elif head[0] == 0:
+                raise CfgError("the detector stopped by itself (the mouse reset or another host stopped it)")
+            else:
+                sleep(0.002)
+        dg1 = m.motion_diag() if hasattr(m, "motion_diag") else None     # (while still armed: stop clears our interrupt bit)
+    finally:
+        m.motion_edge(0xD9)
+    last = head + b"".join(m.motion_edge(0xD1 + k) for k in range(4))
+    b_ = m.rlock_status()
+    run = {"R": a["period"], "T": a["build_at"], "fps": fps, "seconds": seconds, "polls": polls, "snapshots": snaps, "mode": "strobe" if strobe else "edges",
+           "head_start": h0.hex(), "last_block": last.hex(), "diag_start": dg0, "diag_end": dg1, "rlock_before": a, "rlock_after": b_}
+    if (b_["period"], b_["build_at"]) != (a["period"], a["build_at"]) or not b_["locked"]:
+        out("warning: rlock's period or lead changed during the run (or it lost the lock): the edge times mix two timings")
+    fv = mp.parse_fps(fps)
+    if strobe:
+        for line in mp.strobe_text(mp.analyse_strobe([mp.decode_strobe(bytes.fromhex(h)) for h in snaps], run["R"], fv), fv):
+            out(line)
+        return run
+    for line in mp.text(mp.analyse([mp.decode(bytes.fromhex(h)) for h in snaps], run["R"], run["T"], fv), fv):
+        out(line)
+    if len(snaps) < 3:
+        for line in motion_head_text(h0, last[:16], seconds) + (motion_diag_text(dg0, dg1) if hasattr(m, "motion_diag") else []):
+            out(line)
+    return run
+
+
 def do_plockstat(m, seconds, out=print, sleep=time.sleep):
     """The lean lock's counters twice, `seconds` apart. At 80 ppm a correction every ~50 ms is the drift; many more mean the phase is being thrown off (hops, a period the lock did not set)."""
     a = m.plock_counters()
@@ -3232,6 +3522,33 @@ def build_parser():
     pr.add_argument("ref", nargs="?", choices=("entry", "measure", "learn", "after", "status"), default="status")
     pc = sub.add_parser("plockclk", help="the read timer's 16 MHz source: xtal (fll16m bypass from the crystal, 30 ppm; keeps HFXO on) or fll (open loop, stock); live until the next power-down (newer builds request xtal by themselves at start-up)")
     pc.add_argument("clk", nargs="?", choices=("xtal", "fll", "status"), default="status")
+    rs = sub.add_parser("rlockstat", help="the rlock module (read on the radio-domain timer): state, lead, and corrections / holdovers / faults / hand-overs over a time window")
+    rs.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    mph = sub.add_parser("motionphase", help="the motion-edge detector (diagnostic build): the sensor's frame phase against the read; move the mouse steadily during the run")
+    mph.add_argument("--seconds", type=float, default=10, help="run length (default 10)")
+    mph.add_argument("--fps", required=True, help="the sensor's frame rate in this build: the fps-fixed preset (16k, 8k, 13.3k, 13.3k-b, ...) or frames per second")
+    mph.add_argument("--raw", help="save the run (snapshots and rlock status) as JSON for work/motion_phase.py")
+    mph.add_argument("--edges", action="store_true", help="the edge-interrupt mode (needs IRQ 308, which this core does not take: kept for other hardware); default: strobe")
+    pb = sub.add_parser("probe", help="register peek / poke through the probe module (diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE (one byte) | pair ADDR ADDR | cap2 ADDR ADDR | irqs")
+    pb.add_argument("op", choices=("r", "w", "wb", "pair", "irqs", "cap2", "call"))
+    pb.add_argument("addr", nargs="?", default="0", help="register address (peripherals 0x5xxxxxxx and the system control space 0xE000Exxx only)")
+    pb.add_argument("value", nargs="?", default="0")
+    cp = sub.add_parser("chainprobe", help="the chain-sync ground truth (plan/16 section 8) through the probe module: is TIMER021 usable, does it share the grid's clock, IRQ 41, local DPPI, the bridges, DPPIC133")
+    cp.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    cp.add_argument("--raw", help="save every step's values as JSON")
+    ep = sub.add_parser("edgeprobe", help="tier A (plan/17 WP6 step 5): can the MOTION edge reach TIMER021 in hardware (GPIOTE130 -> DPPIC130 -> IPCT -> DPPIC020)? Probe build; move the mouse while it runs")
+    ep.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    ep.add_argument("--raw", help="save every step's values as JSON")
+    rp = sub.add_parser("rxprobe", help="register peek / poke on the dongle's radio core (dongle feature rxprobe; diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE | pair ADDR ADDR | cap2 ADDR ADDR")
+    rp.add_argument("op", choices=("r", "w", "wb", "pair", "cap2"))
+    rp.add_argument("addr", nargs="?", default="0", help="peripherals 0x5xxxxxxx, system control 0xE000Exxx, DWT 0xE0001xxx")
+    rp.add_argument("value", nargs="?", default="0")
+    rru = sub.add_parser("rxruler", help="the dongle's ruler (fine servo on TIMER021, hardware arrival; dongle feature ruler): armed, samples / rejects per second, evaluation age")
+    rru.add_argument("--seconds", type=float, default=10)
+    sub.add_parser("spaceprobe", help="the spaceprobe build: call each marker function behind the image's last page (does the CPU run code there?)")
+    rcp = sub.add_parser("rxchainprobe", help="the dongle's chain-sync questions (plan/17 WP2) through rxprobe: what stock uses on TIMER020 / DPPIC020 / RADIO, TIMER021, a free local DPPI channel, the DWT")
+    rcp.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    rcp.add_argument("--raw", help="save every step's values as JSON")
     pt = sub.add_parser("plocktrace", help="the lean lock's error log every --every s (last, min, max of the accepted checks): with `plockref measure`, the free-running phase")
     pt.add_argument("--seconds", type=float, default=10)
     pt.add_argument("--every", type=float, default=0.1)
@@ -3630,6 +3947,53 @@ def main(argv=None):
                     ck = m.plock_clock()
             print(f"read clock: {ck['state']}" + ("" if ck["state"] != "xtal" else "  (switched)" if ck["done"] and ck["result"] >= 0 else
                   "  (still pending after 1 s)" if not ck["done"] else f"  (driver error {ck['result']})") + "  (back to xtal at the next power-up on builds with the automatic request)")
+        elif a.cmd == "rlockstat":
+            for line in rlockstat_text(m.rlock_status(), a.seconds, (time.sleep(a.seconds), m.rlock_status())[1]):
+                print(line)
+        elif a.cmd == "motionphase":
+            run = do_motionphase(m, a.seconds, a.fps, strobe=not a.edges)
+            if a.raw:
+                save_json(a.raw, run)
+                print(f"saved {a.raw}")
+        elif a.cmd == "probe":
+            v = m.probe({"r": 0, "w": 1, "wb": 2, "pair": 3, "irqs": 4, "cap2": 5, "call": 6}[a.op], int(a.addr, 0), int(a.value, 0))
+            print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))
+        elif a.cmd == "rxprobe":
+            v = m.rxprobe({"r": 0, "w": 1, "wb": 2, "pair": 3, "cap2": 5}[a.op], int(a.addr, 0), int(a.value, 0))
+            print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))
+        elif a.cmd == "spaceprobe":
+            import ko1_probe as kp
+            for line in kp.space_text(kp.run_space(m.probe)):
+                print(line)
+        elif a.cmd == "rxruler":
+            for line in rxruler_text(m.rxruler_status(), a.seconds, (time.sleep(a.seconds), m.rxruler_status())[1]):
+                print(line)
+        elif a.cmd == "rxchainprobe":
+            import json
+            import ko1_probe as kp
+            res = kp.run_dongle(m.rxprobe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
+        elif a.cmd == "edgeprobe":
+            import json
+            import ko1_probe as kp
+            print("edge probe: keep the mouse moving steadily for the whole run (about 10 s). The ipct-map step triggers each global IPCT channel once; "
+                  "if one is linked to another core, that core sees one event (the mouse may reset: that is then the answer)")
+            res = kp.run_edge(m.probe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
+        elif a.cmd == "chainprobe":
+            import json
+            import ko1_probe as kp
+            res = kp.run(m.probe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
         elif a.cmd == "plocktrace":
             print(f"mode {m.plock_ref()}; t s, last / min / max us of the accepted checks in each interval")
             m.plock_errors()

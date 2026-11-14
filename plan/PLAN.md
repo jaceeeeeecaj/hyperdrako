@@ -27,6 +27,7 @@ emulation before anything is flashed. Everything here is a plan; labels: **V** r
 | 8 | [08-code-space-and-safety.md](08-code-space-and-safety.md) | where new code goes, dead code, feature cuts, flashing rules, recovery | - | - |
 | 9 | [09-tooling-and-tests.md](09-tooling-and-tests.md) | emulation harnesses, checks every piece must pass, Windows setup | - | - |
 | 11 | [11-power-and-clocks.md](11-power-and-clocks.md) | power and clock setup: what the images do (global clock held at 64 MHz, idle is a bare WFI), the G320 experiment | - | - |
+| 16 | [16-chain-sync.md](16-chain-sync.md) | **roadmap (2026-11-11):** one clock from sensor frame to USB poll: L1 grid (fine servo), L1b dongle fast path, L2 read (plock hardening), L3 frame lock, plus the event layer (dropouts, backlog, stolen slots); milestones M0..M5 with gates | 14, 15 | medium to high (L3) |
 
 ## Suggested order
 

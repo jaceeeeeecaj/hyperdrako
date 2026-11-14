@@ -36,11 +36,12 @@ import stats_patch as sp  # noqa: E402
 import plock_patch as pp  # noqa: E402
 import debounce_patch as dp  # noqa: E402
 import abs_patch as ap  # noqa: E402
+import rlock_patch as rl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "path", "eager-wake", "abs", "click-core", "anti-slam")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "click-core", "anti-slam", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -73,6 +74,10 @@ class Module:
     def spec_edits(self, ctx):
         """Ready spec entries (modules that come from a spec file); None = split edits() like any other."""
         return None
+
+    def appended(self, ctx):
+        """[(address, bytes)] placed behind the stock image at fixed addresses (0xFF in between; apply_patch / verify_patch "appended")."""
+        return []
 
     def check(self, ctx, img, F):
         return 0
@@ -248,6 +253,7 @@ class Plock(Module):
     what = "the lean phase lock: read period on CC1, phase held by a timer clear at most once per 65 slot ends, idle and moving alike; live lead / on-off (ko1 cfg lock, lock-lead, plockstat)"
     cost = "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
     mutations = pp.BROKEN
+    options = {"plock.lead": f"the lead at power-up, us: 8..116 in steps of 4 (default {pp.LEAD_DEFAULT}); `ko1 cfg set lock-lead` still changes it live"}
 
     @staticmethod
     def lead(ctx):
@@ -272,7 +278,8 @@ class Plock(Module):
         return [(pp.RADIO_LIT, o(pp.RADIO_LIT, 4), struct.pack("<I", addrs["WRAD"] | 1), "PLOCK:radio_isr_lit", "radio timer interrupt -> WRAD", True),
                 (pp.START_SITE, o(pp.START_SITE, pp.START_END - pp.START_SITE), pp.start_bytes(ctx.broken), "PLOCK:timer_start", "read timer: period on CC1 (SHORTS = COMPARE1_CLEAR), CC0 = CC1 = 1000", False),
                 (pp.SETPER_SITE, o(pp.SETPER_SITE, 4), sp.assemble([f"b.w #{addrs['WPER']:#x}"], pp.SETPER_SITE), "PLOCK:set_period", "set-period body -> WPER", False),
-                (pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WGET']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PLOCK:get96", "GET 0x96 -> WGET (lock commands)", False)]
+                ] + ([] if "probe" in ctx.on else           # (with the probe module its handler owns the site and hands every other length to WGET)
+                     [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WGET']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PLOCK:get96", "GET 0x96 -> WGET (lock commands)", False)])
 
     def check(self, ctx, img, F):
         import random
@@ -413,9 +420,13 @@ class Path(Module):
         return n
 
 
-EW_IDLE, EW_CH = 112, 113                                 # STATS offsets: empty reads in a row; channel + 1 (0 none yet, 0xFF none free)
+EW_IDLE, EW_CH = 136, 137                                 # STATS offsets: empty reads in a row; channel + 1 (0 none yet, 0xFF none free). Not 112, 113 (until 2026-11-12): those are the first bytes of the xtal request's onoff client (plock_patch CLI), which WXCO zeroes at every request
 EW_GPIOTE, EW_INTENSET, EW_INTENCLR, EW_EVT, EW_CFG = 0x5F934000, 0x354, 0x358, 0x100, 0x510      # GPIOTE130; INTEN group 5 = this core's line (IRQ 308)
-EW_CONFIG = 0x00020901                                   # event mode, PSEL 9, port 0, polarity HiToLo: P0.09 = the sensor's MOTION (out/analysis/eager_wake.md 10)
+EW_CONFIG = 0x00020091                                   # event mode, pin 9 of port 0 (P0.09 = the sensor's MOTION, eager_wake.md 10), polarity HiToLo. The pin field is
+                                                         # (port * 32 + pin) << 4 in bits 4..12, as the stock nrfx config writes it (0x0E07881A: `and r0, 0x1FF0, pin << 4`,
+                                                         # polarity << 16, mode |= 1). Until 2026-11-14 this was 0x00020901 (pin read as bits 8..12): P4.16, so no build
+                                                         # before then ever saw the MOTION edge (found by motion-edge: 80000 re-armed reads, 0 edges)
+EW_CFG_SITE = 0x0E07881A                                 # (the stock code the layout is read from; tests/test_motion_edge.py checks it is still there)
 EW_VEC, EW_SHIM = 0x0E067510, 0x0E078C58                # IRQ 308's vector word and the stock shim it holds (r0 = GPIOTE, r1 = driver data, then the nrfx handler)
 EW_ALLOC, EW_INST, EW_NRF_OK = 0x0E078B30, 0x23003B44, 0x0BAD0000    # nrfx channel allocator, the GPIOTE130 instance {base, 1}, its success code
 EW_SPI_BUSY, EW_API = 0x2300AAC7, 0x23009D28             # spi_burst's in-flight flag; [EW_API] = the sensor driver's ops, +0x40 = the tick op
@@ -436,9 +447,300 @@ def _ew_wewi(ctx, addrs):
     n = _ew_idle(ctx)
     moving = [] if br == "nozero" else ["movs r3, #0", f"strb r3, [r2, #{EW_IDLE}]"]
     assert 0 < sp.STATS - (sp.LAT_SAMPLE + 2) < 4096
-    return (_a("r2", sp.STATS) + [f"subw r1, r2, #{sp.STATS - (sp.LAT_SAMPLE + 2):#x}", "ldr r1, [r1]", "cbz r1, ewi"] + moving + ["bx lr",
+    return (_a("r2", sp.STATS) + _me_read(ctx, addrs) + [f"subw r1, r2, #{sp.STATS - (sp.LAT_SAMPLE + 2):#x}", "ldr r1, [r1]", "cbz r1, ewi"] + moving + ["bx lr",
             "ewi:", f"ldrb r3, [r2, #{EW_IDLE}]", "cmp r3, #0xff", "beq ewr", "adds r3, #1", f"strb r3, [r2, #{EW_IDLE}]", f"cmp r3, #{n}", "bne ewr",
             f"b.w #{addrs.get('WEWA', sp.TAIL):#x}", "ewr:", "bx lr"])
+
+
+# motion-edge (diagnostic, WP6 of plan/17; needs rlock, eager-wake, path): the sensor's frame phase against the read. While its mode is on (host: 0xD8),
+# every read re-arms eager-wake's MOTION channel (WEWI -> WEWA) and the edge interrupt stamps TIMER021 (TASKS_CAPTURE[5], CC5, a software capture at
+# interrupt entry: tier B) into a snapshot of ME_NMAX entries (rlock_patch ME_*), then stops until the host reads it and starts the next. No eager read is
+# started while the mode is on. Off (the default after power-up): eager-wake as before, +3 instructions per read and +3 per edge of ours.
+ME_T021, ME_CAP_TASK, ME_CC = rl.T021, 0x54, 0x554
+ME_P0IN = 0x5F938000 + 0xC                                # P0 IN (the stock sleep check reads MOTION there: eager_wake.md 10)
+
+
+def _me_mut(ctx):
+    return ctx.peer[1] if ctx.peer and ctx.peer[0] == "motion-edge" else None
+
+
+def _me_vec(ctx, addrs):
+    """In WEWV after our event is cleared (r0 = STATS): with the mode on, the edge goes to WMEV instead of an eager read."""
+    if "motion-edge" not in ctx.on or _me_mut(ctx) == "tick":
+        return []
+    return [f"ldrb r3, [r0, #{rl.ME_DM}]", "cbz r3, mvo", f"b.w #{addrs.get('WMEV', sp.TAIL):#x}", "mvo:"]    # (not bne.w #abs: keystone encodes it wrongly)
+
+
+def _me_read(ctx, addrs):
+    """At the top of WEWI (r2 = STATS): with the mode on, count the read and re-arm (mode 1) instead of the idle count."""
+    if "motion-edge" not in ctx.on:
+        return []
+    mut = _me_mut(ctx)
+    arm = [] if mut == "noarm" else ["cmp r3, #1", "bne.w mer", f"b.w #{addrs.get('WEWA', sp.TAIL):#x}"]
+    full = [] if mut == "nosfull" else [f"cmp.w r3, #{rl.ME_SBITS}", "bne.w mesx", "movs r3, #4", f"strb r3, [r2, #{rl.ME_DM}]"]
+    strobe = (["mes:", "push {r4, r5}", f"ldrh r3, [r2, #{rl.ME_GAP}]", f"cmp.w r3, #{rl.ME_SBITS}", "bhs.w mesx", "cbnz r3, mes1", f"str r1, [r2, #{rl.ME_FIRST}]",
+               "mes1:"] + _a("r4", ME_P0IN) + ["ldr r4, [r4]", "ubfx r4, r4, #9, #1", "and r5, r3, #7", "lsls r4, r5", "add.w r5, r2, r3, lsr #3",
+               f"ldrb.w ip, [r5, #{rl.ME_ENT}]", "orr.w ip, ip, r4", f"strb.w ip, [r5, #{rl.ME_ENT}]", "adds r3, #1", f"strh r3, [r2, #{rl.ME_GAP}]"] + full
+              + ["mesx:", "pop {r4, r5}", "bx lr"])
+    return ([f"ldrb r3, [r2, #{rl.ME_DM}]", "cmp r3, #0", "beq.w mex", f"ldr r1, [r2, #{rl.ME_RIDX}]", "adds r1, #1", f"str r1, [r2, #{rl.ME_RIDX}]",
+             "cmp r3, #3", "bhs.w mes",
+             f"ldrb r1, [r2, #{rl.ME_GAP}]", "cmp r1, #0xff", "beq.w mey", "adds r1, #1", f"strb r1, [r2, #{rl.ME_GAP}]", "mey:"]
+            + _a("r1", ME_P0IN) + ["ldr r1, [r1]", "ubfx r1, r1, #9, #1", "add.w r1, r2, r1, lsl #1", f"ldrh.w ip, [r1, #{rl.ME_PLO}]",
+                                    "add.w ip, ip, #1", f"strh.w ip, [r1, #{rl.ME_PLO}]"] + arm + ["mer:", "bx lr"] + strobe + ["mex:"])
+
+
+def _me_wmev(br):
+    """The edge, mode on (r0 = STATS; from WEWV, which cleared our event and INTEN bit): mode 1 and locked: capture, store one entry, full at ME_NMAX.
+    Not locked: count. Always ends in the stock shim with r4..r11 and lr untouched."""
+    gap = [] if br == "nogap" else ["movs r3, #0", f"strb r3, [r0, #{rl.ME_GAP}]"]
+    full = [] if br == "nofull" else [f"cmp r1, #{rl.ME_NMAX}", "bne.w mv4", "movs r3, #2", f"strb r3, [r0, #{rl.ME_DM}]"]
+    cap = [] if br == "nocap" else ["movs r3, #1", f"str r3, [r2, #{ME_CAP_TASK:#x}]"]
+    return ([f"ldrb r3, [r0, #{rl.ME_DM}]", "cmp r3, #1", "bne.w mvx", f"ldrb r3, [r0, #{rl.ST}]", "cbnz r3, mvl",
+             f"ldrb r3, [r0, #{rl.ME_NLK}]", "cmp r3, #0xff", "beq.w mvx", "adds r3, #1", f"strb r3, [r0, #{rl.ME_NLK}]", "b.w mvx",
+             "mvl:"] + _a("r2", ME_T021) + cap + [f"ldr.w r3, [r2, #{ME_CC:#x}]", "cmp.w r3, #0x400", "blo.w mv1", "movw r3, #0x3ff",
+             "mv1:", f"ldrb r1, [r0, #{rl.ME_GAP}]", "cmp r1, #63", "bls.w mv2", "movs r1, #63",
+             "mv2:", "orr.w r3, r3, r1, lsl #10", f"ldrb r1, [r0, #{rl.ME_N}]", "cbnz r1, mv3", f"ldr r2, [r0, #{rl.ME_RIDX}]", f"str r2, [r0, #{rl.ME_FIRST}]",
+             "mv3:", "add.w r2, r0, r1, lsl #1", f"strh r3, [r2, #{rl.ME_ENT}]", "adds r1, #1", f"strb r1, [r0, #{rl.ME_N}]"] + full + ["mv4:"] + gap + [
+             "mvx:", f"b.w #{EW_SHIM:#x}"])
+
+
+def me_model_edge(st, locked, cc):
+    """Reference for one edge of ours with the mode on: st = dict(dm, n, gap, nlk, ridx, first, ent[list]) -> the new state and whether CC5 was captured."""
+    st = dict(st, ent=list(st["ent"]))
+    if st["dm"] != 1:
+        return st, False
+    if not locked:
+        st["nlk"] = min(st["nlk"] + 1, 255)
+        return st, False
+    v = min(cc, 0x3FF) | min(st["gap"], 63) << 10
+    if st["n"] == 0:
+        st["first"] = st["ridx"]
+    st["ent"][st["n"]] = v
+    st["n"] += 1
+    if st["n"] == rl.ME_NMAX:
+        st["dm"] = 2
+    st["gap"] = 0
+    return st, True
+
+
+def me_model_read(st, pin=1):
+    """Reference for one read through WEWI with the mode on (pin = the MOTION level in P0 IN): (state, re-armed)."""
+    st = dict(st, ent=list(st["ent"]))
+    st["ridx"] = (st["ridx"] + 1) & 0xFFFFFFFF
+    if st["dm"] >= 3:                                      # strobe: bytes 2..3 = the bit count; entries hold the bits
+        cnt = st["gap"] | st["nlk"] << 8
+        if cnt < rl.ME_SBITS:
+            if cnt == 0:
+                st["first"] = st["ridx"]
+            if pin:
+                w, b = divmod(cnt, 16)
+                st["ent"][w] |= 1 << b
+            cnt += 1
+            st["gap"], st["nlk"] = cnt & 0xFF, cnt >> 8
+            if cnt == rl.ME_SBITS:
+                st["dm"] = 4
+        return st, False
+    st["gap"] = min(st["gap"] + 1, 255)
+    k = "phi" if pin else "plo"
+    st[k] = (st.get(k, 0) + 1) & 0xFFFF
+    return st, st["dm"] == 1
+
+
+def me_model_cmd(st, code):
+    """Reference for a GET 0x96 code: (state, reply bytes or None for not ours, INTENCLR written)."""
+    st = dict(st, ent=list(st["ent"]))
+    if code == 0xD8:
+        st.update(n=0, gap=0, dm=1)
+        return st, bytes([1]), False
+    if code == 0xDA:
+        st.update(n=0, gap=0, nlk=0, dm=3, ent=[0] * rl.ME_NMAX)
+        return st, bytes([1]), False
+    if code == 0xD9:
+        was = st["dm"]
+        st["dm"] = 0
+        return st, bytes([0]), bool(was)
+    if 0xD0 <= code < 0xD0 + rl.ME_CHUNKS:
+        return st, (me_pack(st) + me_diag(st) + bytes(10))[16 * (code - 0xD0):16 * (code - 0xD0) + 16], False
+    return st, None, False
+
+
+def me_pack(st):
+    b = bytes([st["dm"], st["n"], st["gap"], st["nlk"]]) + struct.pack("<II", st["ridx"], st["first"]) + b"".join(struct.pack("<H", v) for v in st["ent"])
+    return b + bytes(rl.ME_END - len(b))
+
+
+def me_diag(st):
+    return struct.pack("<HHH", st.get("nv", 0), st.get("plo", 0), st.get("phi", 0))
+
+
+def me_unpack(b):
+    return {"dm": b[0], "n": b[1], "gap": b[2], "nlk": b[3], "ridx": struct.unpack_from("<I", b, 4)[0], "first": struct.unpack_from("<I", b, 8)[0],
+            "ent": [struct.unpack_from("<H", b, rl.ME_ENT + 2 * k)[0] for k in range(rl.ME_NMAX)],
+            **({"nv": struct.unpack_from("<H", b, rl.ME_NV)[0], "plo": struct.unpack_from("<H", b, rl.ME_PLO)[0], "phi": struct.unpack_from("<H", b, rl.ME_PHI)[0]}
+               if len(b) >= rl.ME_PHI + 2 else {})}
+
+
+def me_check(ctx, img, F, steps=2500, seed=43, strobe=None):
+    """Both sequences: edge mode only, then edges and strobe mixed."""
+    if strobe is None:
+        return _me_check(ctx, img, F, steps, seed, False) + _me_check(ctx, img, F, 2 * steps, seed + 1, True)
+    return _me_check(ctx, img, F, steps, seed, strobe)
+
+
+def _me_check(ctx, img, F, steps, seed, strobe):
+    """WEWV, WEWI and WRGT on the real code, as one random sequence of reads (with and without motion), edges of ours (delivered only while our INTEN bit
+    is set, as the hardware does), commands (start, stop, the five chunks, a code that is not ours) and the lock going on and off, against me_model_*
+    and ew_model_arm with the state carried from step to step. Every edge ends in the stock shim with r4..r11 and lr intact and never calls the tick op
+    while the mode is on; no write outside the block, eager-wake's two bytes and the packet."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng, a, G, n_ok = random.Random(seed), ctx.addrs, EW_GPIOTE, 0
+    PKT, TICK, B = 0x23020000, 0x23021101, sp.STATS
+    nidle = _ew_idle(ctx)
+    e = pp.Emu(img)
+    e.allowed = [(B, B + rl.ME_PHI + 2), (B + EW_IDLE, B + EW_CH + 1), (PKT, PKT + 0x40), (0x2302E000, 0x23030000)]
+    e.uc.mem_write(TICK - 1, b"\x70\x47")
+    e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+    e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200))
+    e.uc.mem_write(EW_SHIM, b"\x70\x47")
+    e.uc.mem_write(rl.SQUAL_POST & ~1, b"\x70\x47")          # (the stock reply of a code that is not ours: not what is checked here)
+    hits = []
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: hits.append("tick"), begin=TICK - 1, end=TICK - 1)
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: hits.append(("shim", [uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in range(4, 12)],
+                                                                       uc.reg_read(C.UC_ARM_REG_LR))), begin=EW_SHIM, end=EW_SHIM)
+    ch = rng.randrange(1, 9)
+    st = {"dm": 0, "n": 0, "gap": 0, "nlk": 0, "ridx": rng.getrandbits(32), "first": 0, "ent": [0] * rl.ME_NMAX,
+          "nv": rng.getrandbits(16), "plo": rng.getrandbits(16), "phi": 0xFFFF}
+    idle, armed, locked = 0, False, True
+    e.uc.mem_write(B, me_pack(st) + me_diag(st))
+    e.uc.mem_write(B + EW_IDLE, bytes([idle, ch]))
+    e.uc.mem_write(B + rl.ST, b"\x01")
+    bit = 1 << (ch - 1)
+    for k in range(steps):
+        r = rng.random()
+        e.periph, hits[:] = [], []
+        e.uc.mem_write(G + EW_INTENSET, struct.pack("<I", bit if armed else 0))
+        if r < 0.01:
+            locked = not locked
+            e.uc.mem_write(B + rl.ST, bytes([1 if locked else 0]))
+            continue
+        if r < 0.45:                                       # a read
+            word = rng.choice((0, 0x10001, 0x20000, 0))
+            pin = rng.getrandbits(1)
+            e.uc.mem_write(ME_P0IN, struct.pack("<I", rng.getrandbits(32) & ~0x200 | pin << 9))
+            e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+            e.run(a["WEWI"], {})
+            if st["dm"]:
+                st, rearm = me_model_read(st, pin)
+                w_arm = rearm or armed                     # (a read that does not arm leaves an earlier arming as it is)
+            else:
+                idle, _, _, w = ew_model_arm(word, idle, ch, nidle, (True, 0))
+                w_arm = w is not None or armed
+            what = f"read (word {word:#x})"
+        elif r < 0.9:                                      # an edge (of ours if armed, else another channel's interrupt)
+            st["nv"] = (st["nv"] + 1) & 0xFFFF
+            if not armed:
+                e.uc.mem_write(G + EW_EVT + 4 * (ch - 1), struct.pack("<I", 0))
+                regs = {f"r{j}": 0x1000 * j + 7 for j in range(4, 12)}
+                e.run(a["WEWV"], regs)
+                shim = [h for h in hits if isinstance(h, tuple)]
+                if len(shim) != 1 or shim[0][1] != [regs[f"r{j}"] for j in range(4, 12)] or "tick" in hits:
+                    F(f"motion-edge step {k}: another channel's interrupt did not go straight to the stock shim")
+                w_arm, what = False, "another channel's interrupt"
+                sets = clrs = []
+                got_st = me_unpack(bytes(e.uc.mem_read(B, rl.ME_PHI + 2)))
+                if got_st != st or e.periph or e.stray or e.faults:
+                    F(f"motion-edge step {k}, {what}: state {got_st} want {st}; writes {e.periph[:3]} {e.stray[:2]} {e.faults[:1]}")
+                    return n_ok
+                n_ok += 1
+                continue
+            cc = rng.choice((rng.randrange(0, 1000), rng.randrange(0, 260), 0x400 + rng.randrange(100)))
+            e.uc.mem_write(rl.T021 + ME_CC, struct.pack("<I", cc))
+            e.uc.mem_write(G + EW_EVT + 4 * (ch - 1), struct.pack("<I", 1))
+            regs = {f"r{j}": 0x1000 * j + 7 for j in range(4, 12)}
+            e.run(a["WEWV"], regs)
+            shim = [h for h in hits if isinstance(h, tuple)]
+            if len(shim) != 1 or shim[0][1] != [regs[f"r{j}"] for j in range(4, 12)] or shim[0][2] != 0x2303F001:
+                F(f"motion-edge step {k}: the edge did not end once in the stock shim with r4..r11 and lr intact ({len(shim)})")
+            w_tick = 0
+            if st["dm"]:
+                st, capd = me_model_edge(st, locked, cc)
+            else:
+                idle, capd, w_tick = 0, False, 1
+            if hits.count("tick") != w_tick:
+                F(f"motion-edge step {k}: tick op called {hits.count('tick')} times, want {w_tick} (mode {st['dm']})")
+            caps = [v for x, v in e.periph if x == rl.T021 + ME_CAP_TASK]
+            if caps != ([1] if capd else []):
+                F(f"motion-edge step {k}: TASKS_CAPTURE[5] {caps}, want {[1] if capd else []}")
+            w_arm = False
+            what = f"edge (cc {cc})"
+        else:                                              # a command
+            if st["dm"] in (1, 3) and rng.random() < (0.8 if st["dm"] == 1 else 0.998):       # (rarely while a snapshot fills, so snapshots do fill)
+                continue
+            code = 0xDA if st["dm"] == 4 and rng.random() < 0.3 else 0xD8 if st["dm"] == 2 and rng.random() < 0.3 else rng.choice((0xDA,) * (2 if strobe else 0) + (0xD8, 0xD9, 0xD0, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD7, 0xFA, 0xD0, 0xD4))   # (the host: restarts once full)
+            e.uc.mem_write(PKT, bytes([0, 0, 0, 2, 0, 0, 0, code]) + bytes(24))
+            ipr418 = rng.choice((0x60, 0x80, 0xE0))
+            e.uc.mem_write(0xE000E400 + rl.IRQ_RT, bytes([ipr418]))
+            e.uc.mem_write(0xE000E400 + rl.ME_IRQ, b"\x00")
+            if code == 0xD7:                               # the live registers: what the hardware holds now
+                for x in (G + EW_INTENSET, G + EW_CFG + 4 * (ch - 1), G + EW_EVT + 4 * (ch - 1), ME_P0IN):
+                    if rng.random() < 0.5:
+                        e.uc.mem_write(x, struct.pack("<I", rng.getrandbits(32)))
+                rd = lambda x: struct.unpack("<I", bytes(e.uc.mem_read(x, 4)))[0]
+                w_regs = (bytes([ch, idle, rd(ME_P0IN) >> 9 & 1, rl.ME_VER]) + struct.pack("<III", rd(G + EW_INTENSET), rd(G + EW_CFG + 4 * (ch - 1)),
+                                                                                           rd(G + EW_EVT + 4 * (ch - 1))))
+                armed = bool(rd(G + EW_INTENSET) & bit)
+            e.run(a["WRGT"], {"r4": PKT})
+            r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
+            got = bytes(e.uc.mem_read(PKT + 6, 16))
+            st2, rep, clr = me_model_cmd(st, code)
+            rep = w_regs if code == 0xD7 else rep
+            nv = [(x, v) for x, v in e.periph if 0xE000E000 <= x < 0xE000F000]
+            w_nv = ([(0xE000E400 + rl.ME_IRQ, ipr418), (0xE000E100 + 4 * (rl.ME_IRQ // 32), 1 << rl.ME_IRQ % 32)] if code == 0xD8 else
+                    [(0xE000E180 + 4 * (rl.ME_IRQ // 32), 1 << rl.ME_IRQ % 32)] if code == 0xD9 and st["dm"] else [])
+            if nv != w_nv:
+                F(f"motion-edge step {k}: code {code:#x} NVIC writes {[(hex(x), hex(v)) for x, v in nv]}, want {[(hex(x), hex(v)) for x, v in w_nv]}")
+                return n_ok
+            e.periph = [(x, v) for x, v in e.periph if not 0xE000E000 <= x < 0xE000F000]
+            if rep is not None:
+                if r3 != len(rep) or got[:len(rep)] != rep:
+                    F(f"motion-edge step {k}: code {code:#x} reply {r3} {got[:r3].hex()}, want {len(rep)} {rep.hex()}")
+                st = st2
+            w_arm = False if clr else armed
+            what = f"command {code:#x}"
+        sets = [v for x, v in e.periph if x == G + EW_INTENSET]
+        clrs = [v for x, v in e.periph if x == G + EW_INTENCLR]
+        armed = (armed or bool(sets)) and not (clrs and not sets)
+        if sets and sets != [bit] or clrs and clrs != [bit]:
+            F(f"motion-edge step {k}, {what}: INTENSET {sets} INTENCLR {clrs}, our bit is {bit:#x}")
+        others = [hex(x) for x, v in e.periph if x not in (G + EW_INTENSET, G + EW_INTENCLR, G + EW_EVT + 4 * (ch - 1), rl.T021 + ME_CAP_TASK)]
+        got_st = me_unpack(bytes(e.uc.mem_read(B, rl.ME_PHI + 2)))
+        got_idle = e.uc.mem_read(B + EW_IDLE, 1)[0]
+        if armed != w_arm or got_st != st or got_idle != idle or others or e.stray or e.faults:
+            F(f"motion-edge step {k}, {what}: state {got_st} want {st}; idle {got_idle} want {idle}; armed {armed} want {w_arm}; "
+              f"other writes {others[:3]} {e.stray[:2]} {e.faults[:1]}")
+            return n_ok
+        n_ok += 1
+    return n_ok
+
+
+class MotionEdge(Module):
+    name, cave = "motion-edge", True
+    what = ("the sensor's frame phase against the read (diagnostic, plan/17 WP6; needs rlock, eager-wake, path): with its mode on (`ko1 cfg motionphase`), every "
+            "read re-arms the MOTION edge and the edge is stamped on TIMER021 (CC5, at interrupt entry) into 34-entry snapshots the host reads and restarts; "
+            "work/motion_phase.py fits the frame period error, the edge-to-read offset and its spread. Off after power-up; no eager read while on")
+    cost = "mode off: every read +3 (the mode test in the direct path), every edge of ours +3; mode on (measurement only): one GPIOTE interrupt per read"
+    mutations = ("nocap", "nofull", "nogap", "tick", "noarm", "nostopclr", "chunk", "noirq", "nosfull", "noclear")
+
+    def functions(self, ctx, addrs):
+        return [("WMEV", _me_wmev(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        return []
+
+    def check(self, ctx, img, F):
+        return me_check(ctx, img, F)
 
 
 class EagerWake(Module):
@@ -454,10 +756,11 @@ class EagerWake(Module):
         br = ctx.broken
         clr = [] if br == "noclr" else ["movs r3, #1", "lsls r3, r1", f"str.w r3, [r2, #{EW_INTENCLR:#x}]"]
         guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
-        wewv = (_a("r0", sp.STATS) + [f"ldrb r1, [r0, #{EW_CH}]", "subs r1, #1", "cmp r1, #8", "bhs.w ewvs"] + _a("r2", EW_GPIOTE) + [
+        wewv = (_a("r0", sp.STATS) + (["ldrh r1, [r0, #%d]" % rl.ME_NV, "adds r1, #1", "strh r1, [r0, #%d]" % rl.ME_NV] if "motion-edge" in ctx.on else [])
+                + [f"ldrb r1, [r0, #{EW_CH}]", "subs r1, #1", "cmp r1, #8", "bhs.w ewvs"] + _a("r2", EW_GPIOTE) + [
                 f"ldr.w r3, [r2, #{EW_INTENSET:#x}]", "lsrs r3, r1", "lsls r3, r3, #31", "beq.w ewvs",
                 "add.w r3, r2, r1, lsl #2", f"ldr.w ip, [r3, #{EW_EVT:#x}]", "cmp.w ip, #0", "beq.w ewvs",
-                "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + [
+                "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + _me_vec(ctx, addrs) + [
                 "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + guard + [
                 "push {r4, lr}", f"sub.w r3, r0, #{sp.STATS - EW_API:#x}", "ldr r3, [r3]", "cbz r3, ewvn", "ldr r3, [r3, #0x40]", "cbz r3, ewvn", "blx r3",
                 "ewvn:", "pop {r4, lr}",
@@ -600,6 +903,256 @@ def ew_check(ctx, img, F):
               f"INTENSET {arms} want {w_arm}, events cleared {evts}, allocs {len(allocs)}, other {others[:3]} {e.stray[:2]} {e.faults[:1]}")
         n_ok += 1
     return n_ok
+
+
+# probe: a register peek / poke for the chain-sync ground truth (plan/16 section 8). The questions are of the kind "may this core touch that register"
+# (TIMER021, DPPIC020 / 130 / 133, the IPCT and PPIB bridges, IRQ 41), which emulation cannot answer; with a generic command the host scripts every probe
+# and a new question needs no new flash. Diagnostic: never in a default selection; an access the system controller refuses may fault and reset the mouse
+# (that is then the answer; nothing is written to flash).
+# GET group 1 cmd 0x96, request length 11: [7] op, [8..11] address (LE), [12..15] value (LE), [16] a tag. Reply length 7: [6] 'P', [7] op (0xEE refused),
+# [8..11] result, [12] the tag (the host resends on a bad reply: the tag tells a stale reply from this request's).
+#   0 read32      1 write32, then read back      2 write8, then read back (an NVIC priority byte)
+#   3 pair: with interrupts off, write 1 to address and then to value (two task registers, back to back: a capture of two timers)
+#   4 the number of TIMER021 interrupts taken (IRQ 41 through the software ISR table, whose entry 41 is the handler below)
+#   5 capture pair: as 3 on two TASKS_CAPTURE registers, then both CC registers (task + 0x500) read at once, still with interrupts off:
+#     result = low 16 bits of the first | low 16 bits of the second << 16 (stock captures into TIMER020's CC7 too, so a later read could be another capture)
+# Addresses: peripherals (0x5xxxxxxx) and the system control space (0xE000Exxx) only; never RAM or flash.
+PRB_LEN, PRB_MARK, PRB_BAD, PRB_CNT = 11, 0x50, 0xEE, 140          # PRB_CNT: STATS offset of the interrupt count (u32; 136..175 is used by no module)
+PRB_TIMER021, PRB_IRQ, PRB_SWISR, PRB_SPURIOUS = 0x53029000, 41, 0x0E08A6A0, 0x0E07E737   # software ISR table: 471 x {arg, isr}; a free entry holds the spurious handler
+
+
+def _prb_le32(r, off):
+    L = [f"ldrb {r}, [r4, #{off}]"]
+    for k in (1, 2, 3):
+        L += [f"ldrb r0, [r4, #{off + k}]", f"orr.w {r}, {r}, r0, lsl #{8 * k}"]
+    return L
+
+
+def prb_wprb(wget, broken=None, marks=()):
+    guard = [] if broken == "noguard" else ["lsrs r0, r1, #28", "cmp r0, #5", "beq.w gok", "lsrs r0, r1, #12", "movw r3, #0xe", "movt r3, #0xe", "cmp r0, r3", "bne.w bad", "gok:"]
+    chain = (["pop {r4, r5, r6, lr}", f"b.w #{wget:#x}"] if wget else
+             ([] if broken == "nochain" else [f"bl #{sp.SQUAL_POST:#x}"]) + _a("r3", sp.SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
+    return (["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]", f"cmp r0, #{PRB_LEN}", "bne.w chain", "ldrb r5, [r4, #7]"] + _prb_le32("r1", 8) + _prb_le32("r2", 12)
+            + ["cmp r5, #4", "beq.w cnt"] + (["cmp r5, #6", "beq.w opc"] if marks else []) + guard
+            + ["cmp r5, #0", "beq.w oprd", "cmp r5, #1", "beq.w opw", "cmp r5, #2", "beq.w opb", "cmp r5, #3", "beq.w oppr", "cmp r5, #5", "bne.w bad",
+               "oppr:", "lsrs r0, r2, #28", "cmp r0, #5", "bne.w bad", "cmp r5, #5", "bne.w pgo", "lsrs r0, r1, #28", "cmp r0, #5", "bne.w bad", "pgo:",
+               "movs r0, #1", "cpsid i", "str r0, [r1]", "str r0, [r2]", "movs r0, #0", "cmp r5, #5", "bne.w ppe",
+               "ldr.w r0, [r1, #0x500]", "ldr.w r3, [r2, #0x500]", "uxth r0, r0", "orr.w r0, r0, r3, lsl #16", "ppe:", "cpsie i", "b.w rep",
+               "opw:", "str r2, [r1]", "oprd:", "ldr r0, [r1]", "b.w rep",
+               "opb:", "strb r2, [r1]", "ldrb r0, [r1]", "b.w rep",
+               "cnt:"] + _a("r1", sp.STATS + PRB_CNT) + ["ldr r0, [r1]", "b.w rep"]
+            + (["opc:"] + [x for k, m in enumerate(marks) for x in _a("r0", m) + ["cmp r1, r0", f"beq.w opc{k}"]] + ["b.w bad"]
+               + [x for k, m in enumerate(marks) for x in [f"opc{k}:"] + _a("r1", m | (0 if broken == "nothumb" else 1)) + ["blx r1", "b.w rep"]] if marks else [])
+            + [
+"bad:", f"movs r5, #{PRB_BAD}", "movs r0, #0",
+               "rep:", f"movs r3, #{PRB_MARK}", "strb r3, [r4, #6]", "strb r5, [r4, #7]", "strb r0, [r4, #8]", "lsrs r0, r0, #8", "strb r0, [r4, #9]",
+               "lsrs r0, r0, #8", "strb r0, [r4, #10]", "lsrs r0, r0, #8", "strb r0, [r4, #11]", "ldrb r3, [r4, #16]", "strb r3, [r4, #12]", "movs r3, #7", "pop {r4, r5, r6, pc}",
+               "chain:"] + chain)
+
+
+def prb_wpiq(broken=None):
+    """IRQ 41 (r0 = the table's argument, TIMER021): clear the eight compare events (an event left set would re-enter for ever), count."""
+    clr = [] if broken == "noclr" else ["movs r1, #0", "add.w r2, r0, #0x140", "movs r3, #8", "pql:", "str r1, [r2], #4", "subs r3, #1", "bne pql"]
+    return clr + _a("r2", sp.STATS + PRB_CNT) + ["ldr r1, [r2]", "adds r1, #1", "str r1, [r2]", "bx lr"]
+
+
+def spc_value(a):
+    """What the spaceprobe marker at `a` returns: 0x5A in the top byte, then bits 8..31 of its address."""
+    return 0x5A000000 | (a >> 8) & 0xFFFFFF
+
+
+def prb_model(op, addr, val, mem, cnt, marks=()):
+    """-> (reply op, result, [(address, value, size)] writes). mem(address, size) = what a read returns after the writes."""
+    periph = addr >> 28 == 5
+    if op == 4:
+        return 4, cnt, []
+    if op == 6 and marks:
+        return (6, spc_value(addr), []) if addr in marks else (PRB_BAD, 0, [])
+    if not (periph or addr >> 12 == 0xE000E) or op > 5 or (op in (3, 5) and val >> 28 != 5) or (op == 5 and not periph):
+        return PRB_BAD, 0, []
+    if op == 0:
+        return 0, mem(addr, 4), []
+    if op == 1:
+        return 1, val, [(addr, val, 4)]
+    if op == 2:
+        return 2, val & 0xFF, [(addr, val & 0xFF, 1)]
+    return op, 0 if op == 3 else (mem(addr + 0x500, 4) & 0xFFFF) | (mem(val + 0x500, 4) & 0xFFFF) << 16, [(addr, 1, 4), (val, 1, 4)]
+
+
+class Probe(Module):
+    name, cave, retires = "probe", True, False
+    what = ("register peek / poke for the chain-sync ground truth (plan/16 section 8; diagnostic): GET 0x96 of length 11 reads or writes a peripheral or system "
+            "control register, triggers two tasks (or captures two timers) back to back, or reads the TIMER021 interrupt count; `ko1 cfg probe`, `ko1 cfg chainprobe`. Code in the tail")
+    cost = "+0 on every hot path (a command handler; one software-ISR-table entry for IRQ 41, which stock never enables)"
+    mutations = ("noguard", "noclr", "nochain", "nothumb")
+
+    def functions(self, ctx, addrs):
+        wget = addrs.get("WGET", pp.TAIL_DEFAULT) if "plock" in ctx.on else None
+        return [("WPRB", prb_wprb(wget, ctx.broken, SPC_MARKS if "spaceprobe" in ctx.on else ())), ("WPIQ", prb_wpiq(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        o, ent = ctx.old, PRB_SWISR + 8 * PRB_IRQ
+        if o(ent, 8) != struct.pack("<II", 0, PRB_SPURIOUS):
+            sys.exit("probe: software ISR table entry 41 is not the spurious handler")
+        return [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WPRB']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PROBE:get96", "GET 0x96 -> WPRB (length 11: the probe; else the lock commands or stock)", False),
+                (ent, o(ent, 8), struct.pack("<II", PRB_TIMER021, addrs["WPIQ"] | 1), "PROBE:swisr41", "software ISR table entry 41 (TIMER021): {timer, WPIQ}", True)]
+
+    def check(self, ctx, img, F):
+        return prb_check(ctx, img, F)
+
+
+# spaceprobe (diagnostic; needs probe): is flash behind the page the stock image ends in written by the bootloader and executable? A small function at each
+# address of SPC_MARKS returns spc_value(address); probe op 6 calls exactly those addresses (any other is refused). The survey of 2026-11-14 read 0xFF from
+# 0x0E08C000 to 0x0E100000 (`ko1 fw dump`); the last mark stays under the flasher's twice-the-stock-size check.
+SPC_MARKS = (0x0E08C000, 0x0E08D000, 0x0E090000, 0x0E09F000)
+
+
+def spc_block(a, broken=None):
+    v = spc_value(a) ^ (1 if broken == "value" else 0)
+    code = sp.assemble([f"movw r0, #{v & 0xFFFF:#x}", f"movt r0, #{v >> 16:#x}", "bx lr"], a)
+    return code + b"SPACE" + bytes([a >> 12 & 0xFF]) + b"\x00" * (32 - len(code) - 6)
+
+
+class SpaceProbe(Module):
+    name, cave, retires = "spaceprobe", False, False
+    what = ("flash beyond the stock image's last page (diagnostic; needs probe): 32-byte marker functions at 0x0E08C000, 0x0E08D000, 0x0E090000 and 0x0E09F000; "
+            "the flasher's verify and `ko1 fw dump` show whether the bootloader wrote them, `ko1 cfg spaceprobe` (probe op 6) whether they run")
+    cost = "+0 (blocks nothing calls except probe op 6)"
+    mutations = ("value",)
+
+    def appended(self, ctx):
+        return [(a, spc_block(a, ctx.broken)) for a in SPC_MARKS]
+
+    def check(self, ctx, img, F):
+        n = 0
+        for a in SPC_MARKS:
+            if bytes(img[a - IMAGE_BASE:a - IMAGE_BASE + 32]) != spc_block(a):
+                F(f"spaceprobe: the block at {a:#x} is not the marker")
+            e = pp.Emu(img)
+            e.run(a | 1, {})
+            import unicorn.arm_const as C
+            if e.uc.reg_read(C.UC_ARM_REG_R0) != spc_value(a) or e.faults or e.stray:
+                F(f"spaceprobe: the marker at {a:#x} returns {e.uc.reg_read(C.UC_ARM_REG_R0):#x}, want {spc_value(a):#x}")
+            n += 1
+        return n
+
+
+def prb_check(ctx, img, F):
+    """WPRB and WPIQ on the real code against prb_model: every op on allowed and refused addresses (no write outside the model's, RAM untouched), the reply,
+    other request lengths handed on unchanged (to WGET with plock, the stock reply without), the interrupt handler, the two hook sites."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng, a, n = random.Random(7), ctx.addrs, 0
+    PKT, plock = 0x23020000, "plock" in ctx.on
+    if bytes(img[pp.GET_SITE - IMAGE_BASE:pp.GET_SITE - IMAGE_BASE + 6]) != sp.assemble([f"bl #{a['WPRB']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE):
+        F("probe: the GET 0x96 site does not call WPRB")
+    ent = PRB_SWISR + 8 * PRB_IRQ - IMAGE_BASE
+    if struct.unpack("<II", bytes(img[ent:ent + 8])) != (PRB_TIMER021, a["WPIQ"] | 1):
+        F("probe: software ISR table entry 41 is not {TIMER021, WPIQ}")
+    pool = [0x53029000, 0x53029540, 0x5302855C, 0x53022504, 0x5F922504, 0x5F9A1504, 0x5F934510, 0xE000E100, 0xE000E429, 0xE000EFFC,
+            0x23001000, sp.STATS, 0x0E067000, 0x00000000, 0x4FFFFFFC, 0x60000000, 0xE000D000, 0xE000F000, 0xE0010000, 0x2F700014]
+    marks = SPC_MARKS if "spaceprobe" in ctx.on else ()
+    for k in range(400):
+        op = rng.choice((0, 1, 2, 3, 4, 5, 6, 6, 9, 255)) if k >= 60 else k % 7
+        addr = rng.choice(pool) if rng.random() < 0.8 else rng.getrandbits(32) & ~3
+        if op == 6 and marks and rng.random() < 0.7:
+            addr = rng.choice(marks + (marks[0] + 4, 0x0E08BFF0))
+        val = rng.choice(pool) if op in (3, 5) and rng.random() < 0.8 else rng.getrandbits(32)
+        cnt, seed = rng.getrandbits(32), rng.getrandbits(32)
+        e = pp.Emu(img)
+        e.allowed = [(PKT, PKT + 64), (0x2302E000, 0x23030000)]
+        e.b(sp.STATS + PRB_CNT, cnt, 4)
+        if (addr >> 28 == 5 or addr >> 12 == 0xE000E):
+            e.uc.mem_write(addr, struct.pack("<I", seed))
+        cc = {}
+        if op == 5 and addr >> 28 == 5 and val >> 28 == 5 and addr + 0x500 < 0x60000000 and val + 0x500 < 0x60000000:
+            for x in (addr, val):
+                cc[x + 0x500] = rng.getrandbits(32)
+                e.uc.mem_write(x + 0x500, struct.pack("<I", cc[x + 0x500]))
+        e.uc.mem_write(PKT, bytes([0, 0, 0, PRB_LEN, 1, 0x96, 0, op & 0xFF]) + struct.pack("<II", addr, val) + bytes([k & 0xFF]) + bytes(47))
+        e.run(a["WPRB"], {"r4": PKT})
+        rop, res, writes = prb_model(op, addr, val, lambda x, sz: cc.get(x, seed) if sz == 4 else seed & 0xFF, cnt, marks)
+        got = bytes(e.uc.mem_read(PKT + 6, 7))
+        want = bytes([PRB_MARK, rop]) + struct.pack("<I", res) + bytes([k & 0xFF])
+        if rop in (3, 5):                                    # the pair runs with interrupts off and leaves them on
+            if e.uc.reg_read(C.UC_ARM_REG_PRIMASK) & 1:
+                F("probe: the pair leaves interrupts off")
+        wr = [(x, v) for x, v in e.periph]
+        if got != want or e.uc.reg_read(C.UC_ARM_REG_R3) != 7 or wr != [(x, v) for x, v, _ in writes] or e.stray or e.faults or e.uc.reg_read(C.UC_ARM_REG_R4) != PKT:
+            F(f"probe: op {op} addr {addr:#x} val {val:#x}: reply {got.hex()} want {want.hex()}, writes {wr[:3]} want {writes}, stray {e.stray[:2]} {e.faults[:1]}")
+        n += 1
+    for ln in (0, 1, 2, 3, 4, 5, 9, 10, 12, 255):                       # any other request length: exactly what the selection without the probe does
+        e = pp.Emu(img)
+        e.allowed = [(PKT, PKT + 64), (0x2302E000, 0x23030000)]
+        hit = []
+        e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, 0xFA]) + bytes(56))
+        if plock:
+            e.uc.mem_write(a["WGET"], b"\x70\x47")
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append((uc.reg_read(C.UC_ARM_REG_R4), uc.reg_read(C.UC_ARM_REG_LR), uc.reg_read(C.UC_ARM_REG_SP))), begin=a["WGET"], end=a["WGET"])
+            e.run(a["WPRB"], {"r4": PKT})
+            if hit != [(PKT, 0x2303F001, 0x23030000)] or e.periph or e.stray or e.faults:
+                F(f"probe: length {ln} does not reach WGET as the caller left it: {hit} {e.faults[:1]}")
+        else:
+            e.uc.mem_write(sp.SQUAL_POST, b"\x70\x47")
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append(1), begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
+            e.uc.mem_write(sp.SQUAL_BYTE, b"\x5a")
+            e.allowed.append((0x23020000, 0x23020040))
+            e.run(a["WPRB"], {"r4": PKT})
+            if hit != [1] or e.b(PKT + 6) != 0x5A or e.uc.reg_read(C.UC_ARM_REG_R3) != 1 or e.periph or e.stray or e.faults:
+                F(f"probe: length {ln} is not the stock reply: calls {hit}, byte {e.b(PKT + 6):#x} {e.faults[:1]}")
+        n += 1
+    for cnt in (0, 1, 0xFFFFFFFF, rng.getrandbits(32)):             # the interrupt: the compare events cleared, one count, nothing else
+        e = pp.Emu(img)
+        e.allowed = [(sp.STATS + PRB_CNT, sp.STATS + PRB_CNT + 4)]
+        e.b(sp.STATS + PRB_CNT, cnt, 4)
+        e.run(a["WPIQ"], {"r0": PRB_TIMER021})
+        if e.b(sp.STATS + PRB_CNT, n=4) != (cnt + 1) & 0xFFFFFFFF or e.periph != [(PRB_TIMER021 + 0x140 + 4 * k, 0) for k in range(8)] or e.stray or e.faults:
+            F(f"probe: the TIMER021 handler: count {e.b(sp.STATS + PRB_CNT, n=4):#x} from {cnt:#x}, writes {e.periph[:3]} {e.stray[:2]} {e.faults[:1]}")
+        n += 1
+    return n
+
+
+class Rlock(Module):
+    name, cave = "rlock", True
+    what = ("the read on a radio-domain timer (out/rlock_patch.py, plan/16 section 2): TIMER021 shares the slot grid's crystal, so the read is placed `lead` before the "
+            "frame build with no control loop; a stretched slot is seen in a hardware capture and costs one period its length; every rate 1..8 kHz (8 kHz: one "
+            "read per slot, locked); falls back to the stock timer when the grid stops; live lead / on-off (ko1 cfg lock, lock-lead, rlockstat). Replaces plock")
+    cost = "slot end, radio, ACK: +0; the stock read tick +14 while not locked (the hand-over test); locked, the read runs from its own interrupt (~50 instructions before the tick, 19 of them the entry-delay count)"
+    mutations = rl.BROKEN
+    options = {"rlock.lead": f"the lead used while no live one is set (power-up, `lock-lead 0`), us: {rl.LEAD_OPT_MIN}..{rl.LEAD_OPT_MAX} in steps of 2 "
+                             f"(default {rl.LEAD_DEFAULT}); valid at every rate. `ko1 cfg lock-lead` still changes it live",
+               "rlock.diag": "on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest "
+                             "entry delay); a measurement build, about 14 instructions per read"}
+
+    @staticmethod
+    def diag(ctx):
+        v = str(ctx.opts.get("rlock.diag", "off")).lower()
+        if v not in ("on", "off"):
+            raise ValueError(f"rlock.diag must be on or off, not {v!r}")
+        return v == "on"
+
+    @staticmethod
+    def lead(ctx):
+        v = ctx.opts.get("rlock.lead", rl.LEAD_DEFAULT)
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"rlock.lead must be a number of us, not {v!r}") from None
+        if not rl.LEAD_OPT_MIN <= v <= rl.LEAD_OPT_MAX or v % 2:
+            raise ValueError(f"rlock.lead must be {rl.LEAD_OPT_MIN}..{rl.LEAD_OPT_MAX} in steps of 2 (got {v}): above {rl.LEAD_OPT_MAX} the read would be clamped "
+                             f"at 4 and 8 kHz (slot - 32), below {rl.LEAD_OPT_MIN} a late read after a correction costs a slot (rlock_patch.py, known limitation)")
+        return v
+
+    def functions(self, ctx, addrs):
+        me = (EW_CH, EW_GPIOTE, EW_INTENCLR, _me_mut(ctx), EW_IDLE, ME_P0IN, EW_INTENSET) if "motion-edge" in ctx.on else None
+        return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me)
+
+    def hooks(self, ctx, addrs):
+        return rl.hooks(ctx.old, addrs)
+
+    def check(self, ctx, img, F):
+        return rl.check(img, ctx.addrs, F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
 
 
 class Abs(Module):
@@ -1200,19 +1753,25 @@ class AntiSlam(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), ClickCore(), AntiSlam())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "eager-wake.idle"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
         if k.split(".")[0] not in on:
             raise ValueError(f"option {k} given but {k.split('.')[0]} is not selected")
+    if "rlock" in on and {"plock", "probe"} & set(on):
+        raise ValueError("rlock replaces plock, and it shares the GET 0x96 site and TIMER021 with the probe: select one")
+    if "spaceprobe" in on and "probe" not in on:
+        raise ValueError("spaceprobe needs probe (its markers are called through the probe's op 6)")
+    if "motion-edge" in on and not {"rlock", "eager-wake", "path"} <= set(on):
+        raise ValueError("motion-edge needs rlock (its timer and its command handler), eager-wake (the MOTION channel) and path")
     if "eager-wake" in on and "path" not in on:
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
     ctx = Ctx(stock, on, opts)
@@ -1242,14 +1801,18 @@ def compose(stock, on, opts=None, broken=None):
             spec_edits += pp.split_edit(cs, "MOD", fn, why, a, old, new, data)
             raw.append((a, old, new, m.name))
     appended = []
+    for m in (MODULES[x] for x in on):
+        c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
+        for a, b in m.appended(c):
+            appended.append({"address": f"0x{a:08X}", "bytes": b.hex(), "what": f"{m.name}: fixed-address block behind the image"})
     for lo, blob in blobs.items():
-        if lo == sp.TAIL:                                  # behind the stock image: appended records (apply_patch / verify_patch), not edits
-            appended.append({"address": f"0x{lo:08X}", "bytes": blob.hex(), "what": "module code in the tail (click-core hooks, the xtal clock request)"})
+        if lo in (sp.TAIL, sp.EXT):                        # behind the stock image: appended records (apply_patch / verify_patch), not edits
+            appended.append({"address": f"0x{lo:08X}", "bytes": blob.hex(), "what": "module code in the tail" if lo == sp.TAIL else "module code in the extension (behind the tail page)"})
             continue
         old = bytes(stock[lo - IMAGE_BASE:lo - IMAGE_BASE + len(blob)])
         spec_edits += pp.split_edit(cs, "MOD", "CAVE:code", "module code (retired script body)", lo, old, blob, False)
         raw.append((lo, old, blob, "cave"))
-    if any(lo != sp.TAIL for lo in blobs):                 # (code only in the tail, as xtal alone: nothing to retire)
+    if any(lo not in (sp.TAIL, sp.EXT) for lo in blobs):   # (code only behind the image, as xtal alone: nothing to retire)
         for e in pp.retire_edits():
             a, o_, n_ = int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"])
             spec_edits.append(dict(e, profile="MOD", fn="RETIRE:" + e["fn"].split(":")[-1]))
@@ -1314,9 +1877,10 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "path", "eager-wake", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "rlock", "path", "eager-wake", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
+ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
 
 
@@ -1326,9 +1890,25 @@ def ledger_gate(stock, on, opts, img, F):
     import hotpath_ledger as hl
     import tempfile
     import ko1_flash
+    if "motion-edge" in on:                                # its own gate against the selection without it; every other gate on that selection
+        rest = [m for m in on if m != "motion-edge"]
+        noimg = compose(stock, rest, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in rest})[0]
+        with tempfile.TemporaryDirectory() as t:
+            p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
+            ko1_flash.write_hex(p, IMAGE_BASE, img)
+            ko1_flash.write_hex(q, IMAGE_BASE, noimg)
+            rows, nome = hl.mouse_rows(p), hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - nome[k]["total"]
+            if rows[k].get("missing") or rows[k].get("fault") or rows[k].get("hit_limit"):
+                F(f"ledger row {k!r}: {rows[k].get('missing')} {rows[k].get('fault')}")
+            if d > ME_GATE.get(k, 0) or rows[k].get("periph", 0) != nome[k].get("periph", 0):
+                F(f"motion-edge: {k!r} {d:+d} against the same selection without it (gate {ME_GATE.get(k, 0):+d})")
+        _, st = ledger_gate(stock, rest, opts, noimg, F)
+        return rows, st
     sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
-    nolock_on = [m for m in on if m not in ("plock", "path", "eager-wake")]
+    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake")]
     with tempfile.TemporaryDirectory() as t:
         p, b, f = os.path.join(t, "p.hex"), os.path.join(t, "b.hex"), os.path.join(t, "f.hex")
         ko1_flash.write_hex(p, IMAGE_BASE, img)
@@ -1379,7 +1959,9 @@ def ledger_gate(stock, on, opts, img, F):
         rows_path = noew
     else:
         rows_path = rows
-    if "path" in on and "plock" not in on:
+    if "rlock" in on:
+        rl.check_ledger(img, F, sub([m for m in on if m != "rlock"]))
+    if "path" in on and "plock" not in on and "rlock" not in on:
         d = rows_path["sample to queue (thread hop)"]["total"] - base["sample to queue (thread hop)"]["total"]
         if d > 16:
             F(f"path: sample to queue {d:+d} (gate +16)")

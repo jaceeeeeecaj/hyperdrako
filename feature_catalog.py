@@ -22,7 +22,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATALOG_VERSION = 1
-UPDATED = "2026-11-10"
+UPDATED = "2026-11-13"
 
 RULES = [
     "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
@@ -132,6 +132,54 @@ MOUSE = {
                        notes=["Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
                               "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
                               "The core is generated for the chosen modes: no mode decoding, no code for a stock button, no division (the legacy core: +92 per read tick with modes on)."]),
+    "rlock": dict(title="Read lock on the radio timer (rlock)", group="Timing", status="experimental", family="module", kind="live",
+                  what="The sensor read moves from the stock read timer (TIMER130: FLL16M, slow global domain) to TIMER021, which sits beside the radio slot timer "
+                       "and counts the same crystal. The two cannot drift, so no control loop holds them together: the read fires a fixed count before the frame "
+                       "build. Every frame build is captured on TIMER021 in hardware (TIMER020 COMPARE[6] through a free local DPPI channel); when the dongle "
+                       "stretches a slot the capture shows it exactly and one period is lengthened by that amount. All rates 1..8 kHz; at 8 kHz one read per "
+                       "125 us slot, locked (stock: 115 us, unlocked). Without a live grid (link down, wired, sleep) the stock timer reads as before.",
+                  cost={"slot end, radio, ACK handler": "+0 (nothing is hooked there; plock: +9 on every radio-timer interrupt)",
+                        "stock read tick": "+14 instructions while not locked (every 16th tick the hand-over test)",
+                        "locked read": "its own interrupt (vector 41), about 45 instructions before the stock tick (rlock.diag adds about 14); a correction about 15 more"},
+                  settings=["lock", "lock-lead"],
+                  options={"rlock.lead": "the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 80); `ko1 cfg lock-lead` still changes it live",
+                           "rlock.diag": "on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest entry delay); a measurement build"},
+                  notes=["Hardware basis (2026-11-12, `ko1 cfg chainprobe` on the user's mouse): TIMER021 usable, offset to the slot timer steady within 1 us, IRQ 41 "
+                         "delivered, the frame-build compare captured with 0 us of spread.",
+                         "A stretched slot costs two reads its length (1 us for the fine servo's stretches) and one correction; `ko1 cfg rlockstat` shows corrections, "
+                         "holdovers, faults and hand-overs.",
+                         "The lead is limited to slot - 32 us (93 us at 4 and 8 kHz) and is kept in 2 us steps.",
+                         "Replaces plock (not selectable together); the read no longer depends on the crystal request of `xtal`.",
+                         "Each read also records how late its handler started (TIMER021 CC4 captured at entry): `rlockstat` shows the reads that started after "
+                         "their frame build (those miss it; at 8 kHz each also costs the next read a holdover) and the largest entry delay.",
+                         "2026-11-13 on the user's mouse: LOCKED at 4 and 8 kHz, 0 faults in 10 s windows (README_rlock.md). Feel, e2e and sleep / wake not yet reported.",
+                         "Design and checks in out/rlock_patch.py, plan/16-chain-sync.md section 2, plan/17-chain-sync-handoff.md."]),
+    "motion-edge": dict(title="Frame-phase detector (MOTION edge)", group="Diagnostics", status="experimental", family="module", kind="fixed",
+                        what="Where the sensor's frames fall against the read (plan/17 WP6, Q12). With its mode on (`ko1 cfg motionphase --fps <the build's fps-fixed>`), "
+                             "every read re-arms eager-wake's MOTION edge and the edge interrupt stamps TIMER021 into 34-entry snapshots; the host reads and restarts them "
+                             "and work/motion_phase.py fits the frame period against the radio grid (ppm), the beat of the frame phase against the read (how often a "
+                             "fixed-size latency step comes round), the edge's delay after the read and its spread. The stamp is taken in software at interrupt entry.",
+                        cost={"hot paths": "+3 per read and +3 per edge of ours while the mode is off; one GPIOTE interrupt per read while it runs"},
+                        notes=["A measurement build: needs rlock, eager-wake and path. No eager read is started while the mode is on; it is off after power-up and after the command ends.",
+                               "Move the mouse steadily during the run: the edge only exists for frames with motion."]),
+    "spaceprobe": dict(title="Flash space probe", group="Diagnostics", status="experimental", family="module", kind="fixed",
+                       what="Is the flash behind the stock image's last page usable for code? The survey (2026-11-14, `ko1 fw dump`) read 464 KiB of erased flash from "
+                            "0x0E08C000 to 0x0E100000. This build puts a 32-byte marker function at 0x0E08C000, 0x0E08D000, 0x0E090000 and 0x0E09F000. The flasher's "
+                            "verify (and a dump) shows whether the bootloader wrote them; `ko1 cfg spaceprobe` calls each through the probe (op 6), which shows whether "
+                            "the CPU may run code there. Nothing else calls them.",
+                       cost={"hot paths": "+0"},
+                       notes=["A one-off measurement build (with probe; rlock conflicts with probe): flash it, run the script, flash the daily build back.",
+                              "A marker that cannot execute faults on the command, not at boot: the mouse resets and runs as before."]),
+    "probe": dict(title="Register probe (chain-sync ground truth)", group="Diagnostics", status="experimental", family="module", kind="fixed",
+                  what="A register peek / poke command for the questions emulation cannot answer (plan/16 section 8): may the radio core use TIMER021, does it "
+                       "share the slot grid's clock, is IRQ 41 delivered, does local DPPI capture the grid, what the cross-domain bridges hold, and whether "
+                       "DPPIC133 (the read timer's controller) is granted. `ko1 cfg chainprobe` runs them in order and says what each answer means; "
+                       "`ko1 cfg probe` is the raw command. Peripheral and system control addresses only.",
+                  cost={"hot path": "+0", "GET 0x96": "a length test before the lock commands or the stock reply"},
+                  notes=["Diagnostic: flash it for the probe run, not for use.",
+                         "An access the system controller's configuration refuses can fault and reset the mouse: the script puts those steps last and reports a "
+                         "lost reply as the answer. Nothing is written to flash.",
+                         "Its code is in the tail; software ISR table entry 41 (TIMER021, never enabled by stock) points at its counting handler."]),
     "anti-slam": dict(title="Anti-slam: the landing window of the buttons", group="Buttons", status="experimental", family="module", kind="fixed",
                       what="Putting the mouse down hard, or jerking it up, can close a switch with no finger on it. The stock firmware already locks every button out for 28 ms after "
                            "a landing (the lift-off thread; the stock debounce engine ignores edges for that long and looks at the pin again at the end; Speed Click's timer path makes "
@@ -244,6 +292,79 @@ DONGLE = {
                             "with a standing backlog of 20 reports, this with 1 (out/rx_coalesce_patch.py backlog). Not run on hardware.",
                             "H: how often the host misses polls on the user's machine, and so whether this is ever felt; the timing log (README_rxlog.md) shows the "
                             "queue depth after a missed poll."]),
+    "ruler": dict(title="Fine servo ruler on TIMER021 (dongle)", group="Radio", status="experimental", family="dongle", kind="fixed",
+                  what="The fine servo's measurement moves to the radio core's own TIMER021: every received frame's ADDRESS is captured in hardware (RADIO "
+                       "PUBLISH_ADDRESS re-pointed from stock's dormant DPPI channel 2 to channel 10, TIMER021 CAPTURE[3]), and the USB interrupt keeps the last two "
+                       "SOF times on TIMER021 as well. The sample becomes d = arrival + the tracked mean evaluation age - the SOF, at full width: the same meaning "
+                       "as before (set points carry over), without the radio interrupt's latency spread. v8's estimator, gates and law are unchanged. A checked "
+                       "variant of the RXFINE radio core (out/rx_ruler_patch.py), right after the fine default, before relink.",
+                  cost={"SOF interrupt": "+5 instructions", "evaluation (v8 set)": "about 45 instructions instead of 9", "RAM": "20 bytes at 0x23028040"},
+                  settings=["rxservo fine"],
+                  notes=["Basis (M, 2026-11-13, rxprobe): TIMER021 usable on the dongle, channel 10 routes, ADDRESS captured on TIMER021 with the mouse moving.",
+                         "H: the captured ADDRESS is the received frame's, not the ACK's (the ACK's TXEN is written before the evaluation, its ADDRESS comes after "
+                         "the ramp-up). An age outside 4..250 us refuses the sample instead of using it; `ko1 cfg rxruler` shows the ages and the rejects.",
+                         "Emulation: the real radio interrupt on the ruler image against v8's model fed the same d (3000 random cases, every branch: normal, the "
+                         "earlier SOF, refused age, re-arm, lost RAM), the SOF stub, the status command and the chain; ten mutations caught. Not run on hardware.",
+                         "Ledger: production (L1); the status command and the age statistics are diagnostic inside production."]),
+    "rxprobe": dict(title="Register probe (dongle)", group="Diagnostics", status="experimental", family="dongle", kind="fixed",
+                    what="A register peek / poke command on the dongle's radio core, the twin of the mouse's `probe`: read, write, write a byte, two task "
+                         "triggers back to back, two captures back to back. `ko1 cfg rxchainprobe` asks the dongle's own questions (plan/17 WP2): is its TIMER021 "
+                         "usable, which TIMER020 / RADIO publish words and DPPIC020 channels stock uses, does a free local DPPI channel route, is the DWT cycle "
+                         "counter there. Peripheral (0x5xxxxxxx), system control (0xE000Exxx) and DWT (0xE0001xxx) addresses only. A checked variant of "
+                         "whichever radio core is built (out/rx_probe_patch.py), the stock one too; after coalesce, before xtal.",
+                    cost={"per frame / report": "+0", "group-6 commands": "~6 instructions in front", "RAM": "none"},
+                    notes=["Emulation: the real stub against a reference model on random requests (every op, the address guard, alignment, PRIMASK restored), "
+                           "every other group-6 command passed on untouched, and the real RXSERVO / RXFINE handlers giving the same replies behind it; "
+                           "nine mutations caught. Not run on hardware.",
+                           "U: whether the application core forwards all 16 request bytes. The tag is the last byte, so a shortened request shows as a tag "
+                           "mismatch, never as a wrong answer. An access the system controller refuses may reset the dongle (the script puts such steps last)."]),
+    "display": dict(title="Dock display + host API", group="Screen", status="experimental", family="dongle", kind="fixed",
+                    what="The dock screen as a host-driven display. The dongle keeps its own watch face; the host can push pictures, text or a host-rendered "
+                         "face (`ko1 screen push | text | clock`, or ko1_screen.Display / Canvas from Python), or a SCENE: a small program (ko1_scene JSON -> bytecode: "
+                         "animations, images, text, numbers and bars bound to live values, the clock, conditions, host variables) that the dongle itself draws "
+                         "at 20 fps with no host, and can SAVE into its own MRAM (two slots, header written last, verified) so it runs from power-up "
+                         "(`ko1 screen scene FILE --save`, `preview`, `vars`, `forget`, `mram-test`). The host also reads the dock's live mouse status (battery, "
+                         "DPI, polling, link quality, lock lead, channel) plus the engine's state (`ko1 screen status [--loop]`). Each message is one 64-byte "
+                         "feature report to the receiver (target 0, group 6, cmd 0x70 PUT / 0x71 STATUS); only changed bytes are sent (a full picture is ~20 "
+                         "reports, a minute tick 1..3). In host mode a keepalive returns the screen to the face when the host stops. Radio core "
+                         "(out/rx_display_patch.py): a 392-byte relay in front of the group-6 handler, run only in the protocol thread: it copies the message "
+                         "into a 512-byte mailbox in the shared IPC memory (0x2F0BFE00, rad->app icbmsg blocks 20..31) and cleans the cache; no interrupt, no "
+                         "IPC message, no lock, no wait. Application core (out/display_patch.py --variant display): the engine polls the mailbox every ~5 ms in "
+                         "the screen thread. AGENT_TASK_dongle_display.md stage C.",
+                    cost={"hot path": "+0 (nothing in any interrupt, the mouse unchanged)", "group-6 commands": "~10 instructions in front",
+                          "USB": "one control transfer per message, capped by the host (default 10/s; gate D3 measures it)",
+                          "RAM": "radio core none; application core 1 KiB host framebuffer + 32 B at 0x2F010000 (arena)"},
+                    notes=["Emulation: the relay on the real radio image (stock and RXSERVO) against a model, 2000 requests (pass-through with registers intact, "
+                           "full / no engine / missing tag, cache order, write guard); the engine end to end with the real relay (20 FB_WRITEs with "
+                           "backpressure land byte for byte and reach the SPI bytes, keepalive, fill, bad messages, a radio-core restart); the host SDK "
+                           "against both (tests/test_screen.py). Not run on hardware.",
+                           "Before daily use: the probe (dprobe) must show A = 0 and M = 0 over a day (the engine RAM and the mailbox unused by stock), and "
+                           "an e2e / rxlog A/B with `ko1 screen clock` running (gate D3)."]),
+    "dprobe": dict(title="Dock display probe", group="Diagnostics", status="diagnostic", family="dongle", kind="fixed",
+                   what="A one-off hardware probe for the display engine's open questions, on the dongle's application core only. The dock screen shows four "
+                        "counters instead of the layout: A = words that changed in the RAM the engine would use (0x2F010000..0x2F06EFFF, filled with an address "
+                        "pattern at start, re-checked 1024 words per frame, a full pass about every 5 s), M = changed words in the planned host mailbox "
+                        "(0x2F0BFE00..0x2F0BFFFF, rad->app icbmsg blocks 20..31), P = completed passes, F = a heartbeat (about 1 per second). The image also "
+                        "carries an inert 32 KiB tail at 0x0E046000, so the flash and its verify show whether the application image can grow past its page. "
+                        "A and M must stay 0 through a normal day. Same hooks as `face` (so the two conflict). AGENT_TASK_dongle_display.md gates A1, A2, C1.",
+                   cost={"hot path": "+0 (radio core, mouse and USB unchanged)", "screen core": "1024 RAM words checked per frame (~20 frames/s)"},
+                   notes=["Emulation: fill, snapshot, a changed word in each region counted once, the scan wrapping and counting a pass, screen-off path, write "
+                          "guard. Not run on hardware."]),
+    "face": dict(title="Dock watch face", group="Screen", status="experimental", family="dongle", kind="fixed",
+                 what="A display engine on the dongle's application core draws a baked watch face instead of the stock layout: a scrolling animation, the battery "
+                      "in large digits with a bar, and the DPI, about 20 frames per second, from the status block the radio core already writes. It runs in the "
+                      "screen thread at its stock 1 ms sleep (renders every 50th pass, then sleeps as stock), flushes with the stock blit, and draws nothing while "
+                      "the screen sleeps. A checked variant of whichever application core is built (layout or stock; out/display_patch.py), after the screen "
+                      "timeout. AGENT_TASK_dongle_display.md (stage A).",
+                 cost={"hot path": "+0 (radio core, mouse and USB unchanged)", "screen core": "one frame per 50 passes: ~1 KB over SPI",
+                       "RAM": "the stock framebuffer + 4 bytes at 0x2F040000 (unused malloc arena)"},
+                 notes=["Emulation: the real lcd_app loop, engine, blit and flush (one k_sleep(32 ticks) per pass, 8 x (3 + 128) SPI bytes = the stock page "
+                        "commands + the framebuffer, screen-off path, a 40-case value sweep under a write guard, 2 frames per 100 passes); a tampered image and an "
+                        "engine writing outside its RAM are caught. The status is fed through the real stock unpack (block -> state struct -> screen).",
+                        "Hardware (2026-11-14): the first build's animation and flush ran on the dongle; its face read the status block directly and showed the "
+                        "no-status placeholder (the stock unpack consumes the block's tag). Fixed to read the stock state struct; the fix is not yet seen on the dongle.",
+                        "H until gate A2: the counter word at 0x2F040000 is not used by anything else (the arena is initialised but malloc is not linked). "
+                        "Gate A3: an rxlog/e2e A/B with the face running before daily use."]),
     "xtal": dict(title="Crystal 16 MHz (dongle)", group="Radio", status="experimental", family="dongle", kind="fixed",
                  what="The radio core's FLL16M (the clock of TIMER130 and of the SOF-sync timer TIMER131 the USB servo measures with) switched from open loop to "
                       "bypass from the crystal, right after the start-up crystal request; the dongle never releases the crystal. Three LRCCONF register writes, "

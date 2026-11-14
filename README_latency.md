@@ -58,6 +58,10 @@ shows an 8-bin histogram (128 µs bins: `ph_bin0` = 0–127 µs, …). Expect:
 
 ### Fixing it: phase lock (profiles `ABLODLOCK` and `ABLODSTATS`, on by default)
 
+> **Newer (module builds, 2026-11-13): `rlock`.** The read moves to TIMER021, which counts the slot grid's own crystal, so it sits a fixed `lead`
+> before every frame build with no control loop, at every rate up to 8 kHz. It replaces `plock` and the lock profiles below. See
+> [`README_rlock.md`](README_rlock.md) (`ko1 cfg rlockstat`).
+
 Build it as a patch profile like the others:
 
 ```

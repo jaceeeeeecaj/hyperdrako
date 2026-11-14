@@ -15,6 +15,7 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
                                     (receiver: ko1 fw --device receiver ...)
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
   ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
+  ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
   ko1 rxpair MOUSE_STOCK MOUSE_PATCHED CPURAD CPUAPP_STOCK CPUAPP_PATCHED   dock status message end to end (mouse -> radio -> dock -> screen)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
   ko1 diag                          print what the HID layer sees (attach this to bug reports)
@@ -616,6 +617,77 @@ def build_coalesce_variant(src, skip_tests=False):
     return out
 
 
+def build_ruler_variant(src, skip_tests=False):
+    """patched_RXFINE*_RAD.hex -> X_R.hex in the working directory: the fine servo's ruler on TIMER021, the frame's ADDRESS captured in hardware
+    (out/rx_ruler_patch.py: three calls redirected, the stubs appended, checked on the real radio interrupt against v8's model). Returns the new path."""
+    import json
+    rp = _import_out("rx_ruler_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_R.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(rp.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the ruler variant of {src} could not be applied; nothing was sent to the device")
+    try:
+        bad = rp.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the ruler check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the ruler was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the ruler variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def build_probe_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_P.hex in the working directory: the register probe (group 6 cmd 0x6D) in front of
+    the group-6 handler (out/rx_probe_patch.py: one call redirected, a 272-byte stub appended, checked on the real stub and the handler behind it). Returns the new path."""
+    import json
+    pp = _import_out("rx_probe_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_P.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(pp.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the probe variant of {src} could not be applied; nothing was sent to the device")
+    try:
+        bad = pp.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the probe check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the probe stub was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the probe variant of {src} failed its check; nothing was sent to the device")
+    os.remove(spec)
+    return out
+
+
+def build_display_relay(src, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_D.hex in the working directory: the dock display host relay (group 6 cmds 0x70 / 0x71)
+    in front of the group-6 handler (out/rx_display_patch.py: one call redirected, a 392-byte relay appended; protocol thread only, checked on the real shim
+    and relay against a model). Returns the new path."""
+    import json
+    rd = _import_out("rx_display_patch")
+    ap_mod = _import_out("apply_patch")
+    out = os.path.basename(src)[:-4] + "_D.hex"
+    spec = out[:-4] + ".json"
+    with open(spec, "w") as f:
+        json.dump(rd.make_spec(src), f, indent=1)
+    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
+        sys.exit(f"the display relay variant of {src} could not be applied; nothing was sent to the device")
+    os.remove(spec)
+    if skip_tests:
+        print("  WARNING: --skip-tests: the display relay was not emulated")
+    elif rd.check(src, out):
+        sys.exit(f"the display relay variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
 def build_fine_variant(src, setpoint, adaptive=False, skip_tests=False):
     """patched_RXFINE*_RAD.hex -> ..._S<sp>[A].hex: the fine servo's power-up default changed to a static set point (or adaptive from it); two bytes, checked (out/rx_fine_patch.py variant)."""
     import ko1_flash
@@ -639,18 +711,29 @@ def build_fine_variant(src, setpoint, adaptive=False, skip_tests=False):
 
 
 def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine_setpoint=None, fine_adaptive=False):
-    """The post-passes of a dongle plan on its radio core, in their fixed order: the fine servo's default (first: it checks bytes at RXFINE's own addresses), relink, coalesce, xtal, the clock.
+    """The post-passes of a dongle plan on its radio core, in their fixed order: the fine servo's default (first: it checks bytes at RXFINE's own addresses), the ruler, relink, coalesce, the probe, the display relay, xtal, the clock.
     Returns the final radio core path."""
     if fine_setpoint is not None:
         if plan.get("tier") != "fine":
             sys.exit("--fine-setpoint needs the fine servo in the dongle selection (--dongle-features=+fine)")
         rad = build_fine_variant(rad, fine_setpoint, fine_adaptive, skip_tests)
+    if plan.get("ruler"):
+        if plan.get("tier") != "fine":
+            sys.exit("the ruler needs the fine servo in the dongle selection (--dongle-features=+fine,+ruler)")
+        rad = build_ruler_variant(rad, skip_tests)
+        print(f"  dongle radio core with the fine servo's ruler on TIMER021 (arrival captured in hardware): {rad}")
     if plan.get("relink"):
         rad = build_relink_variant(rad, skip_tests)
         print(f"  dongle radio core with the abs baseline forgotten at link-up (relink): {rad}")
     if plan.get("coalesce"):
         rad = build_coalesce_variant(rad, skip_tests)
         print(f"  dongle radio core with motion reports merged into the newest queued report (coalesce): {rad}")
+    if plan.get("rxprobe"):
+        rad = build_probe_variant(rad, skip_tests)
+        print(f"  dongle radio core with the register probe (group 6 cmd 0x6D; diagnostic): {rad}")
+    if plan.get("display"):
+        rad = build_display_relay(rad, skip_tests)
+        print(f"  dongle radio core with the dock display relay (group 6 cmds 0x70 / 0x71, protocol thread only): {rad}")
     if plan.get("xtal"):
         rad = build_xtal_variant(rad, skip_tests)
         print(f"  dongle radio core with the crystal 16 MHz (FLL16M bypass at start-up): {rad}")
@@ -662,7 +745,7 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
 
 def mouse_free_cave(plan, stock):
     """Free space in a retired script body of a module selection (out/modbuild.py free_cave), for a post-pass that finds the tail full; None otherwise."""
-    if not (plan or {}).get("generate", {}).get("modular"):
+    if not ((plan or {}).get("generate") or {}).get("modular"):
         return None
     mb = _import_out("modbuild")
     return mb.free_cave(mb.sp.load_image(stock), plan["generate"]["features"], plan["generate"].get("options"))
@@ -700,6 +783,37 @@ def build_screen_variant(src, text):
         sys.exit(f"the screen-timeout variant ({text}) of {src} failed its check; nothing was sent to the device")
     os.remove(spec)
     return out
+
+
+def build_face_variant(src, skip_tests=False, variant="face"):
+    """A Cpuapp image -> <src>_FACE.hex with the dock display engine and its baked watch face, the dongle feature `face` (out/display_patch.py: four calls in lcd_app
+    redirected, the engine in the page tail, checked on the real lcd_app loop, blit and flush in Unicorn); returns the new path."""
+    dp = _import_out("display_patch")
+    out = os.path.basename(src)[:-4] + dp.VARIANTS[variant]["suffix"] + ".hex"   # in the working directory, as the other variants (never next to a stock file)
+    if dp.build(src, out, variant):
+        sys.exit(f"the face variant of {src} could not be applied; nothing was sent to the device")
+    if skip_tests:
+        print(f"  WARNING: --skip-tests: the {variant} engine was not emulated")
+    elif dp.check(src, out, variant=variant):
+        sys.exit(f"the {variant} variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
+def build_app_variants(plan, app, screen_timeout=None, skip_tests=False):
+    """The post-passes of a dongle plan on its application core, in their fixed order: the screen timeout (it needs the stock image length), then the face."""
+    if screen_timeout is not None:
+        app = build_screen_variant(app, screen_timeout)
+        print(f"  dock screen timeout {screen_timeout}: {app}")
+    if plan.get("face"):
+        app = build_face_variant(app, skip_tests)
+        print(f"  dock display engine (face): {app}")
+    if plan.get("display"):
+        app = build_face_variant(app, skip_tests, "display")
+        print(f"  dock display engine with the host API (display; `ko1 screen`): {app}")
+    if plan.get("dprobe"):
+        app = build_face_variant(app, skip_tests, "probe")
+        print(f"  dock display probe (dprobe; read A / M / P on the dock screen): {app}")
+    return app
 
 
 def build_mouse_selection(plan, stock, skip_tests=False, out=None):
@@ -784,9 +898,8 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
             outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive)
-        if not rc and screen_timeout is not None:
-            outs[0] = build_screen_variant(outs[0], screen_timeout)
-            print(f"  dock screen timeout {screen_timeout}: {outs[0]}")
+        if not rc:
+            outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests)
     elif mouse:
         outs = [f"patched_{profile}.hex"]
         rc = cmd_patch([profile, stocks[0], "-o", outs[0]] + extra)
@@ -963,6 +1076,7 @@ def cmd_features(argv):
         rc, outs = build_dongle_selection(plans["dongle"], stocks, a.no_check)
         if not rc:
             outs[1] = build_dongle_variants(plans["dongle"], outs[1], a.no_check, a.clock)
+            outs[0] = build_app_variants(plans["dongle"], outs[0], skip_tests=a.no_check)
     if rc:
         print("the build or its checks failed; nothing was written for flashing.", file=sys.stderr)
         return 1
@@ -1176,6 +1290,9 @@ def main(argv=None):
     if cmd == "soak":
         import ko1_soak
         return ko1_soak.main(rest) or 0
+    if cmd == "screen":
+        import ko1_screen
+        return ko1_screen.main(rest) or 0
     table = {"patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
              "fetch": cmd_fetch, "install": cmd_install, "restore": cmd_restore, "features": cmd_features, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
     if cmd in table:

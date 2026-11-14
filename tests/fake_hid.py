@@ -197,6 +197,11 @@ class SimMouse:
             else:
                 v = sy[k] if k < 6 else 0
             n[3] = 3; n[6], n[7], n[8] = v & 255, v >> 8, k
+        elif (group, cmd) == (1, 0x96) and p[3] == 11 and getattr(self, "probe_model", None) is not None:      # the probe module: probe_model(op, addr, val) -> (reply op, result)
+            import struct as _st
+            addr, val = _st.unpack("<II", bytes(p[8:16]))
+            rop, res = self.probe_model(p[7], addr, val)
+            n[3] = 7; n[6] = 0x50; n[7] = rop; n[8:12] = _st.pack("<I", res & 0xFFFFFFFF); n[12] = p[16]
         elif (group, cmd) == (1, 0x96) and p[3] == 2 and getattr(self, "stats", None) is not None:
             if p[7] == 0xFF:
                 self.stats[:124] = bytes(124); self.stats[128:176] = bytes(48); self.stats[180:188] = bytes(8); self.stats[190] = 0; n[3] = 1; n[6] = self.stats[124]

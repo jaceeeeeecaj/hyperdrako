@@ -13,7 +13,12 @@
 ## Rules
 * Boot-time code (start-up hooks, the tick poll, the totals hooks, the settings loader) stays inside the stock image. Tail code only runs on a user action until the tail is proven executable on that device. (Dongle tail: proven.)
 * `apply_patch.py` / `verify_patch.py` take `"appended"` in a spec (0xFF fill, 16-byte records, before the EOF record). The mouse flasher refuses images over twice the stock size without `--force`; no per-range limit exists on the host side (erase has no address).
-* Unknown: how far past the page the bootloader and the memory protection allow code; use it only after a flash that executes it.
+* ~~Unknown: how far past the page the bootloader and the memory protection allow code~~ **Proven 2026-11-14 (M):** a `ko1 fw dump` survey read erased flash
+  `0x0E08C000..0x0E100000` (464 KiB). The `spaceprobe` build placed markers at 0x0E08C000, 0x0E08D000, 0x0E090000 and 0x0E09F000; the bootloader wrote all
+  four and all four ran when called. Region `sp.EXT` = 0x0E08C000..0x0E09F000 is now the placer's last resort for every module function. Beyond
+  0x0E09F020 is not yet proven (the flasher's 2x-size check allows to about 0x0E0B0A00).
+* `--irq-level` on an image that runs past the tail page: its 8-byte stub goes into the page's last 8 erased bytes (irq_level_patch.tail_cave).
+* Harness note: `work/hotpath_ledger.py` copied ".data" as everything from 0x0E08967C to the image end; it now stops at the stock end 0x0E08BCD4.
 
 ## Dead code
 An automatic scan of the mouse image (854 functions) finds 4 unreferenced functions, 1202 bytes: `0x0E087776` (446), `0x0E087934` (388), `0x0E086D9A` (282, likely a false positive next to the debounce timer handler), `0x0E087692` (86). The radio-message handlers among them can be
