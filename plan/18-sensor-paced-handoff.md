@@ -18,7 +18,7 @@ instead of one read a fixed `lead` before each frame build. No read phase, no le
 | `live-delta` (mouse module): frames carry `sums - BASE`, BASE = sums at each build (STATS + 144); one queue-2 token; stock receiver | **works on the mouse** (user, 2026-11-15); keep in the daily build | out/live_delta_patch.py, tests/test_live_delta.py |
 | `eager-busy` (mouse module): the idle loop spins on MOTION (P0.09) and calls the tick op from the idle thread | **rejected on hardware**: report-stream freezes of 0.7..1.2 s and 2..26 ms gaps while moving and clicking; gone with live-delta alone. Mechanism unknown. Marked DO NOT USE in the catalog / feature texts | out/eager_busy_patch.py, tests/test_eager_busy.py |
 | `ko1 e2e trace` + work/motion_glitch.py (host diagnostic): every report's dx/dy and every button event; wraps, spikes, reversals, stalls, gaps vs clicks | built, used to find the freezes | ko1_e2e.py (run_trace / print_trace), ko1_link.py (EV_KEY), tests/test_motion_glitch.py |
-| `pin-poll` (mouse module): the replacement for eager-busy | **designed, not built** (section 3) | — |
+| `pin-poll` (mouse module): the replacement for eager-busy | **built and checked 2026-11-15, not yet flashed** (section 3; deviations in 3b) | out/pin_poll_patch.py, tests/test_pin_poll.py |
 
 The user's current daily mouse build (no rlock):
 
@@ -56,6 +56,22 @@ The read is started from an interrupt, like every stock read, never from the idl
 * **Risk to state to the user:** eager-busy's freeze mechanism was never found. If it came from reading at sensor-frame rate itself (e.g. the
   sensor worker's coordination: it sets 0x2300A8F4 while busy, waits on 0x2300A8F8 = burst in flight and aborts a burst after two waits), pin-poll can
   freeze too. Hardware test: `ko1 e2e trace --seconds 20` while flicking and clicking, compared with live-delta alone.
+
+### 3b. As built (2026-11-15), where it differs from the design above
+
+* **Collision guard (new, WPPG on the tick op's table word 0x0E086494):** stock's tick op sets A8F8 and calls spi_burst, which refuses while a transfer
+  runs (AAC7); a refusal leaves A8F8 set and counts BD1F, and the second in a row calls spi_abort ([0x2300A864]) (V). eager-busy guarded its own reads
+  but not the timed read, which collided with its reads often while moving: a candidate for its freezes (U). WPPG: poll running + transfer in flight
+  -> skip that timed tick once; a second busy tick in a row goes to the tick op as stock (a stuck transfer still reaches stock's recovery).
+* **SPI busy at a poll keeps the poll armed** (the design disarmed): a frame that lands during a timed transfer is read right after it, not a report later.
+* **Budget counts every poll**, not only high samples (a pin stuck low still stops the poll).
+* **Every exit goes through the stock read interrupt's exit** 0x0E06C10C (ISR_DIRECT_PM + the reschedule test), not a plain return: a poll that
+  wakes the core from idle must run pm_system_resume as any stock interrupt does.
+* **No driver ops ([0x23009D28] == 0) stops the poll.** The tick op is called directly (0x0E07CC84), not through the table.
+* Costs measured: WPPS 7 (still) / 12 (moving) / 41 (start); poll interrupt 46..50, 66 with a read; read tick +6. Ledger gate PPL_GATE in modbuild
+  (the ledger's motion read pays the cold start); work/hotpath_ledger.py now maps the NVIC (0xE000E000).
+* Daily build with pin-poll instead of eager-busy: `patched_ABLODSDSCESDBFFPSFXTLPATHLIVEPPOLCLKASLAM_C5412B_G128_Q4.hex`.
+* Not done yet: feature_catalog.py entry (FEATURES.md / panel).
 
 Work in small steps (one function or one check per turn): a long single write of this module was cut off twice in the last session.
 

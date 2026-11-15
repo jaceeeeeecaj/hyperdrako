@@ -114,6 +114,7 @@ class Run:
         uc.mem_write(base, buf)
         uc.mem_map(0x23000000, 0x40000)
         uc.mem_map(0x50000000, 0x10000000)
+        uc.mem_map(0xE000E000, 0x1000)                     # NVIC / SCB: a module that starts its own interrupt from a counted path (pin-poll) writes here; counted as periph
         fl, ram, n = BLOCK[dev]
         uc.mem_write(ram, buf[fl - base:fl - base + n])
         if dev == "mouse":

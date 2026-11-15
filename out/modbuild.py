@@ -40,12 +40,13 @@ import debounce_patch as dp  # noqa: E402
 import abs_patch as ap  # noqa: E402
 import live_delta_patch as ldp  # noqa: E402
 import eager_busy_patch as ebp  # noqa: E402
+import pin_poll_patch as ppl  # noqa: E402
 import rlock_patch as rl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "click-core", "anti-slam", "probe", "spaceprobe")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "click-core", "anti-slam", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -385,8 +386,8 @@ class Path(Module):
         L = pp.wpth()
         if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
             L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
-        if {"eager-wake", "eager-busy"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's per-read count
-            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI"
+        if {"eager-wake", "eager-busy", "pin-poll"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's / pin-poll's per-read hook
+            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS"
             L = (_a("r2", sp.LAT_CBPTR) + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, r4, r5, lr}", "mov r4, r3", f"bl #{sp.LAT_TRANSPORT:#x}",
                  "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get(cnt, sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
                  "ppop:", "pop {r0, r4, r5, lr}", "pgv:", f"b.w #{sp.LAT_SEM_GIVE:#x}"])
@@ -1215,6 +1216,34 @@ class EagerBusy(Module):
         return ebp.check(img, ctx.addrs, F, self.window(ctx), pp.Emu)
 
 
+class PinPoll(Module):
+    """Sensor-paced reads from an interrupt (out/pin_poll_patch.py, plan/18): while moving, TIMER021 polls MOTION and starts a read on every frame with motion."""
+    name, cave = "pin-poll", True
+    what = ("sensor-paced reads started from an interrupt (plan/18, the replacement for eager-busy): a read with motion starts a TIMER021 poll of the sensor's "
+            "MOTION pin every pin-poll.period us (default 16) for 255 polls (refilled by every read with motion); a poll that finds a new frame waiting starts "
+            "a read through the driver's tick op, one per frame, never over a read in flight; a timed read that would collide with one is skipped once "
+            "instead of being refused (stock counts refusals and aborts the transfer at the second). The idle loop and the timed read are untouched. "
+            "Wireless only. Needs path and live-delta")
+    cost = ppl.COST
+    options = {"pin-poll.period": f"us between polls of the MOTION pin while moving, {ppl.PERIOD_MIN}..{ppl.PERIOD_MAX} (default {ppl.PERIOD_DEFAULT})"}
+    mutations = ppl.BROKEN
+
+    def period(self, ctx):
+        v = str(ctx.opts.get("pin-poll.period", ppl.PERIOD_DEFAULT))
+        if not v.isdigit() or not ppl.PERIOD_MIN <= int(v) <= ppl.PERIOD_MAX:
+            raise ValueError(f"pin-poll.period: {ppl.PERIOD_MIN}..{ppl.PERIOD_MAX} us")
+        return int(v)
+
+    def functions(self, ctx, addrs):
+        return [("WPPI", ppl.wppi(ctx.broken)), ("WPPS", ppl.wpps(self.period(ctx), ctx.broken)), ("WPPG", ppl.wppg(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        return ppl.hooks(ctx.old, addrs)
+
+    def check(self, ctx, img, F):
+        return ppl.check(img, ctx.addrs, F, self.period(ctx), pp.Emu)
+
+
 CLICK_MODES = {"stock": 0, "fast": 1, "safe": 2}
 CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
 CLICK_FUNCS = ("WCKR", "WCLK", "WEDG", "WDSP")
@@ -1799,14 +1828,14 @@ class AntiSlam(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window", "pin-poll.period"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -1818,6 +1847,10 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("eager-busy needs path (its count runs in the direct path) and live-delta (several reads per report must not queue one entry each)")
     if "eager-busy" in on and "eager-wake" in on:
         raise ValueError("eager-busy and eager-wake share the direct path's per-read count: select one")
+    if "pin-poll" in on and not {"path", "live-delta"} <= set(on):
+        raise ValueError("pin-poll needs path (its start runs in the direct path) and live-delta (several reads per report must not queue one entry each)")
+    if "pin-poll" in on and {"rlock", "probe", "motion-edge", "eager-wake", "eager-busy"} & set(on):
+        raise ValueError("pin-poll uses TIMER021 / vector 41 (rlock, probe, motion-edge) and the direct path's per-read hook (eager-wake, eager-busy): select one")
     if "abs" in on and "live-delta" in on:
         raise ValueError("live-delta and abs rewrite the same sites (the motion send and the frame builder): select one")
     if "spaceprobe" in on and "probe" not in on:
@@ -1929,11 +1962,14 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "abs", "live-delta", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll", "abs", "live-delta", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
+PPL_GATE = {"sample to queue (thread hop)": 40, "SPI end interrupt": 40, "read timer interrupt": 6}   # pin-poll: the ledger's motion read finds the poll stopped, so it
+PPL_PERIPH = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}       # pays the start (TIMER021 + NVIC set-up, once per motion burst; steady motion is
+                                                                                 # held by pin_poll_patch.check_wpps); the read tick: WPPG's flag test. The poll interrupt: its own check
 
 
 def ledger_gate(stock, on, opts, img, F):
@@ -1960,7 +1996,7 @@ def ledger_gate(stock, on, opts, img, F):
         return rows, st
     sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
-    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy")]
+    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll")]
     with tempfile.TemporaryDirectory() as t:
         p, b, f = os.path.join(t, "p.hex"), os.path.join(t, "b.hex"), os.path.join(t, "f.hex")
         ko1_flash.write_hex(p, IMAGE_BASE, img)
@@ -2000,7 +2036,7 @@ def ledger_gate(stock, on, opts, img, F):
             if d > 0 or (k in ABS_LESS and d >= 0) or rows[k].get("pre", 0) > noabs[k].get("pre", 0):
                 F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
     if "live-delta" in on:                                 # against the same selection without it (and without eager-busy, which needs it: eager-busy has its own gate)
-        keep = [m for m in on if m != "eager-busy"]
+        keep = [m for m in on if m not in ("eager-busy", "pin-poll")]
         with tempfile.TemporaryDirectory() as t:
             q, w = os.path.join(t, "q.hex"), os.path.join(t, "w.hex")
             ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in keep if m != "live-delta"]))
@@ -2014,16 +2050,17 @@ def ledger_gate(stock, on, opts, img, F):
             d = withld[k]["total"] - nold[k]["total"]
             if d > 0 or (k in ABS_LESS and d >= 0) or withld[k].get("pre", 0) > nold[k].get("pre", 0):
                 F(f"live-delta: {k!r} {d:+d} against the same selection without it (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
-    if "eager-wake" in on or "eager-busy" in on:
-        ew = "eager-wake" if "eager-wake" in on else "eager-busy"
+    if {"eager-wake", "eager-busy", "pin-poll"} & set(on):
+        ew = "eager-wake" if "eager-wake" in on else "eager-busy" if "eager-busy" in on else "pin-poll"
+        gate, pgate = (PPL_GATE, PPL_PERIPH) if ew == "pin-poll" else (EW_GATE, {})
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")
             ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != ew]))
             noew = hl.mouse_rows(q)
         for k in rows:
             d = rows[k]["total"] - noew[k]["total"]
-            if d > EW_GATE.get(k, 0) or rows[k].get("periph", 0) != noew[k].get("periph", 0):
-                F(f"{ew}: {k!r} {d:+d} against the same selection without it (gate {EW_GATE.get(k, 0):+d})")
+            if d > gate.get(k, 0) or not 0 <= rows[k].get("periph", 0) - noew[k].get("periph", 0) <= pgate.get(k, 0):
+                F(f"{ew}: {k!r} {d:+d} against the same selection without it (gate {gate.get(k, 0):+d})")
         rows_path = noew
     else:
         rows_path = rows

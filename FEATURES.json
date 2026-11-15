@@ -517,6 +517,54 @@
      "module_cost_declared": "direct path +10 (moving) / +12 (still) per read; every other hot path +0; while moving the core spins instead of sleeping"
     },
     {
+     "id": "pin-poll",
+     "title": "Sensor-paced reads from an interrupt (module)",
+     "group": "Motion",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "While the mouse moves, a hardware timer checks the sensor's MOTION pin every few microseconds and starts a read on every sensor frame with motion, from an interrupt at the read chain's own level (as every stock read is started), instead of relying only on the read timed before each frame. With live-delta each frame takes whatever has been summed, so no read phase or lead matters. A read is never started over one in flight, and a timed read that would collide with a poll's read is skipped once instead of being refused by the SPI driver (stock aborts the transfer after two refusals). The poll stops 255 polls after the last read with motion, or when wired; the idle loop is untouched.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "path",
+      "live-delta"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "rlock",
+      "probe",
+      "motion-edge",
+      "eager-wake",
+      "eager-busy"
+     ],
+     "cost": {
+      "direct path (per read)": "+12 moving (+40 on the first read after a rest) / +7 still",
+      "read tick": "+6",
+      "while moving": "one poll interrupt per period, ~5 % of the core at 16 us",
+      "slot end, radio, buttons": "+0"
+     },
+     "options": {
+      "pin-poll.period": "us between polls of the MOTION pin while moving, 8..64 (default 16)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path and live-delta. Uses TIMER021 and vector 41, so it excludes rlock, probe and motion-edge; excludes eager-wake and eager-busy (the same per-read hook).",
+      "The replacement for eager-busy (rejected: froze the report stream). The same reads, started from an interrupt rather than the idle thread, plus the collision guard; plan/18.",
+      "Checked on the real code (the poll interrupt poll after poll, the start, the guard; 13 mutations; the ledger gate).",
+      "Not yet run on the mouse. Test with `ko1 e2e trace --seconds 20` while flicking and clicking, against live-delta alone."
+     ],
+     "module_cost_declared": "direct path +12 per read while moving (+40 on the first read after a rest: the timer start), +7 still; read tick +6; while moving one poll interrupt per pin-poll.period (46..50 instructions, 66 when it starts a read: ~5 % of the core at 16 us); slot end, radio, buttons +0"
+    },
+    {
      "id": "click-core",
      "title": "Two-contact click modes, fixed at flash time",
      "group": "Buttons",

@@ -140,6 +140,19 @@ MOUSE = {
                        "Model: newest motion at the frame build 114 -> 85 us mean at 4 kHz (out/analysis/sensor_paced.md); battery cost not measured.",
                        "Checked on the real code (spin, masking, SPI flag, exits; mutations).",
                        "DO NOT USE: on the mouse (2026-11-15) it froze the report stream for 0.7..1.2 s, several times in 20 s, and left many 2..26 ms gaps while moving and clicking; live-delta alone is clean. Cause not found."]),
+    "pin-poll": dict(title="Sensor-paced reads from an interrupt (module)", group="Motion", status="experimental", family="module", kind="fixed",
+                what="While the mouse moves, a hardware timer checks the sensor's MOTION pin every few microseconds and starts a read on every sensor frame with "
+                     "motion, from an interrupt at the read chain's own level (as every stock read is started), instead of relying only on the read timed before "
+                     "each frame. With live-delta each frame takes whatever has been summed, so no read phase or lead matters. A read is never started over one "
+                     "in flight, and a timed read that would collide with a poll's read is skipped once instead of being refused by the SPI driver (stock "
+                     "aborts the transfer after two refusals). The poll stops 255 polls after the last read with motion, or when wired; the idle loop is untouched.",
+                cost={"direct path (per read)": "+12 moving (+40 on the first read after a rest) / +7 still", "read tick": "+6",
+                      "while moving": "one poll interrupt per period, ~5 % of the core at 16 us", "slot end, radio, buttons": "+0"},
+                options={"pin-poll.period": "us between polls of the MOTION pin while moving, 8..64 (default 16)"},
+                notes=["Needs path and live-delta. Uses TIMER021 and vector 41, so it excludes rlock, probe and motion-edge; excludes eager-wake and eager-busy (the same per-read hook).",
+                       "The replacement for eager-busy (rejected: froze the report stream). The same reads, started from an interrupt rather than the idle thread, plus the collision guard; plan/18.",
+                       "Checked on the real code (the poll interrupt poll after poll, the start, the guard; 13 mutations; the ledger gate).",
+                       "Not yet run on the mouse. Test with `ko1 e2e trace --seconds 20` while flicking and clicking, against live-delta alone."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
                        what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
                             "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "
