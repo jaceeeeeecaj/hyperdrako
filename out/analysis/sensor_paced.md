@@ -44,6 +44,8 @@ per word. Checked with the builder landing at every instruction of a callback ru
   start a read (pend the read vector) and wait for it to clear; otherwise, or when the gate times out, fall through to the stock WFI.
 * Cost: the core does not sleep while the gate is open (current U, battery). Detection waits while any other code runs.
 
+**Built 2026-11-15:** `eager-busy` (out/eager_busy_patch.py). WEBY replaces the `bl` at 0x0E07AFE6. While MOVE (STATS + 138) is nonzero and the transport is radio, it spins inside itself, because each idle-loop pass reprograms the system timer (0x0E0830E4). On MOTION low with the SPI flag clear it calls the tick op at BASEPRI 0x60. The tick op's read branch makes no scheduler call: an atomic store and spi_burst. Otherwise it runs the stock arch_cpu_idle. WEBI in the direct path sets MOVE = window on a read with motion and counts it down on empty ones; 0 after power-up = still.
+
 ## Check 3: priorities (V)
 
 * Slot timer level 0 and radio level 1 sit above the read chain (3 or 4 with `--irq-level`) and preempt it: extra reads cannot delay them.

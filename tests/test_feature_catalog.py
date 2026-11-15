@@ -24,7 +24,7 @@ def test_catalog_covers_everything_and_copies_the_rules():
                 assert base in ids or base in fc.PLANNED or base.replace("-module", "") in ("abs", "rx") or base in [p for p in fc.PLANNED], (fid, x)
     mouse = {f["id"]: f for f in c["devices"]["mouse"]["features"]}
     for m in modbuild.MODULES:                                   # every module is selectable and has its options listed under the module's own keys
-        assert mouse[m]["family"] == "module" and mouse[m]["selectable"], m
+        assert mouse[m]["family"] == "module" and (mouse[m]["selectable"] or mouse[m]["status"] == "rejected"), m      # (rejected: kept buildable for reference, not offered)
         assert set(mouse[m]["options"]) == set(modbuild.MODULES[m].options), m
     for f in mouse.values():                                    # legacy features are never offered, and always say what replaces them
         if f["status"] == "legacy":

@@ -129,6 +129,17 @@ MOUSE = {
                 notes=["Groundwork for sensor-paced reads (several reads per report, out/analysis/sensor_paced.md); useful alone: a frame no longer carries motion queued earlier.",
                        "Excludes abs (the same sites). A resend carries the frame as built, as in stock.",
                        "Checked on the real code, including the frame build landing at every instruction of a motion callback. Not yet run on the mouse."]),
+    "eager-busy": dict(title="Sensor-paced reads (module)", group="Motion", status="rejected", family="module", kind="fixed",
+                what="While the mouse moves, the CPU's idle loop watches the sensor's MOTION pin and starts a read on every sensor frame with motion, instead of "
+                     "relying only on the read timed before each frame. With live-delta each frame then takes whatever has been summed, so no read phase or lead "
+                     "matters and the per-power-up difference of an unlocked read goes away. When the mouse is still, wired or idle for a few reads, the core "
+                     "sleeps as stock. The timed read keeps running and catches the first motion after a rest.",
+                cost={"direct path (per read)": "+10 moving / +12 still", "slot end, radio, buttons": "+0", "while moving": "the core spins instead of sleeping"},
+                options={"eager-busy.window": "timed reads without motion before the spin stops, 1..255 (default 16)"},
+                notes=["Needs path and live-delta. Option eager-busy.window = timed reads without motion before the spin stops (default 16).",
+                       "Model: newest motion at the frame build 114 -> 85 us mean at 4 kHz (out/analysis/sensor_paced.md); battery cost not measured.",
+                       "Checked on the real code (spin, masking, SPI flag, exits; mutations).",
+                       "DO NOT USE: on the mouse (2026-11-15) it froze the report stream for 0.7..1.2 s, several times in 20 s, and left many 2..26 ms gaps while moving and clicking; live-delta alone is clean. Cause not found."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
                        what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
                             "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "

@@ -196,6 +196,7 @@ class RawCapture:
 # ------------------------------------------------------------------ Linux evdev capture
 EVENT = "@llHHi"                       # struct input_event: timeval, type, code, value
 EV_SYN, EV_REL, REL_X, REL_Y, SYN_DROPPED = 0, 2, 0, 1, 3
+EV_KEY = 1                                 # buttons (BTN_LEFT 0x110, BTN_RIGHT 0x111, ...): value 1 press, 0 release
 
 
 def evdev_nodes(devices_text, vid=KO1_VID, all_mice=False):
@@ -227,7 +228,7 @@ class EvdevCapture:
                 paths = evdev_nodes(f.read(), vid, all_mice)
             if not paths:
                 raise RuntimeError(f"no mouse input device with vendor {vid} found (is it connected? --all watches every mouse)")
-        self.events, self.fds, self.acc, self.dropped = [], {}, {}, 0
+        self.events, self.fds, self.acc, self.dropped, self.keys = [], {}, {}, 0, []
         for p in paths:
             try:
                 fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
@@ -258,6 +259,8 @@ class EvdevCapture:
                         a[0] += val
                     elif typ == EV_REL and code == REL_Y:
                         a[1] += val
+                    elif typ == EV_KEY and val in (0, 1):
+                        self.keys.append((sec + usec * 1e-6, code, val))
                     elif typ == EV_SYN and code == SYN_DROPPED:
                         a[0] = a[1] = 0
                         self.dropped += 1

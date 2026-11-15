@@ -35,7 +35,7 @@ def test_module_checks_pass_on_the_real_code(mb, stock):
     assert not _check(mb, stock, opts={"eager-busy.window": "3"})
 
 
-@pytest.mark.parametrize("mut", ["nomask", "nobusy", "nogate", "notransport", "noset", "nodown"])
+@pytest.mark.parametrize("mut", ["nomask", "nobusy", "nogate", "notransport", "noset", "nodown", "noedge", "nostate"])
 def test_every_mutation_is_caught(mb, stock, mut):
     assert _check(mb, stock, mut), f"mutation {mut} not caught"
 

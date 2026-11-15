@@ -325,6 +325,32 @@ def run_raw(m, wired, cap, seconds=30, label="", out=print, clock=time.perf_coun
             "reasons": [] if segs else ["no stretch of 1000 or more reports without a pause: move in steady circles"]}
 
 
+def run_trace(m, wired, cap, seconds=20, label="", out=print, clock=time.perf_counter):
+    """`ko1 e2e trace`: every report's (time, dx, dy) and every button press / release, kernel timestamps (work/motion_glitch.py looks for spikes,
+    reversals, stalls and gaps, and how close each is to a click). Reproduce the problem while it runs."""
+    state_before = device_state(m, wired, out)
+    del cap.events[:]
+    if hasattr(cap, "keys"):
+        del cap.keys[:]
+    out(f"for {seconds} s: reproduce it (e.g. flick and click while moving)...")
+    end = clock() + seconds
+    while clock() < end:
+        cap.pump(0.5)
+    ev, keys = list(cap.events), list(getattr(cap, "keys", []))
+    t0 = ev[0][0] if ev else 0.0
+    return {"schema": SCHEMA, "mode": "trace", "t0_mono": t0, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "host": {"platform": sys.platform},
+            "device": state_before, "capture": {"seconds": seconds, "reports": len(ev), "keys": len(keys), "dropped": getattr(cap, "dropped", 0)},
+            "reports": [[int(round((t - t0) * 1e6)), dx, dy] for t, dx, dy in ev], "keys": [[int(round((t - t0) * 1e6)), c, v] for t, c, v in keys],
+            "verdict": "INFO" if ev else "FAIL", "reasons": [] if ev else ["no reports: move the mouse while it runs"]}
+
+
+def print_trace(r, out=print):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+    import motion_glitch as mg
+    for line in mg.text(mg.scan(r)):
+        out(line)
+
+
 def print_raw(r, out=print):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
     import e2e_blocks as eb
@@ -859,6 +885,10 @@ def main(argv=None, cap=None):
     rw.add_argument("--seconds", type=int, default=30, help="length of the capture (default 30)")
     rw.add_argument("--label", default="", help="a name for this run (the build, what changed)")
     rw.add_argument("--out", default="e2e_results", help="folder for the result file")
+    tr = sub.add_parser("trace", help="every report's motion and every click, for glitches: spikes, reversals, stalls, gaps, and how close each is to a click")
+    tr.add_argument("--seconds", type=int, default=20, help="length of the capture (default 20)")
+    tr.add_argument("--label", default="", help="a name for this run (the build, what changed)")
+    tr.add_argument("--out", default="e2e_results", help="folder for the result file")
     tb = sub.add_parser("table", help="the same glance table from saved runs; the first file is the baseline")
     tb.add_argument("files", nargs="+", metavar="RUN.json")
     cp = sub.add_parser("compare", help="runs A against runs B, medians, regressions flagged")
@@ -893,6 +923,8 @@ def main(argv=None, cap=None):
             r = run_slow(m, wired, cap, a.seconds, a.label)
         elif a.cmd == "raw":
             r = run_raw(m, wired, cap, a.seconds, a.label)
+        elif a.cmd == "trace":
+            r = run_trace(m, wired, cap, a.seconds, a.label)
         else:
             n = a.windows
             r = run_smoke(m, wired, cap, a.window, n or a.min_windows, n or a.max_windows, a.timeout, a.label, fixed=bool(n),
@@ -900,7 +932,7 @@ def main(argv=None, cap=None):
     except (ko1_cfg.CfgError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    {"slow": print_slow, "raw": print_raw}.get(a.cmd, print_result)(r)
+    {"slow": print_slow, "raw": print_raw, "trace": print_trace}.get(a.cmd, print_result)(r)
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, f"{time.strftime('%Y%m%d-%H%M%S')}_{a.label or 'run'}.json")
     with open(path, "w", encoding="utf-8") as f:

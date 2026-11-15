@@ -12,9 +12,14 @@ Pieces (V = read in the stock code):
   * WEBY, at the idle loop's `bl arch_cpu_idle` (0x0E07AFE6; the Zephyr idle loop 0x0E07AFC8 calls it with BASEPRI 0x60 after its timeout bookkeeping):
       still, or the transport not radio (0x2300AE83 != 1): b.w arch_cpu_idle (stock: WFI).
       moving: BASEPRI 0 (interrupts in, as arch_cpu_idle would), then spin: while MOVE != 0, read P0 IN; MOTION (P0.09) low = a frame with motion is
-      waiting: with BASEPRI 0x60 (the kernel's irq_lock level: masks the read chain at its level 3..7, never the slot timer (0) or the radio (1)) and
-      spi_burst's in-flight flag clear, call the sensor driver's tick op ([0x23009D28] + 0x40) as the read tick does; BASEPRI 0 again. Once MOVE is 0,
-      return to the idle loop (BASEPRI 0), whose next pass goes to WFI.
+      waiting. One attempt per low period (re-armed only by a high sample), so a frame is never read twice: with BASEPRI 0x60 (the kernel's irq_lock
+      level: masks the read chain at its level 3..7, never the slot timer (0) or the radio (1)), spi_burst's in-flight flag clear (else the frame is the
+      timed read's) and the driver in its read state (0x2300BD23 != 1 and (0x2300BD22 & 0xF7) == 0xB7, the tick op's own test), call the sensor driver's
+      tick op ([0x23009D28] + 0x40) as the read tick does; BASEPRI 0 again. A driver outside its read state sets MOVE = 0 (the tick op would take its
+      status path, which posts a message to the sensor thread every 4th call: never driven from here). Once MOVE is 0, return to the idle loop (BASEPRI 0),
+      whose next pass goes to WFI.
+    Fixed 2026-11-15 after the user saw occasional crashes with the first version, which retried on every low sample (a second read of the same frame
+    possible, and a pin stuck low with the driver in its status path drove that path in a tight loop with MOVE never counted down).
     The tick op (0x0E07CC84, V) makes no scheduler call: its gates, an atomic store, spi_burst (EasyDMA, own BASEPRI 0x60 section), counters. The decode
     and the callback run in the SPI-end interrupt as for every read. The spin stays in WEBY rather than returning per pass because each idle-loop pass
     reprograms the system timer (0x0E0830E4); a thread made ready by an interrupt still preempts the idle thread at once (PendSV, BASEPRI 0).
@@ -39,7 +44,8 @@ SPI_BUSY, API = 0x2300AAC7, 0x23009D28                    # spi_burst's in-fligh
 LOCK = 0x60
 MSR_BASEPRI_R3 = ".byte 0x83, 0xf3, 0x11, 0x88"        # msr basepri, r3 (Keystone has no msr basepri; the bytes of arch_cpu_idle's own instruction at 0x0E07E774)
 WINDOW_DEFAULT = 16
-BROKEN = ("nomask", "nobusy", "nogate", "notransport", "noset", "nodown")
+DRV_BAD, DRV_HEALTH = 0x2300BD23, 0x2300BD22            # the decode op's status: BD23 = 1 (no valid frame) or (BD22 & 0xF7) != 0xB7 sends the tick op to its status path
+BROKEN = ("nomask", "nobusy", "nogate", "notransport", "noset", "nodown", "noedge", "nostate")
 COST = "direct path +10 (moving) / +12 (still) per read; every other hot path +0; while moving the core spins instead of sleeping"
 
 
@@ -57,16 +63,24 @@ def webi(window, broken=None):
 
 
 def weby(broken=None):
-    """WEBY, in place of the idle loop's call of arch_cpu_idle (lr = the idle loop)."""
+    """WEBY, in place of the idle loop's call of arch_cpu_idle (lr = the idle loop). r4 = P0 IN, r5 = STATS, r6 = armed (a read may start at the next low
+    sample): set by a high sample, cleared by every low sample that tries, so one attempt per low period and never a second read of one frame. A busy SPI
+    leaves it cleared (that frame is the timed read's). A driver outside its read state (the tick op would take its status path, which posts a message every
+    4th call) sets MOVE = 0: the spin ends and the idle loop goes to WFI; the timed read handles the driver as in stock."""
     gate = [] if broken == "nogate" else [f"ldrb r3, [r2, #{EB_MOVE}]", "cmp r3, #0", "beq.w eby"]
     tr = [] if broken == "notransport" else [f"subw r3, r2, #{sp.STATS - TRANSPORT:#x}", "ldrb r3, [r3]", "cmp r3, #1", "bne.w eby"]
     mask = [] if broken == "nomask" else [f"movs r3, #{LOCK:#x}", MSR_BASEPRI_R3, "isb sy"]
     busy = [] if broken == "nobusy" else [f"subw r3, r5, #{sp.STATS - SPI_BUSY:#x}", "ldrb r3, [r3]", "cmp r3, #0", "bne.w ebu"]
+    state = [] if broken == "nostate" else [f"ldrb.w r3, [r5, #{DRV_BAD - sp.STATS:#x}]", "cmp r3, #1", "beq.w ebs",
+                                            f"ldrb.w r3, [r5, #{DRV_HEALTH - sp.STATS:#x}]", "and r3, r3, #0xf7", "cmp r3, #0xb7", "bne.w ebs"]
     loopgate = [f"ldrb r3, [r5, #{EB_MOVE}]", "cmp r3, #0", "beq.w ebx"] if broken != "nogate" else []
-    return (_a("r2", sp.STATS) + gate + tr + ["push {r4, r5, r6, lr}", "mov r5, r2"] + _a("r4", P0IN) + ["movs r3, #0", MSR_BASEPRI_R3, "isb sy",
-            "ebl:"] + loopgate + ["ldr r3, [r4]", "lsls r3, r3, #22", "bmi.w ebl"] + mask + busy + [
+    disarm = [] if broken == "noedge" else ["movs r6, #0"]
+    return (_a("r2", sp.STATS) + gate + tr + ["push {r4, r5, r6, lr}", "mov r5, r2", "movs r6, #1"] + _a("r4", P0IN) + ["movs r3, #0", MSR_BASEPRI_R3, "isb sy",
+            "ebl:"] + loopgate + ["ldr r3, [r4]", "lsls r3, r3, #22", "bpl.w ebp", "movs r6, #1", "b.w ebl",
+            "ebp:", "cmp r6, #0", "beq.w ebl"] + disarm + mask + busy + state + [
             f"sub.w r3, r5, #{sp.STATS - API:#x}", "ldr r3, [r3]", "cmp r3, #0", "beq.w ebu", "ldr r3, [r3, #0x40]", "cmp r3, #0", "beq.w ebu", "blx r3",
             "ebu:", "movs r3, #0", MSR_BASEPRI_R3, "isb sy", "b.w ebl",
+            "ebs:", "movs r3, #0", f"strb r3, [r5, #{EB_MOVE}]", "b.w ebu",
             "ebx:", "pop {r4, r5, r6, pc}",
             "eby:"] + _a("r3", IDLE_FN | 1) + ["bx r3"])                          # (not b.w: Keystone can misplace an absolute b.w after .byte lines)
 
@@ -108,9 +122,10 @@ def check_webi(img, addrs, F, window, rng, emu):
 
 
 def check_weby(img, addrs, F, rng, emu):
-    """WEBY on the real code with a scripted MOTION pin, MOVE, transport, SPI flag and driver ops. Still or not radio: straight to arch_cpu_idle with lr
-    intact and no other effect. Moving: a tick op call for exactly each pin-low sample with the SPI flag clear and the ops present, each made with BASEPRI
-    0x60; BASEPRI 0 while spinning and on the way out; the return to the idle loop once MOVE is 0; r4..r11 kept; no write anywhere."""
+    """WEBY on the real code with a scripted MOTION pin, MOVE, transport, SPI flag, driver state and driver ops. Still or not radio: straight to
+    arch_cpu_idle with lr intact and no other effect. Moving: one attempt per low period (the first low sample after a high one, or the first sample);
+    an attempt with the SPI flag clear, the driver in its read state and the ops present calls the tick op, with BASEPRI 0x60; an attempt that finds the
+    driver outside its read state sets MOVE = 0 and ends the spin there; BASEPRI 0 while spinning and on the way out; the return to the idle loop once MOVE is 0; r4..r11 kept; no write anywhere."""
     import unicorn.arm_const as C
     from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
     n = 0
@@ -118,10 +133,14 @@ def check_weby(img, addrs, F, rng, emu):
     for trial in range(400):
         move = rng.choice((0, 3, 16, 200))
         tr = rng.choice((1, 1, 1, 0, 4))
-        pins = [rng.random() < 0.4 for _ in range(rng.randrange(1, 30))]       # True = low (a frame waiting)
+        pins = [rng.random() < 0.5 for _ in range(rng.randrange(1, 30))]       # True = low (a frame waiting)
+        if rng.random() < 0.3:
+            pins = [True] * len(pins)                                           # stuck low: at most one attempt
         busy = [rng.random() < 0.2 for _ in pins]
+        okst = [rng.random() < 0.95 for _ in pins]                              # the driver in its read state at that sample
         api_ok = rng.random() < 0.9
         e = emu(img)
+        e.allowed.append((sp.STATS + EB_MOVE, sp.STATS + EB_MOVE + 1))          # (written only when the driver is out of its read state; checked below)
         e.uc.mem_write(TICK - 1, b"\x70\x47")
         e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
         e.uc.mem_write(API, struct.pack("<I", 0x23021200 if api_ok else 0))
@@ -140,6 +159,8 @@ def check_weby(img, addrs, F, rng, emu):
                 return
             uc.mem_write(P0IN, struct.pack("<I", 0xFFFFFFFF & ~((1 << 9) if pins[i] else 0)))
             uc.mem_write(SPI_BUSY, bytes([busy[i]]))
+            uc.mem_write(DRV_BAD, bytes([0 if okst[i] else rng.choice((1, 0))]))
+            uc.mem_write(DRV_HEALTH, bytes([rng.choice((0xB7, 0xBF)) if okst[i] else 0xA7]) if okst[i] or uc.mem_read(DRV_BAD, 1)[0] != 1 else bytes([0xB7]))
             log.append(("sample", i, uc.reg_read(C.UC_ARM_REG_BASEPRI)))
             k[0] += 1
         e.uc.hook_add(UC_HOOK_MEM_READ, pin, begin=P0IN, end=P0IN + 3)
@@ -152,16 +173,35 @@ def check_weby(img, addrs, F, rng, emu):
         bp_out = e.uc.reg_read(C.UC_ARM_REG_BASEPRI)
         gated = move and tr == 1
         ticks = [x for x in log if x[0] == "tick"]
-        want_ticks = [i for i in range(len(pins)) if pins[i] and not busy[i] and api_ok] if gated else []
+        want_ticks, stop_at, armed = [], None, True
+        for i, low in enumerate(pins):
+            if not low:
+                armed = True
+                continue
+            if not armed:
+                continue
+            armed = False
+            if busy[i]:
+                continue
+            if not okst[i]:
+                stop_at = i
+                break
+            if api_ok:
+                want_ticks.append(i)
+        if not gated:
+            want_ticks = []
         idle = [x for x in log if x[0] == "idle"]
         r_out = [e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{j}")) for j in range(4, 12)]
-        tag = f"MOVE {move} transport {tr} pins {''.join('L' if p else 'h' for p in pins)} busy {''.join('b' if b else '.' for b in busy)} ops {api_ok}"
+        tag = (f"MOVE {move} transport {tr} pins {''.join('L' if p else 'h' for p in pins)} busy {''.join('b' if b else '.' for b in busy)} "
+               f"state {''.join('.' if o else 'X' for o in okst)} ops {api_ok}")
         bad = []
         if gated:
             if [t[1] for t in ticks] != want_ticks:
                 bad.append(f"tick op at samples {[t[1] for t in ticks]}, want {want_ticks}")
             if any(t[2] != LOCK for t in ticks):
                 bad.append(f"tick op with BASEPRI {[hex(t[2]) for t in ticks]}")
+            if stop_at is not None and (k[0] != stop_at + 1 or e.uc.mem_read(sp.STATS + EB_MOVE, 1)[0] != 0):
+                bad.append(f"driver out of its read state at sample {stop_at}: samples read {k[0]}, MOVE {e.uc.mem_read(sp.STATS + EB_MOVE, 1)[0]} (want the spin to end there, MOVE 0)")
             if any(s[2] != 0 for s in log if s[0] == "sample"):
                 bad.append("the pin sampled with BASEPRI not 0")
             if idle or bp_out != 0:

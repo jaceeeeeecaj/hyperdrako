@@ -474,6 +474,49 @@
      "module_cost_declared": "motion send -5, frame build -1, slot end +0; 4 bytes of RAM (STATS + 144); stock receiver (header 2)"
     },
     {
+     "id": "eager-busy",
+     "title": "Sensor-paced reads (module)",
+     "group": "Motion",
+     "status": "rejected",
+     "family": "module",
+     "kind": "fixed",
+     "what": "While the mouse moves, the CPU's idle loop watches the sensor's MOTION pin and starts a read on every sensor frame with motion, instead of relying only on the read timed before each frame. With live-delta each frame then takes whatever has been summed, so no read phase or lead matters and the per-power-up difference of an unlocked read goes away. When the mouse is still, wired or idle for a few reads, the core sleeps as stock. The timed read keeps running and catches the first motion after a rest.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "path",
+      "live-delta"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "eager-wake"
+     ],
+     "cost": {
+      "direct path (per read)": "+10 moving / +12 still",
+      "slot end, radio, buttons": "+0",
+      "while moving": "the core spins instead of sleeping"
+     },
+     "options": {
+      "eager-busy.window": "timed reads without motion before the spin stops, 1..255 (default 16)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path and live-delta. Option eager-busy.window = timed reads without motion before the spin stops (default 16).",
+      "Model: newest motion at the frame build 114 -> 85 us mean at 4 kHz (out/analysis/sensor_paced.md); battery cost not measured.",
+      "Checked on the real code (spin, masking, SPI flag, exits; mutations).",
+      "DO NOT USE: on the mouse (2026-11-15) it froze the report stream for 0.7..1.2 s, several times in 20 s, and left many 2..26 ms gaps while moving and clicking; live-delta alone is clean. Cause not found."
+     ],
+     "module_cost_declared": "direct path +10 (moving) / +12 (still) per read; every other hot path +0; while moving the core spins instead of sleeping"
+    },
+    {
      "id": "click-core",
      "title": "Two-contact click modes, fixed at flash time",
      "group": "Buttons",
