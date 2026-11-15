@@ -276,3 +276,195 @@ def test_cfg_values_from_a_preset():
     assert g("lock") == 1 and g("lock_lead") == 92 and g("click_left") == 1 and g("click_right") == 2 and g("abs") == 1
     assert g("set_down_smoothing") == 1 and g("path") == 1 and g("battery") == 64 and g("charging") == 1 and g("profile") == 2
     assert all(64 <= k < sc.NVARS for k in v)
+
+
+def test_state_screens_on_the_engine(image):
+    """Boot (uptime < 3) at power-up, then 'mouse disconnected' while the no-mouse flag is set, then the main screen; a disabled state never shows;
+    states survive a save and a power cycle (they are plain if / else bytecode)."""
+    def scene(boot_on=True):
+        return {"elements": [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}],
+                "states": [dict(sc.STATE_TEMPLATES["boot"], enabled=boot_on), sc.STATE_TEMPLATES["disconnected"], sc.STATE_TEMPLATES["low_battery"]]}
+    look = {}
+    for name, sub in (("main", {"elements": scene()["elements"]}), ("boot", {"elements": sc.STATE_TEMPLATES["boot"]["elements"]}),
+                      ("disconnected", {"elements": sc.STATE_TEMPLATES["disconnected"]["elements"]})):
+        m = sc.Model()
+        m.run(sc.compile_scene(sub), 0)
+        look[name] = bytes(m.fb)
+    dn = Dongle(image)
+    dn.p.a.ticks = 31250                                         # 1 s after power-up
+    dn.d.status()
+    dn.p.passes(5)
+    dn.d.upload_scene(sc.compile_scene(scene()))
+    dn.d.save()
+    assert dn.frame() == look["boot"], "boot screen in the first 3 s"
+    dn.p.a.ticks = 31250 * 5
+    assert dn.frame() == look["disconnected"], "no mouse yet (the stock no-mouse flag is set at power-up)"
+    dn.p.a.poke(0x2F000E92, b"\x00")                              # the radio core: mouse connected
+    assert dn.frame() == look["main"], "mouse connected, battery 81 (not low): the main screen"
+    dn2 = Dongle(image, dn.store())                              # power cycle: only the MRAM kept
+    dn2.p.a.ticks = 31250
+    assert dn2.frame() == look["boot"], "the saved scene boots into its boot screen with no host"
+    dn3 = Dongle(image)
+    dn3.p.a.ticks = 31250
+    dn3.d.status()
+    dn3.p.passes(5)
+    dn3.d.upload_scene(sc.compile_scene(scene(boot_on=False)))
+    assert dn3.frame() == look["disconnected"], "a disabled state is left out (boot off: straight to the next state that holds)"
+
+
+def test_overlay_states_on_the_engine(image):
+    """An overlay state draws on top of whichever screen is shown (here a 'NO MOUSE' badge over the main screen, then over the boot screen)
+    instead of replacing it; switched off, it is left out."""
+    badge = {"name": "Badge", "overlay": True, "var": "mouse_connected", "op": "==", "value": 0,
+             "elements": [{"type": "rect", "x": 100, "y": 50, "w": 20, "h": 10, "fill": True}]}
+    main = [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}]
+
+    def look(els):
+        m = sc.Model()
+        m.run(sc.compile_scene({"elements": els}), 0)
+        return bytes(m.fb)
+    dn = Dongle(image)
+    dn.p.a.ticks = 31250 * 5                                     # past boot, no mouse yet
+    dn.d.status()
+    dn.p.passes(5)
+    dn.d.upload_scene(sc.compile_scene({"elements": main, "states": [badge]}))
+    assert dn.frame() == look(main + badge["elements"]), "the badge over the main screen"
+    dn.p.a.poke(0x2F000E92, b"\x00")
+    assert dn.frame() == look(main), "mouse connected: the main screen alone"
+    dn.p.a.poke(0x2F000E92, b"\x01")
+    dn.p.a.ticks = 31250
+    dn.d.upload_scene(sc.compile_scene({"elements": main, "states": [sc.STATE_TEMPLATES["boot"], badge]}))
+    assert dn.frame() == look(sc.STATE_TEMPLATES["boot"]["elements"] + badge["elements"]), "the badge over the boot screen"
+    dn.d.upload_scene(sc.compile_scene({"elements": main, "states": [dict(badge, enabled=False)]}))
+    assert dn.frame() == look(main), "a switched-off overlay is left out"
+
+
+def test_overlay_on_some_screens_only(image):
+    """"on": an overlay limited to the main screen shows over it but not over the boot screen; one on Boot only, the other way round."""
+    badge = {"name": "Badge", "overlay": True, "var": "battery", "op": "<", "value": 100, "on": ["@main"],
+             "elements": [{"type": "rect", "x": 100, "y": 50, "w": 20, "h": 10}]}
+    main, boot = [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}], sc.STATE_TEMPLATES["boot"]
+
+    def look(els):
+        m = sc.Model()
+        m.run(sc.compile_scene({"elements": els}), 0)
+        return bytes(m.fb)
+    for on, at_boot, after in ((["@main"], look(boot["elements"]), look(main + badge["elements"])),
+                               (["Boot"], look(boot["elements"] + badge["elements"]), look(main)),
+                               ([], look(boot["elements"]), look(main))):
+        dn = Dongle(image)
+        dn.p.a.ticks = 31250
+        dn.d.status()
+        dn.p.passes(5)
+        dn.d.upload_scene(sc.compile_scene({"elements": main, "states": [boot, dict(badge, on=on)]}))
+        assert dn.frame() == at_boot, f"on {on}: the boot screen"
+        dn.p.a.ticks = 31250 * 5
+        assert dn.frame() == after, f"on {on}: past boot, the main screen"
+
+
+def test_boot_draws_the_saved_scene_before_the_stock_logo_can_show(image):
+    """lcd_app's setup redraw (0x0E03BF16, the stock CRDRAKO logo) goes to engine_boot: the very first call into the engine, before any loop pass, loads
+    the saved scene and sends its first frame to the screen (the logo is never drawn). A warm reset that left the engine's RAM marker in place still
+    starts fresh."""
+    spec = dp.make_spec(STOCK_APP, "display")
+    boot = int(spec["symbols"]["engine_boot"], 16)
+    assert any(e["address"] == "0x0E03BF16" and e["new_bytes"] == dp._bl(0x0E03BF16, boot).hex() for e in spec["edits"])
+    scene = {"elements": [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}], "states": [sc.STATE_TEMPLATES["boot"]]}
+    dn = Dongle(image)
+    dn.d.upload_scene(sc.compile_scene(scene))
+    dn.d.save()
+    stored = dn.store()
+    want = model_frame(sc.compile_scene({"elements": sc.STATE_TEMPLATES["boot"]["elements"]}), [0] * sc.NVARS, 0)[0]
+    for warm in (False, True):
+        p = dp.Pipe(image)
+        p.a.uc.mem_write(dp.STORE_A, stored)
+        if warm:
+            p.a.poke(dp.HS, struct.pack("<I", struct.unpack("<I", dn.p.a.uc.mem_read(dp.HS, 4))[0]))   # the marker from before the reset
+        p.a.ticks = 31250 // 2                                          # half a second after power-up
+        ok, _ = p.a.call(boot, (0, 0, 0, 0))
+        assert ok and not p.a.stray
+        assert p.a.fb() == want, "the first thing on the screen is the saved scene's boot screen"
+        assert len(p.a.spi) >= 8, "and it was sent to the display (the 8-page flush)"
+        assert struct.unpack("<I", p.a.uc.mem_read(dp.HS + 4, 4))[0] == 0, "the loop's pass count starts from zero"
+
+
+def _run_lcd_setup(img, store=None):
+    """lcd_app's real setup (0x0E03BE5C: OLED reset and init, then its logo redraw) in emulation; GPIO registers mapped on demand, its ms sleeps stubbed."""
+    from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_CODE
+    e = dp.Emu(img, guard=False)
+    if store:
+        e.uc.mem_write(dp.STORE_A, store)
+    e.uc.hook_add(UC_HOOK_MEM_UNMAPPED, lambda u, acc, addr, size, val, _: (u.mem_map(addr & ~0xFFF, 0x1000), True)[1])
+    e.uc.hook_add(UC_HOOK_CODE, lambda u, addr, size, _: e._ret(0), begin=0x0E03DAAC, end=0x0E03DAAC)
+    ok, _ = e.call(0x0E03BE5C)
+    assert ok
+    return e
+
+
+def test_the_real_lcd_setup_never_sends_the_stock_logo(image):
+    """The stock setup on the stock image sends the CRDRAKO logo; on the display image, with a saved scene, the same setup sends that scene's boot screen
+    and not one page of the logo."""
+    stock = _run_lcd_setup(dp.load(STOCK_APP))
+    logo = stock.fb()
+    assert sum(bin(b).count("1") for b in logo) > 300
+    dn = Dongle(image)
+    dn.d.upload_scene(sc.compile_scene({"elements": [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}], "states": [sc.STATE_TEMPLATES["boot"]]}))
+    dn.d.save()
+    e = _run_lcd_setup(image, dn.store())
+    assert e.fb() == model_frame(sc.compile_scene({"elements": sc.STATE_TEMPLATES["boot"]["elements"]}), [0] * sc.NVARS, 0)[0]
+    sent = b"".join(e.spi)
+    for page in range(8):
+        chunk = logo[page * 128:(page + 1) * 128]
+        if any(chunk):
+            assert chunk not in sent, f"logo page {page} went to the display"
+
+
+def test_stock_layout_scene_is_the_stock_screen():
+    """scenes/stock-layout.json (work/stock_layout_scene.py) draws exactly what the stock redraw (0x0E03BA48, in Unicorn) draws for the same status, over
+    random states within what a mouse sends (DPI up to 30000, battery 0..100); the shipped copies are what the generator makes."""
+    import json
+    sys.path[:0] = [os.path.join(ROOT, "work")]
+    import stock_layout_scene as g
+    import rx_layout_patch as rl
+    scene = g.build(STOCK_APP)
+    for p in g.OUT:
+        if os.path.exists(p):
+            assert json.load(open(p)) == scene, f"{p} is out of date: work/stock_layout_scene.py ... --write"
+    code, img, rng = sc.compile_scene(scene), rl.load(STOCK_APP), random.Random(5)
+    for _ in range(200):
+        st = dict(ce=rng.randrange(2), speed=rng.randrange(4), lock=rng.randrange(2), flag=rng.randrange(2), profile=rng.randrange(1, 5),
+                  quality=rng.choice([0, 1, 25, 26, 50, 51, 75, 76, 100, 101, rng.randrange(256)]), battery=rng.choice([0, 1, 9, 10, 15, 99, 100, rng.randrange(101)]),
+                  number=rng.randrange(16), polling=rng.choice([0, 125, 250, 500, 1000, 2000, 4000, 8000]), dpi=rng.choice([0, 50, 800, 1600, 26000, rng.randrange(30001)]))
+        want = rl.Screen(img).full(rl.pack_state(**st))
+        v = [0] * sc.NVARS
+        v[0], v[1], v[2], v[3], v[12] = st["battery"], st["dpi"], st["polling"], st["quality"], st["flag"]
+        v[48], v[49], v[50], v[51] = st["ce"], st["lock"], st["speed"], st["number"]
+        fb = model_frame(code, v, 0)[0]
+        assert [[(fb[(y >> 3) * 128 + x] >> (y & 7)) & 1 for x in range(128)] for y in range(64)] == want, st
+
+
+def test_install_scene_option_boots_into_the_scene(tmp_path, monkeypatch):
+    """`ko1 install --scene` (ko1.build_scene_variant): the display image + the scene in store slot A; that hex, booted through the real lcd_app setup in
+    Unicorn, shows the scene's first frame (no host), slot B's header is blank, and a scene the engine would refuse stops the build."""
+    import json
+    import ko1
+    import ko1_flash
+    monkeypatch.chdir(tmp_path)
+    app = str(tmp_path / "app_DISPLAY.hex")
+    assert not dp.build(STOCK_APP, app, "display")
+    scene = {"elements": [{"type": "text", "x": 8, "y": 0, "text": "BAKED"}, {"type": "rect", "x": 40, "y": 20, "w": 30, "h": 10}]}
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(scene))
+    out, n = ko1.build_scene_variant(app, str(path))
+    base, img = ko1_flash.load_hex(out)
+    code = sc.compile_scene(scene)
+    assert n == len(code) and base == dp.BASE
+    _b, before = ko1_flash.load_hex(app)
+    assert img[:len(before)] == before, "the firmware itself is unchanged"
+    assert img[sc.STORE_A - base:sc.STORE_A - base + 32 + len(code)] == sc.store_slot(code)[:32 + len(code)]
+    assert img[sc.STORE_B - base:sc.STORE_B - base + 32] == b"\xFF" * 32 and base + len(img) == sc.STORE_B + 32
+    e = _run_lcd_setup(img)
+    assert e.fb() == model_frame(code, [0] * sc.NVARS, 0)[0], "power-up: the baked scene, before any host"
+    path.write_text(json.dumps({"elements": [{"type": "nope"}]}))
+    with pytest.raises(SystemExit):
+        ko1.build_scene_variant(app, str(path))

@@ -8,6 +8,9 @@ without the web panel.
 Unofficial and unaffiliated with CRDRAKO, WLmouse, PixArt or Nordic. Flashing firmware can brick a device and may
 void your warranty. You do this at your own risk. The current builds do not modify the receiver (dongle) firmware.
 
+**Version:** `./ko1 version` (the number is in `VERSION`, SemVer; what changed is in `CHANGELOG.md`; the rules are in `ko1_version.py`).
+Between releases it adds the git commit (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes); put it in bug reports.
+
 
 ## Guided update (`ko1 install`)
 

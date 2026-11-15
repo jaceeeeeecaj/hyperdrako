@@ -120,6 +120,15 @@ MOUSE = {
                        "The dongle keeps its baseline across a mouse reset (power switch, cable unplugged), so the first frame after it can jump (out/abs_patch.py `dongle`); build the dongle with `relink` to fix it.",
                        "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
                        "Not yet run on the mouse."]),
+    "live-delta": dict(title="Live motion in every frame (module)", group="Motion", status="experimental", family="module", kind="fixed",
+                what="Every radio frame carries all the motion not yet sent, taken at the moment the frame is built, as an ordinary delta. The stock sums only grow on "
+                     "the radio path; the radio's motion queue holds one token at most, so no backlog builds; the frame builder sends the difference between the sums "
+                     "and what earlier frames carried (4 bytes of RAM) and records it. Button and wheel frames carry pending motion too. Link searching drops motion "
+                     "as stock does; plugging the cable in zeroes the sums. Same-size edits, stock receiver.",
+                cost={"motion send": "-5", "idle sample": "-1", "frame build": "-1", "slot end, read, SPI": "+0"},
+                notes=["Groundwork for sensor-paced reads (several reads per report, out/analysis/sensor_paced.md); useful alone: a frame no longer carries motion queued earlier.",
+                       "Excludes abs (the same sites). A resend carries the frame as built, as in stock.",
+                       "Checked on the real code, including the frame build landing at every instruction of a motion callback. Not yet run on the mouse."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
                        what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
                             "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "

@@ -20,6 +20,7 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
   ko1 diag                          print what the HID layer sees (attach this to bug reports)
   ko1 build-exe                     build dist/ko1.exe from source (needs the build layer: ko1_setup.py --with-build)
+  ko1 version [--json]              hyperdrako's version (VERSION + the git commit; ko1_version.py) and what it builds on
 
 Run `ko1 fw --help` / `ko1 cfg --help` for the options of each tool.
 Flashing firmware can brick a device. Read README.md first.
@@ -799,7 +800,27 @@ def build_face_variant(src, skip_tests=False, variant="face"):
     return out
 
 
-def build_app_variants(plan, app, screen_timeout=None, skip_tests=False):
+def build_scene_variant(app, scene_path):
+    """A `display` application image -> <app>_SCENE.hex with a scene in the engine's store slot A (ko1_scene.store_image): the dongle boots into it with
+    no host, as after `ko1 screen scene FILE --save`. The scene is compiled and validated as the engine would; returns the new path."""
+    import json
+    import ko1_flash
+    import ko1_scene
+    try:
+        with open(scene_path) as f:
+            code = ko1_scene.compile_scene(json.load(f))
+        at, data = ko1_scene.store_image(code)
+    except (OSError, ValueError, ko1_scene.SceneError) as e:
+        sys.exit(f"--scene {scene_path}: {e}; nothing was sent to the device")
+    base, img = ko1_flash.load_hex(app)
+    if base + len(img) > at:
+        sys.exit(f"--scene: the application image ends at {base + len(img):#x}, past the scene store at {at:#x}")
+    out = os.path.basename(app)[:-4] + "_SCENE.hex"
+    ko1_flash.write_hex(out, base, img + b"\xFF" * (at - base - len(img)) + data)
+    return out, len(code)
+
+
+def build_app_variants(plan, app, screen_timeout=None, skip_tests=False, scene=None):
     """The post-passes of a dongle plan on its application core, in their fixed order: the screen timeout (it needs the stock image length), then the face."""
     if screen_timeout is not None:
         app = build_screen_variant(app, screen_timeout)
@@ -813,6 +834,9 @@ def build_app_variants(plan, app, screen_timeout=None, skip_tests=False):
     if plan.get("dprobe"):
         app = build_face_variant(app, skip_tests, "probe")
         print(f"  dock display probe (dprobe; read A / M / P on the dock screen): {app}")
+    if scene:
+        app, n = build_scene_variant(app, scene)
+        print(f"  dock scene {scene} ({n} bytes) in the engine's store: the dongle boots into it: {app}")
     return app
 
 
@@ -857,7 +881,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False):
+                   fine_setpoint=None, fine_adaptive=False, scene=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -895,11 +919,14 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if screen_timeout is not None and not plan["layout"]:
             print(f"{name}: --screen-timeout needs the dock screen layout: this selection has layout off.", file=sys.stderr)
             return False
+        if scene and not plan.get("display"):
+            print(f"{name}: --scene needs the dock display engine: add +display to --dongle-features.", file=sys.stderr)
+            return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
             outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive)
         if not rc:
-            outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests)
+            outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
     elif mouse:
         outs = [f"patched_{profile}.hex"]
         rc = cmd_patch([profile, stocks[0], "-o", outs[0]] + extra)
@@ -1113,6 +1140,9 @@ def cmd_install(argv):
                     help="dongle with +fine: the fine servo's power-up default becomes a STATIC set point D (15..50, d units) instead of adaptive; the measurement hooks stay idle. "
                          "Two bytes of the built image, checked. `ko1 cfg rxservo fine on|off` still switches it until the next power-up (README_rxfine.md)")
     ap.add_argument("--fine-adaptive", action="store_true", help="with --fine-setpoint: adaptive from D instead of static")
+    ap.add_argument("--scene", metavar="FILE.json", default=None,
+                    help="dongle with +display: flash this dock scene (the panel's Screen studio JSON, scenes/*.json) into the engine's store, so the dongle boots into it "
+                         "with no host, as after `ko1 screen scene FILE --save`. Compiled and validated before anything is flashed; a later save from the host replaces it")
     ap.add_argument("--irq-level", type=int, choices=(3, 4, 5, 6), default=None, metavar="N",
                     help="mouse: hardware interrupt level of the sensor-read chain (read timer IRQ 418, SPI end IRQ 421) and of the button interrupt (IRQ 308) with it, so their calls to the radio queue never interleave (stock 7 = the lowest, preemptible by everything). 3 is the most urgent "
                          "level the kernel's interrupt lock still masks. Built into the firmware (two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); to change it, "
@@ -1129,6 +1159,12 @@ def cmd_install(argv):
     ap.add_argument("--resolve", action="store_true",
                     help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
     a = ap.parse_args(argv)
+    if a.scene and a.target == "mouse":
+        print("--scene is for the dongle (its dock screen)", file=sys.stderr)
+        return 2
+    if a.scene and not (a.dongle_features or a.features_file):
+        print("--scene needs the dock display engine: add --dongle-features=+display", file=sys.stderr)
+        return 2
     if a.fine_setpoint is not None and not 15 <= a.fine_setpoint <= 50:
         print("--fine-setpoint is limited to 15..50 (d units)", file=sys.stderr)
         return 2
@@ -1168,7 +1204,8 @@ def cmd_install(argv):
     for name in ("mouse", "dongle") if target == "all" else (target,):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
-                              selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive):
+                              selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
+                              scene=a.scene if name == "dongle" else None):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
@@ -1276,6 +1313,9 @@ def main(argv=None):
             input("\nPress Enter to close...")      # double-clicked the exe
         return 0
     cmd, rest = argv[0], argv[1:]
+    if cmd in ("version", "--version", "-V"):
+        import ko1_version
+        return ko1_version.main(rest)
     if cmd == "fw":
         import ko1_flash
         ko1_flash.main(rest)

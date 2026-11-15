@@ -22,6 +22,11 @@ ko1_e2e.py - fast host-only end-to-end check of the mouse + dongle + PC chain.
         into bursts of motion and judged on what does not need a report every tick: off-grid reports, hitches (motion held up, then delivered in one lump), jumps, direction flips,
         speed wobble. No pass / fail limits: there is no baseline yet, so read it through `compare`. Measures the sensor as much as the link.
 
+  ko1 e2e raw [--seconds 30] [--label NAME] [--out DIR]
+        the report timeline itself (kernel timestamps of every report with motion, split at pauses) for the latency-block analysis: a report
+        one USB microframe (125 us) off its usual place for a while, then back (work/e2e_blocks.py). Steady circles, no pauses. At 4 kHz or below
+        (at 8 kHz the period is one microframe and a block looks like a missed report).
+
   ko1 e2e sweep [--vary lock,lock-track,abs,path,set-down-smoothing] [--values lock-lead=92,80,72] [--factorial] [--seconds 4] [--repeat 3] [--label PREFIX]
         (`--vary lock-lead` tries the current lead and five lower ones and says which was the lowest that held: the read-to-frame wait is the biggest software term, system map R1)
         a quick glance at the distribution for each setting variant: the current state, then each listed setting flipped on its own (or every combination with --factorial), one short
@@ -282,6 +287,55 @@ def run_slow(m, wired, cap, seconds=30, label="", out=print, clock=time.perf_cou
     return {"schema": SCHEMA, "mode": "slow", "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "host": {"platform": sys.platform}, "device": state_before, "after": after,
             "capture": {"seconds": seconds, "windows": r["bursts"], "bursts_seen": len(every), "too_fast": len(every) - len(slow), "max_speed_cm_s": MIN_SPEED_CM_S},
             "metrics": r, "verdict": "INFO" if ok else "FAIL", "reasons": why}
+
+
+def raw_segments(events, gap=MOTION_GAP, min_reports=1000):
+    """Reports that carry motion, as integer us from the first one, split where the hand paused (a gap over `gap` s); short segments dropped."""
+    mv = [t for t, dx, dy in events if dx or dy]
+    if not mv:
+        return []
+    t0, segs, cur = mv[0], [], [mv[0]]
+    for a, b in zip(mv, mv[1:]):
+        if b - a > gap:
+            segs.append(cur)
+            cur = []
+        cur.append(b)
+    segs.append(cur)
+    return [[int(round((t - t0) * 1e6)) for t in sg] for sg in segs if len(sg) >= min_reports]
+
+
+def raw_t0(events):
+    """The kernel timestamp (CLOCK_MONOTONIC, s: ko1_link sets it with EVIOCSCLOCKID) of the first report with motion: segments are in us from it."""
+    return next((t for t, dx, dy in events if dx or dy), None)
+
+
+def run_raw(m, wired, cap, seconds=30, label="", out=print, clock=time.perf_counter):
+    """`ko1 e2e raw`: the report timeline itself (kernel timestamps), for the latency-block analysis (work/e2e_blocks.py). Move in steady circles."""
+    state_before = device_state(m, wired, out)
+    del cap.events[:]
+    out(f"for {seconds} s: steady circles, without pausing (each pause splits the timeline)...")
+    end = clock() + seconds
+    while clock() < end:
+        cap.pump(0.5)
+    ev = list(cap.events)
+    segs = raw_segments(ev)
+    return {"schema": SCHEMA, "mode": "raw", "t0_mono": raw_t0(ev), "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "host": {"platform": sys.platform},
+            "device": state_before, "capture": {"seconds": seconds, "segments": len(segs), "reports": sum(len(x) for x in segs)},
+            "segments": segs, "verdict": "INFO" if segs else "FAIL",
+            "reasons": [] if segs else ["no stretch of 1000 or more reports without a pause: move in steady circles"]}
+
+
+def print_raw(r, out=print):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+    import e2e_blocks as eb
+    P = 1e6 / (r["device"].get("polling") or 1000)
+    out(f"\n{r['capture']['reports']} reports with motion in {r['capture']['segments']} stretch(es) without a pause")
+    for k, seg in enumerate(r["segments"]):
+        out(f"stretch {k + 1}:")
+        for line in eb.text(eb.blocks(seg, P), P):
+            out(line)
+    for why in r["reasons"]:
+        out(f"  {why}")
 
 
 def print_slow(r, out=print):
@@ -801,6 +855,10 @@ def main(argv=None, cap=None):
     sw.add_argument("--repeat", type=int, default=1, help="samples per variant, pooled (medians; worst case for the tail): 3 is much steadier than 1")
     sw.add_argument("--label", default="", help="a prefix for the saved runs' labels")
     sw.add_argument("--out", default="e2e_results", help="folder for the result files")
+    rw = sub.add_parser("raw", help="the report timeline itself (kernel timestamps) for the latency-block analysis: steady circles, no pauses")
+    rw.add_argument("--seconds", type=int, default=30, help="length of the capture (default 30)")
+    rw.add_argument("--label", default="", help="a name for this run (the build, what changed)")
+    rw.add_argument("--out", default="e2e_results", help="folder for the result file")
     tb = sub.add_parser("table", help="the same glance table from saved runs; the first file is the baseline")
     tb.add_argument("files", nargs="+", metavar="RUN.json")
     cp = sub.add_parser("compare", help="runs A against runs B, medians, regressions flagged")
@@ -833,6 +891,8 @@ def main(argv=None, cap=None):
             return _main_sweep(a, m, wired, cap)
         if a.cmd == "slow":
             r = run_slow(m, wired, cap, a.seconds, a.label)
+        elif a.cmd == "raw":
+            r = run_raw(m, wired, cap, a.seconds, a.label)
         else:
             n = a.windows
             r = run_smoke(m, wired, cap, a.window, n or a.min_windows, n or a.max_windows, a.timeout, a.label, fixed=bool(n),
@@ -840,7 +900,7 @@ def main(argv=None, cap=None):
     except (ko1_cfg.CfgError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    (print_slow if a.cmd == "slow" else print_result)(r)
+    {"slow": print_slow, "raw": print_raw}.get(a.cmd, print_result)(r)
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, f"{time.strftime('%Y%m%d-%H%M%S')}_{a.label or 'run'}.json")
     with open(path, "w", encoding="utf-8") as f:

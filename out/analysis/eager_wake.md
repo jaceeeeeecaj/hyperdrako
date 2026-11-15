@@ -308,3 +308,16 @@ Wander (same run, `--fps auto`): whole-run period 72.989 us; per window of 8 sna
 **~950 ppm** (window resolution ~67 ppm), and the contrast inside each window is only 0.22..0.33 (0.61 for a stable period): the sensor's frame
 clock wanders by several hundred ppm within seconds. **Q12 answered for this preset:** the frame phase against the read is effectively uniform over
 0..73 us and moves every ~0.1 s; it adds 0..73 us (mean ~36) of latency, as fast jitter, never as multi-second blocks.
+
+### Tier A closed (M, 2026-11-15, `ko1 cfg edgeprobe`, runs 1..7 on the probe build)
+
+* GPIOTE130 channel latches P0.09 (20 / 20 windows); this core may publish it on DPPIC130 channel 5 and enable that channel (read back).
+* IPCT links IPCT130 0 -> radio 0 and 2 -> radio 2 exist after a full restart (hand-made TASKS_SEND reaches the radio IPCT's EVENTS_RECEIVE); they were
+  gone in runs where the global domain had been through a radio-core reset or a sleep (stock uses P0.09 through GPIOTE itself: CONFIG 0x90 left behind).
+* Our IPCT130 SUBSCRIBE_SEND on DPPIC130 channel 5 carried **nothing** (runs 1, 6: the radio side received in 0 of 40 windows on both links).
+* Publishing the edge on DPPIC130 channel 0 / 2 itself (a fixed wiring, if any): the radio side received in **0 of 20** on both.
+* The radio IPCT's PUBLISH_RECEIVE -> DPPIC020 channel 10 -> TIMER021 CAPTURE[3] lost every hand-made send while the same channel and capture, fed by
+  TIMER020 COMPARE[6], captured (control, run 7).
+* DPPIC130's channel-group registers reset the mouse on access (not this core's).
+So no path exists from the MOTION edge to a radio-domain timer for this core. With IRQ 308 not connected, **no edge timing of any kind is possible
+on the mouse's radio core; eager-wake is closed for good.** The frame measurement stands on the strobe (polling) alone.

@@ -186,7 +186,10 @@ def cleanup(p, dongle=False):
 # PUBLISH_IN[n] 0x180, CONFIG[n] 0x510 (pin << 4 in bits 4..12, polarity 16..17, mode 1 = event: the stock driver's layout, eager_wake.md 13).
 G_EVT, G_PUB, G_CFG, IP_SEND, IP_SUB, IP_EVT, IP_PUB = 0x100, 0x180, 0x510, 0x000, 0x080, 0x100, 0x180
 MOTION_CFG = 0x00020091                                   # P0.09, falling edge, event mode
-EDGE_C, EDGE_K, EDGE_CC = 5, 11, 5                        # DPPIC130 channel (inside the mouse's publish mask 0x3F; stock enables 0 and 2), DPPIC020 channel, TIMER021 CC
+# DPPIC (nRF53 / nRF54 layout, D for the 53, H here): TASKS_CHG[g].EN 0x000 + 8g, .DIS 0x004 + 8g; SUBSCRIBE_CHG[g].EN 0x080 + 8g, .DIS 0x084 + 8g; CHG[g] 0x800 + 4g
+CHG_SUB_DIS, CHG = 0x084, 0x800
+EDGE_CANARY = 4                                           # a DPPIC130 channel inside the publish mask, off in stock: the canary the edge switches off
+EDGE_C, EDGE_K, EDGE_CC = 5, CH, 3                        # (DPPIC020 channel 10 and CAPTURE[3]: the pair the local-dppi step proved on the mouse, 2026-11-12)                        # DPPIC130 channel (inside the mouse's publish mask 0x3F; stock enables 0 and 2), DPPIC020 channel, TIMER021 CC
 
 
 def edge_steps(st):
@@ -207,10 +210,14 @@ def edge_steps(st):
             sleep(0.05)
             seen += p(R32, GPIOTE130 + G_EVT + 4 * ch, 0) & 1
         ok = got == MOTION_CFG and seen >= 5
-        return ok, {"config_before": cfgs, "channel": ch, "readback": got, "latched_in_20": seen}, (
+        left = [k for k in range(8) if cfgs[k] == MOTION_CFG]
+        note = (f" NOTE: channel(s) {left} already held P0.09 before this run: an earlier run's clean-up did not finish (the global domain kept "
+                "it through the radio core's reset): power-cycle the mouse") if left else ""
+        st["leftover"] = left
+        return ok, {"config_before": cfgs, "channel": ch, "readback": got, "latched_in_20": seen, "leftover": left}, note.join((
             f"channel {ch} holds P0.09 and its event latched in {seen} of 20 windows of 50 ms (move the mouse during this step)" if ok else
             f"channel {ch} did not hold the configuration ({got:#x})" if got != MOTION_CFG else
-            f"channel {ch} is set, but its event latched in only {seen} of 20 windows: was the mouse moving?")
+            f"channel {ch} is set, but its event latched in only {seen} of 20 windows: was the mouse moving?", ""))
 
     def publish(p, sleep):
         """The edge onto the global DPPI: GPIOTE130 PUBLISH_IN[ch] and DPPIC130 channel C. Read back only."""
@@ -228,6 +235,31 @@ def edge_steps(st):
             f"GPIOTE130 publishes the edge on DPPIC130 channel {c}, and the channel is enabled from this core" if ok else
             "PUBLISH_IN did not hold (GPIOTE130's publish is not this core's to set)" if got != 0x80000000 | c else
             f"DPPIC130 ignores this core's CHENSET for channel {c} (as DPPIC133 did): no global DPPI channel for this core")
+
+    def canary(p, sleep):
+        """(Opt-in since 2026-11-15: on the user's mouse an access to DPPIC130's channel-group registers reset it; they are not this core's.) Does the edge really travel on DPPIC130 channel C? A spare channel (the canary) in an unused channel group is switched on; the group's
+        DIS task subscribes to channel C; if an edge passes, the canary goes off. Nothing outside DPPIC130 is touched."""
+        c, q = EDGE_C, EDGE_CANARY
+        chgs = [p(R32, DPPI130 + CHG + 4 * g, 0) for g in range(2)]
+        free = [g for g in range(2) if chgs[g] == 0]
+        if not free or p(R32, DPPI130 + CHEN, 0) >> q & 1:
+            return False, {"chg": chgs}, "no free channel group or canary channel in DPPIC130: not touched"
+        g = free[0]
+        held = p(W32, DPPI130 + CHG + 4 * g, 1 << q)
+        st["wrote"].append((DPPI130 + CHG + 4 * g, 0))
+        sub = p(W32, DPPI130 + CHG_SUB_DIS + 8 * g, 0x80000000 | c)
+        st["wrote"].append((DPPI130 + CHG_SUB_DIS + 8 * g, 0))
+        off = 0
+        for _ in range(10):
+            p(W32, DPPI130 + CHENSET, 1 << q)
+            st["wrote"].append((DPPI130 + CHENCLR, 1 << q))
+            sleep(0.05)
+            off += 1 - (p(R32, DPPI130 + CHEN, 0) >> q & 1)
+        ok = held == 1 << q and sub == 0x80000000 | c and off >= 3
+        return ok, {"group": g, "chg_readback": held, "sub_readback": sub, "canary_off_in_10": off}, (
+            f"the edge travels on DPPIC130 channel {c}: it switched the canary off in {off} of 10 windows" if ok else
+            "the channel group or its subscribe word did not hold" if held != 1 << q or sub != 0x80000000 | c else
+            f"the edge never reached DPPIC130 channel {c} (canary off in {off} of 10): GPIOTE130's publish is accepted but does not carry from this core")
 
     def ipct_map(p, sleep):
         """Which global IPCT130 channel reaches which radio IPCT channel: trigger SEND[n] (one at a time) and look at the radio side's RECEIVE events.
@@ -255,8 +287,15 @@ def edge_steps(st):
         """The whole route on the first link, then TIMER021 (free-running, 1 us) captures the edge into CC5: does CC5 move while the mouse moves?"""
         if not st.get("links") or st.get("ch") is None:
             return False, {}, "needs a channel and a link (the steps before)"
-        n, m = next(iter(st["links"].items()))
-        m = m[0]
+        tried = {}
+        for n, ms in st["links"].items():
+            ok, data, text = route_one(p, sleep, n, ms[0])
+            tried[f"{n}->{ms[0]}"] = data
+            if ok:
+                return ok, dict(data, tried=list(tried)), text
+        return False, {"tried": tried}, text + f" (tried every link: {', '.join(tried)})"
+
+    def route_one(p, sleep, n, m):
         c, k, ch = EDGE_C, EDGE_K, st["ch"]
         words = [(IPCT130 + IP_SUB + 4 * n, 0x80000000 | c), (IPCT020 + IP_PUB + 4 * m, 0x80000000 | k), (T021 + SUB_CAPTURE + 4 * EDGE_CC, 0x80000000 | k)]
         got = []
@@ -276,32 +315,117 @@ def edge_steps(st):
             caps.append(p(R32, T021 + CC + 4 * EDGE_CC, 0))
             recv += p(R32, IPCT020 + IP_EVT + 4 * m, 0) & 1
             evts += p(R32, GPIOTE130 + G_EVT + 4 * ch, 0) & 1
+        for a, v in words:                                 # (this link's words off again before the next one is tried)
+            p(W32, a, 0)
+        p(W32, DPPI020 + CHENCLR, 1 << k)
+        p(W32, T021 + STOP, 1)
         moving = len(set(caps)) > 5
         ok = got == [v for _, v in words] and moving
         return ok, {"link": [n, m], "readback": got, "captures": caps, "radio_receive_windows": recv, "gpiote_event_windows": evts}, (
-            f"the MOTION edge reaches TIMER021 in hardware (IPCT130 {n} -> radio {m}): CC5 took {len(set(caps))} values in 40 windows; tier A works" if ok else
+            f"the MOTION edge reaches TIMER021 in hardware (IPCT130 {n} -> radio {m}): CC{EDGE_CC} took {len(set(caps))} values in 40 windows; tier A works" if ok else
             "a subscribe / publish word did not hold" if got != [v for _, v in words] else
-            f"the words hold, but CC5 did not move: edges latched in {evts} windows, the radio side received in {recv} (0 there = the link does not carry "
+            f"the words hold, but the capture did not move: edges latched in {evts} windows, the radio side received in {recv} (0 there = the link does not carry "
             "this channel's events; was the mouse moving?)")
 
-    return (("edge-channel", channel), ("edge-publish", publish), ("ipct-map", ipct_map), ("edge-route", route))
+    def radio_half(p, sleep):
+        """The radio half alone: radio IPCT PUBLISH_RECEIVE[m] -> DPPIC020 K -> TIMER021 CAPTURE[5], fed by triggering IPCT130 SEND[n] by hand
+        (which ipct-map showed reaches the radio side). Each trigger should leave a new count in CC5."""
+        if not st.get("links"):
+            return False, {}, "needs a link (ipct-map)"
+        n, ms = next(iter(st["links"].items()))
+        m, k = ms[0], EDGE_K
+        w = [(IPCT020 + IP_PUB + 4 * m, 0x80000000 | k), (T021 + SUB_CAPTURE + 4 * EDGE_CC, 0x80000000 | k)]
+        got = [p(W32, a, v) for a, v in w]
+        p(W32, DPPI020 + CHENSET, 1 << k)
+        p(W32, T021 + STOP, 1), p(W32, T021 + BITMODE, 3), p(W32, T021 + PRESCALER, 5), p(W32, T021 + CLEAR, 1), p(W32, T021 + START, 1)
+        caps = []
+        for _ in range(8):
+            p(W32, IPCT130 + IP_SEND + 4 * n, 1)
+            sleep(0.02)
+            caps.append(p(R32, T021 + CC + 4 * EDGE_CC, 0))
+        for a, v in w:
+            p(W32, a, 0)
+        p(W32, DPPI020 + CHENCLR, 1 << k)
+        p(W32, T021 + STOP, 1)
+        ok = got == [v for _, v in w] and len(set(caps)) >= 6
+        st["radio_ok"] = ok
+        control = None
+        if not ok:                                         # the control: the same DPPIC020 channel and capture, fed by TIMER020's frame-build compare
+            p(W32, T021 + CLEAR, 1), p(W32, T021 + START, 1)          # (on a running timer: the loop above stopped it)
+            cok, cdata, ctext = step_local_dppi(p, sleep, n=10)
+            p(W32, T021 + STOP, 1)
+            cok = len(set(cdata.get("captures", []))) > 1        # (captures arriving is the control; the phase check assumes a wrapping timer, not this free-running one)
+            control = {"ok": cok, "text": ctext, "captures": cdata.get("captures")}
+        ok_txt = "" if control is None else (" CONTROL: the local route (TIMER020 -> DPPIC020 channel %d -> TIMER021) %s, so the radio IPCT's publish is what "
+                                             "does not carry" % (k, "works now") if control["ok"] else
+                                             " CONTROL: the local route did not capture either (%s), so this run says nothing about the IPCT" % control["text"])
+        return ok, {"link": [n, m], "readback": got, "captures": caps, "control": control}, (
+            f"the radio half works: each hand-made send on IPCT130 {n} was captured on TIMER021 ({len(set(caps))} distinct counts in 8)" if ok else
+            "the radio half does not carry: radio IPCT -> DPPIC020 -> TIMER021 lost the hand-made sends (a word did not hold)" if got != [v for _, v in w] else
+            f"the radio half does not carry: the sends reach the radio IPCT's event, but its publish does not reach TIMER021 ({len(set(caps))} distinct counts)") + ok_txt
+
+    def route_fixed(p, sleep):
+        """Opt-in (`--only edge-route-fixed`): the links found are IPCT130 n -> radio n for the DPPIC130 channels stock enables (0, 2). If the system
+        wires DPPIC130 channel n to the bridge itself, the edge has to be published on channel n: GPIOTE130 PUBLISH_IN = n, no IPCT130 subscription
+        written, radio PUBLISH_RECEIVE[n] -> DPPIC020 K -> CC5. Channel n is stock's too: whatever subscribes to it sees the edges while this runs."""
+        if not st.get("links") or st.get("ch") is None:
+            return False, {}, "needs a channel and a link (the steps before)"
+        ch, k = st["ch"], EDGE_K
+        chen = p(R32, DPPI130 + CHEN, 0)
+        tried = {}
+        for n, ms in st["links"].items():
+            if not chen >> n & 1:
+                continue
+            m = ms[0]
+            w = [(GPIOTE130 + G_PUB + 4 * ch, 0x80000000 | n), (IPCT020 + IP_PUB + 4 * m, 0x80000000 | k), (T021 + SUB_CAPTURE + 4 * EDGE_CC, 0x80000000 | k)]
+            for a, v in w:
+                p(W32, a, v)
+                st["wrote"].append((a, 0))
+            p(W32, DPPI020 + CHENSET, 1 << k)
+            st["wrote"].append((DPPI020 + CHENCLR, 1 << k))
+            p(W32, T021 + STOP, 1), p(W32, T021 + BITMODE, 3), p(W32, T021 + PRESCALER, 5), p(W32, T021 + CLEAR, 1), p(W32, T021 + START, 1)
+            st["wrote"].append((T021 + STOP, 1))
+            caps, recv = [], 0
+            for _ in range(20):
+                p(W32, IPCT020 + IP_EVT + 4 * m, 0)
+                sleep(0.05)
+                caps.append(p(R32, T021 + CC + 4 * EDGE_CC, 0))
+                recv += p(R32, IPCT020 + IP_EVT + 4 * m, 0) & 1
+            for a, v in w:
+                p(W32, a, 0)
+            p(W32, DPPI020 + CHENCLR, 1 << k)
+            p(W32, T021 + STOP, 1)
+            tried[f"{n}->{m}"] = {"captures": caps, "radio_receive_windows": recv}
+            if len(set(caps)) > 5:
+                return True, {"tried": tried}, (f"the edge reaches TIMER021 when published on DPPIC130 channel {n} itself (the system wires channel {n} to "
+                                                 f"IPCT130 {n} -> radio {m}): tier A works on a fixed channel")
+        return False, {"tried": tried}, ("no fixed wiring: publishing on " + ", ".join(f"{t} (radio side received in {d['radio_receive_windows']} of 20)" for t, d in tried.items())
+                                         + " did not reach TIMER021" if tried else
+                                         "none of the linked channels is enabled in DPPIC130: nothing tried")
+
+    steps = (("edge-channel", channel), ("edge-publish", publish), ("ipct-map", ipct_map), ("radio-half", radio_half), ("edge-route", route))
+    return steps + ((("edge-route-fixed", route_fixed),) if st.get("fixed") else ()) + ((("dppi-canary", canary),) if st.get("canary") else ())
 
 
 def run_edge(probe, sleep=time.sleep, out=print, only=None):
     """`ko1 cfg edgeprobe`: the tier-A steps, then everything written is put back (in reverse order) and TIMER021 stopped."""
-    st = {"ch": None, "wrote": []}
-    if only and "edge-channel" not in only:                # (a later step alone still needs a channel: take the same free one again)
+    st = {"ch": None, "wrote": [], "fixed": bool(only and "edge-route-fixed" in only), "canary": bool(only and "dppi-canary" in only)}
+    if only and "edge-channel" not in only:                # (a later step alone still needs a channel, and the route its links: run those again)
         only = ["edge-channel"] + list(only)
-    res = run(probe, sleep, out, only, steps=edge_steps(st), who="mouse")
-    ok = True
-    for a, v in reversed(st["wrote"]):
-        try:
-            probe(W32, a, v)
-        except (ProbeLost, Refused):
-            ok = False
-            break
-    if not ok:
-        out("the edge probe's own clean-up did not complete: power-cycle the mouse")
+    if only and "edge-route-fixed" in only and "ipct-map" not in only:
+        only = list(only) + ["ipct-map"]
+    try:
+        res = run(probe, sleep, out, only, steps=edge_steps(st), who="mouse")
+    finally:                                               # (also when a step raises: the global domain keeps what is left through a radio-core reset)
+        ok = True
+        for a, v in reversed(st["wrote"]):
+            try:
+                probe(W32, a, v)
+            except (ProbeLost, Refused):
+                ok = False
+                break
+        if not ok:
+            out("the edge probe's own clean-up did not complete: power-cycle the mouse")
     return res
 
 

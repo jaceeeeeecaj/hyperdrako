@@ -19,6 +19,8 @@ Modules (all are selectable alone unless noted; none needs another):
   path                the direct motion path, always on (wireless only)
   abs                 absolute positions (out/abs_patch.py): the stock sums are the totals, queue 2 holds one token, every frame carries the live totals; same-size
                       edits only (no cave, no RAM, no setting). Pair with an RXABS-family receiver (RXABS, RXABSSOF, RXSERVO)
+  live-delta          every frame carries the motion not yet sent as of its build (out/live_delta_patch.py): abs's token, frames = sums - BASE (STATS + 144);
+                      same-size edits, stock receiver; excludes abs. Groundwork for sensor-paced reads
 Retired scripts: a module with cave code (plock, path) retires modes 3 and 5 and takes the copy1 body, as every lock build does; nothing else does.
 Not modules yet (the old generator, out/stats_patch.py): the live debounce / presets / saved settings (db; planned: store, debounce-live, us-timers, fps-live), the old lock and idle tracking, the dock feed.
 """
@@ -36,12 +38,14 @@ import stats_patch as sp  # noqa: E402
 import plock_patch as pp  # noqa: E402
 import debounce_patch as dp  # noqa: E402
 import abs_patch as ap  # noqa: E402
+import live_delta_patch as ldp  # noqa: E402
+import eager_busy_patch as ebp  # noqa: E402
 import rlock_patch as rl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "click-core", "anti-slam", "probe", "spaceprobe")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "click-core", "anti-slam", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -381,9 +385,10 @@ class Path(Module):
         L = pp.wpth()
         if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
             L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
-        if "eager-wake" in ctx.on:                          # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's per-read count
+        if {"eager-wake", "eager-busy"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's per-read count
+            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI"
             L = (_a("r2", sp.LAT_CBPTR) + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, r4, r5, lr}", "mov r4, r3", f"bl #{sp.LAT_TRANSPORT:#x}",
-                 "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get('WEWI', sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
+                 "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get(cnt, sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
                  "ppop:", "pop {r0, r4, r5, lr}", "pgv:", f"b.w #{sp.LAT_SEM_GIVE:#x}"])
             if ctx.broken == "wired":
                 L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
@@ -1169,6 +1174,47 @@ class Abs(Module):
         return ap.check(ctx.stock, img, F, verbose=False, e2e_scenarios=40 if ctx.broken is None else 6)
 
 
+class LiveDelta(Module):
+    name = "live-delta"
+    what = ("every radio frame carries all the motion not yet sent, as of its build: the stock sums only grow, queue 2 holds one token, the frame builder sends "
+            "sums - BASE and sets BASE = sums (STATS + 144); link searching drops the motion as stock; plugging the cable in zeroes the sums. Stock receiver "
+            "(header 2). Groundwork for sensor-paced reads (out/analysis/sensor_paced.md); excludes abs")
+    cost = ldp.COST
+    mutations = ldp.BROKEN
+
+    def edits(self, ctx):
+        return ldp.edits(ctx.stock, ctx.broken)
+
+    def check(self, ctx, img, F):
+        return ldp.check(ctx.stock, img, F, verbose=False, scenarios=30 if ctx.broken is None else 6)
+
+
+class EagerBusy(Module):
+    """Sensor-paced reads (out/eager_busy_patch.py): while moving, the idle loop spins on MOTION and starts a read on every frame with motion."""
+    name, cave = "eager-busy", True
+    what = ("sensor-paced reads (out/analysis/sensor_paced.md option 3): while the mouse moves (a read with motion in the last eager-busy.window reads, default "
+            f"{ebp.WINDOW_DEFAULT}) the idle loop spins on the sensor's MOTION pin (P0.09) and starts a read on every frame with motion, through the driver's tick op "
+            "with the read chain masked; still, wired or idle: the stock WFI. The timed read is untouched. Needs path and live-delta")
+    cost = ebp.COST
+    options = {"eager-busy.window": f"timed reads without motion before the spin stops, 1..255 (default {ebp.WINDOW_DEFAULT})"}
+    mutations = ebp.BROKEN
+
+    def window(self, ctx):
+        v = ctx.opts.get("eager-busy.window", str(ebp.WINDOW_DEFAULT))
+        if not v.isdigit() or not 1 <= int(v) <= 255:
+            raise ValueError("eager-busy.window: 1..255 reads")
+        return int(v)
+
+    def functions(self, ctx, addrs):
+        return [("WEBY", ebp.weby(ctx.broken)), ("WEBI", ebp.webi(self.window(ctx), ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        return [ebp.hook(ctx.stock, addrs["WEBY"])]
+
+    def check(self, ctx, img, F):
+        return ebp.check(img, ctx.addrs, F, self.window(ctx), pp.Emu)
+
+
 CLICK_MODES = {"stock": 0, "fast": 1, "safe": 2}
 CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
 CLICK_FUNCS = ("WCKR", "WCLK", "WEDG", "WDSP")
@@ -1753,14 +1799,14 @@ class AntiSlam(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -1768,6 +1814,12 @@ def compose(stock, on, opts=None, broken=None):
             raise ValueError(f"option {k} given but {k.split('.')[0]} is not selected")
     if "rlock" in on and {"plock", "probe"} & set(on):
         raise ValueError("rlock replaces plock, and it shares the GET 0x96 site and TIMER021 with the probe: select one")
+    if "eager-busy" in on and not {"path", "live-delta"} <= set(on):
+        raise ValueError("eager-busy needs path (its count runs in the direct path) and live-delta (several reads per report must not queue one entry each)")
+    if "eager-busy" in on and "eager-wake" in on:
+        raise ValueError("eager-busy and eager-wake share the direct path's per-read count: select one")
+    if "abs" in on and "live-delta" in on:
+        raise ValueError("live-delta and abs rewrite the same sites (the motion send and the frame builder): select one")
     if "spaceprobe" in on and "probe" not in on:
         raise ValueError("spaceprobe needs probe (its markers are called through the probe's op 6)")
     if "motion-edge" in on and not {"rlock", "eager-wake", "path"} <= set(on):
@@ -1877,7 +1929,7 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "rlock", "path", "eager-wake", "abs", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "abs", "live-delta", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
@@ -1908,7 +1960,7 @@ def ledger_gate(stock, on, opts, img, F):
         return rows, st
     sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
-    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake")]
+    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy")]
     with tempfile.TemporaryDirectory() as t:
         p, b, f = os.path.join(t, "p.hex"), os.path.join(t, "b.hex"), os.path.join(t, "f.hex")
         ko1_flash.write_hex(p, IMAGE_BASE, img)
@@ -1947,15 +1999,31 @@ def ledger_gate(stock, on, opts, img, F):
             d = rows[k]["total"] - noabs[k]["total"]
             if d > 0 or (k in ABS_LESS and d >= 0) or rows[k].get("pre", 0) > noabs[k].get("pre", 0):
                 F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
-    if "eager-wake" in on:
+    if "live-delta" in on:                                 # against the same selection without it (and without eager-busy, which needs it: eager-busy has its own gate)
+        keep = [m for m in on if m != "eager-busy"]
+        with tempfile.TemporaryDirectory() as t:
+            q, w = os.path.join(t, "q.hex"), os.path.join(t, "w.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in keep if m != "live-delta"]))
+            nold = hl.mouse_rows(q)
+            if keep != list(on):
+                ko1_flash.write_hex(w, IMAGE_BASE, sub(keep))
+                withld = hl.mouse_rows(w)
+            else:
+                withld = rows
+        for k in withld:
+            d = withld[k]["total"] - nold[k]["total"]
+            if d > 0 or (k in ABS_LESS and d >= 0) or withld[k].get("pre", 0) > nold[k].get("pre", 0):
+                F(f"live-delta: {k!r} {d:+d} against the same selection without it (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
+    if "eager-wake" in on or "eager-busy" in on:
+        ew = "eager-wake" if "eager-wake" in on else "eager-busy"
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")
-            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "eager-wake"]))
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != ew]))
             noew = hl.mouse_rows(q)
         for k in rows:
             d = rows[k]["total"] - noew[k]["total"]
             if d > EW_GATE.get(k, 0) or rows[k].get("periph", 0) != noew[k].get("periph", 0):
-                F(f"eager-wake: {k!r} {d:+d} against the same selection without it (gate {EW_GATE.get(k, 0):+d})")
+                F(f"{ew}: {k!r} {d:+d} against the same selection without it (gate {EW_GATE.get(k, 0):+d})")
         rows_path = noew
     else:
         rows_path = rows

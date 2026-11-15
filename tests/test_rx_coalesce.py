@@ -63,3 +63,21 @@ def test_plan_places_it_as_a_post_pass():
     assert kf.dongle_plan({"coalesce"})["coalesce"] is True and kf.dongle_plan({"coalesce"})["rad"] is None       # the stock radio core too
     p = kf.dongle_plan({"layout", "abs", "sof", "servo", "fine", "xtal", "relink", "coalesce"})
     assert (p["rad"], p.get("relink"), p.get("coalesce"), p.get("xtal")) == ("RXFINE", True, True, True)
+
+
+def test_status_text():
+    import ko1_cfg
+    a = {"seen": 100, "merged": 0, "behind": 0, "edge": 0, "overflow": 0, "max_depth": 1, "ram_ok": True}
+    b = dict(a, seen=40100, merged=30, behind=120, edge=2, max_depth=2)
+    t = "\n".join(ko1_cfg.rxcoalesce_text(a, 10, b))
+    assert "4000 motion reports/s" in t and "merged 30" in t and "button edge 2" in t and "a backlog formed" in t
+    t = "\n".join(ko1_cfg.rxcoalesce_text(a, 10, dict(a, seen=40100)))
+    assert "no merge in this window" in t and "collected every report in time" in t
+
+
+def test_status_fields_match_the_block():
+    import ko1_cfg
+    import rx_coalesce_patch as c
+    f = dict((k, (o, n)) for k, o, n in ko1_cfg.Mouse.COALESCE_FIELDS)
+    assert f["seen"][0] == c.O_SEEN and f["merged"][0] == c.O_MERGED and f["behind"][0] == c.O_BEHIND and f["edge"][0] == c.O_EDGE \
+        and f["overflow"][0] == c.O_OVF and f["max_depth"][0] == c.O_MAXD and c.CB_LEN <= 28

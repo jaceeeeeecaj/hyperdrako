@@ -8,12 +8,13 @@
     display_patch.py preview IN.hex [--battery 73 --dpi 1600 --frame 0]   # the face as text, from the real code in Unicorn
 
 The dongle feature `face` (ko1_features.DONGLE; `--dongle-features=+face`) runs build + check through ko1.build_face_variant.
-IN.hex is a Cpuapp image with the stock lcd_app (stock, RXSCREEN_APP or RXLAYOUT_APP: none of them touches the four hook sites). AGENT_TASK_dongle_display.md, stage A.
+IN.hex is a Cpuapp image with the stock lcd_app (stock, RXSCREEN_APP or RXLAYOUT_APP: none of them touches the hook sites). AGENT_TASK_dongle_display.md, stage A.
 
 What changes (V by disassembly, out/analysis in the task file, section 2):
   * lcd_app (0x0E03BF68) loops: k_msgq_get(1 tick) -> by message: redraw 0x0E03BA48 (three `bl`s: 0x0E03BF9E, 0x0E03BFC6, 0x0E03BFDC) -> k_sleep(32 ticks = 1 ms)
     (`bl` at 0x0E03BFAA). The k_sleep call goes to engine_idle (renders every 50th pass, ~20 fps, then calls k_sleep with the same arguments); the three redraw calls
-    go to engine_redraw (returns: the face owns the screen).
+    go to engine_redraw (returns: the face owns the screen). `display` also sends lcd_app setup's direct redraw (0x0E03BF16, once per boot: the stock
+    CRDRAKO logo) to engine_boot, which loads the saved scene and draws its first frame there, so the logo never shows.
   * The engine (out/display/engine.c; an 8-byte entry table, then the code) sits in the Cpuapp's page tail, 0x0E045C48..0x0E045FFF, behind the stock image end 0x0E045C44.
   * It draws into the stock framebuffer 0x2F001BE2 and flushes with the stock blit called with height 0 (only its 8-page flush runs: the same SPI/GPIO calls as stock).
   * It reads battery and DPI from the stock screen state 0x2F001BB2 (+6, +0xA), which the stock unpack 0x0E03C26C fills from the status block 0x2F0BFC00, and the
@@ -45,7 +46,8 @@ ENGINE_RAM = [(0x2F010000, 0x2F010400 + 0x80, "host framebuffer + engine state")
               (0x2F011000, 0x2F011000 + 12000, "staging scene"), (0x2F014000, 0x2F014000 + 12000, "active scene")]
 VARIANTS = {"face": dict(src="engine.c", bin="engine.bin", meta="engine.json", profile="FACE_APP", suffix="_FACE", ld="engine.ld", at=TAIL, end=TAIL_END),
             "probe": dict(src="probe.c", bin="probe.bin", meta="probe.json", profile="DPROBE_APP", suffix="_DPROBE", ld="engine.ld", at=TAIL, end=TAIL_END),
-            "display": dict(src="host.c", bin="host.bin", meta="host.json", profile="DISPLAY_APP", suffix="_DISPLAY", ld="host.ld", at=HOST_AT, end=HOST_END)}
+            "display": dict(src="host.c", bin="host.bin", meta="host.json", profile="DISPLAY_APP", suffix="_DISPLAY", ld="host.ld", at=HOST_AT, end=HOST_END,
+                            boot=True)}
 PROBE_FILL, PROBE_FILL_LEN = 0x0E046000, 0x8000          # the probe's inert tail (A1): nothing references it
 ARENA_LO, ARENA_HI, PROBE_SNAP, PROBE_PS, MBOX = 0x2F010000, 0x2F06F000, 0x2F06F000, 0x2F06F800, 0x2F0BFE00
 
@@ -60,6 +62,7 @@ NO_MOUSE = 0x2F000E92                          # 1 at boot (.data); the radio co
 GPIO = (0x0E0416FA, 0x0E041702, 0x0E04170A, 0x0E041712)
 SITE_SLEEP = 0x0E03BFAA
 SITES_REDRAW = (0x0E03BF9E, 0x0E03BFC6, 0x0E03BFDC)
+SITE_BOOT = 0x0E03BF16      # lcd_app's setup: the direct redraw that puts up the stock CRDRAKO logo once per boot (display variant: -> engine_boot)
 LCD_LOOP = 0x0E03BF7C                          # lcd_app after its init calls: loads the loop's literals, then the loop
 FB, BLK, SCREEN_OFF, ST_CALLS = 0x2F001BE2, 0x2F0BFC00, 0x2F003D05, 0x2F040000
 PAGE_TAB, TXBUF_PTR = 0x2F0005A0, 0x2F001870
@@ -78,16 +81,17 @@ def compile_blob(variant="face"):
                         os.path.join(SRC_DIR, VARIANTS[variant]["src"])], check=True, capture_output=True)
         subprocess.run([sys.executable, "-m", "ziglang", "objcopy", "-O", "binary", elf, binf], check=True)
         blob = open(binf, "rb").read()
-        return blob, entries(blob, VARIANTS[variant]["at"])
+        return blob, entries(blob, VARIANTS[variant]["at"], VARIANTS[variant].get("boot", False))
 
 
-def entries(blob, at=TAIL):
-    """The blob's entry table (engine.c: engine_entries): Thumb addresses of engine_idle and engine_redraw, both inside the blob."""
-    idle, redraw = struct.unpack_from("<II", blob, 0)
-    for v in (idle, redraw):
-        if not (v & 1 and at + 8 <= v - 1 < at + len(blob)):
+def entries(blob, at=TAIL, boot=False):
+    """The blob's entry table (engine.c: engine_entries): Thumb addresses of engine_idle and engine_redraw (+ engine_boot: host.c), all inside the blob."""
+    names = ["engine_idle", "engine_redraw"] + (["engine_boot"] if boot else [])
+    vals = struct.unpack_from(f"<{len(names)}I", blob, 0)
+    for v in vals:
+        if not (v & 1 and at + 4 * len(names) <= v - 1 < at + len(blob)):
             raise SystemExit(f"engine entry {v:#x} is not a Thumb address inside the blob")
-    return {"engine_idle": idle - 1, "engine_redraw": redraw - 1}
+    return {n: v - 1 for n, v in zip(names, vals)}
 
 
 def load_blob(variant="face"):
@@ -98,7 +102,7 @@ def load_blob(variant="face"):
     meta = json.load(open(meta_path))
     if hashlib.sha256(blob).hexdigest() != meta["sha256"]:
         raise SystemExit(f"{path}: SHA-256 does not match {meta_path}")
-    return blob, entries(blob, v["at"])
+    return blob, entries(blob, v["at"], v.get("boot", False))
 
 
 def cmd_blob(a):
@@ -144,7 +148,9 @@ def make_edits(img, variant="face"):
         raise SystemExit(f"engine is {len(blob)} bytes, its area holds {v['end'] - v['at']}")
     edits = []
     for site, old_target, new_target, why in [(SITE_SLEEP, K_SLEEP, syms["engine_idle"], "lcd_app: k_sleep(1 ms) -> engine_idle (renders every 50th pass, then the same k_sleep)")] + \
-            [(s, REDRAW, syms["engine_redraw"], "lcd_app: stock redraw -> engine_redraw (the face owns the screen)") for s in SITES_REDRAW]:
+            [(s, REDRAW, syms["engine_redraw"], "lcd_app: stock redraw -> engine_redraw (the face owns the screen)") for s in SITES_REDRAW] + \
+            ([(SITE_BOOT, REDRAW, syms["engine_boot"], "lcd_app setup: the stock logo redraw -> engine_boot (saved scene loaded, first frame drawn at once)")]
+             if v.get("boot") else []):
         old = img[site - BASE:site - BASE + 4]
         if old != _bl(site, old_target):
             raise SystemExit(f"{site:#x} is not `bl {old_target:#x}`: not an lcd_app this tool knows")
@@ -658,7 +664,7 @@ def check(src, outp, out=print, variant="face"):
     out("bytes:")
     exp = expected_image(img_in, spec)
     tail_txt = " + the inert 32 KiB tail" if variant == "probe" else ""
-    for cond, what in ((base == BASE, "image base 0x0E03A800"), (bytes(img) == exp, f"image = input + the 4 hook edits + 0xFF gap + the engine{tail_txt} (nothing else differs)"),
+    for cond, what in ((base == BASE, "image base 0x0E03A800"), (bytes(img) == exp, f"image = input + the {len(spec['edits'])} hook edits + 0xFF gap + the engine{tail_txt} (nothing else differs)"),
                        (VARIANTS[variant]["at"] + len(blob) <= VARIANTS[variant]["end"],
                         f"engine ({len(blob)} bytes) stays inside its area {VARIANTS[variant]['at']:#x}..{VARIANTS[variant]['end']:#x}")):
         out(("  ok   " if cond else "  FAIL ") + what)

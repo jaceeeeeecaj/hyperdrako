@@ -620,16 +620,36 @@ static void poll(void)
     publish(tail);
 }
 
+static void start(void)
+{
+    for (int i = 1; i < 32; i++)
+        HS[i] = 0;
+    for (int i = 0; i < NVARS; i++)
+        VARS[i] = 0;
+    HS[HS_MAGIC_W] = HS_MAGIC;
+    load_store();
+}
+
+static void draw(uint32_t frame)
+{
+    if (HS[HS_MODE] == 1) {
+        for (int i = 0; i < 1024; i++)
+            FB[i] = HFB[i];
+    } else if (HS[HS_MODE] == 2) {
+        for (int i = 0; i < 1024; i++)
+            FB[i] = 0;
+        refresh_vars(frame);
+        run_scene(ACTIVE, frame);
+    } else
+        render_face(frame);
+    stock_blit(0, 0, FB, 0, 0, 0);
+    HS[HS_FRAMES]++;
+}
+
 int32_t engine_idle(uint32_t lo, uint32_t hi)
 {
-    if (HS[HS_MAGIC_W] != HS_MAGIC) {
-        for (int i = 1; i < 32; i++)
-            HS[i] = 0;
-        for (int i = 0; i < NVARS; i++)
-            VARS[i] = 0;
-        HS[HS_MAGIC_W] = HS_MAGIC;
-        load_store();
-    }
+    if (HS[HS_MAGIC_W] != HS_MAGIC)
+        start();
     uint32_t n = HS[HS_CALLS] + 1;
     HS[HS_CALLS] = n;
     if (HS[HS_STORE] & 4)
@@ -644,20 +664,8 @@ int32_t engine_idle(uint32_t lo, uint32_t hi)
         HS[HS_IDLE]++;
         if (HS[HS_MODE] == 1 && HS[HS_KEEP] && HS[HS_IDLE] > HS[HS_KEEP])
             HS[HS_MODE] = 0;                           /* keepalive ran out: back to the face */
-        if (!SCREEN_OFF) {
-            if (HS[HS_MODE] == 1) {
-                for (int i = 0; i < 1024; i++)
-                    FB[i] = HFB[i];
-            } else if (HS[HS_MODE] == 2) {
-                for (int i = 0; i < 1024; i++)
-                    FB[i] = 0;
-                refresh_vars(frame);
-                run_scene(ACTIVE, frame);
-            } else
-                render_face(frame);
-            stock_blit(0, 0, FB, 0, 0, 0);
-            HS[HS_FRAMES]++;
-        }
+        if (!SCREEN_OFF)
+            draw(frame);
     }
     return stock_k_sleep(lo, hi);
 }
@@ -667,4 +675,13 @@ void engine_redraw(uint32_t mode, uint32_t a, uint32_t b, uint32_t c)
     (void)mode; (void)a; (void)b; (void)c;
 }
 
-__attribute__((section(".entries"), used)) void *const engine_entries[2] = {(void *)engine_idle, (void *)engine_redraw};
+/* lcd_app's setup (0x0E03BE5C, once per boot, right after the OLED init) draws the stock CRDRAKO logo with a direct redraw (0x0E03BF16); that call comes
+   here instead: a fresh start (the saved scene loaded) and its first frame at once, so the logo never shows */
+void engine_boot(uint32_t mode, uint32_t a, uint32_t b, uint32_t c)
+{
+    (void)mode; (void)a; (void)b; (void)c;
+    start();
+    draw(0);
+}
+
+__attribute__((section(".entries"), used)) void *const engine_entries[3] = {(void *)engine_idle, (void *)engine_redraw, (void *)engine_boot};

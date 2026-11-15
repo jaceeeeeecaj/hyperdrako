@@ -436,6 +436,44 @@
      "module_cost_declared": "motion send -5, frame build +0 (wheel frame -3), wired sample -6; no setting, no RAM, no call out. Needs an RXABS-family receiver"
     },
     {
+     "id": "live-delta",
+     "title": "Live motion in every frame (module)",
+     "group": "Motion",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Every radio frame carries all the motion not yet sent, taken at the moment the frame is built, as an ordinary delta. The stock sums only grow on the radio path; the radio's motion queue holds one token at most, so no backlog builds; the frame builder sends the difference between the sums and what earlier frames carried (4 bytes of RAM) and records it. Button and wheel frames carry pending motion too. Link searching drops motion as stock does; plugging the cable in zeroes the sums. Same-size edits, stock receiver.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "abs"
+     ],
+     "cost": {
+      "motion send": "-5",
+      "idle sample": "-1",
+      "frame build": "-1",
+      "slot end, read, SPI": "+0"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Groundwork for sensor-paced reads (several reads per report, out/analysis/sensor_paced.md); useful alone: a frame no longer carries motion queued earlier.",
+      "Excludes abs (the same sites). A resend carries the frame as built, as in stock.",
+      "Checked on the real code, including the frame build landing at every instruction of a motion callback. Not yet run on the mouse."
+     ],
+     "module_cost_declared": "motion send -5, frame build -1, slot end +0; 4 bytes of RAM (STATS + 144); stock receiver (header 2)"
+    },
+    {
      "id": "click-core",
      "title": "Two-contact click modes, fixed at flash time",
      "group": "Buttons",

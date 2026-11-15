@@ -835,6 +835,12 @@ class Mouse:
                 raise kp.ProbeLost(str(x)) from None
             if n[3] == 7 and n[6] == 0x50 and n[12] == self._ptag:
                 if n[7] == 0xEE:
+                    if op == 0 and addr >> 28 == 5 and not getattr(self, "_prefused", False):   # (a read the guard allows: a mixed-up reply; ask once more)
+                        self._prefused = True
+                        try:
+                            return self.probe(op, addr, val)
+                        finally:
+                            self._prefused = False
                     raise kp.Refused(f"the probe refuses op {op} at {addr:#010x} (peripheral and system control addresses only)")
                 return struct.unpack("<I", bytes(n[8:12]))[0]
             if n[3] == 1:
@@ -856,6 +862,22 @@ class Mouse:
         raw = bytes(n[8:36])                       # (older ruler builds: 20 bytes; the gap fields then read 0)
         d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RULER_FIELDS}
         d["armed"], d["ram_ok"] = bool(n[7]), d["magic"] == 0x524C5552
+        return d
+
+    COALESCE_FIELDS = (("magic", 0, 4), ("seen", 4, 4), ("merged", 8, 4), ("behind", 12, 4), ("edge", 16, 2), ("overflow", 18, 2), ("max_depth", 20, 1))
+
+    def rxcoalesce_status(self):
+        """The dongle's coalesce counters (out/rx_coalesce_patch.py, group 6 cmd 0x6F): seen = motion reports; behind = ones that arrived while a report
+        was already queued or on the bus (stock would make them wait); merged = added into the newest queued report; edge / overflow = not merged
+        because of a button edge (or another kind of entry) / a sum that would not fit; max_depth = the deepest HID ring since power-up (1 = only the
+        report on the bus). Counters wrap (u32, u16)."""
+        n = self.l.xfer(pkt(0, 1, 6, 0x6F), rounds=3, poll=5)
+        if n[6] != 0x43:
+            raise CfgError("the dongle does not answer the coalesce status: its radio core is not a build with `coalesce` (from 2026-11-14 on) "
+                           "(`--dongle-features=...,+coalesce`)")
+        raw = bytes(n[8:32])
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.COALESCE_FIELDS}
+        d["ram_ok"] = d["magic"] == 0x4C414F43
         return d
 
     def rxprobe(self, op, addr, val=0):
@@ -2719,6 +2741,22 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+def rxcoalesce_text(a, seconds, b):
+    """Lines for `ko1 cfg rxcoalesce`: rates over the window (a -> b) and the deepest ring since power-up."""
+    d32 = lambda k: (b[k] - a[k]) & 0xFFFFFFFF
+    d16 = lambda k: (b[k] - a[k]) & 0xFFFF
+    seen = d32("seen")
+    L = [f"coalesce: {seen / seconds:.0f} motion reports/s over {seconds:g} s" + ("" if b["ram_ok"] else " (status block not set up yet: no motion since power-up)")]
+    if seen:
+        L.append(f"  arrived with a report already waiting or on the bus: {d32('behind')} ({d32('behind') / seen * 100:.2f} %); merged {d32('merged')} "
+                 f"({d32('merged') / seen * 100:.2f} %); not merged: button edge {d16('edge')}, sum too big {d16('overflow')}")
+    L.append(f"  deepest HID ring since power-up: {b['max_depth']} " + ("(only the report on the bus: the host collected every report in time)" if b["max_depth"] <= 1 else
+                                                                           "(a backlog formed at least once; with coalesce it stays at 2 for plain motion)"))
+    if seen and not d32("merged"):
+        L.append("  no merge in this window: with the host on time coalesce does nothing (every byte stock)")
+    return L
+
+
 def rxruler_text(a, seconds, b):
     """Lines for `ko1 cfg rxruler`: the state now (b) and the counters' rates over the window (a -> b)."""
     per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
@@ -2955,6 +2993,9 @@ def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
     """Sample v8's status for `seconds` while the mouse moves: where the estimate and d sit, how much is rejected, and every correction, computed stretch, estimate move, relink and hop.
     The dongle's counters are 16 bits; at 50 samples a second they cannot wrap unseen."""
     t0, a = clock(), m.rxservo_fine_status()
+    if isinstance(trace, FineTrace):
+        trace.wall0 = time.time() - (clock() - t0)
+        trace.mono0 = t0 if clock is time.monotonic else None   # (CLOCK_MONOTONIC at t = 0: `ko1 e2e raw` timestamps its reports on that clock, EVIOCSCLOCKID)
     ds, ph, last = [], [], a
     tot = dict.fromkeys(("corrections", "jumps", "moves", "rejected", "sof_unusable", "evaluations", "reports", "collects", "waited_behind"), 0)
     sps = []
@@ -2989,9 +3030,13 @@ def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
                if "target" in last else {})}
 
 
+class FineTrace(list):
+    wall0 = mono0 = None
+
+
 def fine_save(path, trace):
     with open(path, "w") as f:
-        json.dump({"columns": ["t", "last_d", "phi_us", "last_error_us", "state", "integrator", "corrections", "jumps", "moves", "rejected", "sof_unusable", "last_byte", "link_ups", "channel", "magic_ok", "setpoint", "processing_p999_us", "poll_us"], "samples": trace}, f)
+        json.dump({"wall0": getattr(trace, "wall0", None), "mono0": getattr(trace, "mono0", None), "columns": ["t", "last_d", "phi_us", "last_error_us", "state", "integrator", "corrections", "jumps", "moves", "rejected", "sof_unusable", "last_byte", "link_ups", "channel", "magic_ok", "setpoint", "processing_p999_us", "poll_us"], "samples": trace}, f)
     return f"saved {path}: {len(trace)} samples"
 
 
@@ -3543,6 +3588,8 @@ def build_parser():
     rp.add_argument("op", choices=("r", "w", "wb", "pair", "cap2"))
     rp.add_argument("addr", nargs="?", default="0", help="peripherals 0x5xxxxxxx, system control 0xE000Exxx, DWT 0xE0001xxx")
     rp.add_argument("value", nargs="?", default="0")
+    rco = sub.add_parser("rxcoalesce", help="the dongle's coalesce counters (dongle feature coalesce): reports that waited, merges, the deepest HID ring")
+    rco.add_argument("--seconds", type=float, default=10)
     rru = sub.add_parser("rxruler", help="the dongle's ruler (fine servo on TIMER021, hardware arrival; dongle feature ruler): armed, samples / rejects per second, evaluation age")
     rru.add_argument("--seconds", type=float, default=10)
     sub.add_parser("spaceprobe", help="the spaceprobe build: call each marker function behind the image's last page (does the CPU run code there?)")
@@ -3760,7 +3807,7 @@ def main(argv=None):
             if a.state in ("on", "off"):
                 m.rxservo_fine(a.setpoint if a.state == "on" else 0, a.adaptive and a.state == "on", a.measure and a.state == "on")
             if a.state == "watch":
-                trace = [] if a.raw else None
+                trace = FineTrace() if a.raw else None
                 print(fine_watch(m, a.seconds, trace=trace))
                 if a.raw:
                     print(fine_save(a.raw, trace))
@@ -3964,6 +4011,9 @@ def main(argv=None):
         elif a.cmd == "spaceprobe":
             import ko1_probe as kp
             for line in kp.space_text(kp.run_space(m.probe)):
+                print(line)
+        elif a.cmd == "rxcoalesce":
+            for line in rxcoalesce_text(m.rxcoalesce_status(), a.seconds, (time.sleep(a.seconds), m.rxcoalesce_status())[1]):
                 print(line)
         elif a.cmd == "rxruler":
             for line in rxruler_text(m.rxruler_status(), a.seconds, (time.sleep(a.seconds), m.rxruler_status())[1]):
