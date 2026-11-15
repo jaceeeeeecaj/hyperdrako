@@ -76,3 +76,37 @@ eagerly. **V**
   test: click repeatedly at the shortest lockout and watch for missed clicks.
 * **H: reschedule semantics of `0x0E07B788`.** If it is schedule-only instead, a defer measures from the first edge
   rather than the last. The behaviour stays the same up to a bounce at the exact expiry moment.
+
+## 5. Input map (SPDT task, Stage 1) — read from the image and the emulated init
+
+Labels as above. The `0x0E085B8C` "10-entry table" is **not** a pin table: it holds GPIO port base addresses (index = port number; `0x0E068664(port, pin)` reads `IN` of that port). Pins are carried as `port*32 + pin` everywhere.
+
+**The input records (V).** The `.data` array at `0x2300452D` (flash `0x0E08967C + 0x0CD5`, copied at boot) has 12 records of 7 bytes:
+`[0]` type, `[1]` port, `[2]` pin, `[3..4]` global pin (`port*32+pin`), `[5]` GPIOTE channel (`0xFF` = none: the pin is served by the port SENSE path), `[6]` button index (`0xFE` becomes index with bit 7 set at init). The init (`0x0E069B04`, run in the emulator) allocates a GPIOTE channel for every record whose `[5]` is 0 and registers its edge handler (`0x23001058` / `0x23001130`; the shared edge handler `0x23000E10` takes the index with bit 7 masked off and forwards the flagged value to the timer-start function `0x23000C60`).
+
+| Rec | Type | Pin | `[5]` GPIOTE | Logical button (type → index via the table at `0x0E0858FC`) |
+|---|---|---|---|---|
+| 0 | 1 | P0.05 | channel | button 2 (set A) |
+| 1 | 2 | P2.09 | channel | button 3 (set A) |
+| 2 | 1 | P0.01 | none (SENSE) | button 2, flagged `0x80` (set B) |
+| 3 | 2 | P2.11 | none (SENSE) | button 3, flagged `0x80` (set B) |
+| 4 | 0 | P2.03 | channel | no table entry (type 0) |
+| 5 | 1 | P0.08 | channel | button 2 (set C) |
+| 6 | 2 | P2.10 | channel | button 3 (set C) |
+| 7 | 3 | P2.05 | none (SENSE) | button 4 |
+| 8 | 5 | P1.09 | none (SENSE) | button 6 |
+| 9 | 4 | P1.07 | none (SENSE) | button 5 |
+| 10 | 0x10 | P1.03 | none | button 0 (not debounced: read once at resume) |
+| 11 | 0x11 | P1.02 | none | button 1 (same) |
+
+Table `0x0E0858FC` (index, type): 0→0x10, 1→0x11, 2→1, 3→2, 4→3, 5→4, 6→5. The debounce thread keeps state and a work item for indices 2..6 (five buttons, `0x2300A977 + 12·idx`).
+
+**What this says about the two contacts.**
+* **One input per main button at a time (V).** Types 1 and 2 (buttons 2 and 3, **H:** left and right) each have **three** candidate pins in three *sets* (A, B, C above). The button thread (`0x0E068A38`) only acts on the records of the set picked by the variable `0x2300836C` (1 = set A, 2 = set B, 3 = set C); it is set at boot from the settings byte `0x23006780 + 0x19` through the table `0x0E0864D9` (`03 01 02`), default 0 → **mode 3 = set C: P0.08 and P2.10**. Who writes that settings byte (a factory step, a panel command, nothing) is **U**.
+* No code path watches two pins for one button: the state machine of button *n* is fed edges from one pin. So the firmware has **no two-contact (fast/safe) logic today (V)**.
+* The three sets could be three PCB/switch variants (**H**) or the three terminals of an SPDT switch (**H**, with a COM/NO/NC reading: sets A and C on GPIOTE channels, set B on SENSE). The binary cannot tell which. **Whether the normally-closed contact reaches an MCU pin is therefore U** — it needs the hardware check below.
+* The set-B records are the only ones carrying the `0x80` flag, and the flag travels with the event to the timer-start function. What the flag does there is not mapped (**U**).
+
+**Speed Click (V for what it touches, U for what it does).** The command handler at `0x0E07007A` (command id not mapped) writes profile `+0x12` and `+0x13` and mirrors them in `0x230083C8` / `0x230083C4`. When a flag is on (and the mode is 3), `0x0E069AAC` / `0x0E06996C` store the alternate timer-start functions `0x0E068685` / `0x0E0686BD` in `0x230083D0` / `0x230083CC`, and the timer-start function `0x23000C60` then calls them for the two buttons whose records are `[0x23008394]` / `[0x230083BC]` (button 2) and `[0x23008390]` / `[0x230083B8]` (button 3). The alternate starters schedule a debounce work item (`0x23006880`, `0x230068B0`) with a millisecond-to-tick conversion; how that differs from the stock path is not mapped. Nothing in this path reads a second pin, so Speed Click does not select a contact (V).
+
+**Hardware check for the human (settles NC wiring).** With the mouse unpowered, use continuity (beep) from the **left switch's three terminals** to these MCU-side pads: P0.05, P0.08, P0.01 (and P2.09, P2.10, P2.11 for the right switch). Tell me, for each switch: which terminal is the common one (to ground) and which of the three pads each other terminal reaches. If two different terminals of one switch reach two pads of the same set group (e.g. P0.05 and P0.01), the second contact is wired. A photo of the PCB around the switch pads works as a start.

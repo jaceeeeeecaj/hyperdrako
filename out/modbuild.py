@@ -1,0 +1,2147 @@
+#!/usr/bin/env python3
+"""modbuild.py -- the mouse firmware as independent modules: any selection, each module with its own edits, checks and mutations. plan/15: a feature that is
+not selected costs nothing, and a fixed setting costs nothing at run time either (out/analysis/db_cost_and_live_settings.md).
+
+    modbuild.py show                                                  # the modules, their options and their hot-path cost
+    modbuild.py spec  STOCK.hex --features fix-a,fix-b,lod,sds,debounce-fixed [--options debounce-fixed.post=8,fps-fixed=13.3k] -o SPEC.json
+    modbuild.py build STOCK.hex --features ... [--options ...] [-o OUT.hex]
+    modbuild.py check STOCK.hex PATCHED.hex [--spec SPEC.json] [--mutations]
+
+Modules (all are selectable alone unless noted; none needs another):
+  fix-a, fix-b, lod   the sensor-script patches (out/patch_spec_A/B/LOD.json, unchanged)
+  sds                 the shorter set-down window: three immediates in scripts B, C, D
+  debounce-fixed      fixed debounce, chosen at flash time: the profile loader 0x0E06A86C stores the build's values into the engine's four times instead of the profile's
+                      (pre = press defer, post = release defer, plock / relock = lockouts; each `stock`, a number of ms 0..100, and post also `panel` = the panel's
+                      debounce). Defaults pre 0, post panel (the db feature's defaults). Same instruction count as stock; the vendor's lifted press delay is kept
+                      (the lift-off thread still writes it while lifted, the loader puts the build's value back on landing)
+  fps-fixed           a fixed frame-rate preset (option fps-fixed=NAME, one of debounce_patch.FPS_PRESETS): the immediates of the five frame registers in scripts B, C, D, copy2
+  plock               the lean phase lock (out/plock_patch.py): +9 instructions per slot end, live lead and on/off
+  path                the direct motion path, always on (wireless only)
+  abs                 absolute positions (out/abs_patch.py): the stock sums are the totals, queue 2 holds one token, every frame carries the live totals; same-size
+                      edits only (no cave, no RAM, no setting). Pair with an RXABS-family receiver (RXABS, RXABSSOF, RXSERVO)
+  live-delta          every frame carries the motion not yet sent as of its build (out/live_delta_patch.py): abs's token, frames = sums - BASE (STATS + 144);
+                      same-size edits, stock receiver; excludes abs. Groundwork for sensor-paced reads
+Retired scripts: a module with cave code (plock, path) retires modes 3 and 5 and takes the copy1 body, as every lock build does; nothing else does.
+Not modules yet (the old generator, out/stats_patch.py): the live debounce / presets / saved settings (db; planned: store, debounce-live, us-timers, fps-live), the old lock and idle tracking, the dock feed.
+"""
+import argparse
+import hashlib
+import json
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "work")]
+import stats_patch as sp  # noqa: E402
+import plock_patch as pp  # noqa: E402
+import debounce_patch as dp  # noqa: E402
+import abs_patch as ap  # noqa: E402
+import live_delta_patch as ldp  # noqa: E402
+import eager_busy_patch as ebp  # noqa: E402
+import rlock_patch as rl  # noqa: E402
+
+IMAGE_BASE = sp.IMAGE_BASE
+STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "click-core", "anti-slam", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY"}
+CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
+
+
+class Ctx:
+    def __init__(self, stock, on, opts, broken=None, peer=None):
+        # peer: the (module, mutation) of the mutation check, whichever module it is for: a module that puts code into another's function reads it
+        self.stock, self.on, self.opts, self.broken, self.peer = stock, frozenset(on), dict(opts or {}), broken, peer
+
+    def old(self, a, n):
+        return bytes(self.stock[a - IMAGE_BASE:a - IMAGE_BASE + n])
+
+
+# ------------------------------------------------------------------------------------------------ modules
+class Module:
+    name, what, cost, options, mutations, cave = "", "", "", {}, (), False
+
+    @property
+    def retires(self):
+        """Does its code take the retired script bodies (copy1 / copy3)? A module whose code is all in the tail (xtal) does not."""
+        return self.cave
+
+    def cave_for(self, on):
+        """Does this module put code in the caves in this selection? (anti-slam only does with click-core.)"""
+        return self.cave
+
+    def edits(self, ctx):
+        """[(address, old, new, fn, reason, data)]."""
+        return []
+
+    def spec_edits(self, ctx):
+        """Ready spec entries (modules that come from a spec file); None = split edits() like any other."""
+        return None
+
+    def appended(self, ctx):
+        """[(address, bytes)] placed behind the stock image at fixed addresses (0xFF in between; apply_patch / verify_patch "appended")."""
+        return []
+
+    def check(self, ctx, img, F):
+        return 0
+
+
+class SpecModule(Module):
+    def __init__(self, name, profile, what):
+        self.name, self.profile, self.what, self.cost = name, profile, what, "+0 (sensor scripts / research handlers)"
+
+    def _spec(self):
+        return json.load(open(os.path.join(HERE, f"patch_spec_{self.profile}.json")))
+
+    def spec_edits(self, ctx):
+        return [dict(e) for e in self._spec()["edits"]]
+
+    def edits(self, ctx):
+        return [(int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"]), e.get("fn", ""), e.get("reason", ""), True) for e in self._spec()["edits"]]
+
+
+class Sds(Module):
+    name, what, cost = "sds", "the shorter set-down window (page 0x0C reg 0x4D 0x90 -> 0x02) as immediates in scripts B, C, D", "+0 (mode change only)"
+    mutations = ("value",)
+
+    def edits(self, ctx):
+        import set_down_patch as sdp
+        v = 0x03 if ctx.broken == "value" else 0x02
+        return [(a, ctx.old(a, 2), bytes([v, 0x21]), f"SDS:{fn}", "shorter set-down window", False) for fn, a in sdp.SITES.items()]
+
+    def check(self, ctx, img, F):
+        import set_down_patch as sdp
+        for fn, a in sdp.SITES.items():
+            if img[a - IMAGE_BASE] != 0x02 or ctx.stock[a - IMAGE_BASE + 1] != 0x21:
+                F(f"sds: script {fn} at {a:#x} does not write 0x02 (movs r1, #2)")
+        return len(sdp.SITES)
+
+
+DB_LOADER = 0x0E06A86C                              # profile loader: AA96[1..6] = profile +7..+0xC
+DB_SITES = {"pre": (0x0E06A878, 7), "post": (0x0E06A87C, 8), "plock": (0x0E06A880, 9), "relock": (0x0E06A884, 10)}   # `ldrb r1, [r3, #off]` before each `strb r1, [r2, #k]`
+DB_DEFAULT = {"pre": 0, "post": "panel", "plock": "stock", "relock": "stock"}
+
+
+class Debounce(Module):
+    name = "debounce-fixed"
+    what = "fixed debounce times chosen at flash time (the profile loader stores them); the panel's debounce no longer delays the press"
+    cost = "+0 (the stock getters, the stock engine; only the loader's immediates change)"
+    options = {f"debounce-fixed.{k}": "stock | 0..100 ms" + (" | panel" if k == "post" else "") + f" (default {DB_DEFAULT[k]})" for k in DB_SITES}
+    mutations = ("panel", "value")
+
+    def values(self, ctx):
+        v = {}
+        for k in DB_SITES:
+            x = ctx.opts.get(f"debounce-fixed.{k}", DB_DEFAULT[k])
+            if x in ("stock", "panel"):
+                if x == "panel" and k != "post":
+                    raise ValueError(f"debounce-fixed.{k}: panel is only for post")
+                v[k] = x
+            else:
+                n = int(x)
+                if not 0 <= n <= dp.DB_MAX_MS:
+                    raise ValueError(f"debounce-fixed.{k}: {n} ms is outside 0..{dp.DB_MAX_MS}")
+                v[k] = n
+        return v
+
+    def edits(self, ctx):
+        E = []
+        for k, (a, off) in DB_SITES.items():
+            x = self.values(ctx)[k]
+            old = ctx.old(a, 2)
+            if old != sp.assemble([f"ldrb r1, [r3, #{off}]"], a):
+                sys.exit(f"debounce: loader site {a:#x} is not stock")
+            if x == "stock":
+                continue
+            if x == "panel":
+                new = sp.assemble([f"ldrb r1, [r3, #{8 if ctx.broken == 'panel' else 7}]"], a)
+            else:
+                new = sp.assemble([f"movs r1, #{x + (1 if ctx.broken == 'value' else 0)}"], a)
+            if new != old:
+                E.append((a, old, new, f"DEBOUNCE:{k}", f"profile loader: {k} = {x}", False))
+        return E
+
+    def check(self, ctx, img, F):
+        """The real loader for every profile slot and random profile bytes, then the lift-off sequence (setter with the lifted delay, loader on landing):
+        AA96[1..4] must be the build's values, and AA96[5..6] stock. No other code may store to AA96[1..4]."""
+        import random
+        rng = random.Random(3)
+        want = self.values(ctx)
+        e = pp.Emu(img)
+        n = 0
+        for i in range(60):
+            prof = rng.randrange(3)
+            raw = [rng.randrange(256) for _ in range(0x20)]
+            if prof == 0:
+                raw[4] = 0                                      # (profile 0 starts at the block that holds the active index)
+            e.uc.mem_write(dp.PROFILES + prof * dp.PROFILE_SIZE, bytes(raw))
+            e.b(dp.PROFILES + 4, prof)
+            for lifted in (False, True):
+                e.run(DB_LOADER)
+                if lifted:                                      # the lift-off thread: AA96[1] = profile +0x19, then the loader on landing
+                    e.run(0x0E06A8A8, {"r0": raw[0x19]})
+                    if e.b(dp.AA96 + 1) != raw[0x19]:
+                        F("debounce: the lifted press delay is not written while lifted")
+                    e.run(DB_LOADER)
+                got = [e.b(dp.AA96 + j) for j in range(1, 7)]
+                exp = [raw[7 + j] for j in range(6)]
+                for j, k in enumerate(DB_SITES):
+                    exp[j] = raw[7] if want[k] == "panel" else exp[j] if want[k] == "stock" else want[k]
+                if got != exp:
+                    F(f"debounce: loader gives AA96[1..6] = {got}, want {exp}")
+                n += 1
+        if e.faults:
+            F(f"debounce: loader faulted {e.faults[0]}")
+        # static: no code but the loader, the lift setter and the getters holds the AA96 address (the literal pools of 0x0E06A86C..0x0E06A8D8), in stock and here
+        for im in (ctx.stock, img):
+            lits = {IMAGE_BASE + i for i in range(0, len(im) - 3, 2) if struct.unpack_from("<I", im, i)[0] in (dp.AA96, dp.AA96 + 1)}
+            if lits != {0x0E06A898, 0x0E06A8A4, 0x0E06A8B0, 0x0E06A8BC, 0x0E06A8C8, 0x0E06A8D4}:
+                F(f"debounce: the AA96 address is held at {sorted(hex(x) for x in lits)}")
+        return n
+
+
+class Fps(Module):
+    name = "fps-fixed"
+    what = "a fixed frame-rate preset chosen at flash time: the five frame registers' immediates in scripts B, C, D, copy2"
+    cost = "+0 (mode change only)"
+    options = {"fps-fixed": "one of " + ", ".join(p[0] for p in dp.FPS_PRESETS) + " (default 20k)"}
+    mutations = ("value",)
+
+    def index(self, ctx):
+        name = str(ctx.opts.get("fps-fixed", "20k"))
+        names = [p[0] for p in dp.FPS_PRESETS]
+        if name not in names:
+            raise ValueError(f"fps-fixed: unknown preset {name!r}; one of {', '.join(names)}")
+        return names.index(name)
+
+    def edits(self, ctx):
+        vals = dp.fps_values(self.index(ctx))
+        E = []
+        for script, sites in dp.FPS_SITES.items():
+            for j, a in enumerate(sites):
+                old = ctx.old(a, 2)
+                reg = dp.FPS_FIELDS[j][1]
+                if old[1] != 0x21 or old[0] != dp.FPS_STOCK[script][j] or ctx.old(a + 2, 2) != bytes([reg, 0x20]):
+                    sys.exit(f"fps: site {a:#x} (script {script}) is not `movs r1, #{dp.FPS_STOCK[script][j]:#x}; movs r0, #{reg:#x}`")
+                v = vals[dp.FPS_FIELDS[j]] + (1 if ctx.broken == "value" and j == 0 and script == "B" else 0)
+                if v != old[0]:
+                    E.append((a, old, bytes([v, 0x21]), f"FPS:{script}", f"frame-rate preset {dp.FPS_PRESETS[self.index(ctx)][0]}: page {dp.FPS_FIELDS[j][0]} reg {reg:#x} = {v:#x}", False))
+        return E
+
+    def check(self, ctx, img, F):
+        """The scripts' sensor write logs (verify_patch's emulator): against stock, the only differences are the five frame registers, at the preset's values."""
+        import verify_patch as vp
+        vals = dp.fps_values(self.index(ctx))
+        retired = ("copy1", "copy3") if any(MODULES[m].retires for m in ctx.on) else ()
+        rest = [m for m in ctx.on if m != "fps-fixed"]               # against the same selection without fps: the other modules' script changes are theirs
+        base = compose(ctx.stock, rest, {k: v for k, v in ctx.opts.items() if k != "fps-fixed"})[0] if rest else ctx.stock
+        ls, lp = vp.emu_logs(IMAGE_BASE, base, retired), vp.emu_logs(IMAGE_BASE, bytes(img), retired)
+        n = 0
+        for script in dp.FPS_SITES:
+            if script not in ls:
+                continue
+            for x, y in zip(ls[script], lp[script]):
+                n += 1
+                _, kind, page, reg, v = y
+                if kind == "W" and (page, reg) in vals:
+                    if v != vals[(page, reg)]:
+                        F(f"fps: script {script} writes page {page} reg {reg:#x} = {v:#x}, want {vals[(page, reg)]:#x}")
+                elif x != y:
+                    F(f"fps: script {script} write {y} differs from stock {x}")
+        return n
+
+
+class Plock(Module):
+    name, cave = "plock", True
+    what = "the lean phase lock: read period on CC1, phase held by a timer clear at most once per 65 slot ends, idle and moving alike; live lead / on-off (ko1 cfg lock, lock-lead, plockstat)"
+    cost = "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
+    mutations = pp.BROKEN
+    options = {"plock.lead": f"the lead at power-up, us: 8..116 in steps of 4 (default {pp.LEAD_DEFAULT}); `ko1 cfg set lock-lead` still changes it live"}
+
+    @staticmethod
+    def lead(ctx):
+        """plock.lead: the lead in effect at power-up (and for `lock-lead 0`), us; 8..116 in steps of 4 (default 80; above 116 the lock would do nothing
+        at 4 kHz). `ko1 cfg set lock-lead` still changes it until the next power-up."""
+        v = ctx.opts.get("plock.lead", pp.LEAD_DEFAULT)
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"plock.lead must be a number of us, not {v!r}") from None
+        if not 8 <= v <= 116 or v % 4:
+            raise ValueError(f"plock.lead must be 8..116 in steps of 4 (got {v}): above 116 the lock does nothing at 4 kHz")
+        return v
+
+    def functions(self, ctx, addrs):
+        b, ld = ctx.broken, self.lead(ctx)
+        return [("WRAD", pp.wrad(b)), ("WPER", pp.wper(b, addrs.get("WAPL"))), ("WAPL", pp.wapl_body(b, ld)), ("WGET", pp.wget(addrs.get("WAPL", pp.CAVE), addrs.get("WXTL"), ld)), ("WXCO", pp.wxco(b)),
+                ("WXTL", pp.wxtl(addrs.get("WXCO", pp.TAIL_DEFAULT)))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        return [(pp.RADIO_LIT, o(pp.RADIO_LIT, 4), struct.pack("<I", addrs["WRAD"] | 1), "PLOCK:radio_isr_lit", "radio timer interrupt -> WRAD", True),
+                (pp.START_SITE, o(pp.START_SITE, pp.START_END - pp.START_SITE), pp.start_bytes(ctx.broken), "PLOCK:timer_start", "read timer: period on CC1 (SHORTS = COMPARE1_CLEAR), CC0 = CC1 = 1000", False),
+                (pp.SETPER_SITE, o(pp.SETPER_SITE, 4), sp.assemble([f"b.w #{addrs['WPER']:#x}"], pp.SETPER_SITE), "PLOCK:set_period", "set-period body -> WPER", False),
+                ] + ([] if "probe" in ctx.on else           # (with the probe module its handler owns the site and hands every other length to WGET)
+                     [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WGET']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PLOCK:get96", "GET 0x96 -> WGET (lock commands)", False)])
+
+    def check(self, ctx, img, F):
+        import random
+        rng = random.Random(1)
+        a = ctx.addrs
+        n = pp.check_wrad(img, a, F, rng, 800)
+        n += pp.check_period(img, a, F, ctx.stock, self.lead(ctx))
+        n += pp.check_loop(img, a, F, rng, True)[0]
+        n += pp.check_get(img, a, F, self.lead(ctx))
+        n += pp.check_xtal(img, a, F)                       # the clock commands (plockclk)
+        return n
+
+
+# ce-static: Competition's sensor tuning in script B (2 kHz and up, CE off, both DPI axes <= 6999), without Competition's frame timing (page 6:
+# 53/6D/6E), its DPI downshift cap (page 0: 4F/52) and its extras (3200 CPI preload, 20 ms wait, page-0 rest writes). Script C (the > 6999 DPI variant,
+# whose body Competition's script D runs) differs from B on exactly these 14 registers besides those (emulated write logs, 2026-11-05). Each write is
+# `movs r1, #value; movs r0, #reg; bl sensor_write`: (address of the movs r1, page, reg, B's value, C's value).
+CE_STATIC = ((0x0E083984, 5, 0x51, 0x40, 0x10), (0x0E0839A4, 5, 0x5F, 0x90, 0x80), (0x0E0839B4, 5, 0x6D, 0xB8, 0xA7), (0x0E0839BC, 5, 0x6E, 0xCF, 0xCD),
+             (0x0E083A2C, 9, 0x40, 0x01, 0x03), (0x0E083A3C, 9, 0x44, 0x88, 0x98), (0x0E083A44, 9, 0x47, 0x00, 0x18), (0x0E083A4C, 9, 0x4F, 0x0C, 0x00),
+             (0x0E083A54, 9, 0x51, 0x04, 0x11), (0x0E083A5C, 9, 0x55, 0x3F, 0x54), (0x0E083A64, 9, 0x56, 0x3F, 0x54), (0x0E083A6C, 9, 0x59, 0x0F, 0x20),
+             (0x0E083A74, 9, 0x5A, 0x0F, 0x20), (0x0E083A7C, 9, 0x73, 0x0C, 0x0E))
+
+
+class CeStatic(Module):
+    name = "ce-static"
+    what = ("Competition's sensor tuning without Competition: script B writes script C's values on pages 5 (51 5F 6D 6E) and 9 (40 44 47 4F 51 55 56 59 5A 73); "
+            "frame timing (page 6), the DPI downshift cap (page 0) and Competition's preload / 20 ms wait are not touched")
+    cost = "+0 (mode change only)"
+    mutations = ("value",)
+
+    def edits(self, ctx):
+        E = []
+        for k, (a, page, reg, vb, vc) in enumerate(CE_STATIC):
+            if ctx.old(a, 4) != bytes([vb, 0x21, reg, 0x20]):
+                sys.exit(f"ce-static: site {a:#x} is not `movs r1, #{vb:#x}; movs r0, #{reg:#x}` (page {page})")
+            v = vc + (1 if ctx.broken == "value" and k == 0 else 0)
+            E.append((a, bytes([vb, 0x21]), bytes([v, 0x21]), "CES:B", f"script B page {page} reg {reg:#x}: {vb:#x} -> {v:#x} (script C's value)", False))
+        return E
+
+    def check(self, ctx, img, F):
+        """The scripts' sensor write logs: against the same selection without ce-static, script B differs only in these 14 writes, at script C's values,
+        and every other script is unchanged."""
+        import verify_patch as vp
+        retired = ("copy1", "copy3") if any(MODULES[m].retires for m in ctx.on) else ()
+        rest = [m for m in ctx.on if m != "ce-static"]
+        base = compose(ctx.stock, rest, ctx.opts)[0] if rest else ctx.stock
+        ls, lp = vp.emu_logs(IMAGE_BASE, base, retired), vp.emu_logs(IMAGE_BASE, bytes(img), retired)
+        want = {(page, reg): vc for _, page, reg, _, vc in CE_STATIC}
+        n = 0
+        for script in ls:
+            if len(ls[script]) != len(lp[script]):
+                F(f"ce-static: script {script} has {len(lp[script])} accesses, {len(ls[script])} without it")
+                continue
+            for x, y in zip(ls[script], lp[script]):
+                n += 1
+                _, kind, page, reg, v = y
+                if script == "B" and kind == "W" and (page, reg) in want:
+                    if v != want[(page, reg)]:
+                        F(f"ce-static: script B writes page {page} reg {reg:#x} = {v:#x}, want {want[(page, reg)]:#x}")
+                elif x != y:
+                    F(f"ce-static: script {script} access {x} became {y}")
+        hits = sum(1 for _, kind, page, reg, _v in lp.get("B", []) if kind == "W" and (page, reg) in want)
+        if hits != len(want):
+            F(f"ce-static: script B writes {hits} of the {len(want)} registers")
+        return n
+
+
+class Xtal(Module):
+    name, cave = "xtal", True
+    what = ("the crystal read clock: the 16 MHz the read timer counts (FLL16M) is requested at 30 ppm (bypass from HFXO) right after the start-up sequence's "
+            "HFXO request and given back right before the power-down path's HFXO release; stock leaves it in open loop (20000 ppm rated, ~2000 ppm and wandering "
+            "on the mouse). Code in the tail; runs at start-up and power-down only")
+    cost = "+0 on every hot path (two calls in the start-up and power-down sequences)"
+    mutations = ("xauto", "xacc")
+    retires = False
+
+    def functions(self, ctx, addrs):
+        b = ctx.broken
+        co = addrs.get("WXCO", pp.TAIL_DEFAULT)
+        own = [] if "plock" in ctx.on else [("WXCO", pp.wxco(b))]          # (plock brings WXCO for its commands)
+        return own + [("WXON", pp.wxon(co, b)), ("WXOF", pp.wxof(co))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        return [(pp.XON_SITE, o(pp.XON_SITE, 4), sp.assemble([f"bl #{addrs['WXON']:#x}"], pp.XON_SITE), "XTAL:xon", "start-up HFXO request -> WXON (+ fll16m at 30 ppm)", False),
+                (pp.XOFF_SITE, o(pp.XOFF_SITE, 4), sp.assemble([f"bl #{addrs['WXOF']:#x}"], pp.XOFF_SITE), "XTAL:xoff", "power-down HFXO release -> WXOF (fll16m back first)", False)]
+
+    def check(self, ctx, img, F):
+        return pp.check_xtal_hooks(img, ctx.addrs, F)
+
+
+class Path(Module):
+    name, cave = "path", True
+    what = "the direct motion path, always on: the read interrupt runs the motion callback itself when wireless (wired keeps the thread)"
+    cost = "sample to queue +16 (and no thread switch); the callback moves into the SPI-end interrupt"
+    mutations = ("wired",)
+
+    def functions(self, ctx, addrs):
+        L = pp.wpth()
+        if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
+            L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
+        if {"eager-wake", "eager-busy"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's per-read count
+            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI"
+            L = (_a("r2", sp.LAT_CBPTR) + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, r4, r5, lr}", "mov r4, r3", f"bl #{sp.LAT_TRANSPORT:#x}",
+                 "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get(cnt, sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
+                 "ppop:", "pop {r0, r4, r5, lr}", "pgv:", f"b.w #{sp.LAT_SEM_GIVE:#x}"])
+            if ctx.broken == "wired":
+                L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
+        return [("WPTH", L)]
+
+    def hooks(self, ctx, addrs):
+        if ctx.old(pp.LAT_DEC_SITE, 4) != pp.LAT_DEC_OLD:
+            sys.exit("path: decode op site is not stock")
+        return [(pp.LAT_DEC_SITE, pp.LAT_DEC_OLD, sp.assemble([f"b.w #{addrs['WPTH']:#x}"], pp.LAT_DEC_SITE), "PATH:decode", "decode op: direct motion path (wireless)", False)]
+
+    def check(self, ctx, img, F):
+        """WPTH on the real code: with a callback registered and the transport wireless (1) it calls the callback with the sample and returns; wired (any other
+        transport) or no callback gives the semaphore (k_sem_give with r0 as it came)."""
+        n = 0
+        for cb in (0, 1):
+            for tr in (1, 0, 2):
+                e = pp.Emu(img)
+                hit = []
+                CB = 0x23021001
+                e.uc.mem_write(CB - 1, b"\x70\x47")                               # the callback: bx lr
+                e.uc.mem_write(sp.LAT_CBPTR, struct.pack("<I", CB if cb else 0))
+                from unicorn import UC_HOOK_CODE
+                import unicorn.arm_const as C
+                e.uc.mem_write(sp.LAT_TRANSPORT, b"\x70\x47")
+                e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _, tr=tr: uc.reg_write(C.UC_ARM_REG_R0, tr), begin=sp.LAT_TRANSPORT, end=sp.LAT_TRANSPORT)
+                e.uc.mem_write(sp.LAT_SEM_GIVE, b"\x70\x47")
+                e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append(("give", uc.reg_read(C.UC_ARM_REG_R0))), begin=sp.LAT_SEM_GIVE, end=sp.LAT_SEM_GIVE)
+                e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append(("cb", uc.reg_read(C.UC_ARM_REG_R0))), begin=CB - 1, end=CB - 1)
+                e.run(ctx.addrs["WPTH"], {"r0": 0x23005C34})
+                want = [("cb", sp.LAT_SAMPLE)] if cb and tr == 1 else [("give", 0x23005C34)]
+                if hit != want or e.faults:
+                    F(f"path: callback {bool(cb)} transport {tr}: {hit} {e.faults[:1]}, want {want}")
+                n += 1
+        return n
+
+
+EW_IDLE, EW_CH = 136, 137                                 # STATS offsets: empty reads in a row; channel + 1 (0 none yet, 0xFF none free). Not 112, 113 (until 2026-11-12): those are the first bytes of the xtal request's onoff client (plock_patch CLI), which WXCO zeroes at every request
+EW_GPIOTE, EW_INTENSET, EW_INTENCLR, EW_EVT, EW_CFG = 0x5F934000, 0x354, 0x358, 0x100, 0x510      # GPIOTE130; INTEN group 5 = this core's line (IRQ 308)
+EW_CONFIG = 0x00020091                                   # event mode, pin 9 of port 0 (P0.09 = the sensor's MOTION, eager_wake.md 10), polarity HiToLo. The pin field is
+                                                         # (port * 32 + pin) << 4 in bits 4..12, as the stock nrfx config writes it (0x0E07881A: `and r0, 0x1FF0, pin << 4`,
+                                                         # polarity << 16, mode |= 1). Until 2026-11-14 this was 0x00020901 (pin read as bits 8..12): P4.16, so no build
+                                                         # before then ever saw the MOTION edge (found by motion-edge: 80000 re-armed reads, 0 edges)
+EW_CFG_SITE = 0x0E07881A                                 # (the stock code the layout is read from; tests/test_motion_edge.py checks it is still there)
+EW_VEC, EW_SHIM = 0x0E067510, 0x0E078C58                # IRQ 308's vector word and the stock shim it holds (r0 = GPIOTE, r1 = driver data, then the nrfx handler)
+EW_ALLOC, EW_INST, EW_NRF_OK = 0x0E078B30, 0x23003B44, 0x0BAD0000    # nrfx channel allocator, the GPIOTE130 instance {base, 1}, its success code
+EW_SPI_BUSY, EW_API = 0x2300AAC7, 0x23009D28             # spi_burst's in-flight flag; [EW_API] = the sensor driver's ops, +0x40 = the tick op
+EW_IDLE_DEFAULT = 8
+
+
+def _ew_idle(ctx):
+    v = ctx.opts.get("eager-wake.idle", str(EW_IDLE_DEFAULT))
+    if not v.isdigit() or not 1 <= int(v) <= 200:
+        raise ValueError("eager-wake.idle: 1..200 empty reads")
+    return int(v)
+
+
+def _ew_wewi(ctx, addrs):
+    """WEWI, called by WPTH after the direct callback (wireless only): a read with dx = dy = 0 counts toward the idle window, one with motion clears it; at
+    exactly eager-wake.idle empty reads in a row it tail-calls WEWA, which arms the MOTION edge. Steady motion: the sample word, one test, one store."""
+    br = ctx.broken
+    n = _ew_idle(ctx)
+    moving = [] if br == "nozero" else ["movs r3, #0", f"strb r3, [r2, #{EW_IDLE}]"]
+    assert 0 < sp.STATS - (sp.LAT_SAMPLE + 2) < 4096
+    return (_a("r2", sp.STATS) + _me_read(ctx, addrs) + [f"subw r1, r2, #{sp.STATS - (sp.LAT_SAMPLE + 2):#x}", "ldr r1, [r1]", "cbz r1, ewi"] + moving + ["bx lr",
+            "ewi:", f"ldrb r3, [r2, #{EW_IDLE}]", "cmp r3, #0xff", "beq ewr", "adds r3, #1", f"strb r3, [r2, #{EW_IDLE}]", f"cmp r3, #{n}", "bne ewr",
+            f"b.w #{addrs.get('WEWA', sp.TAIL):#x}", "ewr:", "bx lr"])
+
+
+# motion-edge (diagnostic, WP6 of plan/17; needs rlock, eager-wake, path): the sensor's frame phase against the read. While its mode is on (host: 0xD8),
+# every read re-arms eager-wake's MOTION channel (WEWI -> WEWA) and the edge interrupt stamps TIMER021 (TASKS_CAPTURE[5], CC5, a software capture at
+# interrupt entry: tier B) into a snapshot of ME_NMAX entries (rlock_patch ME_*), then stops until the host reads it and starts the next. No eager read is
+# started while the mode is on. Off (the default after power-up): eager-wake as before, +3 instructions per read and +3 per edge of ours.
+ME_T021, ME_CAP_TASK, ME_CC = rl.T021, 0x54, 0x554
+ME_P0IN = 0x5F938000 + 0xC                                # P0 IN (the stock sleep check reads MOTION there: eager_wake.md 10)
+
+
+def _me_mut(ctx):
+    return ctx.peer[1] if ctx.peer and ctx.peer[0] == "motion-edge" else None
+
+
+def _me_vec(ctx, addrs):
+    """In WEWV after our event is cleared (r0 = STATS): with the mode on, the edge goes to WMEV instead of an eager read."""
+    if "motion-edge" not in ctx.on or _me_mut(ctx) == "tick":
+        return []
+    return [f"ldrb r3, [r0, #{rl.ME_DM}]", "cbz r3, mvo", f"b.w #{addrs.get('WMEV', sp.TAIL):#x}", "mvo:"]    # (not bne.w #abs: keystone encodes it wrongly)
+
+
+def _me_read(ctx, addrs):
+    """At the top of WEWI (r2 = STATS): with the mode on, count the read and re-arm (mode 1) instead of the idle count."""
+    if "motion-edge" not in ctx.on:
+        return []
+    mut = _me_mut(ctx)
+    arm = [] if mut == "noarm" else ["cmp r3, #1", "bne.w mer", f"b.w #{addrs.get('WEWA', sp.TAIL):#x}"]
+    full = [] if mut == "nosfull" else [f"cmp.w r3, #{rl.ME_SBITS}", "bne.w mesx", "movs r3, #4", f"strb r3, [r2, #{rl.ME_DM}]"]
+    strobe = (["mes:", "push {r4, r5}", f"ldrh r3, [r2, #{rl.ME_GAP}]", f"cmp.w r3, #{rl.ME_SBITS}", "bhs.w mesx", "cbnz r3, mes1", f"str r1, [r2, #{rl.ME_FIRST}]",
+               "mes1:"] + _a("r4", ME_P0IN) + ["ldr r4, [r4]", "ubfx r4, r4, #9, #1", "and r5, r3, #7", "lsls r4, r5", "add.w r5, r2, r3, lsr #3",
+               f"ldrb.w ip, [r5, #{rl.ME_ENT}]", "orr.w ip, ip, r4", f"strb.w ip, [r5, #{rl.ME_ENT}]", "adds r3, #1", f"strh r3, [r2, #{rl.ME_GAP}]"] + full
+              + ["mesx:", "pop {r4, r5}", "bx lr"])
+    return ([f"ldrb r3, [r2, #{rl.ME_DM}]", "cmp r3, #0", "beq.w mex", f"ldr r1, [r2, #{rl.ME_RIDX}]", "adds r1, #1", f"str r1, [r2, #{rl.ME_RIDX}]",
+             "cmp r3, #3", "bhs.w mes",
+             f"ldrb r1, [r2, #{rl.ME_GAP}]", "cmp r1, #0xff", "beq.w mey", "adds r1, #1", f"strb r1, [r2, #{rl.ME_GAP}]", "mey:"]
+            + _a("r1", ME_P0IN) + ["ldr r1, [r1]", "ubfx r1, r1, #9, #1", "add.w r1, r2, r1, lsl #1", f"ldrh.w ip, [r1, #{rl.ME_PLO}]",
+                                    "add.w ip, ip, #1", f"strh.w ip, [r1, #{rl.ME_PLO}]"] + arm + ["mer:", "bx lr"] + strobe + ["mex:"])
+
+
+def _me_wmev(br):
+    """The edge, mode on (r0 = STATS; from WEWV, which cleared our event and INTEN bit): mode 1 and locked: capture, store one entry, full at ME_NMAX.
+    Not locked: count. Always ends in the stock shim with r4..r11 and lr untouched."""
+    gap = [] if br == "nogap" else ["movs r3, #0", f"strb r3, [r0, #{rl.ME_GAP}]"]
+    full = [] if br == "nofull" else [f"cmp r1, #{rl.ME_NMAX}", "bne.w mv4", "movs r3, #2", f"strb r3, [r0, #{rl.ME_DM}]"]
+    cap = [] if br == "nocap" else ["movs r3, #1", f"str r3, [r2, #{ME_CAP_TASK:#x}]"]
+    return ([f"ldrb r3, [r0, #{rl.ME_DM}]", "cmp r3, #1", "bne.w mvx", f"ldrb r3, [r0, #{rl.ST}]", "cbnz r3, mvl",
+             f"ldrb r3, [r0, #{rl.ME_NLK}]", "cmp r3, #0xff", "beq.w mvx", "adds r3, #1", f"strb r3, [r0, #{rl.ME_NLK}]", "b.w mvx",
+             "mvl:"] + _a("r2", ME_T021) + cap + [f"ldr.w r3, [r2, #{ME_CC:#x}]", "cmp.w r3, #0x400", "blo.w mv1", "movw r3, #0x3ff",
+             "mv1:", f"ldrb r1, [r0, #{rl.ME_GAP}]", "cmp r1, #63", "bls.w mv2", "movs r1, #63",
+             "mv2:", "orr.w r3, r3, r1, lsl #10", f"ldrb r1, [r0, #{rl.ME_N}]", "cbnz r1, mv3", f"ldr r2, [r0, #{rl.ME_RIDX}]", f"str r2, [r0, #{rl.ME_FIRST}]",
+             "mv3:", "add.w r2, r0, r1, lsl #1", f"strh r3, [r2, #{rl.ME_ENT}]", "adds r1, #1", f"strb r1, [r0, #{rl.ME_N}]"] + full + ["mv4:"] + gap + [
+             "mvx:", f"b.w #{EW_SHIM:#x}"])
+
+
+def me_model_edge(st, locked, cc):
+    """Reference for one edge of ours with the mode on: st = dict(dm, n, gap, nlk, ridx, first, ent[list]) -> the new state and whether CC5 was captured."""
+    st = dict(st, ent=list(st["ent"]))
+    if st["dm"] != 1:
+        return st, False
+    if not locked:
+        st["nlk"] = min(st["nlk"] + 1, 255)
+        return st, False
+    v = min(cc, 0x3FF) | min(st["gap"], 63) << 10
+    if st["n"] == 0:
+        st["first"] = st["ridx"]
+    st["ent"][st["n"]] = v
+    st["n"] += 1
+    if st["n"] == rl.ME_NMAX:
+        st["dm"] = 2
+    st["gap"] = 0
+    return st, True
+
+
+def me_model_read(st, pin=1):
+    """Reference for one read through WEWI with the mode on (pin = the MOTION level in P0 IN): (state, re-armed)."""
+    st = dict(st, ent=list(st["ent"]))
+    st["ridx"] = (st["ridx"] + 1) & 0xFFFFFFFF
+    if st["dm"] >= 3:                                      # strobe: bytes 2..3 = the bit count; entries hold the bits
+        cnt = st["gap"] | st["nlk"] << 8
+        if cnt < rl.ME_SBITS:
+            if cnt == 0:
+                st["first"] = st["ridx"]
+            if pin:
+                w, b = divmod(cnt, 16)
+                st["ent"][w] |= 1 << b
+            cnt += 1
+            st["gap"], st["nlk"] = cnt & 0xFF, cnt >> 8
+            if cnt == rl.ME_SBITS:
+                st["dm"] = 4
+        return st, False
+    st["gap"] = min(st["gap"] + 1, 255)
+    k = "phi" if pin else "plo"
+    st[k] = (st.get(k, 0) + 1) & 0xFFFF
+    return st, st["dm"] == 1
+
+
+def me_model_cmd(st, code):
+    """Reference for a GET 0x96 code: (state, reply bytes or None for not ours, INTENCLR written)."""
+    st = dict(st, ent=list(st["ent"]))
+    if code == 0xD8:
+        st.update(n=0, gap=0, dm=1)
+        return st, bytes([1]), False
+    if code == 0xDA:
+        st.update(n=0, gap=0, nlk=0, dm=3, ent=[0] * rl.ME_NMAX)
+        return st, bytes([1]), False
+    if code == 0xD9:
+        was = st["dm"]
+        st["dm"] = 0
+        return st, bytes([0]), bool(was)
+    if 0xD0 <= code < 0xD0 + rl.ME_CHUNKS:
+        return st, (me_pack(st) + me_diag(st) + bytes(10))[16 * (code - 0xD0):16 * (code - 0xD0) + 16], False
+    return st, None, False
+
+
+def me_pack(st):
+    b = bytes([st["dm"], st["n"], st["gap"], st["nlk"]]) + struct.pack("<II", st["ridx"], st["first"]) + b"".join(struct.pack("<H", v) for v in st["ent"])
+    return b + bytes(rl.ME_END - len(b))
+
+
+def me_diag(st):
+    return struct.pack("<HHH", st.get("nv", 0), st.get("plo", 0), st.get("phi", 0))
+
+
+def me_unpack(b):
+    return {"dm": b[0], "n": b[1], "gap": b[2], "nlk": b[3], "ridx": struct.unpack_from("<I", b, 4)[0], "first": struct.unpack_from("<I", b, 8)[0],
+            "ent": [struct.unpack_from("<H", b, rl.ME_ENT + 2 * k)[0] for k in range(rl.ME_NMAX)],
+            **({"nv": struct.unpack_from("<H", b, rl.ME_NV)[0], "plo": struct.unpack_from("<H", b, rl.ME_PLO)[0], "phi": struct.unpack_from("<H", b, rl.ME_PHI)[0]}
+               if len(b) >= rl.ME_PHI + 2 else {})}
+
+
+def me_check(ctx, img, F, steps=2500, seed=43, strobe=None):
+    """Both sequences: edge mode only, then edges and strobe mixed."""
+    if strobe is None:
+        return _me_check(ctx, img, F, steps, seed, False) + _me_check(ctx, img, F, 2 * steps, seed + 1, True)
+    return _me_check(ctx, img, F, steps, seed, strobe)
+
+
+def _me_check(ctx, img, F, steps, seed, strobe):
+    """WEWV, WEWI and WRGT on the real code, as one random sequence of reads (with and without motion), edges of ours (delivered only while our INTEN bit
+    is set, as the hardware does), commands (start, stop, the five chunks, a code that is not ours) and the lock going on and off, against me_model_*
+    and ew_model_arm with the state carried from step to step. Every edge ends in the stock shim with r4..r11 and lr intact and never calls the tick op
+    while the mode is on; no write outside the block, eager-wake's two bytes and the packet."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng, a, G, n_ok = random.Random(seed), ctx.addrs, EW_GPIOTE, 0
+    PKT, TICK, B = 0x23020000, 0x23021101, sp.STATS
+    nidle = _ew_idle(ctx)
+    e = pp.Emu(img)
+    e.allowed = [(B, B + rl.ME_PHI + 2), (B + EW_IDLE, B + EW_CH + 1), (PKT, PKT + 0x40), (0x2302E000, 0x23030000)]
+    e.uc.mem_write(TICK - 1, b"\x70\x47")
+    e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+    e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200))
+    e.uc.mem_write(EW_SHIM, b"\x70\x47")
+    e.uc.mem_write(rl.SQUAL_POST & ~1, b"\x70\x47")          # (the stock reply of a code that is not ours: not what is checked here)
+    hits = []
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: hits.append("tick"), begin=TICK - 1, end=TICK - 1)
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: hits.append(("shim", [uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in range(4, 12)],
+                                                                       uc.reg_read(C.UC_ARM_REG_LR))), begin=EW_SHIM, end=EW_SHIM)
+    ch = rng.randrange(1, 9)
+    st = {"dm": 0, "n": 0, "gap": 0, "nlk": 0, "ridx": rng.getrandbits(32), "first": 0, "ent": [0] * rl.ME_NMAX,
+          "nv": rng.getrandbits(16), "plo": rng.getrandbits(16), "phi": 0xFFFF}
+    idle, armed, locked = 0, False, True
+    e.uc.mem_write(B, me_pack(st) + me_diag(st))
+    e.uc.mem_write(B + EW_IDLE, bytes([idle, ch]))
+    e.uc.mem_write(B + rl.ST, b"\x01")
+    bit = 1 << (ch - 1)
+    for k in range(steps):
+        r = rng.random()
+        e.periph, hits[:] = [], []
+        e.uc.mem_write(G + EW_INTENSET, struct.pack("<I", bit if armed else 0))
+        if r < 0.01:
+            locked = not locked
+            e.uc.mem_write(B + rl.ST, bytes([1 if locked else 0]))
+            continue
+        if r < 0.45:                                       # a read
+            word = rng.choice((0, 0x10001, 0x20000, 0))
+            pin = rng.getrandbits(1)
+            e.uc.mem_write(ME_P0IN, struct.pack("<I", rng.getrandbits(32) & ~0x200 | pin << 9))
+            e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+            e.run(a["WEWI"], {})
+            if st["dm"]:
+                st, rearm = me_model_read(st, pin)
+                w_arm = rearm or armed                     # (a read that does not arm leaves an earlier arming as it is)
+            else:
+                idle, _, _, w = ew_model_arm(word, idle, ch, nidle, (True, 0))
+                w_arm = w is not None or armed
+            what = f"read (word {word:#x})"
+        elif r < 0.9:                                      # an edge (of ours if armed, else another channel's interrupt)
+            st["nv"] = (st["nv"] + 1) & 0xFFFF
+            if not armed:
+                e.uc.mem_write(G + EW_EVT + 4 * (ch - 1), struct.pack("<I", 0))
+                regs = {f"r{j}": 0x1000 * j + 7 for j in range(4, 12)}
+                e.run(a["WEWV"], regs)
+                shim = [h for h in hits if isinstance(h, tuple)]
+                if len(shim) != 1 or shim[0][1] != [regs[f"r{j}"] for j in range(4, 12)] or "tick" in hits:
+                    F(f"motion-edge step {k}: another channel's interrupt did not go straight to the stock shim")
+                w_arm, what = False, "another channel's interrupt"
+                sets = clrs = []
+                got_st = me_unpack(bytes(e.uc.mem_read(B, rl.ME_PHI + 2)))
+                if got_st != st or e.periph or e.stray or e.faults:
+                    F(f"motion-edge step {k}, {what}: state {got_st} want {st}; writes {e.periph[:3]} {e.stray[:2]} {e.faults[:1]}")
+                    return n_ok
+                n_ok += 1
+                continue
+            cc = rng.choice((rng.randrange(0, 1000), rng.randrange(0, 260), 0x400 + rng.randrange(100)))
+            e.uc.mem_write(rl.T021 + ME_CC, struct.pack("<I", cc))
+            e.uc.mem_write(G + EW_EVT + 4 * (ch - 1), struct.pack("<I", 1))
+            regs = {f"r{j}": 0x1000 * j + 7 for j in range(4, 12)}
+            e.run(a["WEWV"], regs)
+            shim = [h for h in hits if isinstance(h, tuple)]
+            if len(shim) != 1 or shim[0][1] != [regs[f"r{j}"] for j in range(4, 12)] or shim[0][2] != 0x2303F001:
+                F(f"motion-edge step {k}: the edge did not end once in the stock shim with r4..r11 and lr intact ({len(shim)})")
+            w_tick = 0
+            if st["dm"]:
+                st, capd = me_model_edge(st, locked, cc)
+            else:
+                idle, capd, w_tick = 0, False, 1
+            if hits.count("tick") != w_tick:
+                F(f"motion-edge step {k}: tick op called {hits.count('tick')} times, want {w_tick} (mode {st['dm']})")
+            caps = [v for x, v in e.periph if x == rl.T021 + ME_CAP_TASK]
+            if caps != ([1] if capd else []):
+                F(f"motion-edge step {k}: TASKS_CAPTURE[5] {caps}, want {[1] if capd else []}")
+            w_arm = False
+            what = f"edge (cc {cc})"
+        else:                                              # a command
+            if st["dm"] in (1, 3) and rng.random() < (0.8 if st["dm"] == 1 else 0.998):       # (rarely while a snapshot fills, so snapshots do fill)
+                continue
+            code = 0xDA if st["dm"] == 4 and rng.random() < 0.3 else 0xD8 if st["dm"] == 2 and rng.random() < 0.3 else rng.choice((0xDA,) * (2 if strobe else 0) + (0xD8, 0xD9, 0xD0, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD7, 0xFA, 0xD0, 0xD4))   # (the host: restarts once full)
+            e.uc.mem_write(PKT, bytes([0, 0, 0, 2, 0, 0, 0, code]) + bytes(24))
+            ipr418 = rng.choice((0x60, 0x80, 0xE0))
+            e.uc.mem_write(0xE000E400 + rl.IRQ_RT, bytes([ipr418]))
+            e.uc.mem_write(0xE000E400 + rl.ME_IRQ, b"\x00")
+            if code == 0xD7:                               # the live registers: what the hardware holds now
+                for x in (G + EW_INTENSET, G + EW_CFG + 4 * (ch - 1), G + EW_EVT + 4 * (ch - 1), ME_P0IN):
+                    if rng.random() < 0.5:
+                        e.uc.mem_write(x, struct.pack("<I", rng.getrandbits(32)))
+                rd = lambda x: struct.unpack("<I", bytes(e.uc.mem_read(x, 4)))[0]
+                w_regs = (bytes([ch, idle, rd(ME_P0IN) >> 9 & 1, rl.ME_VER]) + struct.pack("<III", rd(G + EW_INTENSET), rd(G + EW_CFG + 4 * (ch - 1)),
+                                                                                           rd(G + EW_EVT + 4 * (ch - 1))))
+                armed = bool(rd(G + EW_INTENSET) & bit)
+            e.run(a["WRGT"], {"r4": PKT})
+            r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
+            got = bytes(e.uc.mem_read(PKT + 6, 16))
+            st2, rep, clr = me_model_cmd(st, code)
+            rep = w_regs if code == 0xD7 else rep
+            nv = [(x, v) for x, v in e.periph if 0xE000E000 <= x < 0xE000F000]
+            w_nv = ([(0xE000E400 + rl.ME_IRQ, ipr418), (0xE000E100 + 4 * (rl.ME_IRQ // 32), 1 << rl.ME_IRQ % 32)] if code == 0xD8 else
+                    [(0xE000E180 + 4 * (rl.ME_IRQ // 32), 1 << rl.ME_IRQ % 32)] if code == 0xD9 and st["dm"] else [])
+            if nv != w_nv:
+                F(f"motion-edge step {k}: code {code:#x} NVIC writes {[(hex(x), hex(v)) for x, v in nv]}, want {[(hex(x), hex(v)) for x, v in w_nv]}")
+                return n_ok
+            e.periph = [(x, v) for x, v in e.periph if not 0xE000E000 <= x < 0xE000F000]
+            if rep is not None:
+                if r3 != len(rep) or got[:len(rep)] != rep:
+                    F(f"motion-edge step {k}: code {code:#x} reply {r3} {got[:r3].hex()}, want {len(rep)} {rep.hex()}")
+                st = st2
+            w_arm = False if clr else armed
+            what = f"command {code:#x}"
+        sets = [v for x, v in e.periph if x == G + EW_INTENSET]
+        clrs = [v for x, v in e.periph if x == G + EW_INTENCLR]
+        armed = (armed or bool(sets)) and not (clrs and not sets)
+        if sets and sets != [bit] or clrs and clrs != [bit]:
+            F(f"motion-edge step {k}, {what}: INTENSET {sets} INTENCLR {clrs}, our bit is {bit:#x}")
+        others = [hex(x) for x, v in e.periph if x not in (G + EW_INTENSET, G + EW_INTENCLR, G + EW_EVT + 4 * (ch - 1), rl.T021 + ME_CAP_TASK)]
+        got_st = me_unpack(bytes(e.uc.mem_read(B, rl.ME_PHI + 2)))
+        got_idle = e.uc.mem_read(B + EW_IDLE, 1)[0]
+        if armed != w_arm or got_st != st or got_idle != idle or others or e.stray or e.faults:
+            F(f"motion-edge step {k}, {what}: state {got_st} want {st}; idle {got_idle} want {idle}; armed {armed} want {w_arm}; "
+              f"other writes {others[:3]} {e.stray[:2]} {e.faults[:1]}")
+            return n_ok
+        n_ok += 1
+    return n_ok
+
+
+class MotionEdge(Module):
+    name, cave = "motion-edge", True
+    what = ("the sensor's frame phase against the read (diagnostic, plan/17 WP6; needs rlock, eager-wake, path): with its mode on (`ko1 cfg motionphase`), every "
+            "read re-arms the MOTION edge and the edge is stamped on TIMER021 (CC5, at interrupt entry) into 34-entry snapshots the host reads and restarts; "
+            "work/motion_phase.py fits the frame period error, the edge-to-read offset and its spread. Off after power-up; no eager read while on")
+    cost = "mode off: every read +3 (the mode test in the direct path), every edge of ours +3; mode on (measurement only): one GPIOTE interrupt per read"
+    mutations = ("nocap", "nofull", "nogap", "tick", "noarm", "nostopclr", "chunk", "noirq", "nosfull", "noclear")
+
+    def functions(self, ctx, addrs):
+        return [("WMEV", _me_wmev(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        return []
+
+    def check(self, ctx, img, F):
+        return me_check(ctx, img, F)
+
+
+class EagerWake(Module):
+    """Layer A of AGENT_TASK_eager_motion_wake.md: the first read after a pause starts on the sensor's MOTION edge (P0.09) instead of the next read tick."""
+    name, cave = "eager-wake", True
+    what = ("eager motion wake: after eager-wake.idle empty reads (default 8) the falling edge of the sensor's MOTION pin (P0.09) starts a sensor read at once, "
+            "through the read tick's own call; the frame then leaves in the next radio slot. One shot per pause; the read timer and the radio grid are not touched. Needs path")
+    cost = "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (button edges) +7..17 before the stock handler; an eager read = one tick op"
+    options = {"eager-wake.idle": f"empty reads in a row before the MOTION edge is armed, 1..200 (default {EW_IDLE_DEFAULT})"}
+    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc")
+
+    def functions(self, ctx, addrs):
+        br = ctx.broken
+        clr = [] if br == "noclr" else ["movs r3, #1", "lsls r3, r1", f"str.w r3, [r2, #{EW_INTENCLR:#x}]"]
+        guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
+        wewv = (_a("r0", sp.STATS) + (["ldrh r1, [r0, #%d]" % rl.ME_NV, "adds r1, #1", "strh r1, [r0, #%d]" % rl.ME_NV] if "motion-edge" in ctx.on else [])
+                + [f"ldrb r1, [r0, #{EW_CH}]", "subs r1, #1", "cmp r1, #8", "bhs.w ewvs"] + _a("r2", EW_GPIOTE) + [
+                f"ldr.w r3, [r2, #{EW_INTENSET:#x}]", "lsrs r3, r1", "lsls r3, r3, #31", "beq.w ewvs",
+                "add.w r3, r2, r1, lsl #2", f"ldr.w ip, [r3, #{EW_EVT:#x}]", "cmp.w ip, #0", "beq.w ewvs",
+                "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + _me_vec(ctx, addrs) + [
+                "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + guard + [
+                "push {r4, lr}", f"sub.w r3, r0, #{sp.STATS - EW_API:#x}", "ldr r3, [r3]", "cbz r3, ewvn", "ldr r3, [r3, #0x40]", "cbz r3, ewvn", "blx r3",
+                "ewvn:", "pop {r4, lr}",
+                "ewvb:", "ewvs:", f"b.w #{EW_SHIM:#x}"])
+        cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
+        alloc = (["sub sp, #8"] + _a("r0", EW_INST) + ["mov r1, sp", f"bl #{EW_ALLOC:#x}", "ldrb r1, [sp]", "add sp, #8", "lsls r0, r0, #16", "beq ewaok"]   # (nrfx: 0x0BAD0000 = success, 0x0BAD0001.. errors)
+                 if br != "noalloc" else ["movs r1, #0", "b ewaok"])
+        wewa = (["push {r4, r5, r6, lr}"] + _a("r4", sp.STATS) + _a("r5", EW_GPIOTE) + [f"ldrb r0, [r4, #{EW_CH}]", "cmp r0, #0xff", "beq ewar", "cbnz r0, ewah"] + alloc + [
+                "movs r0, #0xff", f"strb r0, [r4, #{EW_CH}]", "b ewar",
+                "ewaok:", "adds r0, r1, #1", f"strb r0, [r4, #{EW_CH}]", "add.w r3, r5, r1, lsl #2"] + _a("r0", cfg) + [
+                f"str.w r0, [r3, #{EW_CFG:#x}]", "b ewaa",
+                "ewah:", "subs r1, r0, #1",
+                "ewaa:", "add.w r3, r5, r1, lsl #2", "movs r0, #0", f"str.w r0, [r3, #{EW_EVT:#x}]", f"ldr.w r0, [r3, #{EW_EVT:#x}]",
+                "movs r0, #1", "lsls r0, r1", f"str.w r0, [r5, #{EW_INTENSET:#x}]",
+                "ewar:", "pop {r4, r5, r6, pc}"])
+        return [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
+
+    def hooks(self, ctx, addrs):
+        old = struct.pack("<I", EW_SHIM | 1)
+        if ctx.old(EW_VEC, 4) != old:
+            sys.exit("eager-wake: IRQ 308's vector is not the stock shim")
+        return [(EW_VEC, old, struct.pack("<I", addrs["WEWV"] | 1), "EAGER:vector", "IRQ 308 (GPIOTE130): the MOTION edge wrapper, then the stock shim", True)]
+
+    def check(self, ctx, img, F):
+        return ew_check(ctx, img, F)
+
+
+def ew_model_vec(ch, inten, evt, busy, api_ok, idle):
+    """Reference for one GPIOTE interrupt through WEWV: (event after, INTENCLR written, idle after, tick op called)."""
+    if not 1 <= ch <= 8 or not (inten >> (ch - 1)) & 1 or not evt:
+        return evt, None, idle, False
+    return 0, 1 << (ch - 1), 0, bool(api_ok and not busy)
+
+
+def ew_model_arm(word, idle, ch, n, alloc):
+    """Reference for the per-read part in WPTH (and WEWA): (idle after, ch after, CONFIG written (ch, value) or None, armed bit or None).
+    alloc = the allocator's (ok, channel)."""
+    if word:
+        return 0, ch, None, None
+    if idle == 0xFF:
+        return idle, ch, None, None
+    idle += 1
+    if idle != n or ch == 0xFF:
+        return idle, ch, None, None
+    cfg = None
+    if ch == 0:
+        ok, c = alloc
+        if not ok:
+            return idle, 0xFF, None, None
+        ch, cfg = c + 1, (c, EW_CONFIG)
+    return idle, ch, cfg, ch - 1
+
+
+def ew_check(ctx, img, F):
+    """WEWV and the WPTH arming on the real code against the two models: every combination of channel state, enable bit, event, busy flag and driver ops
+    for the wrapper (which must always end in the stock shim with r4..r11 and lr intact); random samples, idle counts, channel states and allocator
+    results for the arming; no write outside the module's RAM and the GPIOTE registers it owns."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng = random.Random(41)
+    n_ok = 0
+    TICK = 0x23021101                                      # a fake tick op: bx lr
+    G = EW_GPIOTE
+    for ch in (0, 1, 3, 8, 9, 0xFF):
+        for inten in (0, 0xFF, 0x04, 0x80):
+            for evt in (0, 1):
+                for busy in (0, 1):
+                    for api_ok in (0, 1):
+                        e = pp.Emu(img)
+                        e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+                        idle = rng.randrange(256)
+                        e.uc.mem_write(sp.STATS + EW_IDLE, bytes([idle, ch]))
+                        c0 = (ch - 1) if 1 <= ch <= 8 else 0
+                        e.uc.mem_write(G + EW_INTENSET, struct.pack("<I", inten))
+                        e.uc.mem_write(G + EW_EVT + 4 * c0, struct.pack("<I", evt))
+                        e.uc.mem_write(EW_SPI_BUSY, bytes([busy]))
+                        e.uc.mem_write(TICK - 1, b"\x70\x47")
+                        e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+                        e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api_ok else 0))
+                        e.uc.mem_write(EW_SHIM, b"\x70\x47")
+                        hits = []
+                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s, _: hits.append("tick"), begin=TICK - 1, end=TICK - 1)
+                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s, _: hits.append(("shim", [uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in range(4, 12)],
+                                                                                         uc.reg_read(C.UC_ARM_REG_LR))), begin=EW_SHIM, end=EW_SHIM)
+                        regs = {f"r{k}": 0x1000 * k + 7 for k in range(4, 12)}
+                        e.periph = []
+                        e.run(ctx.addrs["WEWV"], regs)
+                        w_evt, w_clr, w_idle, w_tick = ew_model_vec(ch, inten, evt, busy, api_ok, idle)
+                        got_evt = struct.unpack("<I", e.uc.mem_read(G + EW_EVT + 4 * c0, 4))[0]
+                        clrs = [v for a, v in e.periph if a == G + EW_INTENCLR]
+                        ram = e.uc.mem_read(sp.STATS + EW_IDLE, 2)
+                        bad_w = [(hex(a), v) for a, v in e.periph if a not in (G + EW_INTENCLR, G + EW_EVT + 4 * c0)]
+                        shim = [h for h in hits if isinstance(h, tuple)]
+                        ok = (got_evt == w_evt and clrs == ([w_clr] if w_clr is not None else []) and tuple(ram) == (w_idle, ch)
+                              and hits.count("tick") == int(w_tick) and not bad_w and not e.stray
+                              and len(shim) == 1 and shim[0][1] == [regs[f"r{k}"] for k in range(4, 12)] and shim[0][2] == 0x2303F001 and not e.faults)
+                        if not ok:
+                            F(f"eager-wake vector: ch {ch} inten {inten:#x} evt {evt} busy {busy} ops {api_ok}: event {got_evt} want {w_evt}, INTENCLR {clrs} want {w_clr}, "
+                              f"RAM {bytes(ram).hex()} want idle {w_idle}, tick {hits.count('tick')} want {int(w_tick)}, shim {len(shim)}, "
+                              f"other writes {bad_w[:3]} {e.stray[:2]} {e.faults[:1]}")
+                        n_ok += 1
+    # the arming, through WPTH with a registered callback on the wireless path
+    n = _ew_idle(ctx)
+    for trial in range(300):
+        word = rng.choice((0, 0, 0, 1, 0x10000, rng.getrandbits(32)))
+        idle = rng.choice((0, n - 1, n - 1, n, 0xFE, 0xFF, rng.randrange(256)))
+        ch = rng.choice((0, 0, 1, 5, 8, 0xFF))
+        alloc = (rng.random() < 0.8, rng.randrange(8))
+        e = pp.Emu(img)
+        e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+        e.allowed.append((0x2302F000, 0x23030000))
+        CB = 0x23021001
+        e.uc.mem_write(CB - 1, b"\x70\x47")
+        e.uc.mem_write(sp.LAT_CBPTR, struct.pack("<I", CB))
+        e.uc.mem_write(sp.LAT_TRANSPORT, b"\x01\x20\x70\x47")          # movs r0, #1 ; bx lr: wireless
+        e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+        e.uc.mem_write(sp.STATS + EW_IDLE, bytes([idle, ch]))
+        allocs = []
+
+        def stub_alloc(uc, a, s, _, alloc=alloc):
+            allocs.append((uc.reg_read(C.UC_ARM_REG_R0),))
+            uc.mem_write(uc.reg_read(C.UC_ARM_REG_R1), bytes([alloc[1]]))
+            uc.reg_write(C.UC_ARM_REG_R0, EW_NRF_OK if alloc[0] else 0x0BAD0002)
+            uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
+        e.uc.hook_add(UC_HOOK_CODE, stub_alloc, begin=EW_ALLOC, end=EW_ALLOC)
+        e.periph = []
+        e.run(ctx.addrs["WPTH"], {"r0": 0x23005C34})
+        w_idle, w_ch, w_cfg, w_arm = ew_model_arm(word, idle, ch, n, alloc)
+        ram = e.uc.mem_read(sp.STATS + EW_IDLE, 2)
+        cfgs = [(((a - G - EW_CFG) // 4), v) for a, v in e.periph if G + EW_CFG <= a < G + EW_CFG + 32]
+        arms = [v for a, v in e.periph if a == G + EW_INTENSET]
+        evts = [(a - G - EW_EVT) // 4 for a, v in e.periph if G + EW_EVT <= a < G + EW_EVT + 32]
+        others = [hex(a) for a, v in e.periph if not (G + EW_CFG <= a < G + EW_CFG + 32 or a == G + EW_INTENSET or G + EW_EVT <= a < G + EW_EVT + 32)]
+        ok = (tuple(ram) == (w_idle, w_ch) and cfgs == ([w_cfg] if w_cfg else []) and arms == ([1 << w_arm] if w_arm is not None else [])
+              and evts == ([w_arm] if w_arm is not None else []) and not others and not e.stray and not e.faults
+              and (len(allocs) == 1) == (idle != 0xFF and not word and idle + 1 == n and ch == 0) and all(x[0] == EW_INST for x in allocs))
+        if not ok:
+            F(f"eager-wake arming: word {word:#x} idle {idle} ch {ch} alloc {alloc}: RAM {tuple(ram)} want {(w_idle, w_ch)}, CONFIG {cfgs} want {w_cfg}, "
+              f"INTENSET {arms} want {w_arm}, events cleared {evts}, allocs {len(allocs)}, other {others[:3]} {e.stray[:2]} {e.faults[:1]}")
+        n_ok += 1
+    return n_ok
+
+
+# probe: a register peek / poke for the chain-sync ground truth (plan/16 section 8). The questions are of the kind "may this core touch that register"
+# (TIMER021, DPPIC020 / 130 / 133, the IPCT and PPIB bridges, IRQ 41), which emulation cannot answer; with a generic command the host scripts every probe
+# and a new question needs no new flash. Diagnostic: never in a default selection; an access the system controller refuses may fault and reset the mouse
+# (that is then the answer; nothing is written to flash).
+# GET group 1 cmd 0x96, request length 11: [7] op, [8..11] address (LE), [12..15] value (LE), [16] a tag. Reply length 7: [6] 'P', [7] op (0xEE refused),
+# [8..11] result, [12] the tag (the host resends on a bad reply: the tag tells a stale reply from this request's).
+#   0 read32      1 write32, then read back      2 write8, then read back (an NVIC priority byte)
+#   3 pair: with interrupts off, write 1 to address and then to value (two task registers, back to back: a capture of two timers)
+#   4 the number of TIMER021 interrupts taken (IRQ 41 through the software ISR table, whose entry 41 is the handler below)
+#   5 capture pair: as 3 on two TASKS_CAPTURE registers, then both CC registers (task + 0x500) read at once, still with interrupts off:
+#     result = low 16 bits of the first | low 16 bits of the second << 16 (stock captures into TIMER020's CC7 too, so a later read could be another capture)
+# Addresses: peripherals (0x5xxxxxxx) and the system control space (0xE000Exxx) only; never RAM or flash.
+PRB_LEN, PRB_MARK, PRB_BAD, PRB_CNT = 11, 0x50, 0xEE, 140          # PRB_CNT: STATS offset of the interrupt count (u32; 136..175 is used by no module)
+PRB_TIMER021, PRB_IRQ, PRB_SWISR, PRB_SPURIOUS = 0x53029000, 41, 0x0E08A6A0, 0x0E07E737   # software ISR table: 471 x {arg, isr}; a free entry holds the spurious handler
+
+
+def _prb_le32(r, off):
+    L = [f"ldrb {r}, [r4, #{off}]"]
+    for k in (1, 2, 3):
+        L += [f"ldrb r0, [r4, #{off + k}]", f"orr.w {r}, {r}, r0, lsl #{8 * k}"]
+    return L
+
+
+def prb_wprb(wget, broken=None, marks=()):
+    guard = [] if broken == "noguard" else ["lsrs r0, r1, #28", "cmp r0, #5", "beq.w gok", "lsrs r0, r1, #12", "movw r3, #0xe", "movt r3, #0xe", "cmp r0, r3", "bne.w bad", "gok:"]
+    chain = (["pop {r4, r5, r6, lr}", f"b.w #{wget:#x}"] if wget else
+             ([] if broken == "nochain" else [f"bl #{sp.SQUAL_POST:#x}"]) + _a("r3", sp.SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
+    return (["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]", f"cmp r0, #{PRB_LEN}", "bne.w chain", "ldrb r5, [r4, #7]"] + _prb_le32("r1", 8) + _prb_le32("r2", 12)
+            + ["cmp r5, #4", "beq.w cnt"] + (["cmp r5, #6", "beq.w opc"] if marks else []) + guard
+            + ["cmp r5, #0", "beq.w oprd", "cmp r5, #1", "beq.w opw", "cmp r5, #2", "beq.w opb", "cmp r5, #3", "beq.w oppr", "cmp r5, #5", "bne.w bad",
+               "oppr:", "lsrs r0, r2, #28", "cmp r0, #5", "bne.w bad", "cmp r5, #5", "bne.w pgo", "lsrs r0, r1, #28", "cmp r0, #5", "bne.w bad", "pgo:",
+               "movs r0, #1", "cpsid i", "str r0, [r1]", "str r0, [r2]", "movs r0, #0", "cmp r5, #5", "bne.w ppe",
+               "ldr.w r0, [r1, #0x500]", "ldr.w r3, [r2, #0x500]", "uxth r0, r0", "orr.w r0, r0, r3, lsl #16", "ppe:", "cpsie i", "b.w rep",
+               "opw:", "str r2, [r1]", "oprd:", "ldr r0, [r1]", "b.w rep",
+               "opb:", "strb r2, [r1]", "ldrb r0, [r1]", "b.w rep",
+               "cnt:"] + _a("r1", sp.STATS + PRB_CNT) + ["ldr r0, [r1]", "b.w rep"]
+            + (["opc:"] + [x for k, m in enumerate(marks) for x in _a("r0", m) + ["cmp r1, r0", f"beq.w opc{k}"]] + ["b.w bad"]
+               + [x for k, m in enumerate(marks) for x in [f"opc{k}:"] + _a("r1", m | (0 if broken == "nothumb" else 1)) + ["blx r1", "b.w rep"]] if marks else [])
+            + [
+"bad:", f"movs r5, #{PRB_BAD}", "movs r0, #0",
+               "rep:", f"movs r3, #{PRB_MARK}", "strb r3, [r4, #6]", "strb r5, [r4, #7]", "strb r0, [r4, #8]", "lsrs r0, r0, #8", "strb r0, [r4, #9]",
+               "lsrs r0, r0, #8", "strb r0, [r4, #10]", "lsrs r0, r0, #8", "strb r0, [r4, #11]", "ldrb r3, [r4, #16]", "strb r3, [r4, #12]", "movs r3, #7", "pop {r4, r5, r6, pc}",
+               "chain:"] + chain)
+
+
+def prb_wpiq(broken=None):
+    """IRQ 41 (r0 = the table's argument, TIMER021): clear the eight compare events (an event left set would re-enter for ever), count."""
+    clr = [] if broken == "noclr" else ["movs r1, #0", "add.w r2, r0, #0x140", "movs r3, #8", "pql:", "str r1, [r2], #4", "subs r3, #1", "bne pql"]
+    return clr + _a("r2", sp.STATS + PRB_CNT) + ["ldr r1, [r2]", "adds r1, #1", "str r1, [r2]", "bx lr"]
+
+
+def spc_value(a):
+    """What the spaceprobe marker at `a` returns: 0x5A in the top byte, then bits 8..31 of its address."""
+    return 0x5A000000 | (a >> 8) & 0xFFFFFF
+
+
+def prb_model(op, addr, val, mem, cnt, marks=()):
+    """-> (reply op, result, [(address, value, size)] writes). mem(address, size) = what a read returns after the writes."""
+    periph = addr >> 28 == 5
+    if op == 4:
+        return 4, cnt, []
+    if op == 6 and marks:
+        return (6, spc_value(addr), []) if addr in marks else (PRB_BAD, 0, [])
+    if not (periph or addr >> 12 == 0xE000E) or op > 5 or (op in (3, 5) and val >> 28 != 5) or (op == 5 and not periph):
+        return PRB_BAD, 0, []
+    if op == 0:
+        return 0, mem(addr, 4), []
+    if op == 1:
+        return 1, val, [(addr, val, 4)]
+    if op == 2:
+        return 2, val & 0xFF, [(addr, val & 0xFF, 1)]
+    return op, 0 if op == 3 else (mem(addr + 0x500, 4) & 0xFFFF) | (mem(val + 0x500, 4) & 0xFFFF) << 16, [(addr, 1, 4), (val, 1, 4)]
+
+
+class Probe(Module):
+    name, cave, retires = "probe", True, False
+    what = ("register peek / poke for the chain-sync ground truth (plan/16 section 8; diagnostic): GET 0x96 of length 11 reads or writes a peripheral or system "
+            "control register, triggers two tasks (or captures two timers) back to back, or reads the TIMER021 interrupt count; `ko1 cfg probe`, `ko1 cfg chainprobe`. Code in the tail")
+    cost = "+0 on every hot path (a command handler; one software-ISR-table entry for IRQ 41, which stock never enables)"
+    mutations = ("noguard", "noclr", "nochain", "nothumb")
+
+    def functions(self, ctx, addrs):
+        wget = addrs.get("WGET", pp.TAIL_DEFAULT) if "plock" in ctx.on else None
+        return [("WPRB", prb_wprb(wget, ctx.broken, SPC_MARKS if "spaceprobe" in ctx.on else ())), ("WPIQ", prb_wpiq(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        o, ent = ctx.old, PRB_SWISR + 8 * PRB_IRQ
+        if o(ent, 8) != struct.pack("<II", 0, PRB_SPURIOUS):
+            sys.exit("probe: software ISR table entry 41 is not the spurious handler")
+        return [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WPRB']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PROBE:get96", "GET 0x96 -> WPRB (length 11: the probe; else the lock commands or stock)", False),
+                (ent, o(ent, 8), struct.pack("<II", PRB_TIMER021, addrs["WPIQ"] | 1), "PROBE:swisr41", "software ISR table entry 41 (TIMER021): {timer, WPIQ}", True)]
+
+    def check(self, ctx, img, F):
+        return prb_check(ctx, img, F)
+
+
+# spaceprobe (diagnostic; needs probe): is flash behind the page the stock image ends in written by the bootloader and executable? A small function at each
+# address of SPC_MARKS returns spc_value(address); probe op 6 calls exactly those addresses (any other is refused). The survey of 2026-11-14 read 0xFF from
+# 0x0E08C000 to 0x0E100000 (`ko1 fw dump`); the last mark stays under the flasher's twice-the-stock-size check.
+SPC_MARKS = (0x0E08C000, 0x0E08D000, 0x0E090000, 0x0E09F000)
+
+
+def spc_block(a, broken=None):
+    v = spc_value(a) ^ (1 if broken == "value" else 0)
+    code = sp.assemble([f"movw r0, #{v & 0xFFFF:#x}", f"movt r0, #{v >> 16:#x}", "bx lr"], a)
+    return code + b"SPACE" + bytes([a >> 12 & 0xFF]) + b"\x00" * (32 - len(code) - 6)
+
+
+class SpaceProbe(Module):
+    name, cave, retires = "spaceprobe", False, False
+    what = ("flash beyond the stock image's last page (diagnostic; needs probe): 32-byte marker functions at 0x0E08C000, 0x0E08D000, 0x0E090000 and 0x0E09F000; "
+            "the flasher's verify and `ko1 fw dump` show whether the bootloader wrote them, `ko1 cfg spaceprobe` (probe op 6) whether they run")
+    cost = "+0 (blocks nothing calls except probe op 6)"
+    mutations = ("value",)
+
+    def appended(self, ctx):
+        return [(a, spc_block(a, ctx.broken)) for a in SPC_MARKS]
+
+    def check(self, ctx, img, F):
+        n = 0
+        for a in SPC_MARKS:
+            if bytes(img[a - IMAGE_BASE:a - IMAGE_BASE + 32]) != spc_block(a):
+                F(f"spaceprobe: the block at {a:#x} is not the marker")
+            e = pp.Emu(img)
+            e.run(a | 1, {})
+            import unicorn.arm_const as C
+            if e.uc.reg_read(C.UC_ARM_REG_R0) != spc_value(a) or e.faults or e.stray:
+                F(f"spaceprobe: the marker at {a:#x} returns {e.uc.reg_read(C.UC_ARM_REG_R0):#x}, want {spc_value(a):#x}")
+            n += 1
+        return n
+
+
+def prb_check(ctx, img, F):
+    """WPRB and WPIQ on the real code against prb_model: every op on allowed and refused addresses (no write outside the model's, RAM untouched), the reply,
+    other request lengths handed on unchanged (to WGET with plock, the stock reply without), the interrupt handler, the two hook sites."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng, a, n = random.Random(7), ctx.addrs, 0
+    PKT, plock = 0x23020000, "plock" in ctx.on
+    if bytes(img[pp.GET_SITE - IMAGE_BASE:pp.GET_SITE - IMAGE_BASE + 6]) != sp.assemble([f"bl #{a['WPRB']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE):
+        F("probe: the GET 0x96 site does not call WPRB")
+    ent = PRB_SWISR + 8 * PRB_IRQ - IMAGE_BASE
+    if struct.unpack("<II", bytes(img[ent:ent + 8])) != (PRB_TIMER021, a["WPIQ"] | 1):
+        F("probe: software ISR table entry 41 is not {TIMER021, WPIQ}")
+    pool = [0x53029000, 0x53029540, 0x5302855C, 0x53022504, 0x5F922504, 0x5F9A1504, 0x5F934510, 0xE000E100, 0xE000E429, 0xE000EFFC,
+            0x23001000, sp.STATS, 0x0E067000, 0x00000000, 0x4FFFFFFC, 0x60000000, 0xE000D000, 0xE000F000, 0xE0010000, 0x2F700014]
+    marks = SPC_MARKS if "spaceprobe" in ctx.on else ()
+    for k in range(400):
+        op = rng.choice((0, 1, 2, 3, 4, 5, 6, 6, 9, 255)) if k >= 60 else k % 7
+        addr = rng.choice(pool) if rng.random() < 0.8 else rng.getrandbits(32) & ~3
+        if op == 6 and marks and rng.random() < 0.7:
+            addr = rng.choice(marks + (marks[0] + 4, 0x0E08BFF0))
+        val = rng.choice(pool) if op in (3, 5) and rng.random() < 0.8 else rng.getrandbits(32)
+        cnt, seed = rng.getrandbits(32), rng.getrandbits(32)
+        e = pp.Emu(img)
+        e.allowed = [(PKT, PKT + 64), (0x2302E000, 0x23030000)]
+        e.b(sp.STATS + PRB_CNT, cnt, 4)
+        if (addr >> 28 == 5 or addr >> 12 == 0xE000E):
+            e.uc.mem_write(addr, struct.pack("<I", seed))
+        cc = {}
+        if op == 5 and addr >> 28 == 5 and val >> 28 == 5 and addr + 0x500 < 0x60000000 and val + 0x500 < 0x60000000:
+            for x in (addr, val):
+                cc[x + 0x500] = rng.getrandbits(32)
+                e.uc.mem_write(x + 0x500, struct.pack("<I", cc[x + 0x500]))
+        e.uc.mem_write(PKT, bytes([0, 0, 0, PRB_LEN, 1, 0x96, 0, op & 0xFF]) + struct.pack("<II", addr, val) + bytes([k & 0xFF]) + bytes(47))
+        e.run(a["WPRB"], {"r4": PKT})
+        rop, res, writes = prb_model(op, addr, val, lambda x, sz: cc.get(x, seed) if sz == 4 else seed & 0xFF, cnt, marks)
+        got = bytes(e.uc.mem_read(PKT + 6, 7))
+        want = bytes([PRB_MARK, rop]) + struct.pack("<I", res) + bytes([k & 0xFF])
+        if rop in (3, 5):                                    # the pair runs with interrupts off and leaves them on
+            if e.uc.reg_read(C.UC_ARM_REG_PRIMASK) & 1:
+                F("probe: the pair leaves interrupts off")
+        wr = [(x, v) for x, v in e.periph]
+        if got != want or e.uc.reg_read(C.UC_ARM_REG_R3) != 7 or wr != [(x, v) for x, v, _ in writes] or e.stray or e.faults or e.uc.reg_read(C.UC_ARM_REG_R4) != PKT:
+            F(f"probe: op {op} addr {addr:#x} val {val:#x}: reply {got.hex()} want {want.hex()}, writes {wr[:3]} want {writes}, stray {e.stray[:2]} {e.faults[:1]}")
+        n += 1
+    for ln in (0, 1, 2, 3, 4, 5, 9, 10, 12, 255):                       # any other request length: exactly what the selection without the probe does
+        e = pp.Emu(img)
+        e.allowed = [(PKT, PKT + 64), (0x2302E000, 0x23030000)]
+        hit = []
+        e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, 0xFA]) + bytes(56))
+        if plock:
+            e.uc.mem_write(a["WGET"], b"\x70\x47")
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append((uc.reg_read(C.UC_ARM_REG_R4), uc.reg_read(C.UC_ARM_REG_LR), uc.reg_read(C.UC_ARM_REG_SP))), begin=a["WGET"], end=a["WGET"])
+            e.run(a["WPRB"], {"r4": PKT})
+            if hit != [(PKT, 0x2303F001, 0x23030000)] or e.periph or e.stray or e.faults:
+                F(f"probe: length {ln} does not reach WGET as the caller left it: {hit} {e.faults[:1]}")
+        else:
+            e.uc.mem_write(sp.SQUAL_POST, b"\x70\x47")
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s, _: hit.append(1), begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
+            e.uc.mem_write(sp.SQUAL_BYTE, b"\x5a")
+            e.allowed.append((0x23020000, 0x23020040))
+            e.run(a["WPRB"], {"r4": PKT})
+            if hit != [1] or e.b(PKT + 6) != 0x5A or e.uc.reg_read(C.UC_ARM_REG_R3) != 1 or e.periph or e.stray or e.faults:
+                F(f"probe: length {ln} is not the stock reply: calls {hit}, byte {e.b(PKT + 6):#x} {e.faults[:1]}")
+        n += 1
+    for cnt in (0, 1, 0xFFFFFFFF, rng.getrandbits(32)):             # the interrupt: the compare events cleared, one count, nothing else
+        e = pp.Emu(img)
+        e.allowed = [(sp.STATS + PRB_CNT, sp.STATS + PRB_CNT + 4)]
+        e.b(sp.STATS + PRB_CNT, cnt, 4)
+        e.run(a["WPIQ"], {"r0": PRB_TIMER021})
+        if e.b(sp.STATS + PRB_CNT, n=4) != (cnt + 1) & 0xFFFFFFFF or e.periph != [(PRB_TIMER021 + 0x140 + 4 * k, 0) for k in range(8)] or e.stray or e.faults:
+            F(f"probe: the TIMER021 handler: count {e.b(sp.STATS + PRB_CNT, n=4):#x} from {cnt:#x}, writes {e.periph[:3]} {e.stray[:2]} {e.faults[:1]}")
+        n += 1
+    return n
+
+
+class Rlock(Module):
+    name, cave = "rlock", True
+    what = ("the read on a radio-domain timer (out/rlock_patch.py, plan/16 section 2): TIMER021 shares the slot grid's crystal, so the read is placed `lead` before the "
+            "frame build with no control loop; a stretched slot is seen in a hardware capture and costs one period its length; every rate 1..8 kHz (8 kHz: one "
+            "read per slot, locked); falls back to the stock timer when the grid stops; live lead / on-off (ko1 cfg lock, lock-lead, rlockstat). Replaces plock")
+    cost = "slot end, radio, ACK: +0; the stock read tick +14 while not locked (the hand-over test); locked, the read runs from its own interrupt (~50 instructions before the tick, 19 of them the entry-delay count)"
+    mutations = rl.BROKEN
+    options = {"rlock.lead": f"the lead used while no live one is set (power-up, `lock-lead 0`), us: {rl.LEAD_OPT_MIN}..{rl.LEAD_OPT_MAX} in steps of 2 "
+                             f"(default {rl.LEAD_DEFAULT}); valid at every rate. `ko1 cfg lock-lead` still changes it live",
+               "rlock.diag": "on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest "
+                             "entry delay); a measurement build, about 14 instructions per read"}
+
+    @staticmethod
+    def diag(ctx):
+        v = str(ctx.opts.get("rlock.diag", "off")).lower()
+        if v not in ("on", "off"):
+            raise ValueError(f"rlock.diag must be on or off, not {v!r}")
+        return v == "on"
+
+    @staticmethod
+    def lead(ctx):
+        v = ctx.opts.get("rlock.lead", rl.LEAD_DEFAULT)
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"rlock.lead must be a number of us, not {v!r}") from None
+        if not rl.LEAD_OPT_MIN <= v <= rl.LEAD_OPT_MAX or v % 2:
+            raise ValueError(f"rlock.lead must be {rl.LEAD_OPT_MIN}..{rl.LEAD_OPT_MAX} in steps of 2 (got {v}): above {rl.LEAD_OPT_MAX} the read would be clamped "
+                             f"at 4 and 8 kHz (slot - 32), below {rl.LEAD_OPT_MIN} a late read after a correction costs a slot (rlock_patch.py, known limitation)")
+        return v
+
+    def functions(self, ctx, addrs):
+        me = (EW_CH, EW_GPIOTE, EW_INTENCLR, _me_mut(ctx), EW_IDLE, ME_P0IN, EW_INTENSET) if "motion-edge" in ctx.on else None
+        return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me)
+
+    def hooks(self, ctx, addrs):
+        return rl.hooks(ctx.old, addrs)
+
+    def check(self, ctx, img, F):
+        return rl.check(img, ctx.addrs, F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
+
+
+class Abs(Module):
+    name = "abs"
+    what = ("absolute positions: the stock sums are never cleared on the radio path (they are the totals), queue 2 holds one token, the frame builder puts the live "
+            "totals in every frame with header 0x0A; plugging the cable in zeroes the sums. Needs an RXABS-family receiver (a stock or RXSOF one reads totals as movement)")
+    cost = ap.COST
+    mutations = ap.BROKEN
+
+    def edits(self, ctx):
+        return ap.edits(ctx.stock, ctx.broken)
+
+    def check(self, ctx, img, F):
+        return ap.check(ctx.stock, img, F, verbose=False, e2e_scenarios=40 if ctx.broken is None else 6)
+
+
+class LiveDelta(Module):
+    name = "live-delta"
+    what = ("every radio frame carries all the motion not yet sent, as of its build: the stock sums only grow, queue 2 holds one token, the frame builder sends "
+            "sums - BASE and sets BASE = sums (STATS + 144); link searching drops the motion as stock; plugging the cable in zeroes the sums. Stock receiver "
+            "(header 2). Groundwork for sensor-paced reads (out/analysis/sensor_paced.md); excludes abs")
+    cost = ldp.COST
+    mutations = ldp.BROKEN
+
+    def edits(self, ctx):
+        return ldp.edits(ctx.stock, ctx.broken)
+
+    def check(self, ctx, img, F):
+        return ldp.check(ctx.stock, img, F, verbose=False, scenarios=30 if ctx.broken is None else 6)
+
+
+class EagerBusy(Module):
+    """Sensor-paced reads (out/eager_busy_patch.py): while moving, the idle loop spins on MOTION and starts a read on every frame with motion."""
+    name, cave = "eager-busy", True
+    what = ("sensor-paced reads (out/analysis/sensor_paced.md option 3): while the mouse moves (a read with motion in the last eager-busy.window reads, default "
+            f"{ebp.WINDOW_DEFAULT}) the idle loop spins on the sensor's MOTION pin (P0.09) and starts a read on every frame with motion, through the driver's tick op "
+            "with the read chain masked; still, wired or idle: the stock WFI. The timed read is untouched. Needs path and live-delta")
+    cost = ebp.COST
+    options = {"eager-busy.window": f"timed reads without motion before the spin stops, 1..255 (default {ebp.WINDOW_DEFAULT})"}
+    mutations = ebp.BROKEN
+
+    def window(self, ctx):
+        v = ctx.opts.get("eager-busy.window", str(ebp.WINDOW_DEFAULT))
+        if not v.isdigit() or not 1 <= int(v) <= 255:
+            raise ValueError("eager-busy.window: 1..255 reads")
+        return int(v)
+
+    def functions(self, ctx, addrs):
+        return [("WEBY", ebp.weby(ctx.broken)), ("WEBI", ebp.webi(self.window(ctx), ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        return [ebp.hook(ctx.stock, addrs["WEBY"])]
+
+    def check(self, ctx, img, F):
+        return ebp.check(img, ctx.addrs, F, self.window(ctx), pp.Emu)
+
+
+CLICK_MODES = {"stock": 0, "fast": 1, "safe": 2}
+CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
+CLICK_FUNCS = ("WCKR", "WCLK", "WEDG", "WDSP")
+
+
+class ClickCore(Module):
+    """The two-contact click modes (out/stats_patch.py's click core, hooks and model), the mode of each button fixed at flash time."""
+    name, cave = "click-core", True
+    what = ("two-contact click modes, fixed at flash time: fast = the press follows the top (NC) contact once it has held 300 us; safe = a latch, pressed when NC opens "
+            "and NO closes, released on the reverse (bounce-proof with no debounce). Reported from the button interrupt and checked at every read tick. "
+            "Needs Speed Click on (the factory default in this build; `ko1 cfg set speed-click on`)")
+    cost = "read tick +~60 (the core polls and filters the non-stock switches at every read), press edge +~40; nothing else"
+    options = {"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)"}
+    mutations = ("modes", "drop", "edge", "filter")
+
+    def modes(self, ctx):
+        m = []
+        for side in ("left", "right"):
+            v = str(ctx.opts.get(f"click-core.{side}", "safe"))
+            if v not in CLICK_MODES:
+                raise ValueError(f"click-core.{side}: {v!r} is not fast, safe or stock")
+            m.append(CLICK_MODES[v])
+        if m == [0, 0]:
+            raise ValueError("click-core: both buttons stock means no click-core; leave the module out")
+        return m
+
+    def flags(self, ctx):
+        ml, mr = self.modes(ctx)
+        if ctx.broken == "modes":
+            ml, mr = mr ^ 3, ml
+        return (ml << sp.CM_SHIFT[0]) | (mr << sp.CM_SHIFT[1])
+
+    def functions(self, ctx, addrs):
+        f, b = self.flags(ctx), ctx.broken
+        core = _click_core_lines(f, aslam=AntiSlam().core_opts(ctx) if "anti-slam" in ctx.on else None)
+        if b == "filter":                                  # a wrong filter length: the reference model must catch it
+            core = [x.replace("add.w r8, r0, #1", "add.w r8, r0, #2") for x in core]
+        poll = ["push {r3, lr}"] + _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip", "pop {r3, lr}"] + _a("ip", sp.BURST | 1) + ["bx ip"]
+        edge = (["push {r3, lr}"] + _a("ip", CKB) + ["movs r3, #1", f"strb r3, [ip, #{sp.CK_EDGE}]"]
+                + ([] if b == "edge" else _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip"])
+                + _a("ip", CKB) + ["movs r3, #0", f"strb r3, [ip, #{sp.CK_EDGE}]", "pop {r3, lr}", "push.w {r3, r4, r5, r6, r7, r8, sb, lr}", "mov r5, r0"]
+                + _a("r0", sp.EDGE_OBJ) + _a("ip", sp.EDGE_RESUME | 1) + ["bx ip"])
+        drop = "bx lr" if b != "drop" else "b wstock"
+        hook = ([f"mov.w ip, #{f}", "cmp r2, #2", "beq wl", "cmp r2, #3", "bne wstock", f"ubfx ip, ip, #{sp.CM_SHIFT[1]}, #2", "b wm",
+                 "wl:", f"ubfx ip, ip, #{sp.CM_SHIFT[0]}, #2", "wm:", "subs.w ip, ip, #1", "cmp ip, #1", "bhi wstock"]
+                + _a("ip", CKB + sp.CK_INJ) + ["ldrb ip, [ip]", "cmp ip, #0", "bne wstock", drop,
+                 "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _a("ip", (sp.DISPATCH + 8) | 1) + ["bx ip"])
+        return [("WCKR", core), ("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        jump = lambda t: bytes.fromhex("dff800f0") + struct.pack("<I", t | 1)          # ldr.w pc, [pc] ; .word target (RAM code sites)
+        E = [(0x0E07CCF2, o(0x0E07CCF2, 4), sp.assemble([f"bl #{addrs['WCLK']:#x}"], 0x0E07CCF2), "CLICK:burst_call", "read tick: the click core, then the sensor burst", False),
+             (sp.EDGE_SITE, o(sp.EDGE_SITE, 8), jump(addrs["WEDG"]), "CLICK:edge", "button edge handler -> WEDG (RAM code)", True),
+             (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WDSP"]), "CLICK:report_hook", "click report function -> WDSP (RAM code)", True)]
+        if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
+            sys.exit("click-core: edge handler site is not stock")
+        for off in sp.SPEED_DEFAULT_OFFS:                    # Speed Click on in the factory settings image (a factory reset turns it on)
+            E.append((sp.FACTORY_IMAGE + off, o(sp.FACTORY_IMAGE + off, 1), b"\x01", "CLICK:speed_click_default", "factory default: Speed Click on", True))
+        return E
+
+    def check(self, ctx, img, F):
+        """The legacy click checks (out/stats_patch.py) on this build: the core against its reference model tick by tick at every report rate, the report hook
+        against stock (drops the engine's own report for a fast / safe button, passes everything else), the edge hook against the stock handler and the
+        safe-rule model; all with this build's fixed modes and RAM."""
+        modes = [tuple(self.modes(ctx))]
+        solo = "anti-slam" in ctx.on            # anti-slam's pair veto acts when both buttons move: its own check covers that against its reference model
+        n = sp.click_cases(img, F, CKB, modes, solo=solo)
+        n += sp.click_hook_cases(ctx.stock, img, F, CKB, modes)
+        n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes, solo=solo)
+        fac = img[sp.FACTORY_IMAGE - IMAGE_BASE:sp.FACTORY_IMAGE - IMAGE_BASE + 0x290]
+        if any(fac[o] != 1 for o in sp.SPEED_DEFAULT_OFFS):
+            F("click-core: Speed Click is not on in the factory settings image")
+        return n
+
+
+def _a(r, a):
+    return [f"movw {r}, #{a & 0xFFFF:#x}", f"movt {r}, #{a >> 16:#x}"]
+
+
+def _click_core_lines(flags, ml=None, mr=None, aslam=None):
+    """The click core specialised for the modes fixed at flash time (out/stats_patch.py's _click_core is the live original): no flags byte, no mode decoding,
+    no code for a stock button, the fast filter length (ticks per ms >> 2) + 1 without a division (= the original's (3 t + 9) / 10 for t = 1, 2, 4, 8, the
+    only rates set-period produces). RAM at CKB. Branches instead of IT blocks (out/plock_patch.py: the emulator's IT-block fault)."""
+    ml = (flags >> sp.CM_SHIFT[0]) & 3 if ml is None else ml
+    mr = (flags >> sp.CM_SHIFT[1]) & 3 if mr is None else mr
+    act = [(b, m) for b, m in ((0, ml), (1, mr)) if m in (1, 2)]
+    L = ["push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}"] + _a("r7", CKB) + [
+         f"add.w r0, r7, #{sp.CK_BUSY}", "ldrexb r1, [r0]", "cmp r1, #0", "bne ckbusy", "movs r1, #1", "strexb r2, r1, [r0]", "cmp r2, #0", "bne ckbusy"]
+    regs = {0: "r5", 1: "r6"}
+    for b, _ in act:
+        L += _a(regs[b], sp.CK_PINS[b][0] + 0xC) + [f"ldr {regs[b]}, [{regs[b]}]"]
+    if any(m == 1 for _, m in act):
+        L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", "lsrs r0, r0, #2", "add.w r8, r0, #1"]
+    for b, m in act:
+        L += [f"ubfx r0, {regs[b]}, #{sp.CK_PINS[b][1]}, #1", f"ubfx r1, {regs[b]}, #{sp.CK_PINS[b][2]}, #1", f"movs r2, #{b}", f"bl {'cksafe' if m == 2 else 'ckfast'}"]
+    L += ["ckdone:", "movs r0, #0", f"strb r0, [r7, #{sp.CK_BUSY}]",
+          "ckbusy:", "pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}", "bx lr"]
+    # r0 = NC level, r1 = NO level, r2 = button; lr = its state; result in r0, then ckchg reports a change
+    if any(m == 2 for _, m in act):
+        L += ["cksafe:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", "eors r1, r0", "bne ckchg", "mov r0, lr", "b ckchg"]
+    if any(m == 1 for _, m in act):
+        L += ["ckfast:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", f"ldrb ip, [r7, #{sp.CK_EDGE}]", "cmp ip, #1", "bne kf",
+              "eors r1, r0", "bne ckchg", "mov r0, lr", "b ckchg",                                      # from the edge hook, fast acts like safe
+              "kf:", "cmp r0, lr", "bne kf1", "movs r0, #0", f"strb r0, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
+              "kf1:", f"ldrb r1, [r3, #{sp.CK_C}]", "adds r1, #1", "cmp r1, r8", "blo kf2", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg",
+              "kf2:", f"strb r1, [r3, #{sp.CK_C}]", "mov r0, lr"]
+    L += ["ckchg:", "cmp r0, lr", "beq ckret"]
+    if aslam:
+        L += _anti_slam_lines(aslam, ml, mr, len(act) == 2)
+    L += [f"strb r0, [r3, #{sp.CK_S}]", "mov.w ip, #1", f"strb ip, [r7, #{sp.CK_INJ}]",
+          "mov r1, r0"] + _a("r3", 0x2300AE77) + ["ldrb r3, [r3]", "rsb r0, r3, r3, lsl #3", "adds r2, #2", "add.w r0, r0, r2, lsl #4"] + _a("ip", 0x2300AA21) + [
+          "add r0, ip", "adds r3, r0, #4", "ldrb r0, [r0, #2]"] + _a("ip", sp.DISPATCH | 1) + ["blx ip", "mov.w ip, #0", f"strb ip, [r7, #{sp.CK_INJ}]",
+          "ckret:", "pop {r2, pc}"]
+    return L
+
+
+def _anti_slam_lines(o, ml, mr, both):
+    """anti-slam's part of the core's change path (ckchg, a state change: r0 the new state, lr the old one, r2 the button, r3 = CKB + button, r5 / r6 the
+    two buttons' pin words; r1 and ip are free). Never on an unchanged tick.
+    * Hold (`AS_HOLD`, the landing window; `AS_LIFTED` too with anti-slam.lifted=on): a change to pressed is not taken; the next tick sees the contacts again.
+    * Pair veto (anti-slam.pair = V ms, both buttons fast / safe): when a press is about to be reported and the OTHER button's NC is open while that button is not
+      a reported press, both are a slam: the press is not reported and its state becomes 2 (vetoed). No wait: a press with the other button at rest (or held)
+      goes out at once. A vetoed press still there after V ms (counted down in `AS_VC` in read ticks: 1 per visit, a fast button's filter length per visit; edges do
+      not count) is reported then; one whose contacts return to rest
+      goes back to 0 silently. Releases of reported presses always pass."""
+    m, V = o.get("mut"), o["pair"] if both else 0
+    L = [] if m == "release" else ["cmp r0, #0", "beq ckrel" if V else "beq ckpass"]
+    L += [f"ldrb ip, [r7, #{AS_HOLD - CKB}]"]                                                 # (anti-slam's bytes sit right after click-core's: r7-relative)
+    L += _a("r1", AS_LIFTED) + ["ldr r1, [r1]", "orrs ip, r1"] if o["lifted"] and m != "lifted" else ["cmp ip, #0"]
+    L += ["beq ckhd", f"strb r0, [r3, #{sp.CK_S}]", "b ckret"] if m == "drop" else ["bne ckret"]        # (the mutation "drop": the state flips, the report is lost)
+    L += ["ckhd:"]
+    if V:
+        L += ["cmp lr, #2", "beq ckvc"]
+        if m == "veto":
+            L += ["b ckpass"]
+        else:
+            L += ["cmp r2, #0", "bne cko0", f"ubfx ip, r6, #{sp.CK_PINS[1][1]}, #1", "b ckoc", "cko0:", f"ubfx ip, r5, #{sp.CK_PINS[0][1]}, #1",
+                  "ckoc:", "cmp ip, #0", "beq ckpass"]                                                     # the other button's NC at rest: a press, at once
+            L += [] if m == "held" else ["eor r1, r2, #1", "add r1, r1, r7", f"ldrb r1, [r1, #{sp.CK_S}]", "cmp r1, #1", "beq ckpass"]   # held (reported): a press
+        L += ["movs r1, #2", f"strb r1, [r3, #{sp.CK_S}]"] + _a("ip", sp.AACB_TPMS) + ["ldrb ip, [ip]", f"movs r1, #{V}", "mul r1, ip, r1"]        # V ms in read ticks
+        fast = [b for b, md in ((0, ml), (1, mr)) if md == 1]
+        if len(fast) == 2:                                   # a fast button reaches this path once per filter length (r8 ticks): it counts r8 at a time
+            step = ["subs ip, ip, r8"]
+        elif fast:
+            step = [f"cmp r2, #{fast[0]}", "bne ckv1", "subs ip, ip, r8", "b ckv2", "ckv1:", "subs ip, ip, #1", "ckv2:"]
+        else:
+            step = ["subs ip, ip, #1"]
+        vc = f"[r3, #{AS_VC - CKB}]"                                                             # r3 = CKB + button: this button's count
+        L += (["adds r1, #1"] if m == "vticks" else []) + [f"strb r1, {vc}", "b ckret",
+              "ckvc:", f"ldrb ip, [r7, #{sp.CK_EDGE}]", "cmp ip, #0", "bne ckret", f"ldrb ip, {vc}"] + step + [
+              "ble ckvz", f"strb ip, {vc}", "b ckret",
+              "ckvz:", "movs ip, #0", f"strb ip, {vc}", "b ckpass",                                  # the look-again time is over and the press is still there
+              "ckrel:", "cmp lr, #2", "bne ckpass"] + (["b ckpass"] if m == "silent" else ["movs r1, #0", f"strb r1, [r3, #{sp.CK_S}]", f"strb r1, {vc}", "b ckret"])
+    return L + ["ckpass:"]
+
+
+AS_HOLD = sp.STATS + 104                                  # 1 while the landing window is open (STATS + 104..111 is free: plock uses 0..83 and 176..190, click-core 96..102)
+AS_VC = sp.STATS + 106                                    # 2 bytes: per button, the read ticks (fast: filter lengths) left before a vetoed press is looked at again
+AS_REAL = sp.STATS + 105                                  # 1 after a real lift (one that lasted anti-slam.minlift), until a landing window runs out; a landing arms the window only then
+AS_LIFTED = 0x230083C0                                    # the vendor's lifted flag (word, 1 while lifted; F_lift / F_land write it, only when profile +0x19 != 0)
+AS_SITE, AS_SITE_OLD = 0x0E068A5A, bytes.fromhex("1c21")  # `movs r1, #0x1C` in the lift-off thread's landing branch: the length in ms of the lockout it starts on every button
+AS_CALL = 0x0E068AD2                                      # `bl 0x0E06A86C` (the profile loader), the last call of that branch
+AS_LIFT_CALL, AS_SETTER = 0x0E068A30, 0x0E06A8A8          # `bl 0x0E06A8A8` in the lift branch: the press-defer setter (the vendor's lifted press delay, profile +0x19)
+AS_SEM, AS_TAKE, AS_GIVE, AS_LOADER = 0x23005BD4, 0x0E07B3D8, 0x0E07B370, 0x0E06A86C     # the lift-off thread's semaphore; k_sem_take, k_sem_give; the loader
+AS_DEFAULT = 28
+AS_PAIR = 5                                               # ms; slam throws keep NO closed <= 2.5 ms (pin logger, 2026-11-04), real clicks >= 43 ms
+AS_MINLIFT = 5                                            # ms; the lift flag flutters for 1..3 frames on a busy surface (plan/12: <= 0.75 ms at 4 kHz, 6 of 22 lifts < 2 ms): H, no slam measured yet
+AS_GATE = {"button edge: left press": 16, "read timer interrupt": 16}                  # rows an anti-slam test on the change path may grow, in instructions (as_core_gate's worst press); every other row +0
+def as_core_gate(pair, lifted):
+    """Executed instructions anti-slam may add to one core run that reports a press / a release (window closed, not lifted, the other button at rest); +0 on a run
+    that reports nothing. Press: the window test 5, +3 for the lifted flag, +8 for the veto's look at the other button; release: 2, +2 with the veto."""
+    return {1: 5 + (3 if lifted else 0) + (8 if pair else 0), 0: 4 if pair else 2}
+
+
+def _as_ticks(ms):
+    return (ms * 125 + 3) // 4                            # ceil(ms * 31.25), the firmware's own ms to ticks (0x23000C60)
+
+
+class AntiSlam(Module):
+    """Anti-slam: the stock firmware already locks every button out for 28 ms after a landing (the lift-off thread, 0x0E068A52..0x0E068A68; the stock engine ignores
+    edges for that long and looks at the pin again at the end; Speed Click's timer path makes the same decisions, work/anti_slam_probe.py part 3). click-core's reports
+    do not go through that engine, so they bypass it. This module (1) makes the length an option (`anti-slam.window`, one immediate, +0 everywhere) and, with
+    click-core, (2) holds a press that starts inside the landing window (and, with `anti-slam.lifted=on`, while lifted) and (3) vetoes a press while the other
+    button is in the middle of a throw (`anti-slam.pair`): a slam throws both plungers at once (pin logger, 2026-11-04: 34 of 40 slam throws had the other button
+    move within 0.5 ms, 1 of 22 real clicks), and the veto adds no wait to any other press. Only a real lift (one that lasted `anti-slam.minlift`) arms the window.
+    See out/analysis/anti_slam.md."""
+    name = "anti-slam"
+    what = ("the landing window of the buttons: the stock lockout of 28 ms after a landing made an option (anti-slam.window, 1..255 ms), and, with click-core: a fast / "
+            "safe press that starts inside the window is deferred to its end (never reported if the contacts are back by then); a press made while the other button is "
+            "in the middle of a throw is a slam and is vetoed, with no wait on any other press (anti-slam.pair); optionally a press is held while lifted "
+            "(anti-slam.lifted); only a lift that lasted anti-slam.minlift arms the window; releases of reported presses are never held")
+    cost = ("window option +0 on every path; with click-core: the lift and landing branches of the lift-off thread (once per lift / landing, off every deadline path), and "
+            "on a state change only: a press +13 instructions (+16 with lifted; +5 without the veto), a release +4 (+2 without the veto); nothing on an unchanged tick")
+    options = {"anti-slam.window": f"1..255 ms (default {AS_DEFAULT}, the vendor's own landing lockout)",
+               "anti-slam.minlift": f"0..255 ms (default {AS_MINLIFT}): a lift shorter than this is lift-flag flutter and arms no window (0: every lift does); with click-core",
+               "anti-slam.pair": f"0..31 ms (default {AS_PAIR}): veto a press made while the other button is in the middle of a throw, and look at it again after this "
+                                 "long (0: no veto); with click-core, both buttons fast / safe",
+               "anti-slam.lifted": "on | off (default off): also hold a press while the mouse is lifted (clicks in the air wait for the landing); with click-core"}
+    mutations = ("drop", "release", "lifted", "window", "ticks", "regive", "clear", "real", "flutter", "minticks", "veto", "held", "vticks", "silent")
+
+    def cave_for(self, on):
+        return "click-core" in on
+
+    def _ms(self, ctx, key, default, lo, hi=255):
+        v = ctx.opts.get(key, default)
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}: {v!r} is not a whole number of milliseconds") from None
+        if not lo <= n <= hi:
+            raise ValueError(f"{key}: {n} ms is outside {lo}..{hi}")
+        return n
+
+    def _needs_core(self, ctx, key):
+        if key in ctx.opts and "click-core" not in ctx.on:
+            raise ValueError(f"{key} needs click-core (without it the stock lockout runs on every landing)")
+
+    def window(self, ctx):
+        return self._ms(ctx, "anti-slam.window", AS_DEFAULT, 1)
+
+    def minlift(self, ctx):
+        self._needs_core(ctx, "anti-slam.minlift")
+        return self._ms(ctx, "anti-slam.minlift", AS_MINLIFT, 0)
+
+    def pair(self, ctx):
+        """The veto's look-again time in ms, 0 when there is no veto in this build (off, or a button in stock mode)."""
+        self._needs_core(ctx, "anti-slam.pair")
+        n = self._ms(ctx, "anti-slam.pair", AS_PAIR, 0, 31)
+        if "click-core" not in ctx.on:
+            return 0
+        both = 0 not in ClickCore().modes(ctx)
+        if n and not both and "anti-slam.pair" in ctx.opts:
+            raise ValueError("anti-slam.pair needs both buttons in fast or safe mode (a stock button is not read by the click core)")
+        return n if both else 0
+
+    def lifted(self, ctx):
+        self._needs_core(ctx, "anti-slam.lifted")
+        v = str(ctx.opts.get("anti-slam.lifted", "off"))
+        if v not in ("on", "off"):
+            raise ValueError(f"anti-slam.lifted: {v!r} is not on or off")
+        return v == "on"
+
+    def core_opts(self, ctx):
+        """What the click core needs from this module: the options and, in a mutation check, the mutation."""
+        return {"pair": self.pair(ctx), "lifted": self.lifted(ctx), "mut": ctx.peer[1] if ctx.peer and ctx.peer[0] == "anti-slam" else None}
+
+    def edits(self, ctx):
+        w = self.window(ctx)
+        self.minlift(ctx), self.pair(ctx), self.lifted(ctx)  # validated here too: without click-core they are refused
+        if ctx.broken == "window":
+            w = w + 1 if w < 255 else w - 1                  # a wrong window
+        if ctx.old(AS_SITE, 2) != AS_SITE_OLD:
+            sys.exit(f"anti-slam: the landing lockout site {AS_SITE:#x} is not stock")
+        return [] if w == AS_DEFAULT else [(AS_SITE, AS_SITE_OLD, bytes([w, 0x21]), "ANTISLAM:window", f"landing lockout: {w} ms (stock {AS_DEFAULT})", False)]
+
+    def functions(self, ctx, addrs):
+        """WLND: called where the lift-off thread's landing branch ends. After a real lift (AS_REAL) it opens the window, waits for it on the thread's own semaphore (a new
+        lift wakes it early: then the token is put back for the thread's loop, the window closes and AS_REAL stays, so the next landing opens a whole window again: a bounce),
+        closes it, clears AS_REAL, and runs the profile loader as the stock code does. Without a real lift: the loader only.
+        WLFT: called in place of the lift branch's press-defer setter. Calls it (r0 as it came), then waits anti-slam.minlift on the same semaphore: a timeout is a real
+        lift (AS_REAL := 1); a landing first is flutter: the token goes back for the loop, AS_REAL is left as it is."""
+        w, m, b = self.window(ctx), self.minlift(ctx), ctx.broken
+        ticks = _as_ticks(w) + (1 if b == "ticks" else 0)
+        clr = lambda a: _a("ip", a) + ["movs r4, #0", "strb r4, [ip]"]
+        L = (["push {r4, lr}"] + ([] if b == "real" else _a("ip", AS_REAL) + ["ldrb r4, [ip]", "cmp r4, #0", "beq wload"])
+             + _a("ip", AS_HOLD) + ["movs r4, #1", "strb r4, [ip]"] + _a("r0", AS_SEM) + [f"movw r2, #{ticks}", "movs r3, #0"] + _a("ip", AS_TAKE | 1)
+             + ["blx ip", "cmp r0, #0", "bne wtime"]
+             + clr(AS_HOLD)
+             + ([] if b == "regive" else _a("r0", AS_SEM) + _a("ip", AS_GIVE | 1) + ["blx ip"]) + ["pop {r4, pc}",
+             "wtime:"] + ([] if b == "clear" else clr(AS_HOLD)) + clr(AS_REAL)
+             + ["wload:", "pop {r4, lr}"] + _a("ip", AS_LOADER | 1) + ["bx ip"])
+        mticks = _as_ticks(m) + (1 if b == "minticks" else 0)
+        T = ["push {r4, lr}"] + _a("ip", AS_SETTER | 1) + ["blx ip"]
+        if m:
+            T += (_a("r0", AS_SEM) + [f"movw r2, #{mticks}", "movs r3, #0"] + _a("ip", AS_TAKE | 1) + ["blx ip", "cmp r0, #0", "bne lreal"]
+                  + ([] if b == "flutter" else _a("r0", AS_SEM) + _a("ip", AS_GIVE | 1) + ["blx ip", "pop {r4, pc}"]) + ["lreal:"])
+        T += _a("ip", AS_REAL) + ["movs r4, #1", "strb r4, [ip]", "pop {r4, pc}"]
+        return [("WLND", L), ("WLFT", T)]
+
+    def hooks(self, ctx, addrs):
+        if ctx.old(AS_CALL, 4) != sp.assemble([f"bl #{AS_LOADER:#x}"], AS_CALL):
+            sys.exit(f"anti-slam: the call at {AS_CALL:#x} is not `bl` the profile loader")
+        if ctx.old(AS_LIFT_CALL, 4) != sp.assemble([f"bl #{AS_SETTER:#x}"], AS_LIFT_CALL):
+            sys.exit(f"anti-slam: the call at {AS_LIFT_CALL:#x} is not `bl` the press-defer setter")
+        return [(AS_CALL, ctx.old(AS_CALL, 4), sp.assemble([f"bl #{addrs['WLND']:#x}"], AS_CALL), "ANTISLAM:landing", "lift-off thread, landing branch: open the landing window, then the loader", False),
+                (AS_LIFT_CALL, ctx.old(AS_LIFT_CALL, 4), sp.assemble([f"bl #{addrs['WLFT']:#x}"], AS_LIFT_CALL), "ANTISLAM:lift", "lift-off thread, lift branch: the lifted press delay, then tell a real lift from flutter", False)]
+
+    def check(self, ctx, img, F):
+        w = self.window(ctx)
+        if bytes(img[AS_SITE - IMAGE_BASE:AS_SITE - IMAGE_BASE + 2]) != bytes([w, 0x21]):
+            F(f"anti-slam: the landing lockout is {img[AS_SITE - IMAGE_BASE]} ms, want {w}")
+        n = 1
+        if "click-core" in ctx.on:
+            n += self._landing(ctx, img, F, w)
+            n += self._lift(ctx, img, F, self.minlift(ctx))
+            n += self._core(ctx, img, F)
+        return n
+
+    def _hook_run(self, img, entry, ret, real, r0=0, seed=5):
+        """Run WLND / WLFT on the real image with k_sem_take returning `ret` and AS_REAL = real -> (emu, calls, takes, kept registers ok, stray writes)."""
+        import random
+        import unicorn.arm_const as C
+        rng = random.Random(seed)
+        e = sp.Emu(img, 0)
+        take = []
+        for a in (AS_TAKE, AS_GIVE, AS_LOADER, AS_SETTER):
+            e.stub(a)
+        e.ret[AS_TAKE] = ret
+        e.effect[AS_TAKE] = lambda uc: take.append((uc.reg_read(C.UC_ARM_REG_R0), uc.reg_read(C.UC_ARM_REG_R2), uc.reg_read(C.UC_ARM_REG_R3), e.ram(AS_HOLD, 1)[0]))
+        keep = {f"r{k}": rng.getrandbits(32) for k in range(4, 12)}
+        before = len(sp.STRAY)
+        e.uc.mem_write(AS_HOLD, b"\x00")
+        e.uc.mem_write(AS_REAL, bytes([real]))
+        e.run(entry, regs=dict(keep, r0=r0))
+        kept = all(e.uc.reg_read(getattr(C, f"UC_ARM_REG_{k.upper()}")) == v for k, v in keep.items())
+        return e, e.calls, take, kept, sp.STRAY[before:]
+
+    def _landing(self, ctx, img, F, w):
+        """WLND on the real image. After a real lift: the window is open while it waits (the semaphore's timeout is the window in ticks), closed after; on a timeout the
+        loader runs once and AS_REAL is cleared; on an early wake (a new lift) the token is put back, the loader does not run and AS_REAL stays (a bounce re-arms a whole
+        window). Without a real lift: the loader only, no wait, the window stays closed. Callee-saved registers survive; only AS_HOLD and AS_REAL are written."""
+        n = 0
+        for ret, real, kind in ((0xFFFFFFF5, 1, "timeout"), (0, 1, "early wake"), (0xFFFFFFF5, 0, "no real lift")):
+            e, calls, take, kept, stray = self._hook_run(img, ctx.addrs["WLND"], ret, real)
+            n += 1
+            calls_ = [c[0] for c in calls]
+            want = {"timeout": [AS_TAKE, AS_LOADER], "early wake": [AS_TAKE, AS_GIVE], "no real lift": [AS_LOADER]}[kind]
+            if calls_ != want:
+                F(f"anti-slam WLND ({kind}): calls {[hex(c) for c in calls_]}, want {[hex(c) for c in want]}")
+            want_take = [] if kind == "no real lift" else [(AS_SEM, _as_ticks(w), 0, 1)]
+            if take != want_take:
+                F(f"anti-slam WLND ({kind}): k_sem_take(sem, ticks, high, hold) = {[tuple(hex(v) for v in t) for t in take]}, want {want_take}")
+            if e.ram(AS_HOLD, 1)[0] != 0:
+                F(f"anti-slam WLND ({kind}): the window is still open afterwards")
+            want_real = {"timeout": 0, "early wake": 1, "no real lift": 0}[kind]
+            if e.ram(AS_REAL, 1)[0] != want_real:
+                F(f"anti-slam WLND ({kind}): real lift {e.ram(AS_REAL, 1)[0]} afterwards, want {want_real}")
+            if kind == "early wake" and calls[-1][1] != AS_SEM:
+                F("anti-slam WLND (early wake): the token put back is not for the lift-off thread's semaphore")
+            if not kept:
+                F(f"anti-slam WLND ({kind}): a callee-saved register is not preserved")
+            if stray:
+                F(f"anti-slam WLND ({kind}): writes outside its RAM: {stray[:3]}")
+        return n
+
+    def _lift(self, ctx, img, F, m):
+        """WLFT on the real image: the press-defer setter runs first with r0 as it came (the vendor's lifted press delay); then, with a minimum lift, a wait of that many ticks on
+        the lift-off thread's semaphore: a timeout sets AS_REAL; a landing first (flutter) puts the token back and leaves AS_REAL as it was. minlift 0: every lift is real."""
+        n = 0
+        for ret, kind in ((0xFFFFFFF5, "real lift"), (0, "flutter")):
+            for real in (0, 1):
+                e, calls, take, kept, stray = self._hook_run(img, ctx.addrs["WLFT"], ret, real, r0=20 + real, seed=6 + real)
+                n += 1
+                calls_ = [c[0] for c in calls]
+                want = [AS_SETTER] if not m else [AS_SETTER, AS_TAKE] + ([AS_GIVE] if kind == "flutter" else [])
+                if calls_ != want or calls[0][1] != 20 + real:
+                    F(f"anti-slam WLFT ({kind}, real {real}): calls {[(hex(c[0]), c[1]) for c in calls]}, want {[hex(c) for c in want]}, the setter with r0 {20 + real}")
+                if m and [t[:3] for t in take] != [(AS_SEM, _as_ticks(m), 0)]:
+                    F(f"anti-slam WLFT ({kind}): k_sem_take(sem, ticks, high) = {[tuple(hex(v) for v in t[:3]) for t in take]}, want {hex(AS_SEM)}, {_as_ticks(m)} ticks, 0")
+                if m and kind == "flutter" and calls[-1][1] != AS_SEM:
+                    F("anti-slam WLFT (flutter): the token put back is not for the lift-off thread's semaphore")
+                want_real = 1 if (not m or kind == "real lift") else real
+                if e.ram(AS_REAL, 1)[0] != want_real:
+                    F(f"anti-slam WLFT ({kind}, real {real} before): real lift {e.ram(AS_REAL, 1)[0]} afterwards, want {want_real}")
+                if e.ram(AS_HOLD, 1)[0] != 0:
+                    F(f"anti-slam WLFT ({kind}): the landing window was touched")
+                if not kept:
+                    F(f"anti-slam WLFT ({kind}): a callee-saved register is not preserved")
+                if stray:
+                    F(f"anti-slam WLFT ({kind}): writes outside its RAM: {stray[:3]}")
+        return n
+
+    def _core(self, ctx, img, F):
+        """The click core (WCLK) on the real image, tick by tick at every report rate:
+        * one button moving at a time (the other at rest), window closed, not lifted: exactly as the same selection without anti-slam, and the instructions it adds
+          counted (+0 on an unchanged tick, AS_CORE_GATE on a report): the veto adds no wait and nothing to an ordinary click;
+        * both buttons moving at random, the window and the lifted flag switching at random: against the reference model (hold, lifted, pair veto, the look-again
+          count, the silent end of a vetoed press)."""
+        import random
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+        ml, mr = ClickCore().modes(ctx)
+        V, lifted_on = self.pair(ctx), self.lifted(ctx)
+        ref_on = [m for m in ctx.on if m != "anti-slam"]
+        ref_img = compose(ctx.stock, ref_on, {k: v for k, v in ctx.opts.items() if k.split(".")[0] != "anti-slam"})[0]
+        n = 0
+
+        def pins_of(rng, ticks, solo):
+            """The input sequence: [(NC L, NO L, NC R, NO R)] per tick; solo: one button moves per block of 40 ticks, the other rests (NC 0, NO 1)."""
+            pins, out = [1, 0, 1, 0], []
+            for tick in range(ticks):
+                for k in range(4):
+                    if rng.random() < (0.35 if tick % 40 < 8 else 0.06):
+                        pins[k] ^= 1
+                if solo:
+                    still = 1 - (tick // 40) % 2
+                    pins[2 * still], pins[2 * still + 1] = 0, 1
+                out.append(list(pins))
+            return out
+
+        def trace(image, seed, tpms, ticks, holds, lifts, solo):
+            """-> per tick (reports, (CK_S, CK_C, CK_INJ, AS_VC), executed instructions), and the inputs (start state, pins)."""
+            from unicorn import UC_HOOK_CODE
+            rng = random.Random(seed)
+            e = sp.Emu(image, 0)
+            prof = rng.randrange(4)
+            table = bytes(rng.getrandbits(8) for _ in range(0x80))
+            e.uc.mem_write(0x2300AA21, table)
+            e.uc.mem_write(0x2300AE77, bytes([prof]))
+            e.uc.mem_write(sp.AACB_TPMS, bytes([tpms]))
+            e.stub(sp.BURST)
+            e.stub(sp.DISPATCH & ~1)
+            count = [0]
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, sz, _: count.__setitem__(0, count[0] + 1))
+            seen = []
+            e.effect[sp.DISPATCH & ~1] = lambda uc: seen.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)) + (e.ram(CKB + sp.CK_INJ, 1)[0],))
+            s0 = [rng.randrange(2) if m else 0 for m in (ml, mr)]
+            c0 = [rng.randrange(3), rng.randrange(3)]
+            e.uc.mem_write(CKB + sp.CK_S, bytes(s0))
+            e.uc.mem_write(CKB + sp.CK_C, bytes(c0))
+            e.uc.mem_write(AS_VC, b"\x00\x00")
+            seq = pins_of(rng, ticks, solo)
+            out = []
+            for tick, pins in enumerate(seq):
+                p0 = rng.getrandbits(32) & ~((1 << sp.CK_PINS[0][1]) | (1 << sp.CK_PINS[0][2])) | pins[0] << sp.CK_PINS[0][1] | pins[1] << sp.CK_PINS[0][2]
+                p2 = rng.getrandbits(32) & ~((1 << sp.CK_PINS[1][1]) | (1 << sp.CK_PINS[1][2])) | pins[2] << sp.CK_PINS[1][1] | pins[3] << sp.CK_PINS[1][2]
+                e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", p0))
+                e.uc.mem_write(sp.CK_PINS[1][0] + 0xC, struct.pack("<I", p2))
+                e.uc.mem_write(AS_HOLD, bytes([holds[tick]]))
+                e.uc.mem_write(AS_LIFTED, struct.pack("<I", lifts[tick]))
+                seen.clear()
+                e.calls.clear()
+                count[0] = 0
+                e.run(sp._bl_target(image, 0x0E07CCF2), regs={f"r{k}": rng.getrandbits(32) for k in range(9)})
+                out.append((list(seen), (list(e.ram(CKB + sp.CK_S, 2)), list(e.ram(CKB + sp.CK_C, 2)), e.ram(CKB + sp.CK_INJ, 1)[0], list(e.ram(AS_VC, 2))), count[0]))
+            return out, (prof, table, s0, c0, seq)
+
+        for tpms in (1, 2, 4, 8):
+            ticks = 400
+            zeros = [0] * ticks
+            # 1. one button at a time, window closed, mouse down: indistinguishable from the selection without anti-slam
+            plain, _ = trace(img, 40 + tpms, tpms, ticks, zeros, zeros, True)
+            refr, _ = trace(ref_img, 40 + tpms, tpms, ticks, zeros, zeros, True)
+            for t in range(ticks):
+                if plain[t][0] != refr[t][0] or plain[t][1][:3] != refr[t][1][:3]:
+                    F(f"anti-slam, one button moving, window closed: differs from the selection without it: tpms {tpms} tick {t}: {plain[t][:2]} against {refr[t][:2]}")
+                    break
+                extra = plain[t][2] - refr[t][2]
+                kinds = [w_ for _, w_, *_ in plain[t][0]]
+                allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
+                n += 1
+                if not 0 <= extra <= allowed:
+                    F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
+                    break
+            # 2. both buttons, window and lifted flag at random: the reference model
+            hrng = random.Random(100 + tpms)
+            holds, lifts, h, lf = [], [], 0, 0
+            for _ in range(ticks):
+                if hrng.random() < 0.04:
+                    h ^= 1
+                if hrng.random() < 0.04:
+                    lf ^= 1
+                holds.append(h)
+                lifts.append(lf)
+            real, (prof, table, s_, c_, seq) = trace(img, 70 + tpms, tpms, ticks, holds, lifts, False)
+            s_, c_, vc = list(s_), list(c_), [0, 0]
+            f_ticks = (3 * tpms + 9) // 10
+            for tick, pins in enumerate(seq):
+                want = []
+                for b in (0, 1):
+                    mode = (ml, mr)[b]
+                    nc, no, st = pins[2 * b], pins[2 * b + 1], s_[b]
+                    if mode == 2:
+                        w = nc if nc ^ no else st
+                    elif mode == 1:
+                        if nc == st:
+                            c_[b], w = 0, st
+                        else:
+                            c = c_[b] + 1
+                            if c >= f_ticks:
+                                c_[b], w = 0, nc
+                            else:
+                                c_[b], w = c, st
+                    else:
+                        w = 0
+                    if w == st:
+                        continue
+                    if w == 0 and st == 2:                                     # a vetoed press back at rest: never reported
+                        s_[b], vc[b] = 0, 0
+                        continue
+                    if w == 1:
+                        if holds[tick] or (lifted_on and lifts[tick]):
+                            continue
+                        if V and st == 2:
+                            vc[b] -= f_ticks if mode == 1 else 1
+                            if vc[b] > 0:
+                                continue
+                            vc[b] = 0
+                        elif V and pins[2 * (1 - b)] == 1 and s_[1 - b] != 1:  # the other button mid-throw: a slam
+                            s_[b] = 2
+                            vc[b] = V * tpms
+                            continue
+                    s_[b] = w
+                    a_ = 0x2300AA21 + 7 * prof + 16 * (b + 2)
+                    want.append((table[a_ + 2 - 0x2300AA21], w, b + 2, a_ + 4, 1))
+                got = [tuple(x) for x in real[tick][0]]
+                n += 1
+                if got != want or real[tick][1] != (s_, c_, 0, vc):
+                    F(f"anti-slam core, modes {ml}/{mr}, tpms {tpms}, tick {tick}, pins {pins}, window {holds[tick]}, lifted {lifts[tick]}: reports {got} want {want}; "
+                      f"state {real[tick][1]} want {(s_, c_, 0, vc)}")
+                    break
+        n += self._scenarios(ctx, img, F, ml, mr, V, lifted_on)
+        return n
+
+    def _scenarios(self, ctx, img, F, ml, mr, V, lifted_on):
+        """Plain traces, safe mode, 4 ticks per ms. Pin levels (README_pinlog.md): NC low at rest, high when the leaf leaves it; NO high at rest, low when the leaf
+        reaches it: (NC, NO) rest (0, 1), pressed (1, 0), travel (1, 1). The window: a press that begins inside it and is still held at its end is reported on the first
+        tick after it, a pulse that is over by then never is, a release inside it passes. Lifted (anti-slam.lifted=on) likewise. The veto: a slam on both buttons
+        (together, or one a tick later while the first is still travelling) is never reported; a click with the other button at rest, or held, goes out on its tick;
+        both buttons pressed together and held are reported V ms later."""
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2
+        rest, pressed, travel = (0, 1), (1, 0), (1, 1)
+        wclk = sp._bl_target(img, 0x0E07CCF2)
+        e = sp.Emu(img, 0)
+        e.uc.mem_write(0x2300AE77, b"\x00")
+        e.uc.mem_write(sp.AACB_TPMS, bytes([4]))
+        e.stub(sp.BURST)
+        e.stub(sp.DISPATCH & ~1)
+        rep, tick = [], [0]
+        e.effect[sp.DISPATCH & ~1] = lambda uc: rep.append((tick[0], uc.reg_read(UC_ARM_REG_R2) - 2, uc.reg_read(UC_ARM_REG_R1)))
+
+        def play(levels, window=None, lifted=None):
+            """levels: per tick ((NC, NO) left, (NC, NO) right) -> {button: (down ticks, up ticks)}."""
+            window, lifted = window or [0] * len(levels), lifted or [0] * len(levels)
+            e.uc.mem_write(CKB + sp.CK_S, b"\x00\x00")
+            e.uc.mem_write(CKB + sp.CK_C, b"\x00\x00")
+            e.uc.mem_write(AS_VC, b"\x00\x00")
+            rep.clear()
+            for t, lv in enumerate(levels):
+                tick[0] = t
+                e.uc.mem_write(AS_HOLD, bytes([window[t]]))
+                e.uc.mem_write(AS_LIFTED, struct.pack("<I", lifted[t]))
+                for bb in (0, 1):
+                    nc, no = lv[bb]
+                    e.uc.mem_write(sp.CK_PINS[bb][0] + 0xC, struct.pack("<I", (nc << sp.CK_PINS[bb][1]) | (no << sp.CK_PINS[bb][2])))
+                e.run(wclk, regs={})
+            return {bb: ([r[0] for r in rep if r[1] == bb and r[2] == 1], [r[0] for r in rep if r[1] == bb and r[2] == 0]) for bb in (0, 1)}
+
+        def one(b, seq):
+            return [(x, rest) if b == 0 else (rest, x) for x in seq]
+
+        def check(name, got, want):
+            if got != want:
+                F(f"anti-slam: {name}: {got} want {want}")
+        n = 0
+        for b, mode in ((0, ml), (1, mr)):
+            if mode != 2:
+                continue
+            o = 1 - b
+            check(f"a pulse inside the window (button {b})", play(one(b, [rest] * 5 + [pressed] * 4 + [rest] * 20), [1] * 20 + [0] * 9)[b], ([], []))
+            check(f"a press held through the window (button {b})", play(one(b, [rest] * 5 + [pressed] * 35 + [rest] * 10), [1] * 20 + [0] * 30)[b], ([20], [40]))
+            check(f"a release inside the window (button {b})", play(one(b, [rest] * 2 + [pressed] * 8 + [rest] * 20), [0] * 8 + [1] * 22)[b], ([2], [10]))
+            n += 3
+            air = play(one(b, [rest] * 5 + [pressed] * 35 + [rest] * 10), [0] * 50, [1] * 15 + [0] * 35)[b]
+            check(f"a click in the air (button {b}, lifted {'on' if lifted_on else 'off'})", air, ([15], [40]) if lifted_on else ([5], [40]))
+            check(f"a release while lifted (button {b})", play(one(b, [rest] * 2 + [pressed] * 8 + [rest] * 20), [0] * 30, [0] * 8 + [1] * 22)[b], ([2], [10]))
+            n += 2
+        if V and ml == mr == 2:
+            vt = V * 4
+            both = [(rest, rest)] * 5 + [(pressed, pressed)] * 8 + [(rest, rest)] * 30
+            check("a slam on both buttons at once", play(both), {0: ([], []), 1: ([], [])})
+            lag = [(rest, rest)] * 5 + [(travel, rest), (travel, travel), (pressed, travel), (pressed, pressed)] + [(pressed, pressed)] * 6 + [(rest, pressed), (rest, rest)] + [(rest, rest)] * 30
+            check("a slam, the right button a tick later", play(lag), {0: ([], []), 1: ([], [])})
+            held = [(rest, pressed)] * 10 + [(pressed, pressed)] * 40 + [(rest, pressed)] * 10 + [(rest, rest)] * 5
+            check("a click while the other button is held", play(held), {0: ([10], [50]), 1: ([0], [60])})
+            single = [(rest, rest)] * 5 + [(pressed, rest)] * 40 + [(rest, rest)] * 5
+            check("a click with the other button at rest", play(single), {0: ([5], [45]), 1: ([], [])})
+            chord = [(rest, rest)] * 5 + [(pressed, pressed)] * 80 + [(rest, rest)] * 5
+            check("both buttons pressed together and held", play(chord), {0: ([5 + vt], [85]), 1: ([5 + vt], [85])})
+            n += 5
+        return n
+
+
+MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
+
+
+# ------------------------------------------------------------------------------------------------ composition
+def compose(stock, on, opts=None, broken=None):
+    """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
+    on = [m for m in ORDER if m in set(on)]
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window"}
+    if unknown:
+        raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
+    for k in opts or {}:
+        if k.split(".")[0] not in on:
+            raise ValueError(f"option {k} given but {k.split('.')[0]} is not selected")
+    if "rlock" in on and {"plock", "probe"} & set(on):
+        raise ValueError("rlock replaces plock, and it shares the GET 0x96 site and TIMER021 with the probe: select one")
+    if "eager-busy" in on and not {"path", "live-delta"} <= set(on):
+        raise ValueError("eager-busy needs path (its count runs in the direct path) and live-delta (several reads per report must not queue one entry each)")
+    if "eager-busy" in on and "eager-wake" in on:
+        raise ValueError("eager-busy and eager-wake share the direct path's per-read count: select one")
+    if "abs" in on and "live-delta" in on:
+        raise ValueError("live-delta and abs rewrite the same sites (the motion send and the frame builder): select one")
+    if "spaceprobe" in on and "probe" not in on:
+        raise ValueError("spaceprobe needs probe (its markers are called through the probe's op 6)")
+    if "motion-edge" in on and not {"rlock", "eager-wake", "path"} <= set(on):
+        raise ValueError("motion-edge needs rlock (its timer and its command handler), eager-wake (the MOTION channel) and path")
+    if "eager-wake" in on and "path" not in on:
+        raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
+    ctx = Ctx(stock, on, opts)
+    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)]
+    def funcs(addrs):
+        out = []
+        for m in cave_mods:
+            c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
+            out += m.functions(c, addrs)
+        return out
+    blobs, addrs = pp.place_functions(funcs, spill=bool(broken)) if cave_mods else ({}, {})
+    ctx.addrs = addrs
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    spec_edits, raw = [], []
+    for m in (MODULES[x] for x in on):
+        c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
+        c.addrs = addrs
+        se = m.spec_edits(c)
+        if se is not None:
+            se = [e for e in se if not pp.in_used_cave(int(e["address"], 16), blobs)]     # sensor-script fixes inside a retired script body that now holds code
+            spec_edits += se
+            raw += [(int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"]), m.name) for e in se]
+            continue
+        E = list(m.edits(c)) + (list(m.hooks(c, addrs)) if m.cave_for(on) else [])
+        for a, old, new, fn, why, data in E:
+            spec_edits += pp.split_edit(cs, "MOD", fn, why, a, old, new, data)
+            raw.append((a, old, new, m.name))
+    appended = []
+    for m in (MODULES[x] for x in on):
+        c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
+        for a, b in m.appended(c):
+            appended.append({"address": f"0x{a:08X}", "bytes": b.hex(), "what": f"{m.name}: fixed-address block behind the image"})
+    for lo, blob in blobs.items():
+        if lo in (sp.TAIL, sp.EXT):                        # behind the stock image: appended records (apply_patch / verify_patch), not edits
+            appended.append({"address": f"0x{lo:08X}", "bytes": blob.hex(), "what": "module code in the tail" if lo == sp.TAIL else "module code in the extension (behind the tail page)"})
+            continue
+        old = bytes(stock[lo - IMAGE_BASE:lo - IMAGE_BASE + len(blob)])
+        spec_edits += pp.split_edit(cs, "MOD", "CAVE:code", "module code (retired script body)", lo, old, blob, False)
+        raw.append((lo, old, blob, "cave"))
+    if any(lo not in (sp.TAIL, sp.EXT) for lo in blobs):   # (code only behind the image, as xtal alone: nothing to retire)
+        for e in pp.retire_edits():
+            a, o_, n_ = int(e["address"], 16), bytes.fromhex(e["expected_old_bytes"]), bytes.fromhex(e["new_bytes"])
+            spec_edits.append(dict(e, profile="MOD", fn="RETIRE:" + e["fn"].split(":")[-1]))
+            raw.append((a, o_, n_, "retire"))
+    # every byte belongs to one module
+    owner = {}
+    for a, old, new, who in raw:
+        if bytes(stock[a - IMAGE_BASE:a - IMAGE_BASE + len(old)]) != old:
+            raise ValueError(f"{who}: stock bytes at {a:#x} are not what it expects")
+        for k in range(len(new)):
+            if old[k] != new[k] or who in ("cave",):
+                if a + k in owner and owner[a + k] != who:
+                    raise ValueError(f"{who} and {owner[a + k]} both change {a + k:#x}")
+                owner[a + k] = who
+    spec_edits.sort(key=lambda e: int(e["address"], 16))
+    img = pp.apply(stock, spec_edits + [{"address": a["address"], "new_bytes": a["bytes"]} for a in appended])
+    addrs["_appended"] = appended
+    addrs["_caves"] = {lo: len(b) for lo, b in blobs.items()}
+    return img, spec_edits, addrs
+
+
+def free_cave(stock, on, opts=None, need=8):
+    """(address, bytes) of free, untouched space in a retired script body (copy1, then copy3) that holds this selection's code, or None. For post-passes
+    that run at start-up and find the tail full (out/irq_level_patch.py): the space is dead code (modes 3 and 5 exit), and the stock-image caves are
+    where start-up code belongs."""
+    img, _, addrs = compose(stock, on, opts)
+    used = addrs.get("_caves", {})
+    for lo, hi in pp.CAVES[:2]:
+        if lo not in used:
+            continue
+        a = (lo + used[lo] + 3) & ~3
+        if a + need <= hi and img[a - IMAGE_BASE:hi - IMAGE_BASE] == stock[a - IMAGE_BASE:hi - IMAGE_BASE]:
+            return a, hi - a
+    return None
+
+
+def name_of(on, opts=None):
+    n = "".join(CODE[m] for m in ORDER if m in set(on))
+    if opts:
+        n += "_" + hashlib.sha256(json.dumps(sorted(opts.items())).encode()).hexdigest()[:6].upper()
+    return n
+
+
+def spec(stock, on, opts=None):
+    import verify_patch as vp
+    img, edits, addrs = compose(stock, on, opts)
+    retired = ("copy1", "copy3") if any(MODULES[m].cave_for(on) and MODULES[m].retires for m in on) else ()
+    ls, lp = vp.emu_logs(IMAGE_BASE, stock, retired), vp.emu_logs(IMAGE_BASE, img, retired)
+    name = name_of(on, opts)
+    for e in edits:
+        e["profile"] = name
+    s = {"profile": name, "image_base": f"0x{IMAGE_BASE:08X}", "image_size": len(img), "stock_sha256": json.load(open(os.path.join(HERE, "patch_spec_A.json")))["stock_sha256"],
+         "stock_bin_sha256": hashlib.sha256(stock).hexdigest(), "edit_count": len(edits), "byte_count": sum(len(e["new_bytes"]) // 2 for e in edits),
+         "expected_write_log_differences": sum(x != y for k in ls for x, y in zip(ls[k], lp[k])), "edits": edits, "image_sha256": hashlib.sha256(img).hexdigest(),
+         "modular": {"features": [m for m in ORDER if m in set(on)], "options": dict(opts or {}), "addrs": {k: f"0x{v:08X}" for k, v in addrs.items() if not k.startswith("_")}}}
+    if addrs.get("_appended"):
+        s["appended"] = addrs["_appended"]
+    if retired:
+        s["retired_scripts"] = list(retired)
+    if "lod" in on:
+        s["lod"] = json.load(open(os.path.join(HERE, "patch_spec_LOD.json")))["lod"]
+    return s
+
+
+COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "abs", "live-delta", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
+CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
+ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
+EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
+
+
+def ledger_gate(stock, on, opts, img, F):
+    """work/hotpath_ledger.py. The selection without the costed modules must equal stock on every row; plock and path are held to their gates against
+    the selection without them (out/plock_patch.py check_ledger); click-core to CLICK_GATE on the read tick and the button edge, +0 elsewhere."""
+    import hotpath_ledger as hl
+    import tempfile
+    import ko1_flash
+    if "motion-edge" in on:                                # its own gate against the selection without it; every other gate on that selection
+        rest = [m for m in on if m != "motion-edge"]
+        noimg = compose(stock, rest, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in rest})[0]
+        with tempfile.TemporaryDirectory() as t:
+            p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
+            ko1_flash.write_hex(p, IMAGE_BASE, img)
+            ko1_flash.write_hex(q, IMAGE_BASE, noimg)
+            rows, nome = hl.mouse_rows(p), hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - nome[k]["total"]
+            if rows[k].get("missing") or rows[k].get("fault") or rows[k].get("hit_limit"):
+                F(f"ledger row {k!r}: {rows[k].get('missing')} {rows[k].get('fault')}")
+            if d > ME_GATE.get(k, 0) or rows[k].get("periph", 0) != nome[k].get("periph", 0):
+                F(f"motion-edge: {k!r} {d:+d} against the same selection without it (gate {ME_GATE.get(k, 0):+d})")
+        _, st = ledger_gate(stock, rest, opts, noimg, F)
+        return rows, st
+    sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
+    fixed_on = [m for m in on if m not in COSTED]
+    nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy")]
+    with tempfile.TemporaryDirectory() as t:
+        p, b, f = os.path.join(t, "p.hex"), os.path.join(t, "b.hex"), os.path.join(t, "f.hex")
+        ko1_flash.write_hex(p, IMAGE_BASE, img)
+        ko1_flash.write_hex(b, IMAGE_BASE, sub(nolock_on))
+        ko1_flash.write_hex(f, IMAGE_BASE, sub(fixed_on))
+        rows, base, fixed, st = hl.mouse_rows(p), hl.mouse_rows(b), hl.mouse_rows(f), hl.mouse_rows(STOCK_PATH)
+        if "plock" in on:                                  # (eager-wake's own cost in the direct path is held by its gate below, not plock's)
+            pp.check_ledger(sub([m for m in on if m != "eager-wake"]) if "eager-wake" in on else img, F, b, "path" in on)
+    for k, c in rows.items():
+        if c.get("missing") or c.get("fault") or c.get("hit_limit"):
+            F(f"ledger row {k!r}: {c.get('missing')} {c.get('fault')}")
+    for k in fixed:                                        # the fixed modules leave every context exactly as stock
+        if (fixed[k]["total"], fixed[k]["periph"]) != (st[k]["total"], st[k]["periph"]):
+            F(f"ledger {k!r}: {fixed[k]['total'] - st[k]['total']:+d} against stock with only the fixed modules")
+    if "click-core" in on:
+        for k in base:
+            d = base[k]["total"] - fixed[k]["total"]
+            if d > CLICK_GATE.get(k, 0):
+                F(f"click-core: {k!r} {d:+d} (gate {CLICK_GATE.get(k, 0):+d})")
+    if "anti-slam" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "anti-slam"]))
+            noas = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noas[k]["total"]
+            allowed = AS_GATE.get(k, 0) if "click-core" in on else 0
+            if d > allowed or rows[k].get("periph", 0) != noas[k].get("periph", 0):
+                F(f"anti-slam: {k!r} {d:+d} against the same selection without it (gate {allowed:+d}; the window option alone is +0 everywhere)")
+    if "abs" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "abs"]))
+            noabs = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noabs[k]["total"]
+            if d > 0 or (k in ABS_LESS and d >= 0) or rows[k].get("pre", 0) > noabs[k].get("pre", 0):
+                F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
+    if "live-delta" in on:                                 # against the same selection without it (and without eager-busy, which needs it: eager-busy has its own gate)
+        keep = [m for m in on if m != "eager-busy"]
+        with tempfile.TemporaryDirectory() as t:
+            q, w = os.path.join(t, "q.hex"), os.path.join(t, "w.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in keep if m != "live-delta"]))
+            nold = hl.mouse_rows(q)
+            if keep != list(on):
+                ko1_flash.write_hex(w, IMAGE_BASE, sub(keep))
+                withld = hl.mouse_rows(w)
+            else:
+                withld = rows
+        for k in withld:
+            d = withld[k]["total"] - nold[k]["total"]
+            if d > 0 or (k in ABS_LESS and d >= 0) or withld[k].get("pre", 0) > nold[k].get("pre", 0):
+                F(f"live-delta: {k!r} {d:+d} against the same selection without it (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
+    if "eager-wake" in on or "eager-busy" in on:
+        ew = "eager-wake" if "eager-wake" in on else "eager-busy"
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != ew]))
+            noew = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - noew[k]["total"]
+            if d > EW_GATE.get(k, 0) or rows[k].get("periph", 0) != noew[k].get("periph", 0):
+                F(f"{ew}: {k!r} {d:+d} against the same selection without it (gate {EW_GATE.get(k, 0):+d})")
+        rows_path = noew
+    else:
+        rows_path = rows
+    if "rlock" in on:
+        rl.check_ledger(img, F, sub([m for m in on if m != "rlock"]))
+    if "path" in on and "plock" not in on and "rlock" not in on:
+        d = rows_path["sample to queue (thread hop)"]["total"] - base["sample to queue (thread hop)"]["total"]
+        if d > 16:
+            F(f"path: sample to queue {d:+d} (gate +16)")
+        for k in rows_path:
+            if k.startswith("slot") and rows_path[k]["total"] != base[k]["total"]:
+                F(f"path: {k!r} changed")
+    return rows, st
+
+
+def check(stock, img, on, opts, F, addrs=None, verbose=True, broken=None):
+    """Every selected module's check on `img`, then the ledger gate. Without addrs the image must be the composer's build of the selection."""
+    if addrs is None:
+        ref, _, addrs = compose(stock, on, opts)
+        if bytes(img) != ref:
+            F("image differs from the composer's build of this selection")
+            return
+    n = {}
+    for m in (MODULES[x] for x in ORDER if x in set(on)):
+        c = Ctx(stock, on, opts)
+        c.addrs = addrs
+        n[m.name] = m.check(c, img, F)
+    rows, st = ledger_gate(stock, on, opts, img, F)
+    if verbose:
+        print("checks: " + ", ".join(f"{k} {v}" for k, v in n.items()) + ("   (fix-a, fix-b, lod: verify_patch and lod_patch, run by ko1 patch)" if set(on) & {"fix-a", "fix-b", "lod"} else ""))
+        print("ledger against stock (4 kHz, link up):")
+        for k in rows:
+            print(f"  {k:34s} {rows[k]['total']:5d} ({rows[k]['total'] - st[k]['total']:+d}), pre {rows[k].get('pre', 0)}")
+
+
+def parse_opts(s):
+    out = {}
+    for tok in (s or "").split(","):
+        if tok.strip():
+            k, _, v = tok.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def main(argv=None):
+    import ko1_flash
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=("show", "spec", "build", "check"))
+    ap.add_argument("stock", nargs="?")
+    ap.add_argument("patched", nargs="?")
+    ap.add_argument("--features", default="")
+    ap.add_argument("--options", default="")
+    ap.add_argument("--spec")
+    ap.add_argument("-o", "--output")
+    ap.add_argument("--mutations", action="store_true")
+    a = ap.parse_args(argv)
+    if a.cmd == "show":
+        for m in (MODULES[x] for x in ORDER):
+            print(f"{m.name:9s} {m.what}\n          cost: {m.cost}" + "".join(f"\n          option {k}: {v}" for k, v in m.options.items()))
+        return 0
+    stock = sp.load_image(a.stock)
+    on, opts = [x.strip() for x in a.features.split(",") if x.strip()], parse_opts(a.options)
+    if a.cmd == "check":
+        if a.spec:
+            md = json.load(open(a.spec))["modular"]
+            on, opts = md["features"], md["options"]
+        img = bytes(ko1_flash.load_hex(a.patched)[1])
+        fails = []
+        check(stock, img, on, opts, fails.append)
+        for f in fails[:25]:
+            print("FAIL:", f)
+        print("RESULT:", "PASS" if not fails else f"FAIL ({len(fails)})")
+        if a.mutations and not fails:
+            bad = 0
+            clean = compose(stock, on, opts)[0]
+            for mname in (x for x in ORDER if x in set(on)):
+                for mut in MODULES[mname].mutations:
+                    f, crash = [], None
+                    try:
+                        mi, _, ma = compose(stock, on, opts, (mname, mut))
+                        if mi == clean:
+                            print(f"mutation {mname}.{mut:8s}: not applicable to these options (same image)")
+                            continue
+                        check(stock, mi, on, opts, f.append, addrs=ma, verbose=False)
+                    except Exception as x:  # noqa: BLE001  (a crash is not a detection)
+                        crash = repr(x)
+                    print(f"mutation {mname}.{mut:8s}: {len(f):4d} failures" + (f"   <- CRASHED: {crash}" if crash else "" if f else "   <- NOT CAUGHT") + (f"  ({f[0][:80]})" if f else ""))
+                    bad += bool(crash) or not f
+            return 1 if bad else 0
+        return 1 if fails else 0
+    if not on:
+        sys.exit("--features: nothing selected")
+    s = spec(stock, on, opts)
+    if a.cmd == "spec":
+        out = a.output or os.path.join(HERE, f"patch_spec_{s['profile']}.json")
+        with open(out, "w") as f:
+            json.dump(s, f, indent=1)
+            f.write("\n")
+        print("wrote", out)
+        return 0
+    import apply_patch
+    import tempfile
+    out = a.output or f"patched_{s['profile']}.hex"
+    with tempfile.TemporaryDirectory() as t:
+        sj = os.path.join(t, "s.json")
+        json.dump(s, open(sj, "w"))
+        saved = sys.argv
+        try:
+            sys.argv = ["apply_patch", a.stock, sj, out]
+            apply_patch.main()
+        except SystemExit as x:
+            if x.code:
+                return 1
+        finally:
+            sys.argv = saved
+    print("wrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -58,6 +58,10 @@ shows an 8-bin histogram (128 µs bins: `ph_bin0` = 0–127 µs, …). Expect:
 
 ### Fixing it: phase lock (profiles `ABLODLOCK` and `ABLODSTATS`, on by default)
 
+> **Newer (module builds, 2026-11-13): `rlock`.** The read moves to TIMER021, which counts the slot grid's own crystal, so it sits a fixed `lead`
+> before every frame build with no control loop, at every rate up to 8 kHz. It replaces `plock` and the lock profiles below. See
+> [`README_rlock.md`](README_rlock.md) (`ko1 cfg rlockstat`).
+
 Build it as a patch profile like the others:
 
 ```
@@ -163,3 +167,26 @@ Expected gain, to be confirmed on the mouse with `read->frame`:
   effect is not documented.
 * OP1 8K v2 internals (U): its firmware is encrypted. It runs 8 kHz, where stage 4 is at most 125 µs, which
   alone makes it steadier than the KO-ONE at 1–2 kHz.
+
+
+## Idle tracking (`ABLODLOCKDBTRACK`, experimental)
+
+The lock above retimes the read only after a motion frame was built, so while the mouse is still the read phase drifts
+against the radio slots (a few ppm) and the first frame after a pause has a random read -> frame time. The
+`ABLODLOCKDBTRACK` profile (`ko1 patch ABLODLOCKDBTRACK 54H_mouse_Cpurad_App_v01.09.02.05.hex`) adds, behind a live
+switch that is **off after every power-up**, a retime at idle slot ends from the measured phase error. Details,
+budget (about 40-55 extra instructions per idle slot end, only while on) and the emulated first-frame results:
+`out/lock_v2_report.md`.
+
+```
+./ko1 cfg lock-track on      # or: ko1 cfg set lock-track on / get lock-track
+./ko1 cfg lock-track off     # or a power cycle
+```
+
+Status: checked in emulation (reference model, closed loop with 1-2 s pauses at +-60..80 ppm), **not run on a mouse**.
+
+## Idle tracking as a saved setting (`ABLODLOCKDBTRACKCLICK`)
+
+The single mouse firmware (`ABLODLOCKDBTRACKCLICKRX`, see `README_click.md`) keeps idle tracking as a saved mouse setting, on in a fresh
+image: `ko1 cfg lock-track on|off`. The lead is unchanged (0..252 us in steps of 4, `ko1 cfg lock-lead`); both live in the build's own
+settings block, not in the stock settings image. An adaptive lead was tried and dropped (`out/lock_v2_report.md`).

@@ -1,0 +1,10 @@
+{
+ "name": "dock_app",
+ "hex": "official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex",
+ "ram": [["0x2F000000", "0x10000"], ["0x2F0B0000", "0x10000"], ["0x23000000", "0x40000"]],
+ "periph": [],
+ "ram_code": [],
+ "data": [["0x0E045074", "0x2F000508", "0xBD0"]],
+ "stack": "0x2F00F000",
+ "note": "receiver app core (screen, buttons); .data flash = RAM + 0x0E045AD4 - 0x2F000F68 (out/rx_screen_patch.py)"
+}

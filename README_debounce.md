@@ -93,6 +93,9 @@ every mode. `stock` leaves each mode its own values.
 | | | | `8-12k` | 8.1k–12.1k (41.25 µs × 2–3) |
 | | | | `4-8k` | 4k–8k (25 µs × 5–10) |
 | | | | `13.3k` | fixed 13.3k (25 µs × 3) |
+| | | | `13.3k-b` | fixed 13.3k, the same 75 µs frame built differently: `07:42` = 75 µs unit (60 × 1.25) with both frame multipliers at 1 (`06:53` = `06:62` = 1) instead of 25 µs × 3. For an A/B test against `13.3k`; **not tried on a mouse** |
+
+**The `-b` presets** (`13.3k-b`; both multipliers 1, so `06:53` = `06:62` = 1, and `07:42` = 60 = a 75 µs frame (a `20k-b` did not fit the PINLOG diagnostic build's cave); `06:6D/6E` follow the same rule as every preset, the stock 20k pair only for a 50 µs frame). The vendor's own setups use `07:42` = 20 or 40 and `06:53` of 2 or 3; `06:53` = 1 and `07:42` = 60 have **not been tried on a mouse** beyond the user's note that `13.3k-b` feels different from `13.3k`. The table is the original 5 bytes a preset; the code that applies it runs only when a sensor script writes its registers (mode entry), never in the motion path.
 
 On the `14k` preset's unit (36.25 µs; `14k` is really 13.8k, and `13.8k` is accepted as its name):
 
@@ -126,7 +129,7 @@ power-up.
 **Checked in emulation** (`debounce_patch.py check`, run by `ko1 patch`):
 * each of B, C, D and `copy2` writes exactly its stock sequence when the override is off, the index is out of
   range, or only the lock bit is set
-* with each of the 34 presets, the same sequence with only the five registers changed to the preset's values
+* with each of the 35 presets, the same sequence with only the five registers changed to the preset's values
 * every hook site holds the stock instruction pair the stubs reproduce
 * the command: set, query, the stored flags byte (the lock bit kept), the reply and the preset count
 * a corrupted table byte is caught (tested by corrupting the built image)

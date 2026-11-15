@@ -1,0 +1,227 @@
+{
+ "timer021-registers": {
+  "ok": true,
+  "data": {
+   "readback": [
+    3,
+    5,
+    64000
+   ],
+   "want": [
+    3,
+    5,
+    64000
+   ]
+  },
+  "text": "TIMER021's registers hold what is written"
+ },
+ "timer021-runs": {
+  "ok": true,
+  "data": {
+   "ticks": 1040145,
+   "seconds": 1.041,
+   "mhz": 0.9991
+  },
+  "text": "TIMER021 runs, about 0.999 MHz against the host clock (1.000 expected)"
+ },
+ "same-clock": {
+  "ok": true,
+  "data": {
+   "slot_period": 125,
+   "offsets": [
+    57,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    57,
+    56,
+    56,
+    56,
+    57,
+    56,
+    56,
+    56,
+    57,
+    57,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    57,
+    56,
+    56,
+    56,
+    56,
+    57,
+    56,
+    57,
+    57,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56,
+    56
+   ],
+   "spread": 1,
+   "captures_not_immediate": 0
+  },
+  "text": "the two timers hold their offset within 1 us over 60 captures: one clock, no loop needed"
+ },
+ "irq41": {
+  "ok": true,
+  "data": {
+   "interrupts": 17
+  },
+  "text": "IRQ 41 delivered 17 interrupts in about a second (15.6 a second expected)"
+ },
+ "local-dppi": {
+  "ok": true,
+  "data": {
+   "readback": [
+    2147483658,
+    2147483658
+   ],
+   "chen": 1032,
+   "captures": [
+    26045,
+    12670,
+    63045,
+    49795,
+    36295,
+    22795,
+    9420,
+    60045,
+    46670,
+    33295,
+    19795,
+    6295,
+    56920,
+    43545,
+    30295,
+    16670,
+    3295,
+    53920,
+    40420,
+    26920,
+    13670,
+    295,
+    50920,
+    37420,
+    24295,
+    10670,
+    61295,
+    47920,
+    34545,
+    21045
+   ],
+   "slot_period": 125,
+   "spread": 0
+  },
+  "text": "the grid's frame-build compare is captured on TIMER021 in hardware, phase steady within 0 us"
+ },
+ "bridges": {
+  "ok": true,
+  "data": {
+   "dppic020_chen": 5,
+   "ipct020_subscribe_send": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ipct020_publish_receive": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "dppic130_chen": 5,
+   "ipct130_subscribe_send": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "ipct130_publish_receive": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "gpiote130_config": [
+    0,
+    0,
+    0,
+    66721,
+    65665,
+    66611,
+    0,
+    0
+   ],
+   "gpiote130_publish_in": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "text": "read (raw values in the saved file: they decide how the MOTION edge can reach a radio-domain timer)"
+ },
+ "dppic133": {
+  "ok": false,
+  "data": {
+   "chen_before": 0,
+   "chen_after_set": 0,
+   "timer130_subscribe_readback": 2147483655
+  },
+  "text": "DPPIC133 ignores this core (as the image's DPPI table suggested): no DPPI task on TIMER130 / SPI130; build on the radio-domain timers"
+ }
+}

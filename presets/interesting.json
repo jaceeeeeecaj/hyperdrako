@@ -1,0 +1,46 @@
+{
+  "ko1_preset": 1,
+  "schema_version": 1,
+  "schema": "d2e1939ce0745368",
+  "settings": {
+    "polling": 4000,
+    "dpi": [
+      "400",
+      "800",
+      "1600",
+      "3200",
+      "6400"
+    ],
+    "dpi-active": 2,
+    "lod-raw": 143,
+    "angle-snap": false,
+    "motion-sync": false,
+    "ripple": false,
+    "hyper": false,
+    "competition": false,
+    "dpi-xy": false,
+    "angle-tune": 0,
+    "sleep": 5,
+    "speed-click": [
+      true,
+      true
+    ],
+    "debounce": {
+      "pre": "default",
+      "post": "default",
+      "plock": "default",
+      "relock": "default"
+    },
+    "fps": "13.3k-b",
+    "lock": false,
+    "lock-lead": 102,
+    "lock-track": false,
+    "click-mode": {
+      "left": "safe",
+      "right": "safe"
+    },
+    "abs": false,
+    "set-down-smoothing": "reduced",
+    "path": "direct"
+  }
+}

@@ -1,0 +1,53 @@
+{
+ "profile": "RXSERVOOFF_RAD",
+ "default_on": false,
+ "image_base": "0x0E0B1000",
+ "stock_sha256": "925ce5288590ddd19a54d6192dcb390aff430c3fe524e3dc1980ca4b31337dcc",
+ "base": "RXABSSOF",
+ "edits_over_rxabssof": [
+  {
+   "address": "0x0E0B80CE",
+   "expected_old_bytes": "0ff0d7ff",
+   "new_bytes": "0ff0e5ff",
+   "reason": "SOF interrupt: the capture, then the shift"
+  },
+  {
+   "address": "0x0E0C5C66",
+   "expected_old_bytes": "01d1",
+   "new_bytes": "00bf",
+   "reason": "link-up: the rate test moves into rs_gate"
+  },
+  {
+   "address": "0x0E0C6330",
+   "expected_old_bytes": "754a0b0e",
+   "new_bytes": "cd800c0e",
+   "reason": "veneer literal: link-up goes through rs_gate"
+  },
+  {
+   "address": "0x0E0B2E2A",
+   "expected_old_bytes": "fff7c1fd",
+   "new_bytes": "15f064f9",
+   "reason": "protocol thread, group 6: the setting, else the stock handler"
+  }
+ ],
+ "tail": {
+  "address": "0x0E0C809C",
+  "bytes": "00b5fff7efff03b443f2000cc5f69a7cdcf85405000a09d0dcf844150144b1f1fa0f01d3a1f1fa01ccf8441503bc00bd48f21d43c2f200331b78802b0ad0402b0ad143f20003c5f69a73d3f8543513f0010f01d0ecf7c0bc704746f60852c2f200325379682b03d0692b41d0eaf752bcd079fa2839d29179012936d843f20003c5f69a730002084300bfc3f8540548f21d43c2f200331b78402bddd199b148f2c233c2f200331b78032bd5d0012bd3d0022bd1d046f61c63c2f200331b78002bcad0ecf789bc002048f2c233c2f20033187048f21c43c2f20033187048f21a43c2f200331870ecf7a3bca3231370704743f20003c5f69a73d3f85435184690711b0ad37148f2c233c2f200331b78137248f21d43c2f200331b78537248f21c43c2f200331b7893727047",
+  "length": 298
+ },
+ "image_sha256": "09ed8eddb53c70be311fc706323f33972fd42e7c4e8036bb726776026a225fda",
+ "image_length": 94662,
+ "labels": {
+  "rs_sof": "0xe0c809c",
+  "rs_y": "0xe0c80c4",
+  "rs_x": "0xe0c80c8",
+  "rs_gate": "0xe0c80cc",
+  "rs_go": "0xe0c80f0",
+  "rs_ret": "0xe0c80f4",
+  "rs_cmd": "0xe0c80f6",
+  "rs_set": "0xe0c810c",
+  "rs_off": "0xe0c8162",
+  "rs_bad": "0xe0c8186",
+  "rs_stat": "0xe0c818c"
+ }
+}

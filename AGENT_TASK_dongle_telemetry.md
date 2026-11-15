@@ -1,5 +1,15 @@
 # AGENT TASK: receiver (dongle) telemetry for the KO-ONE 8K receiver
 
+> **Progress (2026-10-20):** Stage 2 tooling is done and simulator-tested: `ko1 fw --device receiver`
+> (dump / flash / verify / info, protocol taken from the panel source), the `RXCANARY` canary pair, and the
+> bootloader-entry mechanism. Hardware steps and one open recovery risk remain. See `out/dongle_stats_report.md`.
+
+> **Status (2026-10-20):** the receiver is now in scope for functional changes too (`AGENT_TASKS_NEXT.md`,
+> decisions). This task is task 3 there: its gate G2 (flash, verify, recovery) and the canary are the receiver
+> safety gate for every later receiver build, including `AGENT_TASK_wireless_link.md`. Use the shared
+> emulation harness from `AGENT_TASK_test_framework.md` when it exists, and fill in the receiver image
+> profiles (`out/emu_images/`) and kernel API tables as part of Stage 1.
+
 You are working on firmware for the **user's own receiver** (CRDRAKO KO-ONE 8K receiver, USB `373E:006B`,
 bootloader `373E:B06B`). The goal is to count what only the receiver can see on the radio-to-USB path,
 and to let `ko1_cfg.py` read and reset those counters, the same way the mouse-side `ABLODSTATS` build
@@ -23,7 +33,7 @@ hardware**: the human flashes and runs everything.
 
 ## 1. Inputs
 
-* **Required, from the human** (they cannot be downloaded from the sandbox):
+* **Provided** in `official-firmware/`:
   `54H_dongle_Cpuapp_App_v01.09.02.05.hex` and `54H_dongle_Cpurad_App_v01.09.02.05.hex`. The panel lists them
   in `env-models.json` as `Receiver4K8KFWFile_00/01`, folder `TD013`
   (`https://panel.crdrako.com/Config/fwfiles/TD013/<name>`). Record the SHA-256 of both.

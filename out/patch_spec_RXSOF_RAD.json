@@ -1,0 +1,29 @@
+{
+ "profile": "RXSOF_RAD",
+ "image_base": "0x0E0B1000",
+ "stock_sha256": "925ce5288590ddd19a54d6192dcb390aff430c3fe524e3dc1980ca4b31337dcc",
+ "mode": "sofonly",
+ "edits": [
+  {
+   "address": "0x0E0B80CE",
+   "expected_old_bytes": "05232269",
+   "new_bytes": "0ff09fff",
+   "reason": "USB SOF interrupt: capture the SOF-sync timer into CC1 (CC2 = previous), then the displaced movs r3, #5; ldr r2, [r4, #0x10]"
+  },
+  {
+   "address": "0x0E0C563C",
+   "expected_old_bytes": "03640b78284cdbb22370d0f84035dbb20b70",
+   "new_bytes": "d0f84835284c2370d0f844350b7000bf00bf",
+   "reason": "HID sof callback, state 3: prev = CC2 low byte, cur = CC1 low byte (the interrupt's captures) instead of a software capture of CC0"
+  }
+ ],
+ "appended": [
+  {
+   "address": "0x0E0C8010",
+   "bytes": "43f2000cc5f69a7cdcf84435ccf848350123ccf84430052322697047",
+   "length": 28
+  }
+ ],
+ "baseline": "0x23007EE4",
+ "image_length": 94252
+}

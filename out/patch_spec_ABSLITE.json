@@ -1,0 +1,57 @@
+{
+ "profile": "ABSLITE",
+ "image_base": "0x0E067000",
+ "image_size": 150740,
+ "stock_bin_sha256": "b7196dca4c75aa9639e0f0b97f927ca47e6a86d20cfe216c1f5e0fe13a773c21",
+ "edit_count": 4,
+ "byte_count": 24,
+ "expected_write_log_differences": 0,
+ "edits": [
+  {
+   "profile": "ABSLITE",
+   "address": "0x0E070704",
+   "offset": 38660,
+   "expected_old_bytes": "00233b803380d8e7",
+   "new_bytes": "dbe700bf00bf00bf",
+   "encoding": "INSN",
+   "instruction_before": "movs r3, #0",
+   "instruction_after": "b #0xe0706be",
+   "reason": "after a send: no clear, the sums are the totals"
+  },
+  {
+   "profile": "ABSLITE",
+   "address": "0x0E070674",
+   "offset": 38516,
+   "expected_old_bytes": "34883b881c4324b2",
+   "new_bytes": "2c7801e000bf00bf",
+   "encoding": "INSN",
+   "instruction_before": "ldrh r4, [r6]",
+   "instruction_after": "ldrb r4, [r5]",
+   "reason": "send test: the sample's motion flag instead of sums != 0"
+  },
+  {
+   "profile": "ABSLITE",
+   "address": "0x0E070630",
+   "offset": 38448,
+   "expected_old_bytes": "3b803380",
+   "new_bytes": "00bf00bf",
+   "encoding": "INSN",
+   "instruction_before": "strh r3, [r7]",
+   "instruction_after": "nop",
+   "reason": "state 7: keep the totals"
+  },
+  {
+   "profile": "ABSLITE",
+   "address": "0x0E088B06",
+   "offset": 137990,
+   "expected_old_bytes": "bdf90460",
+   "new_bytes": "019e0a20",
+   "encoding": "INSN",
+   "instruction_before": "ldrsh.w r6, [sp, #4]",
+   "instruction_after": "ldr r6, [sp, #4]",
+   "reason": "header 0x0A: ldr r6, [sp, #4]; movs r0, #10"
+  }
+ ],
+ "image_sha256": "c6e0c177956681047b1b0e4fdc4b8eeec3767e783f9d8b6dc21cb39addaabdbf",
+ "abs_lite": true
+}

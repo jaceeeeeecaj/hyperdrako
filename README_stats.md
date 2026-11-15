@@ -127,3 +127,45 @@ handler. They describe the mouse's view: a lost ACK and a lost frame both show a
 * **Counters in the dongle** (bad CRC, duplicates, USB queue): see `AGENT_TASK_dongle_telemetry.md`. It needs
   the v1.09 dongle files and a proven flash and recovery path first.
 * **Meaning of `link_quality`:** the value is copied as is; how the firmware computes it is not decoded.
+
+## Soak logging and the A/B protocol (`ko1 soak`)
+
+`AGENT_TASK_stability.md` tracks glitches and short outages the user sees near full battery (about
+100%-90%). Stock is **not** a clean baseline here -- it may show the same events, just less often -- so
+every comparison between builds is about **event rate**, never "it happened / it didn't". `ko1 soak` is the
+host-side tool for that: it runs for hours unattended and logs what it can see without opening the mouse.
+
+```
+.\ko1 soak run 0 --label discharge1 --build ABLODLOCKDB --interval 5    # 0 = until Ctrl+C
+.\ko1 soak summary work\logs\2026-10-20_ABLODLOCKDB_discharge1
+.\ko1 soak compare --a work\logs\..._stock_*        --b work\logs\..._ABLODLOCKDB_*
+```
+
+Every `--interval` seconds it reads battery % and charge flag, active profile, and -- if the flashed build
+has them -- the `stats` counters and phase-lock status (`README_stats.md` above), all through the existing
+read-only queries (never the bootloader). One row goes to `<stem>.csv`; detected events go to `<stem>.json`:
+
+| Event | How it is told apart from everything else |
+|---|---|
+| `reboot` | An ABLODSTATS counter that only goes up (`ticks`, `slot_ends`, `samples`, `reads_started`, `tx_attempts`) came back much smaller than its last reading, or the `stats`/phase-lock on-off switch went back to its power-up default (counting off, lock on with the default lead) without `ko1 soak` asking for it. Labelled **H**: a 32-bit counter wrapping could in principle look the same, but that needs billions of events on every one of those counters at once, which a few-kHz link will not do inside one soak run. |
+| `link_drop` | A poll got no reply at all, from a receiver that is still on the USB bus. The mouse being asleep or out of range is normal and expected sometimes; only the **rate** across builds says whether this is a bug (`AGENT_TASKS_NEXT.md`, request B). |
+| `receiver_reset` | The receiver's HID node disappeared from the bus and came back -- the host-visible sign of a receiver crash or reset (wired runs: a cable unplug instead). |
+
+`ko1 soak summary` reports, per log, events/hour by kind, events broken down by 5%-wide battery band, and a
+gap-duration histogram for `link_drop` / `receiver_reset`. `ko1 soak compare --a ... --b ...` pools each
+group's logs and adds, per kind: count, rate/hour with a 95% Poisson confidence interval (Byar's
+approximation), and an exact two-sided p-value for "A and B have the same rate" (a conditional binomial /
+E-test on the pooled counts -- no extra dependency). Run the same total hours on each build before trusting a
+difference; one clean run proves nothing when stock itself is not clean.
+
+**Test plan for the human** (also listed in `AGENT_TASK_stability.md`):
+1. Charge to 100%, unplug, start `ko1 soak run 0 --label discharge1 --build <name>`.
+2. Let it run down to about 85% under normal use (or a scripted mouse-move load).
+3. Repeat with the same profile/settings on stock (or `AB`), `ABLODLOCKDB`, and later the crash-capture build,
+   aiming for similar total hours per build.
+4. After a glitch, note what it looked like (freeze, dongle % gone, reconnect sound) -- `ko1 soak` logs the
+   event independently, so the two can be cross-checked.
+5. Send the `work/logs/` files; `ko1 soak compare` turns them into a rate comparison.
+
+Status: built and tested against the simulated device (`tests/test_ko1.py`, `fake_hid.py`). **Not yet run on
+a mouse.** It never writes to the mouse beyond the read-only queries above, and never touches the bootloader.

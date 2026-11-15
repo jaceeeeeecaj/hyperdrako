@@ -112,6 +112,7 @@ def main():
     stock_p, patched_p, spec_p = sys.argv[1:4]
     spec = json.load(open(spec_p))
     S, P = HexFile(stock_p), HexFile(patched_p)
+    app = [(int(a['address'], 16), bytes.fromhex(a['bytes'])) for a in spec.get('appended', [])]
     results = []
     def gate(name, ok, detail): results.append((name, ok, detail)); return ok
 
@@ -119,13 +120,20 @@ def main():
     gate('G3 hex: all records parse with valid checksums', not P.bad,
          'bad records: %s' % (P.bad[:5] if P.bad else 'none'))
     # ---- G3b: record layout identical to stock
-    gate('G3 hex: record layout (count/addr/type) identical to stock',
-         S.layout() == P.layout(),
-         '%d records both sides' % len(P.records) if S.layout() == P.layout() else 'LAYOUT DIFFERS')
+    if app:
+        sl, pl = S.layout(), P.layout()
+        n_new = len(pl) - len(sl)
+        ok = (n_new > 0 and pl[:len(sl) - 1] == sl[:-1] and pl[-1] == sl[-1]
+              and all(t in (0, 4) for _, _, t, _ in pl[len(sl) - 1:-1]))
+        gate('G3 hex: stock record layout unchanged; %d new data record(s) behind the image end before the EOF record' % n_new, ok, '')
+    else:
+        gate('G3 hex: record layout (count/addr/type) identical to stock',
+             S.layout() == P.layout(),
+             '%d records both sides' % len(P.records) if S.layout() == P.layout() else 'LAYOUT DIFFERS')
     # ---- G3c: type-04/05 records identical
     t45s = [(t, d) for _, _, _, t, d, _, _, _ in S.records if t in (4, 5)]
     t45p = [(t, d) for _, _, _, t, d, _, _, _ in P.records if t in (4, 5)]
-    gate('G3 hex: type-04/05 extended-address + start records identical', t45s == t45p,
+    gate('G3 hex: type-04/05 extended-address + start records identical', t45s == t45p[:len(t45s)] and (len(t45p) == len(t45s) or bool(app)),
          '%s' % ([(t, d.hex().upper()) for t, d in t45p]))
     # ---- G3d: CRLF + uppercase preserved
     crlf = all(t == b'\r' for _, _, _, _, _, _, _, t in P.records)
@@ -133,7 +141,14 @@ def main():
     gate('G3 hex: CRLF line endings and uppercase hex preserved', crlf and upper,
          'crlf=%s uppercase=%s' % (crlf, upper))
     # ---- G3e: text diff touches only lines carrying patched bytes
-    changed = [i for i, (a, b) in enumerate(zip(S.lines, P.lines)) if a != b]
+    if app:                                           # compare up to the stock EOF record; what follows must be the new records, then the stock tail
+        eof = max(i for i, ln in enumerate(S.lines) if ln.rstrip(b'\r').startswith(b':00000001FF'.lower()) or ln.rstrip(b'\r').upper().startswith(b':00000001FF'))
+        k = len(P.lines) - len(S.lines)
+        tail_ok = P.lines[eof + k:] == S.lines[eof:]
+        changed = [i for i, (a, b) in enumerate(zip(S.lines[:eof], P.lines[:eof])) if a != b]
+    else:
+        tail_ok = True
+        changed = [i for i, (a, b) in enumerate(zip(S.lines, P.lines)) if a != b]
     exp_lines = set()
     edit_bytes = {}
     for e in spec['edits']:
@@ -148,15 +163,25 @@ def main():
         base = (upper_ << 16) | addr
         if any(base + k in edit_bytes for k in range(c)): exp_lines.add(n - 1)
     gate('G3 hex: text diff shows only the lines containing patched bytes',
-         set(changed) == exp_lines,
+         set(changed) == exp_lines and tail_ok,
          '%d changed line(s); expected %d' % (len(changed), len(exp_lines)))
-    gate('G3 hex: file size unchanged', len(S.raw) == len(P.raw),
-         '%d vs %d bytes' % (len(S.raw), len(P.raw)))
+    if app:
+        gate('G3 hex: file grows by the new records only', len(P.raw) > len(S.raw) and tail_ok, '%d -> %d bytes' % (len(S.raw), len(P.raw)))
+    else:
+        gate('G3 hex: file size unchanged', len(S.raw) == len(P.raw),
+             '%d vs %d bytes' % (len(S.raw), len(P.raw)))
 
     # ---- G1: byte diff
     slo, sbin = S.contiguous(); plo, pbin = P.contiguous()
     gate('G1 byte: same start address', slo == plo, '0x%08X vs 0x%08X' % (slo, plo))
-    gate('G1 byte: same image size', len(sbin) == len(pbin), '%d vs %d' % (len(sbin), len(pbin)))
+    if app:
+        want_tail = bytearray()
+        for a, b in sorted(app):
+            want_tail += b'\xff' * (a - (slo + len(sbin)) - len(want_tail)) + b
+        gate('G1 byte: behind the stock end: 0xFF fill, then exactly the spec\'s appended bytes',
+             pbin[len(sbin):] == bytes(want_tail), '%d bytes appended' % len(want_tail))
+    else:
+        gate('G1 byte: same image size', len(sbin) == len(pbin), '%d vs %d' % (len(sbin), len(pbin)))
     diff = {slo + i for i in range(min(len(sbin), len(pbin))) if sbin[i] != pbin[i]}
     gate('G1 byte: differing bytes are exactly the spec bytes',
          diff == set(edit_bytes), '%d differ, %d in spec' % (len(diff), len(edit_bytes)))
@@ -164,8 +189,11 @@ def main():
     newok = all(pbin[a - plo] == n for a, (o, n) in edit_bytes.items())
     gate('G1 byte: every edit has the spec\'s expected_old_bytes in stock', oldok, '')
     gate('G1 byte: every edit has the spec\'s new_bytes in patched', newok, '')
-    gate('G1 byte: gaps unchanged (same set of undefined addresses)',
-         set(S.mem) == set(P.mem), '%d vs %d defined bytes' % (len(S.mem), len(P.mem)))
+    if app:
+        gate('G1 byte: no byte of the stock image became undefined', set(S.mem) <= set(P.mem), '%d vs %d defined bytes' % (len(S.mem), len(P.mem)))
+    else:
+        gate('G1 byte: gaps unchanged (same set of undefined addresses)',
+             set(S.mem) == set(P.mem), '%d vs %d defined bytes' % (len(S.mem), len(P.mem)))
 
     # ---- G2: instruction diff
     import capstone

@@ -1,4 +1,25 @@
+# hyperdrako: sources, specs, docs and the published builds are tracked; whatever a run or a machine makes is not.
+
+# local environment
+.ko1-env
+.ko1-venv/
+# written by build.py / the panel build image (ko1_version.write_build_info): the commit of a copy without git
+BUILD_INFO
+
+# build output and caches
+build
 dist/*
 !dist/ko1.exe
-.ko1-env
-build
+__pycache__/
+*.pyc
+*.hex
+out/archive/*
+
+# device data and measurement runs (local to the machine they were taken on)
+backups/
+e2e_results/*
+/edgeprobe*.json
+/fine-corr.json
+
+# media
+*.mp4

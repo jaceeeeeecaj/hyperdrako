@@ -21,6 +21,9 @@ Resets    : reset-settings (the panel's factory reset), reset-profile N - both a
 Never sent: bootloader/firmware-update commands (group 0 cmd 0x00 sub 0xB0 enters the bootloader).
 """
 import argparse
+import json
+import os
+import struct
 import sys
 import time
 
@@ -285,8 +288,8 @@ class Mouse:
         return self.l.xfer(pkt(self.t, 1, 1, 0x96, self.profile))[6]
 
     # ---- telemetry (ABLODSTATS firmware): GET 0x96 with length 2 reads 16-byte pages of counters
-    def _stats_req(self, page, tries=3):
-        want = 1 if page >= 0x80 else STATS_PAGE
+    def _stats_req(self, page, tries=3, command=False):
+        want = 1 if page >= 0x80 or command else STATS_PAGE      # (commands answer with one byte; the click build's fine lead is a low code)
         for _ in range(tries):                 # over the radio a stale/odd reply can slip through once
             n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, page))
             if n[3] == want:
@@ -316,12 +319,379 @@ class Mouse:
         """Sensor-read phase lock on/off (on after every power-up). Returns the new state."""
         return bool(self._stats_req(0xFC if on else 0xFB)[6])
 
+    def lock_track(self, on=None):
+        """Idle tracking: keep the read phase pinned to the radio slots while the mouse is still. The click build
+        (ABLODLOCKDBTRACKCLICK[RX]) saves the setting with the other mouse settings (on in a fresh image); ABLODLOCKDBTRACK keeps
+        it live only (off after power-up). on=None asks. Returns the state."""
+        sw = self.lock_switches()
+        if sw is not None:
+            if on is not None and self._stats_req(0xF9 if on else 0xF8)[6] != int(bool(on)):
+                raise CfgError("the mouse did not confirm the idle-tracking setting")
+            return self.lock_switches()[0]
+        try:
+            r = self._stats_req(0xF7 if on is None else (0xF9 if on else 0xF8))[6]
+        except CfgError:
+            r = None
+        if r not in (0, 1):
+            raise CfgError("the mouse did not answer the idle-tracking command: it is not running ABLODLOCKDBTRACK")
+        return bool(r)
+
+    def abs_positions(self, on=None):
+        """Absolute positions (ABLODLOCKDBTRACKCLICK[RX], saved with the other settings, on by default in a fresh settings block): the mouse sends running totals of dx and dy
+        (header bit 3 set) and the receiver (RXABS) turns them into deltas, so a lost frame costs no counts. **Only turn it on after flashing
+        patched_RXABS_RAD.hex to the receiver**: a stock receiver reads the totals as deltas. on=None asks. Returns the state."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if on is not None and self._stats_req(0xEC if on else 0xED, command=True)[6] != int(bool(on)):
+            raise CfgError("the mouse did not confirm the absolute-position setting")
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 0x20:
+            raise CfgError("the mouse did not answer the status query")
+        return bool(n[8] & 0x40)
+
+    def motion_path(self, direct=None):
+        """The motion callback's path (click builds with the path setting, saved with the other settings, `thread` by default): "thread" = stock, the read-timer interrupt
+        gives a semaphore and a thread runs the callback; "direct" = the interrupt runs the callback itself (wireless only; wired mode keeps the thread). Measured with the
+        LAT build: the read-to-callback time falls from a mean of 65 us with a long tail to 46 us. direct=None asks. Returns "thread" or "direct"."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if direct is not None and self._stats_req(0xE9 if direct else 0xE8, command=True)[6] != int(bool(direct)):
+            raise CfgError("the mouse did not confirm the path setting: it is not running a build that has it (flash the current patched_ABLODLOCKDBTRACKCLICK[RX].hex)")
+        r = self._stats_req(0xE7, command=True)[6]
+        if r not in (0, 1):
+            raise CfgError("the mouse did not answer the path query: it is not running a build that has the path setting")
+        return "direct" if r else "thread"
+
+    def set_down_smoothing(self, reduced=None):
+        """Set-down smoothing (ABLODLOCKDBTRACKCLICK[RX], saved, reduced by default in a fresh settings block): "reduced" makes the 2 kHz and up sensor scripts write 0x02 instead of
+        0x90 to sensor page 0x0C reg 0x4D, the shorter set-down window the 1 kHz script already uses. The new value is also written to the running
+        sensor (the scripts only run again on a mode or DPI change). reduced=None asks. Returns the state."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if reduced is not None:
+            if self._stats_req(0xEB if reduced else 0xEA, command=True)[6] != int(bool(reduced)):
+                raise CfgError("the mouse did not confirm the set-down smoothing setting")
+            if (self.polling() or 0) >= 2000:                  # (1 kHz and below: the script already writes 0x02, whatever the setting)
+                self.poke(0x0C, 0x4D, 0x02 if reduced else 0x90)
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 0x20:
+            raise CfgError("the mouse did not answer the status query")
+        return bool(n[8] & 0x80)
+
+    def sync_counters(self, reset=False):
+        """The dongle's slot-grid correction frames (`0xAA` in the ACK) as the mouse received them (diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX]): {total, c40, c50, big, other, last}
+        (16-bit, wrapping; `big` is a byte of 100 or more, the stock 200 - d corrections). reset=True zeroes the counters first."""
+        def one(k):
+            for _ in range(4):                 # over the radio a stale/odd reply can slip through (as with the other requests)
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the sync counters. Either it is not running a build that has them (the diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX]; the "
+                           "main click build does not count), or it has gone to sleep or low-rate idle: move it and retry.")
+        if reset:
+            one(6)
+        return dict(zip(SYNC_FIELDS, (one(k) for k in range(6))))
+
+    def chan_counters(self, reset=False):
+        """Per-channel counters of the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]: {ack: [5], miss: [5], table: [5 channel values], freq: low byte of the radio's
+        FREQUENCY register}. ack / miss count slots (16-bit, wrapping) against the position 0..4 in the hop table the dongle gave the mouse; a channel value is MHz above 2400.
+        reset=True zeroes the counters first."""
+        def one(k):
+            for _ in range(4):
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the channel counters. Either it is not running a build that has them (the diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]; "
+                           "the main click build does not count), or it has gone to sleep or low-rate idle: move it and retry.")
+        if reset:
+            one(13)
+        v = [one(k) for k in range(13)]
+        return {"ack": v[:5], "miss": v[5:10], "table": [v[10] & 0xFF, v[10] >> 8, v[11] & 0xFF, v[11] >> 8, v[12] & 0xFF], "freq": v[12] >> 8}
+
+    def sens_counters(self, reset=False):
+        """The sensor trace counters of the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX]: the 104 bytes at STATS + 16, read as 52 u16 (one HID request each). reset=True zeroes them first."""
+        def one(k):
+            for _ in range(4):
+                n = self.l.xfer(pkt(self.t, 4, 1, 0x96, self.profile, k, 0, 0))
+                if n[3] == 3 and n[8] == k:
+                    return n[6] | n[7] << 8
+                time.sleep(0.05)
+            raise CfgError("the mouse did not return the sensor counters. Either it is not running the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX] "
+                           "(`ko1 install mouse --build sens`), or it has gone to sleep: move it and retry.")
+        if reset:
+            one(0xFE)
+        words = [one(k) for k in range(52)]
+        # the 52 reads take seconds: if the mouse lifted or landed meanwhile the totals and the event times do not belong together; the two event counters read again tell
+        self.sens_torn = (one(10), one(11)) != (words[10], words[11])
+        return struct.pack("<52H", *words)
+
+    def _lat(self, k):
+        for _ in range(4):                 # over the radio a stale/odd reply can slip through
+            n = self.l.xfer(pkt(self.t, 5, 1, 0x96, self.profile, k, 0, 0, 0))
+            if n[3] == 3 and n[8] == k:
+                return n[6] | n[7] << 8
+            time.sleep(0.05)
+        raise CfgError("the mouse did not return the latency log. Either it is not running the diagnostic build ABLODLOCKDBTRACKCLICKLAT[RX], "
+                       "or it has gone to sleep or low-rate idle: move it and retry.")
+
+    def lat_hist(self, reset=False):
+        """The read-to-queue latency histograms of the diagnostic build ABLODLOCKDBTRACKCLICKLAT[RX]: {A, B, C, T: [12 counts of 10 us, the last >= 110 us]}.
+        A = the SPI read and decode in the read-timer interrupt, B = the semaphore to the motion callback (the thread hop), C = the callback's own work, T = all of it.
+        reset=True zeroes them first."""
+        if reset:
+            self._lat(48)
+        v = [self._lat(k) for k in range(48)]
+        return {name: v[12 * i:12 * i + 12] for i, name in enumerate("ABCT")}
+
+    def lat_path(self, path=None):
+        """The motion callback's path (diagnostic build only, RAM only, `thread` after every power-up): "thread" = stock (the semaphore wakes the thread), "direct" =
+        the decode step in the read-timer interrupt calls the callback itself (wireless only). path=None asks. Returns the path now."""
+        if path is not None:
+            self._lat(51 if path == "direct" else 50)
+        return "direct" if self._lat(49) == 1 else "thread"
+
+    def click_mode(self, button="both", mode=None):
+        """Two-contact click mode of the left and right button (ABLODLOCKDBTRACKCLICK[RX]): "stock" (the firmware's own click, taken
+        when the leaf reaches the bottom contact plus its debounce), "fast" (when the leaf leaves the top contact) or "safe" (when the
+        leaf has left the top contact and reached the bottom one; released when it is back on top and off the bottom). Saved with the
+        other mouse settings. `button` is "left", "right" or "both". mode=None asks. Returns (left mode, right mode) as names."""
+        sw = self.lock_switches()
+        if sw is None:
+            raise CfgError("the mouse did not answer the click-mode command: it is not running ABLODLOCKDBTRACKCLICK")
+        if mode is not None:
+            want = CLICK_MODES.index(mode)
+            base = {"left": 0xE0, "right": 0xE4, "both": 0xF0}[button]
+            if self._stats_req(base + want)[6] != want:
+                raise CfgError("the mouse did not confirm the click mode")
+            sw = self.lock_switches()
+        return CLICK_MODES[sw[1]], CLICK_MODES[sw[2]]
+
+    def click_reset(self):
+        """Back to the click build's defaults (saved): lead 80 us, idle tracking on, stock clicks, reduced set-down smoothing, direct motion path, absolute positions on."""
+        if self.lock_switches() is None:
+            raise CfgError("the mouse did not answer: it is not running ABLODLOCKDBTRACKCLICK")
+        if self._stats_req(0xEF)[6] != 1:
+            raise CfgError("the mouse did not confirm the reset")
+
+    # ---- radio-slot logger (ABLODLOCKDBRADIOLOG, a diagnostic build)
+    def _rl_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the radio-logger command: it is not running ABLODLOCKDBRADIOLOG "
+                       "(`ko1 patch ABLODLOCKDBRADIOLOG ...`)")
+
+    def radiolog_start(self):
+        """Clear the block and start logging the slot grid (the phase lock stays out of the way while it runs)."""
+        if self._rl_req(0xD0, 1)[6] != 1:
+            raise CfgError("the radio logger did not start")
+
+    def radiolog_stop(self):
+        self._rl_req(0xD1, 1)
+
+    def radiolog_read(self):
+        """The logger block (RL_BYTES bytes), read three at a time with the same single-try / two-reads-agree rule as pinlog_read."""
+        last = None
+        for _ in range(8):
+            try:
+                self._rl_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < RL_BYTES:
+                    out += bytes(self._rl_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:RL_BYTES])
+            if out == last:
+                return out
+            last = out
+        raise CfgError("the radio log could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
+
+    # ---- dongle timing log (receiver build RXTIMELOG, out/rx_timelog_patch.py): target 0, group 6, cmds 0x60..0x64, answered by the receiver itself; the mouse is not involved
+    def _tl_req(self, cmd, *args):
+        try:
+            return self.l.xfer(pkt(0, max(1, len(args)), 6, cmd, *args), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer the timing-log command: it is not running RXTIMELOG (`ko1 patch RXTIMELOG ...`), or the log was read past its end") from None
+
+    # ---- the stock servo at 4 kHz (receiver build RXSERVO, out/rx_servo_patch.py): target 0, group 6, cmds 0x68, 0x69
+    def _rs_req(self, cmd, *args):
+        try:
+            return self.l.xfer(pkt(0, max(1, len(args)), 6, cmd, *args), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: it is not running RXSERVO (`ko1 patch RXSERVO ...`)") from None
+
+    def rxservo_set(self, on, shift=0):
+        """shift in us, band later (+) or earlier (-), -30..30. Held in the timer: lost at power-off, then the build's default applies (on in RXSERVO, off in RXSERVOOFF)."""
+        if not -30 <= shift <= 30:
+            raise CfgError("shift is limited to -30..30 us: the measured cliff is close")
+        self._rs_req(0x68, 1 if on else 0, shift % 250)
+
+    def rxservo_status(self):
+        n = self._rs_req(0x69)
+        return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
+
+    def rxservo_fine(self, setpoint, adaptive=False, measure=False):
+        """The fine servo's set point in d units, 15..50, or 0 for off (receiver build RXFINE). Held in the timer: lost at power-off. `rxservo_set` also turns it off.
+        adaptive (v9): the dongle then moves the set point itself, 1 us at a time, toward 125 + poll position - processing p99.9 - 8 us, within 15..50 (4 kHz) / 15..40 (8 kHz); `setpoint` is where it starts."""
+        if setpoint and not 15 <= setpoint <= 50:
+            raise CfgError("the set point is limited to 15..50 (d units): lower does not hold, and higher is too near the miss cliff, README_rxfine.md")
+        try:
+            self.l.xfer(pkt(0, 1, 6, 0x6A, setpoint, int(bool(adaptive)), int(bool(measure))), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver refused: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`), or the servo has a shift (`ko1 cfg rxservo on`, then set this)") from None
+
+    def rxservo_fine_status(self):
+        """v8 status (out/rx_fine_patch.py): the estimator's RAM block as the dongle holds it, plus the link-up count, the radio channel and stock's correction byte and pending flag."""
+        try:
+            n = self.l.xfer(pkt(0, 1, 6, 0x6B), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`)") from None
+        (magic, phi, shadow, acc, state, run, jump, last_d, last_e, n_rej, n_sof, n_corr, n_jump, n_move, n_bypass, _) = struct.unpack("<IHHiBBBBhHHHHHHH", bytes(n[8:40]))
+        return {"setpoint": n[6], "magic_ok": bool(n[7]), "state": {1: "acquiring", 2: "locked", 3: "stretch in flight"}.get(state, f"? {state}"),
+                "phi_us": round(phi / 256, 2), "shadow_us": round(shadow / 256, 2), "run": run, "integrator": acc, "last_d": last_d, "last_error_us": round(last_e / 256, 2), "jump_byte": jump,
+                "rejected": n_rej, "sof_unusable": n_sof, "corrections": n_corr, "jumps": n_jump, "moves": n_move, "evaluations": n_bypass,       # 16-bit counters, wrapping
+                "link_ups": n[40] & 3, "channel": n[41], "last_byte": n[42], "pending": n[43], "switched_off": bool(n[44] & 1), **self._fine_stages()}       # switched_off: `fine off` since power-up, so the on-by-default setup will not come back until a replug
+
+    def _fine_stages(self):
+        """v9 (cmd 0x6C): the stage measurement. Processing = the frame's evaluation to the mouse's endpoint armed (p99.9 tracked, histogram); poll = where the host takes it after the SOF (median).
+        Empty on an older dongle (it does not answer 0x6C)."""
+        try:
+            n = self.l.xfer(pkt(0, 1, 6, 0x6C), rounds=3, poll=5)
+        except CfgError:
+            return {}
+        pq, cq, ad, tgt, n_arm, n_coll, n_big, upd, meas, _, *hist = struct.unpack("<IiBBHHHHBB6H", bytes(n[8:40]))
+        return {"adaptive": bool(ad), "measure": bool(meas or ad), "target": tgt, "processing_p999_us": round(pq / 65536, 2), "poll_us": round(cq / 65536, 2), "reports": n_arm, "collects": n_coll, "waited_behind": n_big,
+                "processing_hist": dict(zip(("<30", "30-40", "40-50", "50-60", "60-80", ">=80"), hist))}
+
+    def rxlog_start(self, mask=None, div=1):
+        """Clear the block and log; the log stops by itself when the block is full. Run `rxlog_probe` first: the block's RAM is not proven free."""
+        self._tl_req(0x60, TL_MASK if mask is None else mask, div)
+
+    def rxlog_stop(self):
+        self._tl_req(0x61)
+
+    def rxlog_status(self):
+        n = self._tl_req(0x62)
+        return {"records": struct.unpack_from("<I", bytes(n[6:10]))[0], "mask": n[10], "div": n[11], "free_timer": n[12], "running": n[13] == 0, "sof_state": n[14], "rate_code": n[15]}
+
+    def rxlog_probe(self):
+        n = self._tl_req(0x64)
+        return struct.unpack_from("<II", bytes(n[6:14]))
+
+    def rxlog_read(self, count):
+        """Words of the log, in order; 14 per request."""
+        out = []
+        for i in range(0, count, TL_PER_READ):
+            at = min(i, TL_RECORDS - TL_PER_READ)
+            n = self._tl_req(0x63, at & 0xFF, at >> 8)
+            out += list(struct.unpack_from(f"<{TL_PER_READ}I", bytes(n[8:8 + 4 * TL_PER_READ])))[i - at:]
+        return out[:count]
+
+    # ---- button-pin logger (ABLODLOCKDBPINLOG, a diagnostic build)
+    def _pl_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the pin-logger command: it is not running ABLODLOCKDBPINLOG "
+                       "(`ko1 patch ABLODLOCKDBPINLOG ...`)")
+
+    def pinlog_start(self):
+        """Clear the ring and start logging changes of the 12 button-record pins."""
+        if self._pl_req(0xD0, 1)[6] != 1:
+            raise CfgError("the pin logger did not start")
+
+    def pinlog_stop(self):
+        self._pl_req(0xD1, 1)
+
+    def pinlog_read(self):
+        """The control bytes and the ring (PL_BYTES bytes), read three at a time. A request that is repeated after a lost reply
+        would move the firmware's read pointer twice and shift every byte after it, so each request is tried once and the whole read
+        starts again on a failure; two reads in a row must agree."""
+        last = None
+        for _ in range(8):
+            try:
+                self._pl_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < PL_BYTES:
+                    out += bytes(self._pl_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:PL_BYTES])
+            if out == last:
+                return out
+            last = out
+        raise CfgError("the pin log could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
+
+    def pinlog_dump_cfg(self):
+        """Stop logging and read the PIN_CNF word of each of the 12 pins: {pin name: value}."""
+        self._pl_req(0xD2, 1)
+        raw = self.pinlog_read()
+        cfg = {PL_NAMES[i]: int.from_bytes(raw[PL_RING_AT + 4 * i:PL_RING_AT + 4 * i + 4], "little") for i in range(len(PL_NAMES))}
+        return cfg
+
+    # ---- pin scan (ABLODLOCKDBPINSCAN, a diagnostic build)
+    def _ps_req(self, code, want, tries=3):
+        n = None
+        for _ in range(tries):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                return n
+            time.sleep(0.05)
+        raise CfgError("the mouse did not answer the pin-scan command: it is not running ABLODLOCKDBPINSCAN "
+                       "(`ko1 install mouse --build pinscan`)")
+
+    def pinscan_start(self, mode=1):
+        """Restore what an earlier scan touched, clear the counters and start. mode 0: read only; 1: also connect the input buffer of every
+        untouched pin (PIN_CNF at its reset value) while scanning; 2: the same with the pull-up on. Returns the number of pins it connected.
+        A repeated start is harmless (it restores first), so the request may be retried."""
+        n = self._ps_req({0: 0xD7, 1: 0xD3, 2: 0xD4}[mode], 1)[6]
+        blk = self.pinscan_read(PS_CNT, PS_STABLE)          # (while counting, only the control bytes and the connected masks hold still)
+        touched = len(pinscan_connected(blk))
+        if blk[0] != 1 or blk[1] != mode or touched != n:
+            raise CfgError("the pin scan did not start as asked: the mouse is probably not running ABLODLOCKDBPINSCAN "
+                           "(`ko1 install mouse --build pinscan`)")
+        return n
+
+    def pinscan_stop(self):
+        """Stop counting and put every pin the scan connected back to its reset configuration (the counts stay readable)."""
+        self._ps_req(0xD1, 1)
+
+    def pinscan_read(self, nbytes=None, stable=None):
+        """The first `nbytes` of the scan's block, read three at a time with the same single-try / two-reads-agree rule as pinlog_read. While the
+        scan is counting, the tick count, the levels and the counters move between two reads: pass `stable` (the byte indices that must
+        agree) to read the parts that hold still."""
+        nbytes = nbytes or PS_BYTES
+        last = None
+        for _ in range(8):
+            try:
+                self._ps_req(0xD6, 1, tries=1)
+                out = bytearray()
+                while len(out) < nbytes:
+                    out += bytes(self._ps_req(0xD5, 3, tries=1)[6:9])
+            except CfgError:
+                continue
+            out = bytes(out[:nbytes])
+            if last is not None and all(out[i] == last[i] for i in (stable if stable is not None else range(nbytes))):
+                return out
+            last = out
+        raise CfgError("the pin scan could not be read consistently (the link keeps dropping replies); try again, or use the USB cable")
+
     def lock_persistence(self):
         """How long lock settings last on this build: DB builds without stats save them."""
         try:
             self._db_req(0xC8, tries=1)
         except CfgError:
             return "back to on / 80 us after power-up"
+        if self.lock_switches() is not None:                 # (the click build has no stats pages: code 0 would set the lead)
+            return "saved on the mouse"
         try:
             self._stats_req(0, tries=1)
         except CfgError:
@@ -333,15 +703,263 @@ class Mouse:
         n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
         if n[3] != 3:
             raise CfgError("the mouse did not answer the lock query: it is not running ABLODLOCK or ABLODSTATS")
-        return bool(n[6]), n[7] | n[8] << 8
+        return bool(n[6]), n[7] | (n[8] << 8 if not n[8] & 0x20 else 0)       # (byte 8 holds the switches in the click build)
+
+    def plock_counters(self):
+        """The lean phase lock's counters (ABLODSDSPLOCK[PATH]): {corrections, faults, parity} (16-bit corrections / parity retries, 8-bit faults, wrapping; zero at power-up).
+        corrections: timer clears that moved the read phase; parity: full paths that met the slot end R/2 away and retried at the next one; faults: captures that never landed or counts past the period."""
+        a = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF5))
+        b = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF4))
+        if a[3] != 3 or b[3] != 3:
+            raise CfgError("the mouse did not answer the lean-lock counter query: it is not running a build with the plock module")
+        out = {"corrections": a[7] | a[8] << 8, "faults": a[6], "parity": b[7] | b[8] << 8}
+        c = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF2))
+        if c[3] == 3:                                      # builds with the self-calibration: the learned offset and the outlier filter
+            s8 = lambda v: v - 256 if v > 127 else v
+            out.update({"expected": s8(b[6]), "outlier_pending": s8(c[6]), "outliers_skipped": c[7] | c[8] << 8})
+        return out
+
+    PLOCK_MODES = {0x52: ("entry", "after"), 0x53: ("entry", "measure", "learn"), 0x54: ("entry", "measure")}   # by the query's marker: switch, diagnostic, frequency-lock builds
+
+    def plock_ref(self, value=None):
+        """The lean lock's mode (builds after 2026-11-05), live, not saved, 'entry' at power-up. Diagnostic builds: 'entry' (measured at interrupt entry,
+        offset from the clear capture), 'measure' (check and log, never clear), 'learn' (the first check after a clear sets the offset). The first switch
+        build had 'entry' / 'after' instead. value sets it first. Returns the current one."""
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        if n[3] != 3 or n[7] not in self.PLOCK_MODES:
+            raise CfgError("the mouse did not answer the mode query: it is not running a plock build with the switch (rebuild after 2026-11-05)")
+        modes = self.PLOCK_MODES[n[7]]
+        if value is not None:
+            if value not in modes:
+                raise CfgError(f"this build's modes are {', '.join(modes)}")
+            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, (0xF1, 0xF0, 0xEE)[modes.index(value)]))     # (0xEE: learn, diagnostic build only)
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        return modes[n[6]] if n[6] < len(modes) else f"unknown ({n[6]})"
+
+    def plock_trim(self):
+        """The frequency lock's period trim (builds with marker 'T'): ticks of 1/16 us per read period (signed, fractional), or None on other builds."""
+        q = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        if q[3] != 3 or q[7] != 0x54:
+            return None
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xED))
+        return struct.unpack("<h", bytes(n[7:9]))[0] / 256
+
+    def plock_clock(self, value=None):
+        """The read timer's 16 MHz source (frequency-lock builds after 2026-11-05): 'xtal' asks the fll16m driver for 30 ppm (bypass from HFXO, which then
+        stays on), 'fll' gives it back (open loop, the stock state). Live, not saved. Returns {state: 'xtal' | 'fll' | 'refused (err)', done: bool, result}."""
+        if value is not None:
+            self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, {"xtal": 0xEB, "fll": 0xEA}[value]))
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEC))
+        if n[3] != 3:
+            raise CfgError("the mouse did not answer the clock query: it is not running a plock build with the clock command (rebuild after 2026-11-05)")
+        st = n[6] - 256 if n[6] > 127 else n[6]
+        return {"state": "xtal" if st == 1 else "fll" if st == 0 else f"refused ({st})", "done": st != 1 or (n[7] & 3) == 0,
+                "result": n[8] - 256 if n[8] > 127 else n[8]}
+
+    RLOCK_FIELDS = (("locked", 0, 1), ("off", 1, 1), ("lead_set", 2, 2), ("period", 4, 2), ("slot", 6, 2), ("build_at", 8, 2), ("neg_room", 10, 2), ("blank", 12, 1),
+                    ("hold_run", 13, 1), ("corr_run", 14, 1), ("ticks_per_ms", 15, 1), ("corrections", 16, 2), ("holdovers", 18, 2), ("faults", 20, 2), ("handovers", 22, 2),
+                    ("last_correction", 24, 2), ("poll", 26, 1), ("armed", 27, 1), ("late", 28, 2), ("max_entry", 30, 2))
+
+    def rlock_status(self):
+        """The rlock module's status block (out/rlock_patch.py, STATS + 148..179): state, the timing in effect and the 16-bit counters (wrapping).
+        corrections: periods lengthened or shortened by a measured grid move (about the dongle's stretch rate); holdovers: reads with no frame-build
+        capture since the read before; faults: hand-backs to the stock timer (8 holdovers in a row, a rate change, 32 corrections in a row);
+        handovers: times the read moved onto TIMER021; late: reads whose handler started at or after their frame build (entry delay >= lead: the
+        read missed that build); max_entry: the largest entry delay since power-up, us. Builds before 2026-11-13 evening return plock's bytes (0)
+        for the last two."""
+        raw = b""
+        for code in (0xDE, 0xDF):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] != 16:
+                raise CfgError("the mouse did not answer the rlock status query: it is not running a build with the rlock module")
+            raw += bytes(n[6:22])
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RLOCK_FIELDS}
+        d["last_correction"] -= 65536 if d["last_correction"] > 32767 else 0
+        d["lead"] = 2 * d["build_at"] if d["locked"] else d["lead_set"] or None        # (unlocked with no live lead: the build's rlock.lead)
+        return d
+
+    def motion_edge(self, code):
+        """The motion-edge detector's commands through rlock's GET 0x96 handler (out/modbuild.py MotionEdge, out/rlock_patch.py ME_*): 0xD0..0xD4 the
+        80-byte block in 16-byte chunks, 0xD8 start a snapshot, 0xD9 stop. -> the reply bytes. A build without the module answers a chunk with the
+        stock 1-byte reply, which is refused here."""
+        want = 16 if 0xD0 <= code <= 0xD7 else 1
+        for _ in range(4):                                 # (a reply of another 0x96 request, e.g. a panel polling SQUAL, can arrive instead: ask again)
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, code))
+            if n[3] == want:
+                break
+            time.sleep(0.03)
+        if n[3] != want:
+            raise CfgError(f"the mouse did not answer the motion-edge command {code:#x} (reply length {n[3]}, want {want}; bytes {bytes(n[3:12]).hex(' ')}): "
+                           "it is not running a build with the motion-edge module (`--mouse-features=...,rlock,path,eager-wake,motion-edge`; the "
+                           "built file's name contains MEDG). If it is, close any other program talking to the mouse (the web panel, the vendor app) and try again")
+        return bytes(n[6:6 + want])
+
+    def motion_diag(self):
+        """The detector's diagnostics (builds from 2026-11-14 evening: None before): GPIOTE interrupts through eager-wake's wrapper, reads (mode on) that
+        saw the MOTION pin low / high (u16, wrapping), and the live registers: eager-wake's channel (0 none yet, 0xFF none free, else ch + 1), its idle
+        count, the MOTION level now, the layout marker, INTENSET (this core's group), the channel's CONFIG and EVENTS_IN."""
+        try:
+            d, r = self.motion_edge(0xD5), self.motion_edge(0xD7)
+        except CfgError:
+            return None
+        if r[3] not in (0x91, 0x92):
+            return None
+        nv, plo, phi = struct.unpack_from("<HHH", d, 0)
+        inten, cfg, evt = struct.unpack_from("<III", r, 4)
+        out = {"gpiote_irqs": nv, "pin_low_reads": plo, "pin_high_reads": phi, "ch": r[0], "idle": r[1], "pin": r[2], "ver": r[3],
+               "intenset": inten, "config": cfg, "event": evt}
+        try:                                               # (builds from 2026-11-15: the NVIC state of IRQ 308 and VTOR)
+            v = self.motion_edge(0xD6)
+            iser, ispr, pend, ipr = struct.unpack_from("<IIII", v, 0)
+            out.update(nvic_enabled=iser >> (308 % 32) & 1, nvic_pending=ispr >> (308 % 32) & 1, intpend=pend, prio=ipr & 0xFF)
+        except CfgError:
+            pass
+        return out
+
+    def motion_block(self):
+        return b"".join(self.motion_edge(0xD0 + k) for k in range(5))
+
+    def probe(self, op, addr, val=0):
+        """The `probe` module's register peek / poke (out/modbuild.py Probe): op 0 read32, 1 write32 + read back, 2 write8 + read back, 3 two task
+        triggers back to back (addr, val), 4 the TIMER021 interrupt count, 5 two captures back to back and both low halves. Peripheral and system
+        control addresses only. Raises ko1_probe.ProbeLost when no reply comes (the mouse most likely reset on a refused access)."""
+        import ko1_probe as kp
+        self._ptag = getattr(self, "_ptag", 0) % 255 + 1
+        req = pkt(self.t, 11, 1, 0x96, self.profile, op, *struct.pack("<II", addr & 0xFFFFFFFF, val & 0xFFFFFFFF), self._ptag)
+        for _ in range(3):
+            try:
+                n = self.l.xfer(req)
+            except CfgRejected:
+                raise
+            except CfgError as x:
+                raise kp.ProbeLost(str(x)) from None
+            if n[3] == 7 and n[6] == 0x50 and n[12] == self._ptag:
+                if n[7] == 0xEE:
+                    if op == 0 and addr >> 28 == 5 and not getattr(self, "_prefused", False):   # (a read the guard allows: a mixed-up reply; ask once more)
+                        self._prefused = True
+                        try:
+                            return self.probe(op, addr, val)
+                        finally:
+                            self._prefused = False
+                    raise kp.Refused(f"the probe refuses op {op} at {addr:#010x} (peripheral and system control addresses only)")
+                return struct.unpack("<I", bytes(n[8:12]))[0]
+            if n[3] == 1:
+                raise CfgError("the mouse does not answer the probe: it is not running a build with the probe module (`--mouse-features=...,probe`)")
+            time.sleep(0.05)                       # a stale reply (another tag): ask again
+        raise kp.ProbeLost("no reply carried this request's tag")
+
+    RULER_FIELDS = (("magic", 0, 4), ("rearms", 4, 2), ("age_rejects", 6, 2), ("samples", 8, 2), ("k16", 10, 2), ("age_min", 12, 2), ("age_max", 14, 2), ("age_last", 16, 2),
+                    ("gap_max", 18, 2), ("long_gaps", 20, 2), ("gap_last_long", 22, 2))
+
+    def rxruler_status(self):
+        """The dongle's ruler (out/rx_ruler_patch.py, group 6 cmd 0x6E): armed (RADIO CRCOK routed to TIMER021), and its RAM block. samples: evaluations
+        that used the hardware arrival; age: the evaluation's distance from the frame's CRCOK, us (min / max since power-up, last); k16: the tracked mean
+        age (1/16 us) that the arrival is moved by, so d keeps v8's meaning; rearms: route set again (after power-up and link restarts); age_rejects:
+        samples refused for an implausible age (a stale capture)."""
+        n = self.l.xfer(pkt(0, 1, 6, 0x6E), rounds=3, poll=5)
+        if n[6] != 0x52:
+            raise CfgError("the dongle does not answer the ruler status: its radio core is not a build with `ruler` (`--dongle-features=+fine,+ruler`)")
+        raw = bytes(n[8:36])                       # (older ruler builds: 20 bytes; the gap fields then read 0)
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RULER_FIELDS}
+        d["armed"], d["ram_ok"] = bool(n[7]), d["magic"] == 0x524C5552
+        return d
+
+    COALESCE_FIELDS = (("magic", 0, 4), ("seen", 4, 4), ("merged", 8, 4), ("behind", 12, 4), ("edge", 16, 2), ("overflow", 18, 2), ("max_depth", 20, 1))
+
+    def rxcoalesce_status(self):
+        """The dongle's coalesce counters (out/rx_coalesce_patch.py, group 6 cmd 0x6F): seen = motion reports; behind = ones that arrived while a report
+        was already queued or on the bus (stock would make them wait); merged = added into the newest queued report; edge / overflow = not merged
+        because of a button edge (or another kind of entry) / a sum that would not fit; max_depth = the deepest HID ring since power-up (1 = only the
+        report on the bus). Counters wrap (u32, u16)."""
+        n = self.l.xfer(pkt(0, 1, 6, 0x6F), rounds=3, poll=5)
+        if n[6] != 0x43:
+            raise CfgError("the dongle does not answer the coalesce status: its radio core is not a build with `coalesce` (from 2026-11-14 on) "
+                           "(`--dongle-features=...,+coalesce`)")
+        raw = bytes(n[8:32])
+        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.COALESCE_FIELDS}
+        d["ram_ok"] = d["magic"] == 0x4C414F43
+        return d
+
+    def rxprobe(self, op, addr, val=0):
+        """The dongle's register peek / poke (out/rx_probe_patch.py, dongle feature `rxprobe`): group 6 cmd 0x6D to the radio core, the mouse probe's ops
+        0, 1, 2, 3, 5. Peripheral, system control and DWT addresses only. Raises ko1_probe.ProbeLost when no reply comes (the dongle most likely reset)."""
+        import ko1_probe as kp
+        self._rtag = getattr(self, "_rtag", 0) % 255 + 1
+        req = pkt(0, 10, 6, 0x6D, op, *struct.pack("<II", addr & 0xFFFFFFFF, val & 0xFFFFFFFF), self._rtag)
+        marked = untagged = 0
+        for _ in range(3):
+            try:
+                n = self.l.xfer(req, rounds=3, poll=5)
+            except CfgRejected:
+                raise
+            except CfgError as x:
+                raise kp.ProbeLost(str(x)) from None
+            if n[6] == 0x50:
+                marked += 1
+                if n[12] == self._rtag:
+                    if n[7] == 0xEE:
+                        raise kp.Refused(f"the dongle probe refuses op {op} at {addr:#010x} (peripheral, system control and DWT addresses only)")
+                    return struct.unpack("<I", bytes(n[8:12]))[0]
+                untagged += n[12] == 0
+            time.sleep(0.05)                       # a stale reply (another tag): ask again
+        if not marked:
+            raise CfgError("the dongle does not answer the probe: its radio core is not a build with `rxprobe` (`--dongle-features=+rxprobe`)")
+        if untagged == marked:
+            raise CfgError("the dongle's probe answered without the tag: the request reached it shortened (the application core forwards fewer than 16 bytes)")
+        raise kp.ProbeLost("no reply carried this request's tag")
+
+    def plock_errors(self):
+        """The lean lock's error log (status field): the signed phase error, us, at the last accepted check, and the min / max since the previous call
+        (each call starts a new window). A constant value means a bias between where the lock measures and where it clears; a spread means the slot grid
+        moves under it. (min, max) = (127, -128) when no check was accepted in the window."""
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xF3))
+        if n[3] != 3:
+            raise CfgError("the mouse did not answer the error-log query: it is not running a plock build with the log (rebuild after 2026-11-02)")
+        s8 = lambda v: v - 256 if v > 127 else v
+        return {"last": s8(n[6]), "min": s8(n[7]), "max": s8(n[8])}
+
+    def plock_diag(self, reset=False):
+        """The lean lock's diagnostic block (builds after 2026-11-02): two 16-bin histograms (8 us bins, -64..+63 us) of the phase error at the accepted
+        checks, measured after the stock radio handler (what the lock acts on, `after`) and at interrupt entry (`entry`); the handler's running time
+        (min / max us); how often the slot-end event was still set after the handler (`stale`); accepted checks without an entry capture (`noentry`).
+        reset=True clears it (a new window). Returns None when the build has no block."""
+        if reset:
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xE8))
+            return n[3] == 1 and n[6] == 1
+        raw = b""
+        for k in range(5):
+            n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xE0 + k))
+            if n[3] != 16:
+                return None
+            raw += bytes(n[6:22])
+        h = struct.unpack("<36H", raw[:72])
+        q = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xEF))
+        post = q[3] == 3 and q[7] == 0x53
+        if q[3] == 3 and q[7] == 0x54:                     # the frequency-lock build: no post-clear histogram
+            return {"entry": list(h[16:32]), "dur_min": None, "dur_max": None, "stale": None, "noentry": h[35], "freq": True}
+        if post:                                           # the diagnostic build: block 0..31 is the post-clear deviation in 2 us bins; no handler time
+            return {"postclear": list(h[:16]), "entry": list(h[16:32]), "dur_min": None, "dur_max": None, "stale": None, "noentry": h[35]}
+        return {"after": list(h[:16]), "entry": list(h[16:32]), "dur_min": None if h[32] == 0xFFFF else h[32], "dur_max": h[33], "stale": h[34], "noentry": h[35]}
+
+    def lock_switches(self):
+        """(tracking on, left click mode 0..2, right click mode 0..2) as saved on the mouse, or None when the firmware is not
+        ABLODLOCKDBTRACKCLICK[RX]."""
+        n = self.l.xfer(pkt(self.t, 2, 1, 0x96, self.profile, 0xFA))
+        if n[3] != 3 or not n[8] & 0x20:
+            return None
+        mode = lambda v: 0 if v == 3 else v                                 # (the firmware treats 3 as stock)
+        return not n[8] & 1, mode((n[8] >> 1) & 3), mode((n[8] >> 3) & 3)
 
     def lock_lead(self, us):
-        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252, step 4)."""
+        """Set the lock's lead: how many us before the radio frame build the read is timed (0..252; the click build takes
+        every microsecond up to 127, above that steps of 4, other builds always steps of 4). Returns the lead now in effect."""
         if not 0 <= us <= 252:
             raise CfgError("lead must be 0..252 us")
+        if us < 128 and self.lock_switches() is not None:
+            return self._stats_req(us, command=True)[6]
         return self._stats_req(0x80 + us // 4)[6] * 4
 
-    # ---- click debounce (ABLODDB / ABLODLOCKDB / ABLODSTATSDB): GET 0x96 with request length 3
+    # ---- click debounce (click builds / ABLODSTATSDB): GET 0x96 with request length 3
     def _db_req(self, action, value=0, tries=3):
         for _ in range(tries):
             n = self.l.xfer(pkt(self.t, 3, 1, 0x96, self.profile, action, value))
@@ -360,7 +978,7 @@ class Mouse:
                 return d
             time.sleep(0.05)
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
-                       "(flash out/patched_ABLODDB.hex, ABLODLOCKDB or ABLODSTATSDB).")
+                       "(flash a click build (ABLODLOCKDBTRACKCLICK[RX]) or ABLODSTATSDB).")
 
     def click_debounce(self, tries=3):
         """hyperdrako DB builds: {name: {raw, ms, stock_ms}} for pre, post, plock, relock (values in effect),
@@ -369,13 +987,13 @@ class Mouse:
 
     def debounce_set(self, name, code, fine=None):
         """Set one value. code: 0 = build default, 255 = stock, else a db_code() byte. Codes for 0.1 ms steps
-        need a fine build (ABLODDB / ABLODLOCKDB): refused on others, which would read them as whole ms."""
+        need a fine build (the click builds): refused on others, which would read them as whole ms."""
         if FINE_BASE <= code < 255:
             if fine is None:
                 fine = self.click_debounce()["fine"]
             if not fine:
                 raise CfgError("this build takes whole ms only (ABLODSTATSDB or an older DB build); "
-                               "flash ABLODDB / ABLODLOCKDB for 0.1 ms steps")
+                               "flash a click build (ABLODLOCKDBTRACKCLICK) for 0.1 ms steps")
         return self._db_req(0xC0 + DB_NAMES.index(name), code)
 
     def hyperfps_set(self, on):
@@ -393,7 +1011,7 @@ class Mouse:
         if d["fps_presets"] is None:
             if idx not in (None, 0):
                 raise CfgError("this build (ABLODSTATSDB or an older DB build) only has hyper-fps on/off: "
-                               "use 'stock' or '20k', or flash ABLODDB / ABLODLOCKDB for the other presets")
+                               "use 'stock' or '20k', or flash a click build (ABLODLOCKDBTRACKCLICK) for the other presets")
             return self._db_req(0xC4, 0 if idx is None else 1)
         if idx is not None and idx >= d["fps_presets"]:
             raise CfgError(f"preset {FPS_PRESETS[idx][0]} is not in this build (it has {d['fps_presets']} presets)")
@@ -517,7 +1135,7 @@ def row(label, fn):
         v = fn()
     except CfgError as e:
         v = "n/a (" + str(e).split(" (last")[0] + ")"
-    print(f"  {label:<13s} : {v}")
+    print(f"  {label:<18s} : {v}")
 
 
 def fmt_dpi_now(m):
@@ -563,9 +1181,10 @@ def script_pokes(name, pages=None):
 
 
 STATS_PAGE = 16
+SYNC_FIELDS = ("total", "c40", "c50", "big", "other", "last")
 DB_NAMES = ("pre", "post", "plock", "relock")
 HF_VALUES = {0x53: (0x03, 0x02), 0x6D: (0x8F, 0x98), 0x6E: (0x70, 0x80)}   # page 6: (Hyper stock, 20k)
-# Sensor frame-rate presets (ABLODDB / ABLODLOCKDB). Mirrors out/debounce_patch.FPS_PRESETS (a test checks it):
+# Sensor frame-rate presets (click builds). Mirrors out/debounce_patch.FPS_PRESETS (a test checks it):
 # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units). The index is saved on the mouse.
 FPS_FIELDS = ((6, 0x53), (6, 0x62), (6, 0x6D), (6, 0x6E), (7, 0x42))
 FPS_PRESETS = (
@@ -577,7 +1196,8 @@ FPS_PRESETS = (
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
     ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
-    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3),
+    ("13.3k-b", 60, 1, 1))   # "-b": both multipliers 1, the frame is 07:42 x 1.25 us (13.3k-b = the 75 us frame of 13.3k). A second one (20k-b) did not fit the PINLOG diagnostic build's cave
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 SCRIPT_TEXT = {"B": "Hyper", "C": "Hyper above 6999 DPI", "D": "CE", "copy2": "Hyper off"}
@@ -808,22 +1428,64 @@ def fmt_lod(v):
             "treats it as 1 mm or ignores it)")
 
 
+def click_speed_note(m):
+    """A warning line when the fast or safe click mode is on while a Speed Click slot is off (clicks have not worked on a mouse in that
+    combination: plan/01-click-path.md), else None. Never raises: a firmware without the click modes simply has nothing to warn about."""
+    try:
+        l_, r_ = m.click_mode()
+        sc = m.speed_click()
+    except CfgError:
+        return None
+    if (l_ != "stock" or r_ != "stock") and not all(sc):
+        return ("WARNING: click mode " + (f"left {l_}, right {r_}") + " with Speed Click off: clicks do not work in this combination. "
+                "Run `ko1 cfg set speed-click on` or `ko1 cfg set click-mode stock` (setting either one fixes the other from now on).")
+    return None
+
+
+def couple_after_speed_click(m, out=print):
+    """Speed Click off with a fast or safe click mode does not work (plan/01-click-path.md): put the click modes back to stock."""
+    try:
+        l_, r_ = m.click_mode()
+    except CfgError:
+        return                                   # no click modes in this firmware
+    if (l_ != "stock" or r_ != "stock") and not all(m.speed_click()):
+        m.click_mode("both", "stock")
+        out(f"click-mode: left {l_}, right {r_} -> stock  (fast and safe do not work with Speed Click off)")
+
+
+def couple_after_click_mode(m, out=print):
+    """A fast or safe click mode needs Speed Click on: turn it on if it is not."""
+    try:
+        l_, r_ = m.click_mode()
+        sc = m.speed_click()
+    except CfgError:
+        return
+    if (l_ != "stock" or r_ != "stock") and not all(sc):
+        m.set_speed_click(True, True)
+        out("speed-click: " + " ".join("on" if x else "off" for x in sc) + " -> on  (fast and safe need Speed Click)")
+
+
 def show(m):
+    """Every row is labelled with the exact name `get`/`set` take (`ko1 cfg options` lists the values)."""
     # The first query is allowed to raise: if it gets no reply at all the link is down
     # (mouse asleep / out of range) and there is no point retrying every row.
     print(f"profile {m.profile} of {m.profile_count()}")
-    row("current dpi", lambda: fmt_dpi_now(m))
+    row("dpi-now", lambda: fmt_dpi_now(m))
     row("polling", lambda: f"{m.polling()} Hz")
-    row("dpi stages", lambda: fmt_stages(m) + "   ([ ] = active)")
+    row("dpi", lambda: fmt_stages(m) + "   ([ ] = active)")
     row("lod", lambda: fmt_lod(m.lod_raw()))
     for name in BOOLS:
         row(name, lambda name=name: "on" if m.flag(name) else "off")
     row("angle-tune", m.angle_tune)
     row("sleep", lambda: fmt_sleep(m))
-    row("speed click", lambda: (lambda t: ("on" if t[0] else "off") if t[0] == t[1] else
+    row("speed-click", lambda: (lambda t: ("on" if t[0] else "off") if t[0] == t[1] else
                                 f"slot 1 {'on' if t[0] else 'off'}, slot 2 {'on' if t[1] else 'off'}")(m.speed_click()))
-    row("debounce", lambda: f"{m.debounce()} ms (panel setting)")
+    row("panel-debounce", lambda: f"{m.debounce()} ms (panel setting)")
     show_hyperdrako(m)
+    note = click_speed_note(m)
+    if note:
+        print(note)
+    print("(the left column is the name for `ko1 cfg get|set NAME`; `ko1 cfg options` lists what each takes)")
 
 
 def show_hyperdrako(m):
@@ -841,18 +1503,815 @@ def show_hyperdrako(m):
     print("hyperdrako")
     if d is not None:
         tag = lambda k: {255: " (stock)", 0: " (default)"}.get(d[k]["raw"], "")
-        print(f"  {'click timing':<13s} : " + ", ".join(f"{k} {fmt_ms(d[k]['us'])}{tag(k)}" for k in DB_NAMES))
+        row("debounce", lambda: ", ".join(f"{k} {fmt_ms(d[k]['us'])}{tag(k)}" for k in DB_NAMES))
         if d.get("fps") is not None:
             f = d["fps"]
-            print(f"  {'frame rate':<13s} : " + ("stock (each mode's own)" if f == "stock"
-                                               else f"{FPS_PRESETS[f][0]}: {fps_text(f)}"))
+            row("fps", lambda: "stock (each mode's own)" if f == "stock" else f"{FPS_PRESETS[f][0]}: {fps_text(f)}")
         elif d.get("hyperfps") is not None:
-            print(f"  {'hyper-fps':<13s} : {'on' if d['hyperfps'] else 'off'}")
+            row("fps", lambda: "20k (hyper-fps on)" if d["hyperfps"] else "stock (hyper-fps off)")
     if lock is not None:
-        print(f"  {'phase lock':<13s} : {'on' if lock[0] else 'off'}, lead {lock[1]} us")
+        row("lock", lambda: "on" if lock[0] else "off")
+        row("lock-lead", lambda: f"{lock[1]} us")
+        try:
+            row("lock-track", lambda: "on" if m.lock_track() else "off")
+        except CfgError:
+            pass
+        try:
+            l_, r_ = m.click_mode()
+            row("click-mode", lambda: f"left {l_}, right {r_}")
+            row("abs", lambda: "on" if m.abs_positions() else "off")
+            row("set-down-smoothing", lambda: "reduced" if m.set_down_smoothing() else "stock")
+            row("path", m.motion_path)
+        except CfgError:
+            pass
 
 
-HD_SET = ("fps", "lock", "lock-lead", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
+# ---------------------------------------------------------------- the settings registry
+# One entry per setting: the single source for `options`, `schema`, and the dump/apply/preset commands.
+# Fields: name, aliases, parts (names that set a piece of it), group, label, help, type
+#   (bool | enum | int | stages | multi | pair), the type's own fields (values, min, max, unit, fields),
+#   get (readable with `get`), set ("set" = `set NAME VALUE`, else the command that changes it, None = read only),
+#   saved (persists on the mouse), requires (what the firmware must have), default (None = unknown), preset
+#   (part of dump/apply), risk (a note for settings not yet tried on a mouse).
+SCHEMA_VERSION = 1
+
+
+def _e(name, group, label, type_, help="", get=True, set="set", saved=True, requires=(), default=None,
+       aliases=(), parts=(), preset=True, risk=None, **kw):
+    d = dict(name=name, aliases=list(aliases), parts=list(parts), group=group, label=label, help=help, type=type_,
+             get=get, set=set, saved=saved, requires=list(requires), default=default, preset=preset, risk=risk)
+    d.update(kw)
+    return d
+
+
+def registry():
+    """The settings, in the order `show` prints them and `apply` writes them (a function: the fps list is read late)."""
+    P, H = "panel", "hyperdrako"
+    onoff = dict(values=["on", "off"])
+    R = [
+        _e("polling", P, "Polling rate", "enum", "report rate", values=[str(h) for h in sorted(POLL_CODE)], unit="Hz"),
+        _e("dpi", P, "DPI stages", "stages", "the stage list; XxY for separate axes",
+           set="ko1 cfg dpi 800 1600 6400x3200", min=1, max=MAX_STAGES),
+        _e("dpi-active", P, "Active DPI stage", "int", "which stage is in use", set="ko1 cfg dpi-active N", min=1, max=MAX_STAGES),
+        _e("dpi-now", P, "DPI in use", "text", "the DPI in use right now", set=None, saved=False, preset=False),
+        _e("lod", P, "Lift-off distance", "enum", "the three firmware presets", values=["0.7", "1", "2"], unit="mm", preset=False),
+        _e("lod-mm", P, "Lift-off distance (estimate)", "number", "an estimate in mm", requires=["lod_research"], preset=False, unit="mm"),
+        _e("lod-raw", P, "Lift-off code", "int", "the saved byte, as the sensor register 0x18:0x7A gets it; below 0x80 needs the research build",
+           min=0, max=255),
+        _e("angle-snap", P, "Angle snapping", "bool"),
+        _e("motion-sync", P, "Motion sync", "bool"),
+        _e("ripple", P, "Ripple control", "bool"),
+        _e("hyper", P, "Hyper mode", "bool", "the sensor's Hyper mode"),
+        _e("competition", P, "Competition mode", "bool", aliases=["ce"]),
+        _e("dpi-xy", P, "Separate X/Y DPI", "bool"),
+        _e("angle-tune", P, "Angle tuning", "int", min=-30, max=30),
+        _e("sleep", P, "Sleep timeout", "int", "idle time before the mouse sleeps", min=1, max=30, unit="min"),
+        _e("speed-click", P, "Speed Click", "pair", "per button slot; on by default in the click builds. Setting it off also sets click-mode stock (fast and safe do not work without it)",
+           default=[True, True], fields=["slot 1", "slot 2"]),
+        _e("panel-debounce", P, "Panel debounce", "int", "the web panel's own debounce", set=None, preset=False, unit="ms"),
+        _e("profile", P, "Active profile", "int", "which profile is active", set="ko1 cfg profile N", saved=True,
+           min=1, max=3, preset=False),
+        _e("battery", P, "Battery", "int", "percent", set=None, saved=False, preset=False, unit="%"),
+        _e("debounce", H, "Click debounce", "multi", "pre, post, plock, relock; each ms 0..100, 'stock' or 'default'",
+           parts=["debounce-pre", "debounce-post", "debounce-plock", "debounce-relock"],
+           requires=["debounce"], default="default", fields=list(DB_NAMES), unit="ms"),
+        _e("fps", H, "Sensor frame rate", "enum", "`ko1 cfg fps-list` explains the presets", requires=["debounce"],
+           default="stock", values=["stock"] + [p[0] for p in FPS_PRESETS]),
+        _e("lock", H, "Phase lock", "bool", "the sensor read timed just before each radio frame", requires=["lock"], default=True,
+           saved=True),
+        _e("lock-lead", H, "Phase lock lead", "int", "how early the read starts; every us up to 127 on the click build",
+           requires=["lock"], default=LOCK_LEAD_DEFAULT, min=0, max=252, unit="us"),
+        _e("lock-track", H, "Idle tracking", "bool", "idle tracking of the read phase", requires=["lock", "click"], default=True),
+        _e("click-mode", H, "Click mode", "pair", "per button; fast or safe also turns Speed Click on (they need it)", requires=["click"], default=["stock", "stock"],
+           parts=["click-left", "click-right"], fields=["left", "right"], values=list(CLICK_MODES)),
+        _e("abs", H, "Absolute positions", "bool", "running totals instead of deltas; the dongle needs the matching radio core",
+           requires=["click"], default=False),
+        _e("set-down-smoothing", H, "Set-down smoothing", "enum", "reduced = the shorter set-down window", requires=["click"],
+           default="stock", values=["stock", "reduced"], aliases=["set-down"]),
+        _e("path", H, "Motion path", "enum", "direct = the read-timer interrupt runs the motion callback itself (wireless only)",
+           requires=["click"], default="thread", values=["thread", "direct"]),
+        _e("stats", H, "Telemetry counting", "bool", "stats builds only; off after power-up", get=False, saved=False,
+           requires=["stats"], preset=False),
+    ]
+    return R
+
+
+def schema():
+    """The registry as a JSON-ready dict: schema_version, a content hash, and the settings."""
+    import hashlib, json
+    R = registry()
+    h = hashlib.sha256(json.dumps(R, sort_keys=True).encode()).hexdigest()[:16]
+    return {"schema_version": SCHEMA_VERSION, "hash": h, "settings": R}
+
+
+def find_setting(name):
+    name = SET_ALIASES.get(name, name)
+    for r in registry():
+        if name == r["name"] or name in r["aliases"] or name in r["parts"]:
+            return r
+    return None
+
+
+def value_text(r):
+    """Accepted values as one line for `options`."""
+    t = r["type"]
+    unit = f" ({r['unit']})" if r.get("unit") else ""
+    if t == "bool":
+        return "on off"
+    if t == "enum":
+        return " ".join(r["values"]) + (unit if r.get("unit") else "")
+    if t == "int":
+        return f"{r['min']}..{r['max']}{unit}" if "min" in r else ""
+    if t == "stages":
+        return f"{r['min']} to {r['max']} stages, XxY for separate axes"
+    if t == "pair":
+        vals = " ".join(r["values"]) if r.get("values") else "on off"
+        return vals + (f" (for {' and '.join(r['fields'])}, or one value for both)" if r.get("values") else ", or two values: 'on off'")
+    if t == "multi":
+        return "PRE POST PLOCK RELOCK (ms 0..100, or stock / default for each) | stock | default"
+    return ""
+
+
+def do_options(name=None, out=print):
+    """`options` lists every setting; `options NAME` (or `set NAME` with no value) shows one."""
+    import shutil, textwrap
+    if name:
+        r = find_setting(name)
+        if r is None:
+            raise CfgError(f"no setting {name!r}; `ko1 cfg options` lists them")
+        out(name)
+        part = name in r["parts"]
+        out(f"  values : {('ms 0..100, stock or default' if r['type'] == 'multi' else 'stock fast safe') if part else value_text(r) or '(none, read only)'}")
+        out(f"  read   : {'ko1 cfg get ' + name if r['get'] else '-'}")
+        out(f"  change : {('ko1 cfg set ' + name + ' VALUE') if r['set'] == 'set' else r['set'] or '-'}")
+        out(f"  saved  : {'on the mouse' if r['saved'] else 'no (live only / read only)'}")
+        if r["default"] is not None:
+            out(f"  default: {r['default']}")
+        if r["requires"]:
+            out(f"  needs  : {', '.join(r['requires'])}")
+        notes = [r["help"]] + ([f"also {' '.join(r['parts'])}"] if r["parts"] else []) + \
+                ([f"alias {' '.join(r['aliases'])}"] if r["aliases"] else [])
+        out(f"  note   : {'; '.join(n for n in notes if n)}")
+        return
+    rows = registry()
+    w = max(len(r["name"]) for r in rows)
+    width = max(shutil.get_terminal_size((100, 24)).columns, 60)
+    group = None
+    for r in rows:
+        if r["group"] != group:
+            group = r["group"]
+            out("panel settings (any firmware):" if group == "panel" else "hyperdrako settings (patched mouse firmware):")
+        flag = "w" if not r["get"] else "rw" if r["set"] == "set" else "r"
+        tail = value_text(r) or r["help"]
+        if r["set"] not in ("set", None):
+            tail += f"   [change with: {r['set']}]"
+        lines = textwrap.wrap(tail, max(width - w - 8, 30)) or [""]
+        out(f"  {r['name']:<{w}s}  {flag:<2s}  {lines[0]}")
+        for extra in lines[1:]:
+            out(f"  {'':<{w}s}      {extra}")
+    out("rw = get and set; r = get only (its own command changes it, if any); w = set only. "
+        "`ko1 cfg options NAME` for details; `ko1 cfg schema --json` for front ends.")
+
+
+# ---------------------------------------------------------------- dump / apply / presets
+PRESET_FORMAT = 1
+
+
+def _db_text(x):
+    raw = x["raw"]
+    return "stock" if raw == 255 else "default" if raw == 0 else f"{code_us(raw) / 1000:g}"
+
+
+def read_typed(m, name):
+    """The setting as a JSON-ready value, in the form apply_typed() takes back."""
+    if name == "polling":
+        return m.polling()
+    if name == "dpi":
+        return [fmt_stage(s) for s in m.stages()]
+    if name == "dpi-active":
+        return m.active_stage()
+    if name == "lod-raw":
+        return m.lod_raw()
+    if name in BOOLS:
+        return bool(m.flag(name))
+    if name == "angle-tune":
+        return m.angle_tune()
+    if name == "sleep":
+        s = m.sleep_seconds()
+        return s // 60 if s not in (0, 0xFFFF, 0xFF00) else None
+    if name == "speed-click":
+        return [bool(x) for x in m.speed_click()]
+    if name == "debounce":
+        d = m.click_debounce()
+        return {k: _db_text(d[k]) for k in DB_NAMES}
+    if name == "fps":
+        return fps_short(m.click_debounce())
+    if name == "lock":
+        return bool(m.lock_status()[0])
+    if name == "lock-lead":
+        return m.lock_status()[1]
+    if name == "lock-track":
+        return bool(m.lock_track())
+    if name == "click-mode":
+        l_, r_ = m.click_mode()
+        return {"left": l_, "right": r_}
+    if name == "abs":
+        return bool(m.abs_positions())
+    if name == "set-down-smoothing":
+        return "reduced" if m.set_down_smoothing() else "stock"
+    if name == "path":
+        return m.motion_path()
+    raise CfgError(f"{name} is not part of a preset")
+
+
+def dump_settings(m, features=None):
+    """{name: value} of every preset setting this firmware has. A query that gets no answer is left out.
+    features: the firmware features known to be present ("debounce", "lock", "click"); settings that need
+    another one are not asked for at all (a failed query on the radio link costs seconds). None asks for everything."""
+    out = {}
+    for r in registry():
+        if not r["preset"]:
+            continue
+        if features is not None and any(q not in features for q in r["requires"]):
+            continue
+        try:
+            v = read_typed(m, r["name"])
+        except CfgError:
+            continue
+        if v is not None:
+            out[r["name"]] = v
+    return out
+
+
+def validate_typed(name, v):
+    """Check a preset value against the registry before anything is written; returns it normalised."""
+    r = find_setting(name)
+    if r is None or not r["preset"]:
+        raise CfgError(f"{name!r} is not a preset setting")
+    t, bad = r["type"], lambda why: CfgError(f"{name}: {why}")
+    if t == "bool":
+        if not isinstance(v, bool):
+            raise bad("expected true or false")
+    elif t == "int":
+        if isinstance(v, bool) or not isinstance(v, int) or not r["min"] <= v <= r["max"]:
+            raise bad(f"expected a whole number {r['min']}..{r['max']}")
+    elif t == "enum":
+        v = str(v).lower()
+        if v not in r["values"]:
+            raise bad(f"expected one of {' '.join(r['values'])}")
+        if name == "polling":
+            v = int(v)
+    elif t == "stages":
+        if not isinstance(v, list) or not r["min"] <= len(v) <= r["max"]:
+            raise bad(f"expected a list of {r['min']}..{r['max']} stages")
+        try:
+            v = [fmt_stage(parse_stage(str(x))) for x in v]
+        except ValueError:
+            raise bad("stages look like 800 or 6400x3200") from None
+    elif t == "multi":
+        if not isinstance(v, dict) or set(v) != set(DB_NAMES):
+            raise bad(f"expected an object with {', '.join(DB_NAMES)}")
+        v = {k: str(v[k]) for k in DB_NAMES}
+        for x in v.values():
+            db_code(x)
+    elif name == "speed-click":
+        if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, bool) for x in v)):
+            raise bad("expected [true, false] style pair")
+    elif name == "click-mode":
+        if not (isinstance(v, dict) and set(v) == {"left", "right"} and all(x in CLICK_MODES for x in v.values())):
+            raise bad(f"expected {{left, right}} each one of {' '.join(CLICK_MODES)}")
+    return v
+
+
+def apply_typed(m, name, v):
+    """Write one validated preset value with the same code path as `set`."""
+    s = lambda x: [x if isinstance(x, str) else str(x)]
+    onoff = lambda b: "on" if b else "off"
+    if name == "dpi":
+        do_dpi(m, v)
+    elif name == "dpi-active":
+        if not 1 <= v <= len(m.stages()):
+            raise CfgError(f"dpi-active {v}: this profile has {len(m.stages())} stage(s)")
+        m.set_active_stage(v)
+    elif name == "speed-click":
+        do_set(m, name, [onoff(v[0]), onoff(v[1])])
+    elif name == "debounce":
+        do_set(m, name, [v[k] for k in DB_NAMES])
+    elif name == "click-mode":
+        do_set(m, "click-left", [v["left"]])
+        do_set(m, "click-right", [v["right"]])
+    elif isinstance(v, bool):
+        do_set(m, name, [onoff(v)])
+    else:
+        do_set(m, name, s(v))
+
+
+def text_of(v):
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, dict):
+        return ", ".join(f"{k} {x}" for k, x in v.items())
+    if isinstance(v, list):
+        return " ".join(("on" if x else "off") if isinstance(x, bool) else str(x) for x in v)
+    return str(v)
+
+
+def preset_dir():
+    import os
+    if os.environ.get("KO1_PRESETS"):
+        return os.environ["KO1_PRESETS"]
+    base = os.environ.get("APPDATA") if os.name == "nt" else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base or ".", "ko1", "presets")
+
+
+def preset_path(arg, must_exist=True):
+    """A preset name (looked up in the presets folder) or a path to a .json file."""
+    import os, re
+    if os.sep in arg or "/" in arg or arg.lower().endswith(".json"):
+        path = arg
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", arg):
+            raise CfgError("a preset name is letters, digits, . _ - only (or give a path to a .json file)")
+        path = os.path.join(preset_dir(), arg + ".json")
+    if must_exist and not os.path.exists(path):
+        raise CfgError(f"no preset {arg!r} (looked for {path}); `ko1 cfg preset list` shows the saved ones")
+    return path
+
+
+def make_preset(m, name=None):
+    cfg = schema()
+    d = {"ko1_preset": PRESET_FORMAT, "schema_version": cfg["schema_version"], "schema": cfg["hash"]}
+    if name:
+        d["name"] = name
+    d["settings"] = dump_settings(m)
+    return d
+
+
+def load_preset_file(path):
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        raise CfgError(f"cannot read preset {path}: {e}") from None
+    if not isinstance(d, dict) or d.get("ko1_preset") != PRESET_FORMAT or not isinstance(d.get("settings"), dict):
+        raise CfgError(f"{path} is not a ko1 preset (format {PRESET_FORMAT})")
+    return d
+
+
+def do_apply(m, preset, dry_run=False, only=(), skip=(), out=print):
+    """Write a preset's settings to the selected profile. Settings already equal are not written (no needless
+    flash writes); settings this firmware does not have are skipped; nothing is written if any value is invalid.
+    Returns the number of failures."""
+    import contextlib, io
+    todo, notes = {}, []
+    for name, v in preset["settings"].items():
+        r = find_setting(name)
+        if r is None or not r["preset"]:
+            notes.append((name, "skipped: unknown setting (a newer preset?)"))
+            continue
+        if (only and r["name"] not in only) or r["name"] in skip:
+            continue
+        todo[r["name"]] = validate_typed(name, v)      # raises before any write
+    sc, cm = todo.get("speed-click"), todo.get("click-mode")
+    if sc is not None and not all(sc) and cm is not None and (cm["left"] != "stock" or cm["right"] != "stock"):
+        raise CfgError("this preset has Speed Click off and a fast or safe click mode, which does not work: "
+                       "set speed-click on or click-mode stock in it")
+    now = dump_settings(m)
+    fail = 0
+    for r in registry():
+        n = r["name"]
+        if n not in todo:
+            continue
+        if n not in now:
+            notes.append((n, "skipped: this firmware does not have it"))
+        elif now[n] == todo[n]:
+            notes.append((n, f"unchanged ({text_of(now[n])})"))
+        elif dry_run:
+            notes.append((n, f"would change {text_of(now[n])} -> {text_of(todo[n])}"))
+        else:
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    apply_typed(m, n, todo[n])
+                notes.append((n, f"{text_of(now[n])} -> {text_of(todo[n])}  OK"))
+            except (CfgError, SystemExit) as e:
+                fail += 1
+                notes.append((n, f"FAILED: {e if isinstance(e, CfgError) else buf.getvalue().strip().splitlines()[-1:]}"))
+    w = max((len(n) for n, _ in notes), default=0)
+    for n, t in notes:
+        out(f"  {n:<{w}s} : {t}")
+    if dry_run:
+        out("(dry run: nothing was written)")
+    return fail
+
+
+def do_preset(m, action, name, out=print):
+    import json, os
+    if action == "list":
+        d = preset_dir()
+        names = sorted(f[:-5] for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []
+        out(f"presets in {d}:" if names else f"no presets yet in {d}; `ko1 cfg preset save NAME` makes one")
+        for n in names:
+            out(f"  {n}")
+        return
+    if not name:
+        raise CfgError(f"preset {action} needs a name")
+    if action == "save":
+        path = preset_path(name, must_exist=False)
+        d = make_preset(m, name if os.sep not in name and not name.endswith(".json") else None)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+            f.write("\n")
+        out(f"saved profile {m.profile} ({len(d['settings'])} settings) to {path}")
+    elif action == "show":
+        out(json.dumps(load_preset_file(preset_path(name)), indent=2))
+    elif action == "delete":
+        path = preset_path(name)
+        os.remove(path)
+        out(f"deleted {path}")
+
+
+CLICK_MODES = ("stock", "fast", "safe")
+
+
+# ---- button-pin logger layout (out/stats_patch.py: PL_*)
+PL_PINS = (0x05, 0x01, 0x08, 0x49, 0x4B, 0x4A, 0x43, 0x45, 0x29, 0x27, 0x23, 0x22)       # port * 32 + pin
+PL_NAMES = tuple(f"P{p >> 5}.{p & 31:02d}" for p in PL_PINS)
+PL_SHIFT = (0, 9, 19)
+PL_BIT = {PL_NAMES[i]: PL_SHIFT[p >> 5] + (p & 31) for i, p in enumerate(PL_PINS)}
+PL_BIT["L rep"], PL_BIT["R rep"] = 2, 3                 # the firmware's own "button reported as pressed" bits (left, right)
+PL_COLS = PL_NAMES + ("L rep", "R rep")
+PL_RING_AT, PL_ENTRIES, PL_BYTES = 12, 19, 165
+# pin scan (ABLODLOCKDBPINSCAN; layout as out/stats_patch.py PS_*): 0 armed, 1 mode, 4..7 ticks, 8..23 last levels, 24..39 connected pins, 40.. counters
+PS_PORTS, PS_NPINS = (0, 1, 2, 6), (12, 12, 12, 14)
+PS_TS, PS_LAST, PS_TOUCH, PS_CNT, PS_BYTES = 4, 8, 24, 40, 104
+PS_MODES = {"readonly": 0, "connect": 1, "pullup": 2}
+PS_RUNS = "pinscan_runs.json"
+PS_MOTION_MIN = 50                 # MOTION changes nearly every tick while moving (thousands in a few seconds); fewer changes than this is something else
+PS_STABLE = (0, 1, 2, 3) + tuple(range(PS_TOUCH, PS_CNT))      # bytes that hold still while the scan counts
+
+
+def pinscan_connected(raw):
+    """Names of the pins the running scan connected (the masks are cleared when it stops: read them before)."""
+    return [f"P{port}.{p:02d}" for k, (port, np_) in enumerate(zip(PS_PORTS, PS_NPINS))
+            for p in range(np_) if int.from_bytes(raw[PS_TOUCH + 4 * k:PS_TOUCH + 4 * k + 4], "little") >> p & 1]
+
+
+def pinscan_decode(raw):
+    """{"ticks", "mode", "counts": {pin: changes}, "levels": {pin: 0/1}, "connected": [pins]} for every pin of the scanned ports."""
+    ticks = int.from_bytes(raw[PS_TS:PS_TS + 4], "little")
+    counts, levels = {}, {}
+    for k, (port, np_) in enumerate(zip(PS_PORTS, PS_NPINS)):
+        last = int.from_bytes(raw[PS_LAST + 4 * k:PS_LAST + 4 * k + 4], "little")
+        for p in range(np_):
+            name = f"P{port}.{p:02d}"
+            counts[name] = raw[PS_CNT + 16 * k + p]
+            levels[name] = last >> p & 1
+    return {"ticks": ticks, "mode": raw[1], "counts": counts, "levels": levels, "connected": pinscan_connected(raw)}
+
+
+def pinscan_text(run, slot_us):
+    secs = run["ticks"] * slot_us / 1e6
+    mode = {v: k for k, v in PS_MODES.items()}.get(run["mode"], "?")
+    lines = [f"run '{run.get('label', '')}': {run['ticks']} ticks ({secs:.1f} s), mode {mode}, {len(run['connected'])} pins connected by the scan for the run"]
+    if run["connected"]:
+        lines.append("connected for the run: " + " ".join(run["connected"]))
+    moved = [(n, c) for n, c in run["counts"].items() if c]
+    if not run["ticks"]:
+        lines.append("no ticks counted: the hook never ran (is the mouse awake and reading the sensor?)")
+    if not moved:
+        lines.append("no pin changed level")
+    else:
+        lines.append(f"{'pin':>6s} {'changes':>8s}  level  connected")
+        for n, c in moved:
+            lines.append(f"{n:>6s} {c if c < 255 else '255+':>8}  {run['levels'][n]:>5d}  {'yes' if n in run['connected'] else ''}")
+    return lines
+
+
+def pinscan_diff_text(runs):
+    """One column per saved run; the pins that changed in any run. A pin that changed in every run labelled moving* and in no run labelled
+    idle* is marked as the MOTION candidate."""
+    if not runs:
+        return ["no saved runs: `ko1 cfg pinscan show --label moving` (or idle) after each run"]
+    pins = [n for n in runs[0]["counts"] if any(r["counts"].get(n) for r in runs)]
+    mov = [i for i, r in enumerate(runs) if r.get("label", "").lower().startswith("mov")]
+    idl = [i for i, r in enumerate(runs) if r.get("label", "").lower().startswith("idle")]
+    head = f"{'pin':>6s} " + " ".join(f"{(str(i + 1) + ':' + r.get('label', ''))[:9]:>9s}" for i, r in enumerate(runs)) + "  verdict"
+    lines = [head]
+    for n in pins:
+        cs = [r["counts"].get(n, 0) for r in runs]
+        if mov and idl and all(cs[i] >= PS_MOTION_MIN for i in mov) and not any(cs[i] for i in idl):
+            v = "MOTION candidate: changes when moving, never when idle"
+        elif mov and idl and all(cs[i] for i in mov) and not any(cs[i] for i in idl):
+            v = f"moving only, but too rare for MOTION (under {PS_MOTION_MIN} per run: a contact or the wheel)"
+        elif all(cs):
+            v = "changes in every run (not motion: LED, PWM, a floating input)"
+        elif mov and idl and any(cs[i] for i in idl):
+            v = "changes when idle too"
+        else:
+            v = ""
+        lines.append(f"{n:>6s} " + " ".join(f"{(c if c < 255 else '255+'):>9}" for c in cs) + f"  {v}")
+    if not pins:
+        lines.append("no pin changed in any run")
+    if not (mov and idl):
+        lines.append("label runs 'moving' and 'idle' (show --label ...) to get a verdict")
+    return lines
+
+
+RL_BYTES, RL_SUM, RL_H0, RL_RING, RL_EVT = 168, 20, 32, 136, 3
+RL_CLASSES = ("ack", "miss", "idle")
+
+
+def radiolog_decode(raw):
+    """(slots counted, {class: [17 counts for e2 = -8..+8]}, [(slot low 16 bits, e2, class)] oldest first, {class: sum of e1})
+    from radiolog_read()."""
+    slots = int.from_bytes(raw[4:8], "little")
+    sums = {name: int.from_bytes(raw[RL_SUM + 4 * cls:RL_SUM + 4 * cls + 4], "little", signed=True)
+            for cls, name in ((0, "idle"), (1, "ack"), (2, "miss"))}
+    hist = {}
+    for cls, name in ((1, "ack"), (2, "miss"), (0, "idle")):
+        o = RL_H0 + 34 * cls
+        hist[name] = [int.from_bytes(raw[o + 2 * i:o + 2 * i + 2], "little") for i in range(17)]
+    head = raw[1] & 7
+    ev = []
+    for k in range(8):
+        v = int.from_bytes(raw[RL_RING + 4 * ((head + k) & 7):RL_RING + 4 * ((head + k) & 7) + 4], "little")
+        if v:
+            e2 = (v >> 16) & 0xFF
+            ev.append((v & 0xFFFF, e2 - 256 if e2 > 127 else e2, ("idle", "ack", "miss")[min((v >> 24) & 3, 2)]))
+    return slots, hist, ev, sums
+
+
+def radiolog_text(raw, rate=1000):
+    slots, hist, ev, sums = radiolog_decode(raw)
+    if not slots:
+        return ["no slot ends logged: start the log, then move the mouse (the radio must be linked)"]
+    lines = [f"{slots} slot ends counted. e2 = change of the step between consecutive slot ends and the mouse's own read timer (us),",
+             "timed at the start of the slot-end interrupt. A slot grid that runs free against that timer keeps e2 at 0 or +-1",
+             "(clock drift plus interrupt jitter); a correction toward the dongle shows up as occasional larger values.",
+             "Counts by e2 (clipped at +-8), per outcome of the slot:", "",
+             "       " + " ".join(f"{v:>6d}" if v else f"{'0':>6s}" for v in range(-8, 9)).replace("     0", "     0")]
+    lines[-1] = f"{'e2':>6s} " + " ".join(f"{v:>+6d}" for v in range(-8, 9)) + "     total   |e2|<=1"
+    for name in RL_CLASSES:
+        h = hist[name]
+        tot = sum(h)
+        near = sum(h[7:10])
+        lines.append(f"{name:>6s} " + " ".join(f"{c:>6d}" for c in h) + f"  {tot:>8d}   {100.0 * near / tot:5.1f}%" if tot else f"{name:>6s} (none)")
+    half = 500000.0 / rate                                        # the grid advances half a read period per slot
+    lines += ["", f"net drift of the slot grid against the read timer (sum of the step minus {half:.0f} us, per slot; {rate} Hz assumed):"]
+    for name in RL_CLASSES:
+        n = sum(hist[name])
+        if n:
+            lines.append(f"  {name:>5s}: {sums[name] / n:+.3f} us per slot  ({sums[name] / n / half * 1e6:+.0f} ppm), over {n} slots")
+    if ev:
+        lines += ["", f"last {len(ev)} larger changes (|e2| > {RL_EVT}), oldest first:"]
+        lines += [f"  slot {sl:>5d} (low 16 bits)  e2 {e2:+d} us  after a slot with outcome {cls}" for sl, e2, cls in ev]
+    else:
+        lines += ["", f"no change larger than {RL_EVT} us was logged."]
+    return lines
+
+
+def pinlog_decode(raw, slot_us=1000.0):
+    """(entries, current tick count): entries = [(count, state)] in time order from the dump of pinlog_read()."""
+    ts_now = int.from_bytes(raw[8:12], "little")
+    ents = []
+    for i in range(PL_ENTRIES):
+        o = PL_RING_AT + 8 * i
+        if o + 8 > len(raw):
+            break
+        state, ts = int.from_bytes(raw[o:o + 4], "little"), int.from_bytes(raw[o + 4:o + 8], "little")
+        if ts:
+            ents.append((ts, state))
+    ents.sort()
+    return ents, ts_now
+
+
+def pinlog_text(raw, slot_us=1000.0):
+    ents, ts_now = pinlog_decode(raw, slot_us)
+    if not ents:
+        return [f"no changes logged ({ts_now} sensor ticks counted since `start`"
+                + ("; the logger never ran: is the mouse in the state that runs the report timer?)" if not ts_now else ")")]
+    lines = [f"{len(ents)} state changes in {ts_now} ticks (one tick = {slot_us:.0f} us); pins as 1 = high, 0 = low"]
+    lines.append(f"{'t (us)':>9s}  " + " ".join(f"{n:>5s}" for n in PL_COLS) + "   changed")
+    prev = None
+    t0 = ents[0][0]
+    for ts, st in ents:
+        lv = {n: (st >> PL_BIT[n]) & 1 for n in PL_COLS}
+        ch = [] if prev is None else [f"{n} {prev[n]}->{lv[n]}" for n in PL_COLS if lv[n] != prev[n]]
+        lines.append(f"{(ts - t0) * slot_us:9.0f}  " + " ".join(f"{lv[n]:>5d}" for n in PL_COLS) + "   " + (", ".join(ch) if prev else "(first state)"))
+        prev = lv
+    return lines
+
+
+def pincfg_text(cfg):
+    """PIN_CNF fields (nRF layout, H): DIR bit 0 (1 = output), INPUT bit 1 (0 = buffer connected), PULL bits 2-3 (1 down, 3 up),
+    SENSE bits 16-17 (2 high, 3 low)."""
+    lines = [f"{'pin':>6s}  {'PIN_CNF':>10s}  dir   input buffer  pull   sense"]
+    for n, v in cfg.items():
+        if n.startswith("_"):
+            continue
+        lines.append(f"{n:>6s}  {v:#010x}  {'out' if v & 1 else 'in ':3s}   {'disconnected' if v & 2 else 'connected   '}  "
+                     f"{('none', 'down', '?', 'up')[(v >> 2) & 3]:5s}  {('off', '?', 'high', 'low')[(v >> 16) & 3]}")
+    return lines
+
+
+# ---- slam test (ABLODLOCKDBPINLOG): guided captures of slams, clicks in the air and clicks on the pad, one event per capture, and the comparison that decides
+# how anti-slam can tell a slam from a raised click (out/analysis/anti_slam.md, section 6). Levels (README_pinlog.md, measured): NC low at rest, high when the leaf
+# leaves it; NO high at rest, low when the leaf reaches it.
+SLAM_BUTTONS = {"L": ("P0.08", "P0.05"), "R": ("P2.10", "P2.09")}       # (NC, NO)
+SLAM_BOTH_MS = 2.0                                                        # presses on both buttons this close together count as one event on both
+SLAM_GROUPS = {
+    "slam": ("Slam, no finger on the buttons",
+             "Fingers OFF both buttons. Lift the mouse 5-10 cm and drop it flat onto the pad (every other one: a fast flick that ends in a hard set-down, "
+             "the way it happens in game). Then let go of the mouse."),
+    "air": ("Click in the air",
+            "Hold the mouse a few cm above the pad and keep it still. Click LEFT once (mix normal clicks and your quickest taps). Keep it in the air until "
+            "you have pressed Enter."),
+    "pad": ("Click on the pad",
+            "Mouse on the pad. Click LEFT once (mix normal clicks and your quickest taps)."),
+}
+
+
+def slam_capture(raw, slot_us):
+    """One capture -> {button: [press]}, plus the capture's facts. A press is one opening of NC: start / end tick (end None: still open when the capture
+    ended), whether NO closed during it (a full throw), the NC-to-NO travel and the time NO stayed closed. Starts from the rest levels (the capture is
+    started with no button held)."""
+    ents, ts_now = pinlog_decode(raw, slot_us)
+    out = {"changes": max(len(ents) - 1, 0), "ring_full": len(ents) >= PL_ENTRIES, "ticks": ts_now, "odd": [], "rep": {"L": False, "R": False}}
+    for b, (nc, no) in SLAM_BUTTONS.items():
+        lnc, lno, cur, presses = 0, 1, None, []
+        for ts, st in ents:
+            vnc, vno = (st >> PL_BIT[nc]) & 1, (st >> PL_BIT[no]) & 1
+            if vnc and not lnc:
+                cur = {"start": ts, "end": None, "full": False, "travel": None, "no_ticks": 0, "_no": None}
+            if not vno and lno:
+                if cur is None:
+                    out["odd"].append(f"{b}: NO closed with NC at rest")
+                else:
+                    cur["full"] = True
+                    cur["_no"] = ts
+                    if cur["travel"] is None:
+                        cur["travel"] = ts - cur["start"]
+            if vno and not lno and cur is not None and cur["_no"] is not None:
+                cur["no_ticks"] += ts - cur["_no"]
+                cur["_no"] = None
+            if not vnc and lnc and cur is not None:
+                cur["end"] = ts
+                presses.append(cur)
+                cur = None
+            if (st >> PL_BIT[b + " rep"]) & 1:
+                out["rep"][b] = True
+            lnc, lno = vnc, vno
+        if cur is not None:
+            presses.append(cur)
+        for p in presses:
+            if p["_no"] is not None:
+                p["no_ticks"] += (p["end"] if p["end"] is not None else ts_now) - p["_no"]
+            del p["_no"]
+            p["ms"] = ((p["end"] if p["end"] is not None else ts_now) - p["start"]) * slot_us / 1000
+            p["held"] = p["end"] is None
+            p["travel_ms"] = None if p["travel"] is None else p["travel"] * slot_us / 1000
+            p["no_ms"] = p["no_ticks"] * slot_us / 1000
+        out[b] = presses
+    firsts = [out[b][0]["start"] for b in SLAM_BUTTONS if out[b]]
+    out["both_ms"] = abs(firsts[0] - firsts[1]) * slot_us / 1000 if len(firsts) == 2 else None
+    return out
+
+
+def slam_line(c):
+    """One capture as a line."""
+    if not c["L"] and not c["R"]:
+        return f"no press ({c['changes']} pin changes)"
+    parts = []
+    for b in SLAM_BUTTONS:
+        for p in c[b]:
+            parts.append(f"{b} {'full' if p['full'] else 'NC only'} {p['ms']:.2f} ms" + (" (still held at the end)" if p["held"] else "")
+                         + (f", travel {p['travel_ms']:.2f} ms, NO closed {p['no_ms']:.2f} ms" if p["full"] else ""))
+    s = "; ".join(parts)
+    if c["both_ms"] is not None:
+        s += f"; both buttons, {c['both_ms']:.2f} ms apart"
+    if c["rep"]["L"] or c["rep"]["R"]:
+        s += "; stock reported a click"
+    if c["ring_full"]:
+        s += "; ring full: later changes lost"
+    return s + ("; " + ", ".join(c["odd"]) if c["odd"] else "")
+
+
+def _stats(v):
+    v = sorted(v)
+    return f"min {v[0]:.2f}, median {v[len(v) // 2]:.2f}, max {v[-1]:.2f} ms (n {len(v)})" if v else "none"
+
+
+def slam_summary(caps):
+    """caps: [(group, capture)] -> lines: per group what the presses looked like, then the three questions of out/analysis/anti_slam.md section 6."""
+    by = {g: [c for g_, c in caps if g_ == g] for g in SLAM_GROUPS}
+    L = []
+    for g, cs in by.items():
+        if not cs:
+            continue
+        pr = [p for c in cs for b in SLAM_BUTTONS for p in c[b]]
+        hit = [c for c in cs if c["L"] or c["R"]]
+        L += [f"{SLAM_GROUPS[g][0]} ({len(cs)} captures)",
+              f"  with a press: {len(hit)}   full throw (NO closed): {sum(any(p['full'] for b in SLAM_BUTTONS for p in c[b]) for c in cs)}   "
+              f"NC only: {sum(bool(c['L'] or c['R']) and not any(p['full'] for b in SLAM_BUTTONS for p in c[b]) for c in cs)}   "
+              f"both buttons within {SLAM_BOTH_MS:g} ms: {sum(c['both_ms'] is not None and c['both_ms'] <= SLAM_BOTH_MS for c in cs)}   "
+              f"stock reported a click: {sum(c['rep']['L'] or c['rep']['R'] for c in cs)}",
+              f"  NC open (press length): {_stats([p['ms'] for p in pr if not p['held']])}",
+              f"  NO closed: {_stats([p['no_ms'] for p in pr if p['full']])}",
+              f"  travel NC -> NO: {_stats([p['travel_ms'] for p in pr if p['full']])}"]
+        if any(c["ring_full"] for c in cs):
+            L.append(f"  {sum(c['ring_full'] for c in cs)} capture(s) filled the ring: their later changes are lost")
+    slam = by["slam"]
+    clicks = [c for g in ("air", "pad") for c in by[g]]
+    if not slam or not clicks:
+        return L + ["", "the comparison needs slams and clicks (air or pad)"]
+    sp_ = [p for c in slam for b in SLAM_BUTTONS for p in c[b]]
+    full = [p for p in sp_ if p["full"]]
+    L += ["", "What it says:"]
+    if not sp_:
+        L.append(f"  no slam closed a contact in {len(slam)} drops: on this mouse and surface the phantom clicks need something else (the flick itself, a higher drop)")
+        return L
+    L.append(f"  1. full throws: {len(full)} of {len(sp_)} slam presses closed NO. "
+             + ("Safe mode already rejects every slam seen here." if not full else
+                "Safe mode alone is not enough; fast mode reports all of them."))
+    cp = [max((p for b in SLAM_BUTTONS for p in c[b]), key=lambda p: p["ms"]) for c in clicks if c["L"] or c["R"]]
+    sl = [p["ms"] for p in (full or sp_) if not p["held"]]
+    if cp and sl:
+        lo = min(p["ms"] for p in cp)
+        hi = max(sl)
+        if hi < lo:
+            L.append(f"  2. length separates them: the longest slam press is {hi:.2f} ms, the shortest real click {lo:.2f} ms. A press in the air could be reported "
+                     f"once it has lasted N = {(hi + lo) / 2:.1f} ms (midway) instead of waiting for the landing.")
+        else:
+            L.append(f"  2. length does not separate them: slam presses up to {hi:.2f} ms, real clicks from {lo:.2f} ms "
+                     f"({sum(p['ms'] <= hi for p in cp)} of {len(cp)} clicks are no longer than the longest slam). Holding until the landing stays the safe rule.")
+    both_s = sum(c["both_ms"] is not None and c["both_ms"] <= SLAM_BOTH_MS for c in slam if c["L"] or c["R"])
+    both_c = sum(c["both_ms"] is not None and c["both_ms"] <= SLAM_BOTH_MS for c in clicks)
+    n_s = sum(bool(c["L"] or c["R"]) for c in slam)
+    L.append(f"  3. both buttons at once: {both_s} of {n_s} slams, {both_c} of {len(clicks)} clicks. "
+             + ("A usable sign of a slam." if n_s and both_s * 2 >= n_s and not both_c else "Not a reliable sign on its own."))
+    return L
+
+
+def slamtest(m, groups, count, rate, ask=input, say=print, save=None):
+    """The guided session: for each group, `count` captures of one event each. ask(prompt) -> answer ('' go on, r redo, s skip, q stop)."""
+    import json
+    slot_us = 1000000.0 / rate
+    caps, raw_all = [], []
+    say(f"slam test: {count} capture(s) each of {', '.join(groups)}; polling {rate} Hz (one tick = {slot_us:.0f} us)")
+    if rate < 8000:
+        say("  for the finest timing set 8 kHz first: ko1 cfg set polling 8000")
+    try:
+        for g in groups:
+            title, how = SLAM_GROUPS[g]
+            say(f"\n== {title}\n   {how}")
+            k = 0
+            while k < count:
+                a = ask(f"[{title} {k + 1}/{count}] Enter to start (s skip, q stop): ").strip().lower()
+                if a == "q":
+                    raise KeyboardInterrupt
+                if a == "s":
+                    k += 1
+                    continue
+                m.pinlog_start()
+                a = ask("   logging: do it now, then press Enter (r redo): ").strip().lower()
+                m.pinlog_stop()
+                raw = m.pinlog_read()
+                if a == "r":
+                    continue
+                c = slam_capture(raw, slot_us)
+                say("   " + slam_line(c))
+                caps.append((g, c))
+                raw_all.append({"group": g, "raw": raw.hex()})
+                k += 1
+    except (KeyboardInterrupt, EOFError):
+        say("\nstopped early")
+    if save:
+        if os.path.exists(save):
+            save = time.strftime(os.path.splitext(save)[0] + "-%Y%m%d-%H%M%S.json")       # never overwrite an earlier session
+        json.dump({"rate": rate, "captures": raw_all}, open(save, "w"), indent=1)
+        say(f"raw captures saved to {save} (`ko1 cfg slamtest --from {save}` prints the summary again)")
+    say("")
+    for line in slam_summary(caps):
+        say(line)
+    return caps
+
+
+def slamtest_from(paths, say=print):
+    """Saved sessions (one path or several) -> the summary of all their captures together."""
+    import json
+    caps = []
+    for path in ([paths] if isinstance(paths, str) else paths):
+        d = json.load(open(path))
+        caps += [(c["group"], slam_capture(bytes.fromhex(c["raw"]), 1000000.0 / d["rate"])) for c in d["captures"]]
+    for line in slam_summary(caps):
+        say(line)
+    return caps
+
+
+HD_SET = ("fps", "lock", "lock-lead", "lock-track", "abs", "set-down-smoothing", "path", "click-mode", "click-left", "click-right", "debounce", "debounce-pre", "debounce-post", "debounce-plock",
           "debounce-relock", "stats")
 
 
@@ -884,14 +2343,48 @@ def do_set_hd(m, name, values, apply=True):
         new = m.lock_switch(on)
         print(f"lock: {'on' if old else 'off'} -> {'on' if new else 'off'}  "
               f"{'OK' if new == on else 'MISMATCH'}  ({m.lock_persistence()})")
+    elif name == "lock-track":
+        on = parse_bool(one())
+        new = m.lock_track(on)
+        print(f"lock-track: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  ({'saved on the mouse' if m.lock_switches() is not None else 'live only: off after power-up'})")
+    elif name == "abs":
+        on = parse_bool(one())
+        new = m.abs_positions(on)
+        print(f"abs: {'on' if new else 'off'}  {'OK' if new == on else 'MISMATCH'}  (saved on the mouse)"
+              + ("\n  the receiver must be running patched_RXABS_RAD.hex: a stock receiver reads the totals as movement" if new else ""))
+    elif name == "path":
+        v = one().lower()
+        if v not in ("thread", "direct"):
+            raise CfgError("path is thread or direct")
+        new = m.motion_path(v == "direct")
+        print(f"path: {new}  {'OK' if new == v else 'MISMATCH'}  (saved on the mouse; "
+              + ("the read-timer interrupt runs the motion callback itself, wireless only)" if new == "direct" else "stock: a thread runs the motion callback)"))
+    elif name == "set-down-smoothing":
+        v = one().lower()
+        if v not in ("stock", "reduced"):
+            raise CfgError("set-down-smoothing is stock or reduced")
+        new = m.set_down_smoothing(v == "reduced")
+        print(f"set-down-smoothing: {'reduced' if new else 'stock'}  {'OK' if new == (v == 'reduced') else 'MISMATCH'}  (saved on the mouse; "
+              + ("2 kHz and up: sensor page 0x0C reg 0x4D = 0x02, as the 1 kHz script writes it)" if new else "2 kHz and up: the firmware's 0x90)"))
+    elif name in ("click-mode", "click-left", "click-right"):
+        v = one().lower()
+        if v not in CLICK_MODES:
+            raise CfgError(f"{name} is stock, fast or safe")
+        btn = {"click-mode": "both", "click-left": "left", "click-right": "right"}[name]
+        l_, r_ = m.click_mode(btn, v)
+        ok = (l_ == v or btn == "right") and (r_ == v or btn == "left")
+        print(f"{name}: left {l_}, right {r_}  {'OK' if ok else 'MISMATCH'}  (saved on the mouse)")
+        couple_after_click_mode(m)
     elif name == "lock-lead":
         try:
             us = int(one())
         except ValueError:
-            raise CfgError("lock-lead is a number of microseconds, 0..252 in steps of 4") from None
+            raise CfgError("lock-lead is a number of microseconds, 0..252 (every us up to 127 on the click build, "
+                           "else steps of 4)") from None
         old = m.lock_status()[1]
         new = m.lock_lead(us)
-        print(f"lock-lead: {old} us -> {new} us  {'OK' if new == us - us % 4 else 'MISMATCH'}  "
+        fine = us < 128 and m.lock_switches() is not None
+        print(f"lock-lead: {old} us -> {new} us  {'OK' if new == (us if fine else us - us % 4) else 'MISMATCH'}  "
               f"({m.lock_persistence()})")
     elif name == "debounce" or name.startswith("debounce-"):
         note = db_floor_note(values)
@@ -932,6 +2425,17 @@ def hd_get(m, name):
         return f"{'on' if on else 'off'}, lead {lead} us"
     if name == "lock-lead":
         return f"{m.lock_status()[1]} us"
+    if name == "lock-track":
+        return "on" if m.lock_track() else "off"
+    if name == "abs":
+        return "on" if m.abs_positions() else "off"
+    if name == "set-down-smoothing":
+        return "reduced" if m.set_down_smoothing() else "stock"
+    if name == "path":
+        return m.motion_path()
+    if name in ("click-mode", "click-left", "click-right"):
+        l_, r_ = m.click_mode()
+        return {"click-left": l_, "click-right": r_}.get(name, f"left {l_}, right {r_}")
     if name == "debounce":
         return "\n".join(db_lines(m.click_debounce()))
     if name.startswith("debounce-") and name[len("debounce-"):] in DB_NAMES:
@@ -941,7 +2445,7 @@ def hd_get(m, name):
     return None
 
 
-SET_ALIASES = {"ce": "competition"}       # short names accepted by set/get
+SET_ALIASES = {"ce": "competition", "set-down": "set-down-smoothing"}       # short names accepted by set/get
 
 
 def do_set(m, name, value):
@@ -1000,6 +2504,8 @@ def do_set(m, name, value):
         print(f"speed-click: {f2(old)} -> {f2(new)}  {status}")
         if new != want:
             sys.exit(2)
+        if not all(new):
+            couple_after_speed_click(m)
         return
     elif name == "angle-tune":
         v = int(value)
@@ -1013,7 +2519,7 @@ def do_set(m, name, value):
         want = minutes * 60; old = m.sleep_seconds(); m.set_sleep(want); new = settle(m.sleep_seconds, want)
     else:
         raise CfgError(f"unknown setting {name!r}; choose from polling lod lod-raw lod-mm angle-tune sleep "
-                       + " ".join(BOOLS) + " | hyperdrako: " + " ".join(HD_SET))
+                       + " ".join(BOOLS) + " | hyperdrako: " + " ".join(HD_SET) + "   (ko1 cfg options)")
     fmt = lambda v: ("on" if v else "off") if isinstance(v, bool) else v
     status = "OK" if new == want else f"MISMATCH (asked {fmt(want)})"
     print(f"{name}: {fmt(old)} -> {fmt(new)}  {status}")
@@ -1178,6 +2684,560 @@ def _cursor_source():
         user32.GetCursorPos(ctypes.byref(pt))
         return pt.x, pt.y
     return pos
+
+
+LAT_NAMES = {"A": "SPI read + decode (in the interrupt)", "B": "semaphore -> callback (the thread hop)", "C": "the callback's own work", "T": "read tick -> callback done"}
+
+
+def lat_summary(h):
+    """(count, mean us, p50, p90, p99, max bin) of a 12-bin histogram of 10 us bins; percentiles are bin lower edges, the last bin means >= 110 us."""
+    n = sum(h)
+    if not n:
+        return 0, None, None, None, None, None
+    mean = sum(c * (10 * i + 5) for i, c in enumerate(h)) / n
+    def pct(q):
+        acc = 0
+        for i, c in enumerate(h):
+            acc += c
+            if acc >= q * n:
+                return 10 * i
+    return n, mean, pct(0.5), pct(0.9), pct(0.99), max(i for i, c in enumerate(h) if c) * 10
+
+
+def do_latstat(m, seconds, reset=False, path=None, out=print, sleep=time.sleep):
+    """Zero the histograms (with --reset or when a path is given), collect for `seconds`, read them and print count, mean and percentiles of the four stages. Move the mouse
+    the way you play during the window. Use polling rates of 4 kHz and below: at 8 kHz the period is shorter than the longest delays and the stage timestamps overlap."""
+    if path is not None:
+        out(f"path: {m.lat_path(path)}")
+    cur = m.lat_path()
+    if reset or path is not None:
+        m.lat_hist(reset=True)
+    sleep(seconds)
+    h = m.lat_hist()
+    out(f"path {cur}, window {seconds:g} s (10 us bins; percentiles are bin edges; the last bin is >= 110 us)")
+    for name in "ABCT":
+        n, mean, p50, p90, p99, mx = lat_summary(h[name])
+        if not n:
+            out(f"  {name}  {LAT_NAMES[name]:44s} no samples")
+            continue
+        out(f"  {name}  {LAT_NAMES[name]:44s} n {n:6d}  mean {mean:5.1f} us  p50 {p50:3d}  p90 {p90:3d}  p99 {p99:3d}  max bin {mx}")
+    out("  T bins: " + " ".join(f"{c}" for c in h["T"]))
+    return h
+
+
+def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
+    """Read the sync-correction counters twice, `seconds` apart, and report the count and rate in the window. Keep the mouse moving the way you normally play
+    for part of it: the dongle only corrects when the frame arrival drifts out of its band."""
+    a = m.sync_counters(reset)
+    sleep(seconds)
+    b = m.sync_counters()
+    d = {k: (b[k] - a[k]) & 0xFFFF for k in SYNC_FIELDS if k != "last"}
+    rate = d["total"] / seconds if seconds > 0 else 0.0
+    out(f"window {seconds:g} s: {d['total']} correction frames ({rate:.2f} per second)")
+    out(f"  by value : 40 us {d['c40']}, 50 us {d['c50']}, 100..125 us {d['big']}, other {d['other']}")
+    out(f"  last value {b['last']}   counters since reset: total {b['total']}")
+    if d["total"] == 0:
+        out("  no corrections in the window: the dongle's arrival phase stayed inside its band (or the link/SOF capture was not active)")
+    return d
+
+
+def rxcoalesce_text(a, seconds, b):
+    """Lines for `ko1 cfg rxcoalesce`: rates over the window (a -> b) and the deepest ring since power-up."""
+    d32 = lambda k: (b[k] - a[k]) & 0xFFFFFFFF
+    d16 = lambda k: (b[k] - a[k]) & 0xFFFF
+    seen = d32("seen")
+    L = [f"coalesce: {seen / seconds:.0f} motion reports/s over {seconds:g} s" + ("" if b["ram_ok"] else " (status block not set up yet: no motion since power-up)")]
+    if seen:
+        L.append(f"  arrived with a report already waiting or on the bus: {d32('behind')} ({d32('behind') / seen * 100:.2f} %); merged {d32('merged')} "
+                 f"({d32('merged') / seen * 100:.2f} %); not merged: button edge {d16('edge')}, sum too big {d16('overflow')}")
+    L.append(f"  deepest HID ring since power-up: {b['max_depth']} " + ("(only the report on the bus: the host collected every report in time)" if b["max_depth"] <= 1 else
+                                                                           "(a backlog formed at least once; with coalesce it stays at 2 for plain motion)"))
+    if seen and not d32("merged"):
+        L.append("  no merge in this window: with the host on time coalesce does nothing (every byte stock)")
+    return L
+
+
+def rxruler_text(a, seconds, b):
+    """Lines for `ko1 cfg rxruler`: the state now (b) and the counters' rates over the window (a -> b)."""
+    per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
+    L = [f"ruler: {'armed (RADIO CRCOK -> TIMER021)' if b['armed'] else 'NOT armed (no evaluation since power-up, or v8 off)'}" + ("" if b["ram_ok"] else "; RAM block not set up yet")]
+    L.append(f"  over {seconds:g} s: samples {per('samples'):.1f}/s on the hardware arrival, age rejects {per('age_rejects'):.1f}/s, re-arms {(b['rearms'] - a['rearms']) & 0xFFFF} (total {b['rearms']})")
+    if b["ram_ok"] and b["samples"]:
+        L.append(f"  evaluation age (CRCOK -> evaluation): last {b['age_last']} us, since power-up {b['age_min']}..{b['age_max']} us, tracked mean {b['k16'] / 16:.1f} us "
+                 "(d is the arrival moved by this mean: the interrupt's spread is no longer in it)")
+    if b["ram_ok"] and b.get("gap_max"):
+        L.append(f"  arrivals: longest gap since power-up {b['gap_max']} us; gaps >= 5 ms: {(b['long_gaps'] - a['long_gaps']) & 0xFFFF} in the window (total {b['long_gaps']}, last "
+                 f"{b['gap_last_long']} us). A long gap here is on the radio side (mouse or air); a host-side gap without one is the dongle -> USB side")
+    if per("age_rejects") > 0.1 * max(per("samples"), 1):
+        L.append("  many age rejects: the capture is often not this frame's CRCOK (a stale one): report it, the servo is starved of samples")
+    return L
+
+
+def rlockstat_text(a, seconds, b):
+    """Lines for `ko1 cfg rlockstat`: the state now (b) and the counters' rates over the window (a -> b)."""
+    per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
+    L = [f"rlock: {'LOCKED on TIMER021' if b['locked'] else 'switched off (stock timer)' if b['off'] else 'not locked (stock timer; waiting for the grid, a 1..8 kHz rate and wireless)'}"]
+    if b["locked"]:
+        L.append(f"  report period {b['period']} us, slot {b['slot']} us, read {b['lead']} us before the frame build (lead setting {b['lead_set'] or 'the build default'}; "
+                 f"limit slot - 32 = {b['slot'] - 32})")
+    L.append(f"  over {seconds:g} s: corrections {per('corrections'):.1f}/s (the dongle's stretches; last {b['last_correction']:+d} us), holdovers {per('holdovers'):.1f}/s, "
+             f"faults {(b['faults'] - a['faults']) & 0xFFFF}, hand-overs {(b['handovers'] - a['handovers']) & 0xFFFF} (total {b['handovers']})")
+    L.append(f"  reads started after their frame build: {per('late'):.1f}/s (they miss it); largest entry delay since power-up {b['max_entry']} us")
+    if b["locked"] and b["period"] == b["slot"] and per("holdovers") > 0:
+        L.append(f"  at one read per slot a late read also costs the next read a holdover: holdovers {per('holdovers'):.1f}/s against late {per('late'):.1f}/s "
+                 "(holdovers well above late = frame builds really missing)")
+    if (b["faults"] - a["faults"]) & 0xFFFF:
+        L.append("  a fault hands the read back to the stock timer until the grid is alive again: expected at a link loss, a rate change, sleep; not in steady motion")
+    return L
+
+
+def save_json(path, obj):
+    """(module level: main() imports json locally further down, which makes the name local to all of it)"""
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=1)
+
+
+def motion_diag_text(a, b):
+    """What the diagnostics say (a at the start of the run, b at the end), for a run that filled no snapshot."""
+    if b is None:
+        return ["  this build has no detector diagnostics (or the old GPIOTE value): flash the build from 2026-11-14 evening (motion-edge, eager-wake fixed)"]
+    d = lambda k: (b[k] - a[k]) & 0xFFFF if a else b[k]
+    ch, cfg = b["ch"], b["config"]
+    L = [f"  build marker {b['ver']:#04x} ({'start enables IRQ 308' if b['ver'] >= 0x92 else 'start does NOT enable IRQ 308: an older build'})"]
+    L += [f"  diagnostics: GPIOTE interrupts through the wrapper {d('gpiote_irqs')} during the run; reads with MOTION low {d('pin_low_reads')}, high {d('pin_high_reads')}"]
+    if ch == 0:
+        L.append("  eager-wake's channel: not allocated yet (no read has armed it)")
+    elif ch == 0xFF:
+        L.append("  eager-wake's channel: the nrfx allocator had no free GPIOTE channel, so nothing is armed (the cause)")
+    else:
+        c = ch - 1
+        pin, port, pol, mode = cfg >> 4 & 0x1F, cfg >> 9 & 0xF, cfg >> 16 & 3, cfg & 3
+        L.append(f"  channel {c} (read while armed): CONFIG {cfg:#010x} = mode {mode} ({'event' if mode == 1 else 'NOT event'}), P{port}.{pin:02d}, polarity "
+                 f"{['none', 'rising', 'falling', 'toggle'][pol]}; INTENSET {b['intenset']:#010x} (our bit {'set' if b['intenset'] >> c & 1 else 'clear'}), "
+                 f"EVENTS_IN {b['event']}; MOTION now {'high' if b['pin'] else 'low'}")
+        if (port, pin) != (0, 9) or mode != 1:
+            L.append("  the channel is not set to P0.09 in event mode: the CONFIG write did not take (or another owner rewrote it)")
+        elif b["event"] and not b["intenset"] >> c & 1:
+            L.append("  the edge event is set but our interrupt is disarmed: the edge comes, the interrupt did not reach the wrapper (or came while disarmed)")
+        elif b["event"] and b["intenset"] >> c & 1:
+            L.append("  event set and interrupt armed, yet the wrapper saw nothing: the GPIOTE interrupt is not delivered to this core on this group (INTEN group 5)")
+    if d("pin_low_reads") and not d("pin_high_reads"):
+        L.append("  MOTION was low at every read: the pin never rises while moving at this frame rate, so there is no falling edge to catch (a level, not an edge)")
+    elif d("pin_high_reads") and not d("pin_low_reads"):
+        L.append("  MOTION was high at every read: the sensor's MOTION output is not seen on P0.09 in this mode")
+    if "intpend" in b:
+        c = b["ch"] - 1 if 1 <= b["ch"] <= 8 else None
+        L.append(f"  NVIC, IRQ 308: {'enabled' if b['nvic_enabled'] else 'NOT enabled'}, {'PENDING' if b['nvic_pending'] else 'not pending'}, priority byte "
+                 f"{b['prio']:#04x}; GPIOTE INTPEND {b['intpend']:#010x}" + (f" (our channel {'pending' if b['intpend'] >> c & 1 else 'not pending'})" if c is not None else ""))
+        if c is not None and b["intpend"] >> c & 1 and not b["nvic_pending"] and b["nvic_enabled"]:
+            L.append("  GPIOTE says our interrupt is pending but IRQ 308 is not: this group's line is not wired to IRQ 308 on this core")
+        if not b["nvic_enabled"] and b["ver"] >= 0x92:
+            L.append("  this build's start wrote IRQ 308's priority and enable bit, and both read back 0: the NVIC ignores them, so IRQ 308 is not a "
+                     "connected line on this core (GPIOTE130's interrupt cannot reach it)")
+        elif not b["nvic_enabled"]:
+            L.append("  IRQ 308 is not enabled in the NVIC on this core: GPIOTE130's interrupt never reaches it (the buttons are not interrupt-driven here)")
+        elif b["nvic_pending"]:
+            L.append("  IRQ 308 is pending but not taken: masked by priority (BASEPRI / a higher handler that never ends) or the core is not taking it")
+    if not d("gpiote_irqs"):
+        L.append("  no GPIOTE interrupt at all reached the wrapper (click a button during the run: a click must count here)")
+    return L
+
+
+def motion_head_text(h0, h, seconds):
+    """Why a run filled no snapshot, from the detector's own counters (the block's first 16 bytes at the start and at the end)."""
+    d = lambda b: {"dm": b[0], "n": b[1], "gap": b[2], "nlk": b[3], "ridx": struct.unpack_from("<I", b, 4)[0]}
+    a, b = d(h0), d(h)
+    reads = (b["ridx"] - a["ridx"]) & 0xFFFFFFFF
+    L = [f"  detector at the end: mode {b['dm']}, {b['n']} entries in the current snapshot, {reads} reads counted while on "
+         f"({reads / seconds:.0f}/s), reads since the last edge {b['gap']}{'+' if b['gap'] == 255 else ''}, edges while rlock was not locked {b['nlk']}"]
+    if reads == 0:
+        L.append("  no read was counted: the per-read part never ran with the mode on (the direct path did not run: wired, or not moving?)")
+    elif b["n"] == 0 and b["nlk"] == 0:
+        L.append("  reads were counted and the edge re-armed every read, but no MOTION edge interrupt arrived at all: the GPIOTE channel for P0.09 "
+                 "never fired (eager-wake's channel not allocated or not delivering), or the MOTION pin never rose between reads")
+    elif b["n"] == 0:
+        L.append("  edges arrived only while rlock was not locked")
+    else:
+        L.append(f"  edges arrived but too few to fill a snapshot of 34 in {seconds:g} s: about one edge per {reads / max(b['n'], 1):.0f} reads")
+    return L
+
+
+def do_motionphase(m, seconds, fps, out=print, sleep=time.sleep, clock=time.monotonic, strobe=True):
+    """`ko1 cfg motionphase`: snapshots of the MOTION edge against the read for `seconds` (the mouse must be moving), then the analysis
+    (work/motion_phase.py). -> the run (R, T, fps, the snapshots as hex, rlock's status before and after), for --raw."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+    import motion_phase as mp
+    a = m.rlock_status()
+    if not a["locked"]:
+        raise CfgError("rlock is not locked (rlockstat): the edge times are only meaningful on TIMER021; move the mouse on a live link and try again")
+    m.motion_block()                                       # (refuses a build without the module before anything is started)
+    out("measuring: move the mouse steadily" + ("" if strobe else "; do not click while it runs (the edge mode switches the GPIOTE interrupt on for the run)"))
+    if strobe:
+        dg = m.motion_diag() if hasattr(m, "motion_diag") else None
+        if dg is not None and dg["ver"] < 0x93:
+            raise CfgError("this build has no strobe mode (build marker below 0x93): flash the current motion-edge build, or use --edges")
+    START, FULL = (0xDA, 4) if strobe else (0xD8, 2)
+    snaps, polls = [], 0
+    h0 = m.motion_edge(0xD0)
+    dg0 = m.motion_diag() if hasattr(m, "motion_diag") else None
+    m.motion_edge(START)
+    head = h0
+    t_end = clock() + seconds
+    try:
+        while clock() < t_end:
+            head = m.motion_edge(0xD0)
+            polls += 1
+            if head[0] == FULL:
+                b = head + b"".join(m.motion_edge(0xD1 + k) for k in range(4))
+                snaps.append(b.hex())
+                m.motion_edge(START)
+            elif head[0] == 0:
+                raise CfgError("the detector stopped by itself (the mouse reset or another host stopped it)")
+            else:
+                sleep(0.002)
+        dg1 = m.motion_diag() if hasattr(m, "motion_diag") else None     # (while still armed: stop clears our interrupt bit)
+    finally:
+        m.motion_edge(0xD9)
+    last = head + b"".join(m.motion_edge(0xD1 + k) for k in range(4))
+    b_ = m.rlock_status()
+    run = {"R": a["period"], "T": a["build_at"], "fps": fps, "seconds": seconds, "polls": polls, "snapshots": snaps, "mode": "strobe" if strobe else "edges",
+           "head_start": h0.hex(), "last_block": last.hex(), "diag_start": dg0, "diag_end": dg1, "rlock_before": a, "rlock_after": b_}
+    if (b_["period"], b_["build_at"]) != (a["period"], a["build_at"]) or not b_["locked"]:
+        out("warning: rlock's period or lead changed during the run (or it lost the lock): the edge times mix two timings")
+    fv = mp.parse_fps(fps)
+    if strobe:
+        for line in mp.strobe_text(mp.analyse_strobe([mp.decode_strobe(bytes.fromhex(h)) for h in snaps], run["R"], fv), fv):
+            out(line)
+        return run
+    for line in mp.text(mp.analyse([mp.decode(bytes.fromhex(h)) for h in snaps], run["R"], run["T"], fv), fv):
+        out(line)
+    if len(snaps) < 3:
+        for line in motion_head_text(h0, last[:16], seconds) + (motion_diag_text(dg0, dg1) if hasattr(m, "motion_diag") else []):
+            out(line)
+    return run
+
+
+def do_plockstat(m, seconds, out=print, sleep=time.sleep):
+    """The lean lock's counters twice, `seconds` apart. At 80 ppm a correction every ~50 ms is the drift; many more mean the phase is being thrown off (hops, a period the lock did not set)."""
+    a = m.plock_counters()
+    on, lead = m.lock_status()
+    try:
+        m.plock_errors()                                   # starts the error window
+        log = True
+    except CfgError:
+        log = False
+    diag = log and m.plock_diag(reset=True)
+    sleep(seconds)
+    b = m.plock_counters()
+    err = m.plock_errors() if log else None
+    dg = m.plock_diag() if diag else None
+    d = {k: (b[k] - a[k]) & (0xFF if k == "faults" else 0xFFFF) for k in ("corrections", "faults", "parity")}
+    try:
+        ref = m.plock_ref()
+    except CfgError:
+        ref = None
+    out(f"lock {'on' if on else 'off'}, lead {lead} us{f', measured {ref}' if ref else ''}; window {seconds:g} s: {d['corrections']} corrections ({d['corrections'] / seconds:.1f}/s), "
+        f"{d['parity']} parity retries, {d['faults']} capture faults")
+    if "expected" in b:
+        d["outliers_skipped"] = (b["outliers_skipped"] - a["outliers_skipped"]) & 0xFFFF
+        out(f"  learned offset {b['expected']:+d} us (where the lock's own clear lands); {d['outliers_skipped']} outliers skipped "
+            f"({d['outliers_skipped'] / seconds:.1f}/s)")
+    if err is not None:
+        if err["min"] > err["max"]:
+            out("  phase error: no check was accepted in the window")
+        else:
+            out(f"  phase error at the accepted checks: min {err['min']:+d} us, max {err['max']:+d} us, last {err['last']:+d} us "
+                f"({'constant: a bias between measuring and clearing' if err['max'] - err['min'] <= 3 else 'spread: the grid or the read moves'})")
+        d["error"] = err
+    if dg is not None:
+        def bars(h):
+            tot = sum(h) or 1
+            return "  ".join(f"{-64 + 8 * i:+d}..{-57 + 8 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)"
+        if dg.get("freq"):
+            out(f"  error measured at interrupt entry (what the lock uses): {bars(dg['entry'])}")
+            out(f"  checks without an entry capture: {dg['noentry']}")
+        elif "postclear" in dg:
+            h = dg["postclear"]
+            tot = sum(h)
+            out(f"  first check after a clear, deviation from the learned offset: "
+                + ("  ".join(f"{-16 + 2 * i:+d}..{-15 + 2 * i:+d}:{v}" for i, v in enumerate(h) if v) + f"   ({100 * max(h) / tot:.0f} % in the fullest bin)" if tot else "none (no clears)"))
+            out(f"  error measured at interrupt entry (what the lock uses): {bars(dg['entry'])}")
+            out(f"  checks without an entry capture: {dg['noentry']}")
+            out("  (post-clear tight away from 0: the clear lands that far from where its capture says; in measure mode the entry histogram is the free-running phase)")
+        else:
+            use_a, use_e = (" (what the lock uses)", "") if ref != "entry" else ("", " (what the lock uses)")
+            out(f"  error measured after the handler{use_a}: {bars(dg['after'])}")
+            out(f"  error measured at interrupt entry{use_e}: {bars(dg['entry'])}")
+            out(f"  handler time {dg['dur_min']}..{dg['dur_max']} us; slot-end event still set after the handler: {dg['stale']}; checks without an entry capture: {dg['noentry']}")
+            out("  (entry tight and after spread: the handler's time moves the measurement; both spread: the checks are not all at slot ends)")
+        d["diag"] = dg
+    try:
+        trim = m.plock_trim()
+    except CfgError:
+        trim = None
+    if trim is not None:
+        try:
+            ck = m.plock_clock()
+            out(f"  read clock: {ck['state']}" + ("" if ck["state"] != "xtal" else " (switched)" if ck["done"] and ck["result"] >= 0 else
+                f" (pending)" if not ck["done"] else f" (driver error {ck['result']})"))
+        except CfgError:
+            pass
+        out(f"  frequency trim {trim:+.2f} ticks per read ({trim / 16:+.3f} us; {trim / 16 / 250 * 1e6:+.0f} ppm if the rate is 4 kHz){'  (frozen: measure mode)' if ref == 'measure' else ''}")
+        d["trim"] = trim
+    if on and d["corrections"] == 0 and ref != "measure":
+        out("  no corrections: the link was down, the rate has no lock (8 kHz, below 1 kHz), or the phase stayed inside the 4 us deadband all along")
+    return d
+
+
+def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
+    """Sample v8's status for `seconds` while the mouse moves: where the estimate and d sit, how much is rejected, and every correction, computed stretch, estimate move, relink and hop.
+    The dongle's counters are 16 bits; at 50 samples a second they cannot wrap unseen."""
+    t0, a = clock(), m.rxservo_fine_status()
+    if isinstance(trace, FineTrace):
+        trace.wall0 = time.time() - (clock() - t0)
+        trace.mono0 = t0 if clock is time.monotonic else None   # (CLOCK_MONOTONIC at t = 0: `ko1 e2e raw` timestamps its reports on that clock, EVIOCSCLOCKID)
+    ds, ph, last = [], [], a
+    tot = dict.fromkeys(("corrections", "jumps", "moves", "rejected", "sof_unusable", "evaluations", "reports", "collects", "waited_behind"), 0)
+    sps = []
+    locked = links = hops = magic_bad = 0
+    while clock() - t0 < seconds:
+        sleep(0.02)
+        s = m.rxservo_fine_status()
+        ds.append(s["last_d"])
+        ph.append(s["phi_us"])
+        for k in tot:
+            tot[k] += (s.get(k, 0) - last.get(k, 0)) & 0xFFFF
+        sps.append(s["setpoint"])
+        locked += s["state"] == "locked"
+        magic_bad += not s["magic_ok"]
+        hops += s["channel"] != last["channel"]                            # the dongle radio's FREQUENCY changed: a hop (two that return to the same channel within 20 ms are missed)
+        links += (s["link_ups"] - last["link_ups"]) & 3
+        last = s
+        if trace is not None:
+            trace.append((round(clock() - t0, 3), s["last_d"], s["phi_us"], s["last_error_us"], s["state"], s["integrator"], s["corrections"], s["jumps"], s["moves"], s["rejected"], s["sof_unusable"],
+                          s["last_byte"], s["link_ups"], s["channel"], int(s["magic_ok"]), s["setpoint"], s.get("processing_p999_us"), s.get("poll_us")))
+    t = clock() - t0
+    ds.sort()
+    ph.sort()
+    q = lambda v, x: v[min(len(v) - 1, int(x * len(v)))]
+    ev = max(tot["evaluations"], 1)
+    return {"setpoint": a["setpoint"], "samples": len(ds), "d_min": ds[0], "d_median": ds[len(ds) // 2], "d_max": ds[-1], "phi_p1": q(ph, 0.01), "phi_median": q(ph, 0.5), "phi_p99": q(ph, 0.99),
+            "locked_pct": round(100.0 * locked / len(ds), 1), "corrections_per_s": round(tot["corrections"] / t, 2), "jumps": tot["jumps"], "moves": tot["moves"],
+            "rejected_pct": round(100.0 * tot["rejected"] / ev, 2), "sof_unusable_pct": round(100.0 * tot["sof_unusable"] / ev, 2), "evaluations_per_s": round(tot["evaluations"] / t),
+            "link_ups_seen": links, "channel_changes": hops, "magic_bad_samples": magic_bad,
+            **({"setpoint_min": min(sps), "setpoint_max": max(sps), "adaptive": last.get("adaptive"), "target": last.get("target"), "processing_p999_us": last.get("processing_p999_us"),
+                "poll_us": last.get("poll_us"), "reports_per_s": round(tot["reports"] / t), "collects_per_s": round(tot["collects"] / t), "waited_behind_pct": round(100.0 * tot["waited_behind"] / max(tot["reports"] + tot["waited_behind"], 1), 2)}
+               if "target" in last else {})}
+
+
+class FineTrace(list):
+    wall0 = mono0 = None
+
+
+def fine_save(path, trace):
+    with open(path, "w") as f:
+        json.dump({"wall0": getattr(trace, "wall0", None), "mono0": getattr(trace, "mono0", None), "columns": ["t", "last_d", "phi_us", "last_error_us", "state", "integrator", "corrections", "jumps", "moves", "rejected", "sof_unusable", "last_byte", "link_ups", "channel", "magic_ok", "setpoint", "processing_p999_us", "poll_us"], "samples": trace}, f)
+    return f"saved {path}: {len(trace)} samples"
+
+
+TL_NAMES = ("SOF", "RX", "DISP", "SUBMIT", "ARM", "COLLECT", "DONE")   # mirrors out/rx_timelog_patch.py
+TL_RECORDS, TL_PER_READ, TL_MASK, TL_MASK_GROUP = 4080, 14, 0x7E, 0x80
+
+
+def tl_diff(a, b, wrap):
+    """b - a on the timer the record's low 16 bits come from."""
+    return (b - a) % wrap
+
+
+def rxlog_decode(words, status):
+    """The log words -> {"chains": [dict of event -> timer, plus phases], "wrap": ...}. A chain starts at RX and collects the events up to the next RX; one SOF-state timer wraps at 250."""
+    wrap = 250 if status["sof_state"] == 3 and not status["free_timer"] else 65536
+    fix = (lambda p: p - 6 if p >= 131 else p) if wrap == 250 else (lambda p: p)
+    chains, cur = [], None
+    for w in words:
+        t, ev, ph = w & 0xFFFF, (w >> 16) & 0xFF, w >> 24
+        if ev >= len(TL_NAMES):
+            continue
+        name = TL_NAMES[ev]
+        if name == "RX":
+            cur = {"RX": t, "phase": fix(ph)}
+            chains.append(cur)
+        elif cur is not None and name not in cur and name != "SOF":
+            cur[name] = t
+            if name == "COLLECT":
+                cur["collect_phase"] = fix(ph)
+    return {"chains": chains, "wrap": wrap}
+
+
+def pct(v, q):
+    return v[min(len(v) - 1, int(q * len(v)))]
+
+
+def rxlog_summary(words, status):
+    """Measured numbers from one log: {name: (n, mean, p50, p99, max)} for each interval, the histograms of the arrival and the collect phase."""
+    d = rxlog_decode(words, status)
+    w = d["wrap"]
+    res = {"chains": len(d["chains"]), "wrap": w, "intervals": {}, "arrival_hist": [0] * 13, "collect_hist": [0] * 13}
+    dead = {n for n in TL_NAMES if not any(c.get(n) for c in d["chains"])}     # first RXTIMELOG build: CC6 and CC7 do not exist on TIMER131, those events read 0
+    for name, a, b in (("radio ISR -> dispatcher", "RX", "DISP"), ("dispatcher -> submit", "DISP", "SUBMIT"), ("submit -> endpoint armed", "SUBMIT", "ARM"),
+                       ("armed -> host collected", "ARM", "COLLECT"), ("radio ISR -> host collected", "RX", "COLLECT"), ("collected -> usbd callback", "COLLECT", "DONE")):
+        v = sorted(tl_diff(c[a], c[b], w) for c in d["chains"] if a in c and b in c)
+        if v and a not in dead and b not in dead:
+            res["intervals"][name] = (len(v), sum(v) / len(v), pct(v, 0.5), pct(v, 0.99), v[-1])
+    for c in d["chains"]:
+        res["arrival_hist"][min(12, c["phase"] // 10)] += 1
+        if "collect_phase" in c:
+            res["collect_hist"][min(12, c["collect_phase"] // 10)] += 1
+    return res
+
+
+def rxlog_text(words, status):
+    r = rxlog_summary(words, status)
+    code = status["rate_code"]
+    out = [f"{len(words)} records, {r['chains']} frames; polling code {code:#x}, SOF state {status['sof_state']} ({'stock servo running, timer wraps at 250' if r['wrap'] == 250 else 'servo not running, timer free'})"]
+    if status["mask"] & TL_MASK_GROUP:
+        out.append(f"decimated: every {status['div']}th frame")
+    out.append("interval                         n     mean    p50    p99    max (us)")
+    for name, (n, mean, p50, p99, mx) in r["intervals"].items():
+        out.append(f"{name:28s} {n:6d} {mean:8.1f} {p50:6d} {p99:6d} {mx:6d}")
+    for title, h in (("frame arrival, us after the SOF interrupt", r["arrival_hist"]), ("host collected, us after the SOF interrupt (the poll phase)", r["collect_hist"])):
+        peak = max(h) or 1
+        out.append(title)
+        for i, c in enumerate(h):
+            out.append(f"  {i * 10:3d}.. {c:6d} {'#' * (c * 40 // peak)}")
+    return out
+
+
+SENS_BINS = (8, 32, 128, 512, 2048, 8192)               # frames; mirrors out/stats_patch.SN_BINS
+SENS_EVENTS = {1: "lift-off", 2: "landed", 3: "spike", 4: "sensor self-check failed"}
+
+
+def sens_report(raw, polling, out=print):
+    """Print the sensor trace counters (`raw`: the 104 bytes at STATS + 16) in words. Frames are sensor reads: one per polling tick."""
+    u32 = lambda off: struct.unpack_from("<I", raw, off - 16)[0]
+    u16 = lambda off: struct.unpack_from("<H", raw, off - 16)[0]
+    frames, mot, lift, leak, leaksum = (u32(o) for o in (16, 20, 24, 28, 32))
+    liftoff, land, sp32, sp128, sp512, bad = (u16(o) for o in (36, 38, 40, 42, 44, 48))
+    first, ldur = [u16(52 + 2 * i) for i in range(7)], [u16(66 + 2 * i) for i in range(7)]
+    head, ring = raw[85 - 16], [struct.unpack_from("<I", raw, 88 - 16 + 4 * i)[0] for i in range(8)]
+    ms = lambda frames_: frames_ * 1000.0 / polling
+    pct = lambda a, b: f"{100.0 * a / b:5.1f} %" if b else "    -"
+    out(f"sensor trace: {frames} frames = {frames / polling:.1f} s at {polling} Hz")
+    out(f"  frames with motion        {mot:9d}  {pct(mot, frames)}")
+    out(f"  frames lifted (Lift_Stat) {lift:9d}  {pct(lift, frames)}   lift-offs {liftoff}, landings {land}")
+    out(f"  motion while lifted       {leak:9d} frames  {pct(leak, lift)} of the lifted frames; {leaksum} counts leaked through"
+        + (f" ({leaksum / leak:.1f} per frame)" if leak else ""))
+    out(f"  spikes (largest delta in one frame): >= 32 counts {sp32}, >= 128 {sp128}, >= 512 {sp512}")
+    out(f"  sensor self-check failures {bad}  (the firmware re-initialises the sensor after 4 in a row)")
+    names = [f"< {ms(b):g} ms" for b in SENS_BINS] + [f">= {ms(SENS_BINS[-1]):g} ms"]
+    for title, hist in (("lift durations", ldur), ("landing to first motion", first)):
+        out(f"  {title}: " + ", ".join(f"{n_} {c}" for n_, c in zip(names, hist) if c) if any(hist) else f"  {title}: none yet")
+    entries = [ring[(head + i) & 7] for i in range(8)]
+    shown = [e_ for e_ in entries if e_ >> 16 & 0xFF]
+    if shown:
+        out("  last events (oldest first; the time is since the event, modulo 16 s of frames):")
+        for e_ in shown:
+            kind, info = e_ >> 16 & 0xFF, e_ >> 24
+            ago = ((frames - (e_ & 0xFFFF)) & 0xFFFF)
+            extra = f" (largest delta {info * 4}..{info * 4 + 3} counts)" if kind == 3 else f" (observation byte {info:#04x})" if kind == 4 else ""
+            out(f"    {ms(ago) / 1000.0:7.3f} s ago  {SENS_EVENTS.get(kind, kind)}{extra}")
+
+
+def do_sensor(m, reset=False, out=print):
+    """`sensor --reset` zeroes the trace; `sensor` prints it (counts since the last reset)."""
+    if reset:
+        m.sens_counters(True)
+        out("sensor trace reset: lift the mouse on the surface you want to test, then run `ko1 cfg sensor` again")
+        return
+    raw = m.sens_counters()
+    if getattr(m, "sens_torn", False):
+        out("WARNING: the mouse was lifted or landed while the counters were being read (it takes a few seconds), so the totals mix two moments and the event times are unreliable.\n"
+            "         Put the mouse down and keep it still, then run `ko1 cfg sensor` again (the counts are kept).")
+    sens_report(raw, m.polling(), out)
+
+
+def do_lod_trace(m, values, seconds=10.0, rounds=2, ask=None, out=print, sleep=time.sleep, countdown=3.0):
+    """Needs the SENS build. For each raw LOD value: set it, reset the sensor trace, give you `countdown` seconds to get ready, then you slide on the surface for `seconds` WITHOUT lifting
+    (a terminal bell marks the start and the stop; nothing to press), then the trace is read with the mouse at rest. Every lift-off counted is a false one (the sensor's lift flag raised
+    while the mouse is on the pad). Prints false lifts per second and per 1000 moving frames, and restores the original LOD at the end. `rounds` > 1 repeats the values in reverse order
+    every other round so tiredness and warm-up do not favour one value. `ask` (a function taking the prompt) waits for you instead of the countdown."""
+    orig = m.lod_raw()
+    order = []
+    for r in range(rounds):
+        order += list(values) if r % 2 == 0 else list(values)[::-1]
+    rows = []
+    try:
+        for v in order:
+            m.set_lod_raw(v)
+            if settle(m.lod_raw, v) != v:
+                raise CfgError(f"the mouse did not take lod-raw {v:#04x}")
+            m.sens_counters(True)
+            if ask:
+                ask(f"lod-raw {v:#04x}: press Enter, then slide on the surface for {seconds:g} s without lifting... ")
+            else:
+                out(f"lod-raw {v:#04x}: get ready on the surface...")
+                sleep(countdown)
+            out(f"  SLIDE for {seconds:g} s, do not lift\a")
+            sleep(seconds)
+            out("  STOP: leave the mouse on the pad and keep it still\a")
+            sleep(1.0)
+            raw = m.sens_counters()
+            frames, mot, lift = struct.unpack_from("<III", raw, 0)[0], struct.unpack_from("<I", raw, 4)[0], struct.unpack_from("<I", raw, 8)[0]
+            liftoff = struct.unpack_from("<H", raw, 36 - 16)[0]
+            rows.append((v, liftoff, liftoff / seconds, 1000.0 * liftoff / mot if mot else 0.0, lift, mot))
+            out(f"  lod-raw {v:#04x}: {liftoff} false lift-offs in {seconds:g} s ({liftoff / seconds:.2f} per s, {rows[-1][3]:.2f} per 1000 moving frames), lifted frames {lift}"
+                + ("   [the mouse moved while it was read: repeat]" if getattr(m, "sens_torn", False) else ""))
+    finally:
+        m.set_lod_raw(orig)
+        out(f"lod-raw restored to {orig:#04x}")
+    out("\nsummary (false lift-offs: the lift flag raised while sliding, never lifting):")
+    for v in sorted({r[0] for r in rows}):
+        sel = [r for r in rows if r[0] == v]
+        out(f"  lod-raw {v:#04x}: {sum(r[1] for r in sel)} in {len(sel) * seconds:g} s  = {sum(r[1] for r in sel) / (len(sel) * seconds):.2f} per s"
+            f"  ({sum(r[4] for r in sel)} lifted frames)")
+    return rows
+
+
+def do_channels(m, seconds, reset=False, out=print, sleep=time.sleep):
+    """Read the per-channel counters twice, `seconds` apart, and report acked and missed slots of each hop-table entry in the window (move the mouse the way you play).
+    Only slots in which a frame was exchanged are counted; an idle slot is neither."""
+    a = m.chan_counters(reset)
+    sleep(seconds)
+    b = m.chan_counters()
+    out(f"window {seconds:g} s; hop table {b['table']} (MHz above 2400), radio FREQUENCY now {b['freq']}")
+    tot_a = tot_m = 0
+    for i in range(5):
+        ack, miss = (b["ack"][i] - a["ack"][i]) & 0xFFFF, (b["miss"][i] - a["miss"][i]) & 0xFFFF
+        tot_a += ack
+        tot_m += miss
+        name = f"{2400 + b['table'][i]} MHz (entry {i})"
+        n_ = ack + miss
+        out(f"  {name:22s} slots {n_:7d}  acked {ack:7d}  missed {miss:6d}  ({100.0 * miss / n_:5.2f} % missed)" if n_ else f"  {name:22s} no slots")
+    n_ = tot_a + tot_m
+    out(f"  {'all':22s} slots {n_:7d}  acked {tot_a:7d}  missed {tot_m:6d}  ({100.0 * tot_m / n_:5.2f} % missed)" if n_ else
+        "  no slots with a frame in the window (the radio was idle: move the mouse; the diagnostic needs the phase lock on, its default)")
+    return {"acked": tot_a, "missed": tot_m}
+
+
+def do_channel_watch(m, seconds, every, out=print, sleep=time.sleep, clock=time.monotonic):
+    """One line per `every` seconds for `seconds` seconds: slots, missed slots and % missed in that interval, and the missed slots per hop-table entry, so bursts of misses show as bursts
+    (the totals of `channels` cannot). Reading the 13 counters takes about half a second, so an interval is `every` plus that."""
+    prev = m.chan_counters(True)
+    t0 = t_prev = clock()
+    first = True
+    while clock() - t0 < seconds:
+        sleep(every)
+        cur = m.chan_counters()
+        now = clock()
+        if first:
+            out(f"hop table {cur['table']} (MHz above 2400); per interval: slots, missed (% missed), missed per entry 0..4")
+            first = False
+        ack = [(cur["ack"][i] - prev["ack"][i]) & 0xFFFF for i in range(5)]
+        miss = [(cur["miss"][i] - prev["miss"][i]) & 0xFFFF for i in range(5)]
+        n_, mm = sum(ack) + sum(miss), sum(miss)
+        flag = "  <== burst" if n_ and mm / n_ > 0.05 else ""
+        out(f"  t={now - t0:5.1f}s  {n_:6d} slots  {mm:4d} missed ({100.0 * mm / n_ if n_ else 0.0:5.2f} %)   per entry {miss}{flag}")
+        prev, t_prev = cur, now
 
 
 def setdown_events(samples, moves):
@@ -1359,14 +3419,33 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     sub.add_parser("info")
-    sub.add_parser("show")
+    sub.add_parser("show", help="every setting with its current value; the left column is the name for get/set")
+    o = sub.add_parser("options", help="list every setting name with the values it accepts (no mouse needed); "
+                                       "options NAME for one. `set NAME` with no value does the same")
+    o.add_argument("name", nargs="?")
+    sc = sub.add_parser("schema", help="the settings registry (names, types, ranges, defaults, what each needs) for front ends; "
+                                       "--json for the machine-readable form. No mouse needed")
+    sc.add_argument("--json", action="store_true")
+    du = sub.add_parser("dump", help="the whole profile's settings as one JSON document (to a file, or to the screen)")
+    du.add_argument("file", nargs="?")
+    ap_ = sub.add_parser("apply", help="write a preset (a saved name or a .json file) to the selected profile; "
+                                       "unchanged settings are not written")
+    ap_.add_argument("preset_arg", metavar="PRESET"); ap_.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+    ap_.add_argument("--only", help="comma-separated setting names: apply just these")
+    ap_.add_argument("--skip", help="comma-separated setting names: leave these alone")
+    pr = sub.add_parser("preset", help="named presets of a profile, saved as JSON in the presets folder "
+                                       "(KO1_PRESETS, else ~/.config/ko1/presets): save NAME | load NAME | list | show NAME | delete NAME")
+    pr.add_argument("action", choices=("save", "load", "list", "show", "delete"))
+    pr.add_argument("name", nargs="?")
+    pr.add_argument("--dry-run", action="store_true", help="load: show what would change, write nothing")
+    pr.add_argument("--only"); pr.add_argument("--skip")
     g = sub.add_parser("get", help="read one setting (panel ones, plus fps, lock, lock-lead, debounce, "
                                    "debounce-pre/-post/-plock/-relock, panel-debounce)")
     g.add_argument("name")
     s = sub.add_parser("set", help="change one setting: panel ones (polling, lod-mm, competition, ...) and "
                                    "hyperdrako ones: (ce = competition) fps PRESET|stock, lock on|off, lock-lead US, "
-                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off")
-    s.add_argument("name"); s.add_argument("value", nargs="+")
+                                   "debounce PRE POST PLOCK RELOCK | stock | default, debounce-post MS, stats on|off, set-down-smoothing stock|reduced, path thread|direct")
+    s.add_argument("name"); s.add_argument("value", nargs="*", help="omit it to see what the setting accepts")
     d = sub.add_parser("dpi", help="set the DPI stage list, e.g. dpi 800 1600 3200 6400x3200")
     d.add_argument("stages", nargs="+")
     ds = sub.add_parser("dpi-set", help="change ONE stage, e.g. dpi-set 30000 [--stage N] [--activate]")
@@ -1397,10 +3476,56 @@ def build_parser():
     lk2.add_argument("--lead", type=int, help="microseconds between read and frame build (default 80)")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
-    ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252, step 4)")
+    lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
+    lt.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    ab = sub.add_parser("abs", help="absolute positions (ABLODLOCKDBTRACKCLICK, saved, on by default in a fresh settings block): running totals instead of deltas; needs the receiver "
+                                    "patched with RXABS first")
+    ab.add_argument("state", nargs="?", choices=("on", "off"), help="omit to show")
+    sub.add_parser("click-reset", help="click build: lead 80 us, idle tracking on, stock clicks (saved)")
+    cm = sub.add_parser("click-mode", help="click mode of the two-contact switches (ABLODLOCKDBTRACKCLICK, saved on the mouse): stock, "
+                                          "fast (on leaving the top contact) or safe (top left and bottom reached); per button")
+    cm.add_argument("args", nargs="*", metavar="[left|right|both] [stock|fast|safe]", help="omit to show; a mode alone sets both buttons")
+    rlg = sub.add_parser("radiolog", help="radio-slot logger (ABLODLOCKDBRADIOLOG, diagnostic): start, stop, show")
+    rlg.add_argument("action", choices=("start", "stop", "show"), help="start: clear and log; show: stop and print the result")
+    rlg.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, for the drift in ppm (default 1000)")
+    rs = sub.add_parser("rxservo", help="the host-SOF servo at 4 kHz (receiver builds RXSERVO, RXSERVOOFF): on, off, status; not saved, a replug goes back to the build's default; README_rxservo.md")
+    rs.add_argument("action", choices=("on", "off", "status", "fine"))
+    rs.add_argument("state", nargs="?", choices=("on", "off", "status", "watch"), help="after `fine`: the fine servo (receiver builds RXFINE, RXFINEOFF), default off; on, off, status, or watch: sample the hold for --seconds. README_rxfine.md")
+    rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -30..30 us, default 0")
+    rs.add_argument("--seconds", type=float, default=10.0, help="fine watch: how long to sample, default 10")
+    rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, d, estimate, error, state, integrator, counters, last byte, link-ups, channel, magic)")
+    rs.add_argument("--setpoint", type=int, default=30, metavar="D", help="fine on: arrival to hold, in d units (arrival - SOF, us), 15..50, default 30. It changes behaviour on the air and is off after every power-up")
+    rs.add_argument("--measure", action="store_true", help="fine on (v9): measure processing and poll position without moving the set point (the hooks run only with --measure or --adaptive)")
+    rs.add_argument("--adaptive", action="store_true", help="fine on (v9): the dongle moves the set point itself toward the measured edge (processing p99.9 and poll position, 8 us margin), within 15..50 / 15..40 at 8 kHz; --setpoint is the start")
+    tl = sub.add_parser("rxlog", help="dongle timing log (receiver build RXTIMELOG, measurement only): probe, start, stop, status, show; README_rxlog.md")
+    tl.add_argument("action", choices=("probe", "start", "stop", "status", "show"), help="probe: read-only check of the log's RAM (run it twice, a minute apart, before the first start); "
+                    "start: clear and log until the block is full; show: stop and print the result")
+    tl.add_argument("--slow", type=int, metavar="N", help="start: log every Nth frame's chain, so the log spans seconds and shows a phase sweep")
+    tl.add_argument("--with-sof", action="store_true", help="start: record every SOF too (the window gets shorter)")
+    tl.add_argument("--raw", metavar="FILE", help="show: also save the words as JSON")
+    pl = sub.add_parser("pinlog", help="button-pin logger (ABLODLOCKDBPINLOG, diagnostic): start, stop, show, cfg")
+    pl.add_argument("action", choices=("start", "stop", "show", "cfg"),
+                    help="start: clear and log pin changes; show: stop and print them; cfg: print each pin's PIN_CNF")
+    pl.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into microseconds (default 1000)")
+    ps = sub.add_parser("pinscan", help="pin scan (ABLODLOCKDBPINSCAN, diagnostic): change counts on every pin of P0/P1/P2/P6, to find the sensor's MOTION pin")
+    ps.add_argument("action", choices=("start", "stop", "show", "diff", "clear"),
+                    help="start: clear and count; show: stop, print and save the run under --label; diff: compare the saved runs; clear: forget them")
+    ps.add_argument("--mode", choices=tuple(PS_MODES), default="connect",
+                    help="start: readonly (only pins the firmware already reads), connect (default: also connect the input buffer of untouched pins "
+                         "for the run; put back on stop / show), pullup (connect with the pull-up on, for an open-drain MOTION output)")
+    ps.add_argument("--label", default="", help="show: name of the run, e.g. moving or idle (diff looks for these)")
+    ps.add_argument("--rate", type=int, default=1000, help="polling rate in Hz, to turn ticks into seconds (default 1000)")
+    ps.add_argument("--file", default=PS_RUNS, help=f"where show saves the runs and diff reads them (default {PS_RUNS})")
+    stp = sub.add_parser("slamtest", help="guided slam test on the pin logger (ABLODLOCKDBPINLOG): slams, clicks in the air, clicks on the pad, one event per capture, "
+                                          "then whether press length or both-buttons-at-once tells a slam from a real click (out/analysis/anti_slam.md)")
+    stp.add_argument("--count", type=int, default=10, help="captures per group (default 10)")
+    stp.add_argument("--groups", default="slam,air,pad", help="which groups, in order (default slam,air,pad)")
+    stp.add_argument("--save", metavar="FILE", help="save the raw captures here (default slamtest-DATE-TIME.json: a new file every run)")
+    stp.add_argument("--from", dest="from_file", metavar="FILE", nargs="+", help="no mouse: print the summary of saved sessions (several files are combined)")
+    ll = sub.add_parser("lock-lead", help="set the lock lead in microseconds (0..252; every us up to 127 on the click build, else steps of 4)")
     ll.add_argument("us", type=int)
-    sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: ABLODDB, "
-                                           "ABLODLOCKDB, ABLODSTATSDB)")
+    sub.add_parser("debounce-status", help="click debounce values in effect (debounce builds: the click builds, "
+                                           "ABLODSTATSDB)")
     dbs = sub.add_parser("debounce-set", help="set click debounce (saved on the mouse): --pre/--post/--plock/--relock "
                                               "MS (0..100) | stock | default")
     for k in DB_NAMES:
@@ -1408,7 +3533,7 @@ def build_parser():
     sub.add_parser("debounce-stock", help="all four debounce values back to the firmware's own (stock behaviour)")
     sub.add_parser("debounce-default", help="all four debounce values back to the build defaults "
                                             "(eager press, post = the panel's debounce)")
-    sub.add_parser("fps-list", help="the sensor frame-rate presets (ABLODDB / ABLODLOCKDB)")
+    sub.add_parser("fps-list", help="the sensor frame-rate presets (click builds)")
     sub.add_parser("fps-status", help="the frame-rate setting saved on the mouse")
     fs = sub.add_parser("fps-set", help="sensor frame rate, saved on the mouse: 'stock' or a preset from fps-list "
                                         "(e.g. 16k, 10k, 10-20k); also writes the registers now")
@@ -1432,6 +3557,66 @@ def build_parser():
     wa.add_argument("regs", nargs="*", default=["0x07"])
     wa.add_argument("--interval", type=float, default=0.1)
     wa.add_argument("--count", type=int)
+    sy = sub.add_parser("syncstat", help="how often the dongle corrects the mouse's radio slot grid (the stock `0xAA` ACK frames), over a time window "
+                                         "(diagnostic build ABLODLOCKDBTRACKCLICKSYNC[RX])")
+    sy.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    sy.add_argument("--reset", action="store_true", help="zero the counters first")
+    pl = sub.add_parser("plockstat", help="the lean phase lock's corrections, parity retries and capture faults over a time window (builds with the plock module)")
+    pl.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    pr = sub.add_parser("plockref", help="the lean lock's mode, live, not saved (entry at power-up): entry, measure (never clear), learn (offset from the first check after a clear); first switch build: entry, after")
+    pr.add_argument("ref", nargs="?", choices=("entry", "measure", "learn", "after", "status"), default="status")
+    pc = sub.add_parser("plockclk", help="the read timer's 16 MHz source: xtal (fll16m bypass from the crystal, 30 ppm; keeps HFXO on) or fll (open loop, stock); live until the next power-down (newer builds request xtal by themselves at start-up)")
+    pc.add_argument("clk", nargs="?", choices=("xtal", "fll", "status"), default="status")
+    rs = sub.add_parser("rlockstat", help="the rlock module (read on the radio-domain timer): state, lead, and corrections / holdovers / faults / hand-overs over a time window")
+    rs.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    mph = sub.add_parser("motionphase", help="the motion-edge detector (diagnostic build): the sensor's frame phase against the read; move the mouse steadily during the run")
+    mph.add_argument("--seconds", type=float, default=10, help="run length (default 10)")
+    mph.add_argument("--fps", required=True, help="the sensor's frame rate in this build: the fps-fixed preset (16k, 8k, 13.3k, 13.3k-b, ...) or frames per second")
+    mph.add_argument("--raw", help="save the run (snapshots and rlock status) as JSON for work/motion_phase.py")
+    mph.add_argument("--edges", action="store_true", help="the edge-interrupt mode (needs IRQ 308, which this core does not take: kept for other hardware); default: strobe")
+    pb = sub.add_parser("probe", help="register peek / poke through the probe module (diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE (one byte) | pair ADDR ADDR | cap2 ADDR ADDR | irqs")
+    pb.add_argument("op", choices=("r", "w", "wb", "pair", "irqs", "cap2", "call"))
+    pb.add_argument("addr", nargs="?", default="0", help="register address (peripherals 0x5xxxxxxx and the system control space 0xE000Exxx only)")
+    pb.add_argument("value", nargs="?", default="0")
+    cp = sub.add_parser("chainprobe", help="the chain-sync ground truth (plan/16 section 8) through the probe module: is TIMER021 usable, does it share the grid's clock, IRQ 41, local DPPI, the bridges, DPPIC133")
+    cp.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    cp.add_argument("--raw", help="save every step's values as JSON")
+    ep = sub.add_parser("edgeprobe", help="tier A (plan/17 WP6 step 5): can the MOTION edge reach TIMER021 in hardware (GPIOTE130 -> DPPIC130 -> IPCT -> DPPIC020)? Probe build; move the mouse while it runs")
+    ep.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    ep.add_argument("--raw", help="save every step's values as JSON")
+    rp = sub.add_parser("rxprobe", help="register peek / poke on the dongle's radio core (dongle feature rxprobe; diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE | pair ADDR ADDR | cap2 ADDR ADDR")
+    rp.add_argument("op", choices=("r", "w", "wb", "pair", "cap2"))
+    rp.add_argument("addr", nargs="?", default="0", help="peripherals 0x5xxxxxxx, system control 0xE000Exxx, DWT 0xE0001xxx")
+    rp.add_argument("value", nargs="?", default="0")
+    rco = sub.add_parser("rxcoalesce", help="the dongle's coalesce counters (dongle feature coalesce): reports that waited, merges, the deepest HID ring")
+    rco.add_argument("--seconds", type=float, default=10)
+    rru = sub.add_parser("rxruler", help="the dongle's ruler (fine servo on TIMER021, hardware arrival; dongle feature ruler): armed, samples / rejects per second, evaluation age")
+    rru.add_argument("--seconds", type=float, default=10)
+    sub.add_parser("spaceprobe", help="the spaceprobe build: call each marker function behind the image's last page (does the CPU run code there?)")
+    rcp = sub.add_parser("rxchainprobe", help="the dongle's chain-sync questions (plan/17 WP2) through rxprobe: what stock uses on TIMER020 / DPPIC020 / RADIO, TIMER021, a free local DPPI channel, the DWT")
+    rcp.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
+    rcp.add_argument("--raw", help="save every step's values as JSON")
+    pt = sub.add_parser("plocktrace", help="the lean lock's error log every --every s (last, min, max of the accepted checks): with `plockref measure`, the free-running phase")
+    pt.add_argument("--seconds", type=float, default=10)
+    pt.add_argument("--every", type=float, default=0.1)
+    ch = sub.add_parser("channels", help="acked and missed slots per hop-table channel over a time window (diagnostic build ABLODLOCKDBTRACKCLICKCHAN[RX]); --every S for a line per interval")
+    ch.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    ch.add_argument("--reset", action="store_true", help="zero the counters first")
+    ch.add_argument("--every", type=float, default=0, help="print one line per this many seconds instead of one total (shows whether misses come in bursts)")
+    se = sub.add_parser("sensor", help="sensor trace of the diagnostic build ABLODLOCKDBTRACKCLICKSENS[RX]: motion while lifted, lift-offs, spikes, landing delay; --reset first, then lift and slide on the surface, then run it again")
+    se.add_argument("--reset", action="store_true", help="zero the counters (start a trace)")
+    lt = sub.add_parser("lod-trace", help="false lift-offs per lod-raw value: for each value (SENS build) you slide on a surface without lifting, it counts the lift flags the sensor raised anyway")
+    lt.add_argument("--values", default="0x85,0x8f,0x99,0xa3,0xad", help="comma-separated raw LOD codes (default 0x85,0x8f,0x99,0xa3,0xad)")
+    lt.add_argument("--seconds", type=float, default=10, help="seconds of sliding per step (default 10; the counts are small, about 0.5 false lifts per second at the better values, so below 5 s the numbers get noisy)")
+    lt.add_argument("--rounds", type=int, default=2, help="passes over the values, every other pass reversed (default 2)")
+    lt.add_argument("--enter", action="store_true", help="wait for Enter before each step instead of the 3 s countdown")
+    ls = sub.add_parser("latstat", help="where the mouse's software delay goes: read tick -> SPI read -> thread hop -> motion callback (diagnostic build "
+                                         "ABLODLOCKDBTRACKCLICKLAT[RX])")
+    ls.add_argument("--seconds", type=float, default=10, help="window length (default 10)")
+    ls.add_argument("--reset", action="store_true", help="zero the histograms first")
+    ls.add_argument("--path", choices=("thread", "direct"), help="set the callback path first (and zero the histograms); RAM only, thread after power-up")
+    lp = sub.add_parser("latpath", help="show or set the motion callback path of the diagnostic build: thread (stock) or direct (called from the read-timer interrupt)")
+    lp.add_argument("path", nargs="?", choices=("thread", "direct"))
     sd = sub.add_parser("setdown", help="measure the delay between landing and first cursor movement "
                                          "(Windows; research build)")
     sd.add_argument("--seconds", type=float, default=20)
@@ -1464,12 +3649,30 @@ def main(argv=None):
         if a.cmd == "gaps":
             do_gaps(a.seconds)
             return
+        if a.cmd == "options" or (a.cmd == "set" and not a.value):
+            do_options(a.name)
+            return
+        if a.cmd == "schema":
+            import json
+            if a.json:
+                print(json.dumps(schema(), indent=2))
+            else:
+                sc_ = schema()
+                print(f"schema version {sc_['schema_version']}, hash {sc_['hash']}, {len(sc_['settings'])} settings")
+                do_options()
+            return
+        if a.cmd == "preset" and a.action in ("list", "show", "delete"):
+            do_preset(None, a.action, a.name)
+            return
         if a.cmd == "link" and a.rate:
             import ko1_link
             try:
                 ko1_link.do_link(a.seconds, a.rate, all_mice=a.all)
             except RuntimeError as e:
                 raise CfgError(str(e))
+            return
+        if a.cmd == "slamtest" and a.from_file:
+            slamtest_from(a.from_file)
             return
         dev, pid = open_device(a.via, a.node)
         wired = pid == PID_WIRED
@@ -1498,7 +3701,7 @@ def main(argv=None):
             show(m)
         elif a.cmd == "get":
             n = SET_ALIASES.get(a.name, a.name)
-            hv = hd_get(m, n) if n == "fps" or n.startswith(("lock", "debounce")) else None
+            hv = hd_get(m, n) if n in ("fps", "abs", "set-down-smoothing", "path") or n.startswith(("lock", "debounce", "click")) else None
             if hv is not None:
                 print(hv)
                 return 0
@@ -1512,10 +3715,30 @@ def main(argv=None):
                     "speed-click": lambda: " ".join("on" if x else "off" for x in m.speed_click())}
             vals.update({k: (lambda k=k: "on" if m.flag(k) else "off") for k in BOOLS})
             if n not in vals:
-                raise CfgError("unknown name; choose from " + " ".join(sorted(vals)))
+                raise CfgError("unknown name; choose from " + " ".join(sorted(vals)) + " (ko1 cfg options lists them all)")
             print(vals[n]())
         elif a.cmd == "set":
             do_set(m, a.name, a.value)
+        elif a.cmd == "dump":
+            import json
+            text = json.dumps(make_preset(m), indent=2) + "\n"
+            if a.file:
+                with open(a.file, "w", encoding="utf-8") as f:
+                    f.write(text)
+                print(f"wrote profile {m.profile} to {a.file}")
+            else:
+                print(text, end="")
+        elif a.cmd in ("apply", "preset") and (a.cmd == "apply" or a.action in ("load", "save")):
+            if a.cmd == "preset" and a.action == "save":
+                do_preset(m, "save", a.name)
+            else:
+                which = a.preset_arg if a.cmd == "apply" else a.name
+                if not which:
+                    raise CfgError("preset load needs a name")
+                split = lambda x: tuple(SET_ALIASES.get(n.strip(), n.strip()) for n in x.split(",")) if x else ()
+                print(f"applying {which} to profile {m.profile}:")
+                if do_apply(m, load_preset_file(preset_path(which)), a.dry_run, split(a.only), split(a.skip)):
+                    sys.exit(2)
         elif a.cmd == "dpi":
             do_dpi(m, a.stages)
         elif a.cmd == "dpi-set":
@@ -1559,6 +3782,131 @@ def main(argv=None):
             print(f"phase lock {'on' if on else 'off'}, lead {lead} us")
         elif a.cmd == "lock-lead":
             print(f"lead {m.lock_lead(a.us)} us ({m.lock_persistence()})")
+        elif a.cmd == "click-reset":
+            m.click_reset()
+            print("click build settings reset: lead 80 us, idle tracking on, stock clicks")
+        elif a.cmd == "click-mode":
+            words = [w.lower() for w in a.args]
+            btn = words.pop(0) if words and words[0] in ("left", "right", "both") else "both"
+            if len(words) > 1 or (words and words[0] not in CLICK_MODES):
+                raise CfgError("usage: click-mode [left|right|both] [stock|fast|safe]")
+            l_, r_ = m.click_mode(btn, words[0] if words else None)
+            print(f"click mode: left {l_}, right {r_}")
+        elif a.cmd == "radiolog":
+            if a.action == "start":
+                m.radiolog_start()
+                print("logging the slot grid: use the mouse normally for a minute or two, then run `ko1 cfg radiolog show`")
+            elif a.action == "stop":
+                m.radiolog_stop()
+                print("stopped")
+            else:
+                m.radiolog_stop()
+                for line in radiolog_text(m.radiolog_read(), a.rate):
+                    print(line)
+        elif a.cmd == "rxservo" and a.action == "fine":
+            if a.state in ("on", "off"):
+                m.rxservo_fine(a.setpoint if a.state == "on" else 0, a.adaptive and a.state == "on", a.measure and a.state == "on")
+            if a.state == "watch":
+                trace = FineTrace() if a.raw else None
+                print(fine_watch(m, a.seconds, trace=trace))
+                if a.raw:
+                    print(fine_save(a.raw, trace))
+            print(m.rxservo_fine_status())
+            st = m.rxservo_status()
+            print(st)
+            if st["rate_code"] not in (0x40, 0x80):
+                print("note: the fine servo only acts at 4 and 8 kHz (4 kHz only before v4); this link is at another rate")
+        elif a.cmd == "rxservo":
+            if a.action != "status":
+                m.rxservo_set(a.action == "on", a.shift if a.action == "on" else 0)
+            st = m.rxservo_status()
+            print(st)
+            if st["rate_code"] != 0x40:
+                print("note: the setting only acts at 4 kHz; this link is at another rate")
+        elif a.cmd == "rxlog":
+            if a.action == "probe":
+                total, orr = m.rxlog_probe()
+                print(f"block sum {total:#010x}  or {orr:#010x}  (read only). Run it again a minute later with the mouse moving: the same sum means nothing else writes there.")
+            elif a.action == "start":
+                mask = TL_MASK | (1 if a.with_sof else 0) | (TL_MASK_GROUP if a.slow else 0)
+                m.rxlog_start(mask, a.slow or 1)
+                print("logging: move the mouse fast and steadily until `ko1 cfg rxlog status` says the block is full, then run `ko1 cfg rxlog show`")
+            elif a.action == "stop":
+                m.rxlog_stop()
+                print("stopped")
+            elif a.action == "status":
+                print(m.rxlog_status())
+            else:
+                st = m.rxlog_status()
+                m.rxlog_stop()
+                words = m.rxlog_read(st["records"])
+                if a.raw:
+                    import json
+                    json.dump({"status": st, "words": words}, open(a.raw, "w"))
+                for line in rxlog_text(words, st):
+                    print(line)
+        elif a.cmd == "pinlog":
+            if a.action == "start":
+                m.pinlog_start()
+                print("logging: click and hold the buttons, then run `ko1 cfg pinlog show`")
+            elif a.action == "stop":
+                m.pinlog_stop()
+                print("stopped")
+            elif a.action == "show":
+                m.pinlog_stop()
+                for line in pinlog_text(m.pinlog_read(), 1000000.0 / a.rate):
+                    print(line)
+            else:
+                for line in pincfg_text(m.pinlog_dump_cfg()):
+                    print(line)
+        elif a.cmd == "pinscan":
+            import json
+            if a.action == "start":
+                n = m.pinscan_start(PS_MODES[a.mode])
+                print(f"counting ({a.mode}: {n} untouched pins connected for the run); move or keep still, no clicks, then "
+                      "`ko1 cfg pinscan show --label moving|idle --rate <your polling rate>`")
+            elif a.action == "stop":
+                m.pinscan_stop()
+                print("stopped; pins restored")
+            elif a.action == "show":
+                conn = pinscan_connected(m.pinscan_read(PS_CNT, PS_STABLE))      # (before the stop, which clears them)
+                m.pinscan_stop()
+                run = pinscan_decode(m.pinscan_read())
+                run.update(label=a.label, rate=a.rate, connected=conn)
+                for line in pinscan_text(run, 1000000.0 / a.rate):
+                    print(line)
+                try:
+                    runs = json.load(open(a.file))["runs"]
+                except (OSError, ValueError, KeyError):
+                    runs = []
+                runs.append(run)
+                json.dump({"runs": runs}, open(a.file, "w"), indent=1)
+                print(f"saved as run {len(runs)} in {a.file}; `ko1 cfg pinscan diff` compares the runs")
+            elif a.action == "diff":
+                try:
+                    runs = json.load(open(a.file))["runs"]
+                except (OSError, ValueError, KeyError):
+                    runs = []
+                for line in pinscan_diff_text(runs):
+                    print(line)
+            else:
+                import os as _os
+                if _os.path.exists(a.file):
+                    _os.remove(a.file)
+                print(f"saved runs cleared ({a.file})")
+        elif a.cmd == "slamtest":
+            groups = [g.strip() for g in a.groups.split(",") if g.strip()]
+            bad = [g for g in groups if g not in SLAM_GROUPS]
+            if bad or not groups or a.count < 1:
+                raise CfgError(f"--groups takes {', '.join(SLAM_GROUPS)}; --count at least 1")
+            rate = m.polling()
+            if not rate:
+                raise CfgError("could not read the polling rate")
+            slamtest(m, groups, a.count, rate, save=a.save or time.strftime("slamtest-%Y%m%d-%H%M%S.json"))
+        elif a.cmd == "abs":
+            print(f"absolute positions {'on' if m.abs_positions(None if a.state is None else a.state == 'on') else 'off'}")
+        elif a.cmd == "lock-track":
+            print(f"idle tracking {'on' if m.lock_track(None if a.state is None else a.state == 'on') else 'off'}")
         elif a.cmd == "debounce-status":
             for line in db_lines(m.click_debounce()):
                 print(line)
@@ -1628,6 +3976,96 @@ def main(argv=None):
             if any(r > 0x7F for r in regs):
                 raise CfgError("watch reads page-0 registers 0x00..0x7F")
             do_watch(m, regs, a.interval, a.count)
+        elif a.cmd == "latstat":
+            do_latstat(m, a.seconds, a.reset, a.path)
+        elif a.cmd == "latpath":
+            print(f"path: {m.lat_path(a.path)}")
+        elif a.cmd == "syncstat":
+            do_syncstat(m, a.seconds, a.reset)
+        elif a.cmd == "plockstat":
+            do_plockstat(m, a.seconds)
+        elif a.cmd == "plockclk":
+            ck = m.plock_clock(None if a.clk == "status" else a.clk)
+            if a.clk == "xtal":
+                for _ in range(50):
+                    if ck["done"]:
+                        break
+                    time.sleep(0.02)
+                    ck = m.plock_clock()
+            print(f"read clock: {ck['state']}" + ("" if ck["state"] != "xtal" else "  (switched)" if ck["done"] and ck["result"] >= 0 else
+                  "  (still pending after 1 s)" if not ck["done"] else f"  (driver error {ck['result']})") + "  (back to xtal at the next power-up on builds with the automatic request)")
+        elif a.cmd == "rlockstat":
+            for line in rlockstat_text(m.rlock_status(), a.seconds, (time.sleep(a.seconds), m.rlock_status())[1]):
+                print(line)
+        elif a.cmd == "motionphase":
+            run = do_motionphase(m, a.seconds, a.fps, strobe=not a.edges)
+            if a.raw:
+                save_json(a.raw, run)
+                print(f"saved {a.raw}")
+        elif a.cmd == "probe":
+            v = m.probe({"r": 0, "w": 1, "wb": 2, "pair": 3, "irqs": 4, "cap2": 5, "call": 6}[a.op], int(a.addr, 0), int(a.value, 0))
+            print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))
+        elif a.cmd == "rxprobe":
+            v = m.rxprobe({"r": 0, "w": 1, "wb": 2, "pair": 3, "cap2": 5}[a.op], int(a.addr, 0), int(a.value, 0))
+            print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))
+        elif a.cmd == "spaceprobe":
+            import ko1_probe as kp
+            for line in kp.space_text(kp.run_space(m.probe)):
+                print(line)
+        elif a.cmd == "rxcoalesce":
+            for line in rxcoalesce_text(m.rxcoalesce_status(), a.seconds, (time.sleep(a.seconds), m.rxcoalesce_status())[1]):
+                print(line)
+        elif a.cmd == "rxruler":
+            for line in rxruler_text(m.rxruler_status(), a.seconds, (time.sleep(a.seconds), m.rxruler_status())[1]):
+                print(line)
+        elif a.cmd == "rxchainprobe":
+            import json
+            import ko1_probe as kp
+            res = kp.run_dongle(m.rxprobe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
+        elif a.cmd == "edgeprobe":
+            import json
+            import ko1_probe as kp
+            print("edge probe: keep the mouse moving steadily for the whole run (about 10 s). The ipct-map step triggers each global IPCT channel once; "
+                  "if one is linked to another core, that core sees one event (the mouse may reset: that is then the answer)")
+            res = kp.run_edge(m.probe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
+        elif a.cmd == "chainprobe":
+            import json
+            import ko1_probe as kp
+            res = kp.run(m.probe, only=[x for x in a.only.split(",") if x] or None)
+            if a.raw:
+                with open(a.raw, "w") as f:
+                    json.dump(res, f, indent=1)
+                print("saved", a.raw)
+        elif a.cmd == "plocktrace":
+            print(f"mode {m.plock_ref()}; t s, last / min / max us of the accepted checks in each interval")
+            m.plock_errors()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < a.seconds:
+                time.sleep(a.every)
+                e = m.plock_errors()
+                print(f"{time.monotonic() - t0:6.2f}  " + (f"{e['last']:+4d} {e['min']:+4d} {e['max']:+4d}" if e["min"] <= e["max"] else "  (no check)"))
+        elif a.cmd == "plockref":
+            print(f"plock reference: {m.plock_ref(None if a.ref == 'status' else a.ref)}  (back to entry after power-up)")
+        elif a.cmd == "lod-trace":
+            vals = [int(x, 0) for x in a.values.split(",") if x.strip()]
+            if not vals or any(not 0 <= v <= 255 or v == 0x87 for v in vals):
+                raise CfgError("--values: raw LOD codes 0..255 (0x87 is the 0.7 mm preset and writes something else)")
+            do_lod_trace(m, vals, a.seconds, a.rounds, ask=input if a.enter else None)
+        elif a.cmd == "sensor":
+            do_sensor(m, a.reset)
+        elif a.cmd == "channels":
+            if a.every:
+                do_channel_watch(m, a.seconds, a.every)
+            else:
+                do_channels(m, a.seconds, a.reset)
         elif a.cmd == "setdown":
             do_setdown(m, a.seconds)
         elif a.cmd == "lod-sweep":

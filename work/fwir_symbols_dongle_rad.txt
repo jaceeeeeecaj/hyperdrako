@@ -1,0 +1,106 @@
+# FWIR symbols for the stock dongle radio-core image 54H_dongle_Cpurad_App_v01.09.02.05 (facts from out/analysis/dongle_flow.md, sync_map.md, dongle_ram.md).
+# Build: fwir.py build official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex -o out/ir/dongle_rad_stock.fwir --ram-block 0x0E0C44BC:0x230007A0:0x3B48 --symbols work/fwir_symbols_dongle_rad.txt
+# Addresses inside the RAM block may be given as the flash alias (canonicalised to the run address).
+
+# --- interrupt roots (V)
+isr    0e0ba84c slot_timer_isr   irq40 prio0 TIMER020 slot grid
+isr    0e0c4b88 rx_put_isr       irq37 prio3 EGU020: queue_put then the dispatcher callback
+isr    0e0b8034 usbhs_isr        irq134 prio1 USB device interrupt; builds the SOF / endpoint events
+# --- thread roots (V, from the k_thread_create call sites)
+thread 0e0c46b4 hid_msg_consumer prio-13 (SPI_Prepare_Thread) motion/HID message consumer, cooperative
+thread 0e0b7078 usbd             prio-8 USB event thread: HID sof and IN-complete callbacks, cooperative
+thread 0e0b1aec usbd_app         prio-16 idle (sem wait)
+thread 0e0c50b4 rf_rx_recv       prio-6 poll loop, not the frame path
+thread 0e0b2d94 protocol_cmd     prio10 host configuration commands
+thread 0e0b1df8 spi_update_long  prio3 screen update
+thread 0e0c13dc thread_unnamed   prio-8
+thread 0e0b42b4 keep_cpu_alive   prio14
+thread 0e0b2e58 rf_test
+thread 0e0bbdf8 sysworkq         prio0
+
+# --- functions
+fn 0e0b5b88 irq_connect          irq, prio, flags (same code as the mouse's)
+fn 0e0c49f0 rx_dispatcher        decodes the frame header, builds {flags,mode,dx,dy}, push_msg
+fn 0e0c44bc push_msg             allocates a message and appends it to the protocol queue (one thread hop)
+fn 0e0c45b4 report_builder
+fn 0e0c4920 ring_peek            no lock
+fn 0e0c4968 ring_pop             no lock; called from the IN-complete callback
+fn 0e0c4890 ring_put             masks with basepri around the put
+fn 0e0c49a4 report_submit        writes the 8-byte report through the HID device API
+fn 0e0c4554 hid_in_complete      IN endpoint ready callback, runs in usbd
+fn 0e0c5624 hid_sof_cb           SOF callback: captures the SOF-sync timer, host-clock servo, runs in usbd
+fn 0e0b7068 usbd_event_carrier   k_msgq_put(usbd queue, event, K_NO_WAIT)
+fn 0e0c616c queue_put
+fn 0e0c53e4 queue_get
+fn 0e0c6374 kqueue_append
+fn 0e0c63ac block_alloc
+fn 0e0b3178 hid_get_obj
+# --- kernel (byte twins of the mouse's functions: `fwir.py twins`)
+fn 0e0bbcd0 k_sem_give
+fn 0e0bbd38 k_sem_take
+fn 0e0bc4f0 k_pend
+fn 0e0bbc6c k_queue_get         twin of the mouse's (timeout in r2:r3)
+fn 0e0bb960 k_msgq_put      named in dongle_flow.md: usbd_event_carrier's k_msgq_put(usbd_msgq, event, K_NO_WAIT)
+
+# --- variables
+var 230083cd rx_frame_buf 32       # length byte, then data
+var 23004124 protocol_queue 16     # kernel queue to hid_msg_consumer
+var 23005ddc report_rings 0x800    # 0x280 stride: ring queue 2 is the HID report queue, shared by two cooperative threads
+var 2300405c usbd_msgq 16
+var 23006d4c hid_busy 1
+var 2300296c hid_dev_state 0x114
+var 23003eb0 report_timer 16
+var 23006ddc rf_cb_table 0x60      # +0x30 = dispatcher callback
+periph 5f9a3000 SOFTIMER           # SOF-sync timer, CC0 captured per SOF
+periph 53028000 TIMER020
+
+# --- the latency-critical chain: radio frame -> EGU interrupt -> dispatcher -> thread hop -> report builder -> USB report; SOF servo on the side
+hot slot_timer_isr rx_put_isr hid_msg_consumer usbd usbhs_isr
+
+# --- functions that block the caller
+blocking k_sem_take k_pend
+fn 0e0c2f58 k_event_wait      (events, mask, reset, timeout on the stack as 5th/6th argument: `ldrd` from the caller's frame)
+fn 0e0c302e k_event_wait_all  6-byte stub: tail-jumps into k_event_wait
+noblock k_event_wait 4 5
+noblock k_event_wait_all 4 5
+noblock k_msgq_put 2 3
+noblock k_sem_take 2 3
+noblock k_queue_get 2 3
+
+# --- pointer facts
+link [0x23006e0c] 0e0c49f0           # EGU interrupt tail-calls the dispatcher through rf_cb_table+0x30 (callback table built at 0e0b4458..0e0b44bc)
+
+# --- reviewed findings (2026-10-31)
+triage blocking:usbhs_isr benign the only wait with a timeout (0xc35 ticks, k_event_wait_all in f0e0c1124 at 0e0c127e) is guarded by the function's 4th argument (str r3,[sp,#0x10] at entry; ldr/cmp #0/beq at 0e0c1278); both USB-interrupt call sites pass 0, the other call uses K_NO_WAIT
+
+# --- host-SOF servo and USB path, decoded 2026-10-31 (out/analysis/sof_servo.md, usb_poll_signal.md; reference model work/sof_servo_model.py)
+fn 230019d8 radio_isr            radio interrupt (irq44): slot state machine; state 6 END holds the arrival capture and the servo (0x23001D90..0x230021EA)
+fn 23001700 link_set_rate        polling code -> slot period, slots per report, retry count
+fn 230015c4 ack_payload_build    0xAA {byte} when a correction is pending, else queued data, else 0xA8
+fn 23000fec egu_trigger          writes EGU020 TASKS_TRIGGER[0]: software, from the radio interrupt; this is how IRQ 37 fires (no DPPI)
+fn 0e0b4a74 sof_sm_start         the only start of the SOF state machine; one call site, 0x23001F4C, for polling code 0x80 only
+fn 0e0b4acc sof_timer_stop       on link loss, from the slot timer interrupt
+fn 0e0b4b00 sof_timer_init       BITMODE 32, PRESCALER 4, CC3 250, stopped
+fn 0e0c13dc dwc2_thread          Zephyr udc_dwc2 driver thread (the "unnamed" -8 thread): waits on k_event, arms endpoints
+fn 0e0c0a8e dwc2_ep_enqueue      only queues: buffer put, xfer_new bit, k_event_post(0x2): the arm happens in dwc2_thread
+fn 0e0c0cf4 dwc2_xfer_next       arms an endpoint (DIEPTSIZ, DIEPCTL)
+fn 0e0b230c cfg_set_report       feature report -> 0x23006D08, gives the semaphore protocol_cmd waits on
+fn 0e0b234c cfg_get_report       0x23006D08 -> feature report
+fn 0e0b29b0 cfg_group6           local group 6; cmd 0x00 / 0x80 only, others 0xA3
+var 230083bf sof_arrival 1       # low byte of the SOF timer at a frame end, refreshed only when the frame ended <= 51 us into the slot
+var 230083c0 sof_prev 1
+var 230083c1 sof_cur 1           # 0xFF: invalid, set after every evaluation
+var 230083c2 sof_state 1         # 0 not started, 1 count, 2 measure, 3 run
+var 2300841a servo_hits 1
+var 2300841b servo_byte 1
+var 2300841c servo_pending 1
+var 23008414 seq_down 1
+var 23008415 seq_up 1
+var 23008419 link_latch 1
+var 2300841d rate_code 1         # polling code from the pairing frame
+var 2300801a slot_period 2
+var 23008018 slot_period2 2
+var 23006d08 cfg_buffer 64       # host command and reply, in place
+periph 5f086000 USBHS            # wrapper: TASKS_START/STOP, EVENTS_CORE, PUBLISH_CORE (no SOF event of its own, nrf54h20_radiocore.svd)
+periph 53025000 EGU020
+# --- learned in AGENT_TASK_phase_alignment: at 8 kHz a frame that beats hid_sof_cb finds cur = 0xFF and takes the blind +50 at 0x230021E0 (H, fit of the measured teeth); arrival capture to egu_trigger is 236 instructions (V)

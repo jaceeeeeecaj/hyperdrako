@@ -1,0 +1,1619 @@
+{
+ "version": 1,
+ "updated": "2026-11-13",
+ "rules": [
+  "Build selections from features with status current or experimental. They are modules: any subset works, none needs another, each is checked alone.",
+  "Never offer legacy features for a new selection. They exist for the main build (ABLODLOCKDBTRACKCLICKRX) and for A/B comparison; `replaced_by` names what to use instead.",
+  "Modules and legacy features cannot be mixed in one build (the registry's conflicts refuse it).",
+  "`fixed` options are chosen at flash time: changing one means building and flashing again. There is no setting on the mouse for them, and they cost nothing at run time.",
+  "`live` settings are changed on the running mouse (`ko1 cfg set NAME VALUE`, or the panel). Each one keeps a test on its code path; the cost column says how much.",
+  "A setting is only shown when the connected firmware has the feature that provides it (`provided_by` in `settings`).",
+  "Names: `debounce-fixed` / `fps-fixed` are flash-time modules. The `ko1 cfg` settings named `debounce` and `fps` are the live ones of the legacy `db` bundle. They are different things.",
+  "Costs are executed instructions against stock, measured with work/hotpath_ledger.py at 4 kHz with the link up. A slot end happens 8000 times a second at 4 kHz.",
+  "Planned features are not selectable. Do not substitute a legacy feature for a planned one without saying so."
+ ],
+ "statuses": {
+  "current": "use it",
+  "experimental": "use it, not yet confirmed on the mouse",
+  "legacy": "main build / comparison only; use replaced_by",
+  "diagnostic": "measurement builds only",
+  "planned": "not built yet; not selectable",
+  "rejected": "tried and rejected; reference only"
+ },
+ "devices": {
+  "mouse": {
+   "features": [
+    {
+     "id": "fix-a",
+     "title": "DPI downshift fix A",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Stops the sensor from dropping its DPI after a pause: the downshift DPI registers 0x4E/0x4F/0x51/0x52 are set high in every mode script.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts (mode or DPI change)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "fix-b",
+     "title": "DPI downshift fix B",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The second part of the same fix: sensor register 0x0544 = 0x45 in every mode script.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "lod",
+     "title": "Lift-off distance control",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "live",
+     "what": "Any raw lift-off code and the panel presets, saved per profile by the stock settings store, plus the sensor poke / peek tools.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "where": "settings commands (the research handlers rewritten in place)"
+     },
+     "options": {},
+     "settings": [
+      "lod",
+      "lod-mm",
+      "lod-raw"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (sensor scripts / research handlers)"
+    },
+    {
+     "id": "sds",
+     "title": "Short set-down window",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The shorter set-down window (page 0x0C reg 0x4D 0x90 -> 0x02, what the 1 kHz script already uses) as immediates in scripts B, C, D.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live set-down-smoothing switch"
+     ],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
+     "id": "debounce-fixed",
+     "title": "Debounce, fixed at flash time",
+     "group": "Buttons",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The four debounce times (press defer, release defer, press lockout, release lockout) chosen when building. The profile loader stores them instead of the profile's values; the stock getters and the stock debounce engine run unchanged. The vendor's longer press delay while the mouse is lifted is kept. Default: the press is reported at the first edge (pre 0) and the panel's debounce value moves to the release.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "buttons": "+0 (same getters as stock)"
+     },
+     "options": {
+      "debounce-fixed.pre": "press defer: stock | 0..100 ms (default 0)",
+      "debounce-fixed.post": "release defer: stock | panel | 0..100 ms (default panel)",
+      "debounce-fixed.plock": "lockout after a press: stock | 0..100 ms (default stock)",
+      "debounce-fixed.relock": "lockout after a release: stock | 0..100 ms (default stock)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Whole milliseconds only; sub-ms values need the planned debounce-live + us-timers.",
+      "The panel's debounce setting still exists; with post = panel it sets the release delay."
+     ],
+     "module_cost_declared": "+0 (the stock getters, the stock engine; only the loader's immediates change)"
+    },
+    {
+     "id": "fps-fixed",
+     "title": "Sensor frame rate, fixed at flash time",
+     "group": "Sensor",
+     "status": "current",
+     "family": "module",
+     "kind": "fixed",
+     "what": "A frame-rate preset chosen when building: the five frame registers' immediates in scripts B, C, D and copy2.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "sensor scripts"
+     },
+     "options": {
+      "fps-fixed": "a preset name (`ko1 cfg fps-list` explains them; default 20k)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
+     "id": "plock",
+     "title": "Phase lock (plock)",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "live",
+     "what": "Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved (on, 80 us at power-up); the lead must stay under half the report period minus 8 us (116 us at 4 kHz).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "slot end": "+9 (all before the stock slot handler); the full path ~+60 once per 65",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "plock.lead": "the lead at power-up, us: 8..116 in steps of 4 (default 80); `ko1 cfg set lock-lead` still changes it live"
+     },
+     "settings": [
+      "lock",
+      "lock-lead"
+     ],
+     "commands": [
+      "ko1 cfg plockstat",
+      "ko1 cfg plockref",
+      "ko1 cfg plocktrace",
+      "ko1 cfg plockclk"
+     ],
+     "replaces": [
+      "lock",
+      "track"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "On the mouse since 2026-11-02. The first build cleared at nearly every check (a constant ~-10 us capture-to-clear offset, plus ~5 % one-slot jumps while moving; out/analysis/lean_lock.md section 5).",
+      "Since then the lock learns that offset at each clear and acts only on deviations from it; a jump above 16 us needs a second, agreeing check. Simulated: corrections at the drift rate. `ko1 cfg plockstat` shows the learned offset and the skipped outliers.",
+      "2026-11-05: with a stock dongle radio core the rate stayed at 373/s (the dongle is ruled out), and the stock radio handler's running time varied 4..15 us, which the after-handler measurement took for phase error. The lock now measures at interrupt entry by default; `ko1 cfg plockref entry|after` switches it live (not saved) for an A/B. Simulated with 4..15 us handler jitter: entry 14..26 corrections/s, after 49..57/s (out/analysis/lean_lock.md section 6).",
+      "Second run the same day: entry 414/s, after 401/s, both with a steady ~-9 us gap between the learned offset and the checks: the clear lands later than the capture fired with it. The build now has three live modes (`ko1 cfg plockref entry|measure|learn`): measure never clears (is the grid steady?), learn takes the offset from the first check after a clear (the candidate fix; simulated with a 9 us gap: 14..20 corrections/s against 134/s for entry). `ko1 cfg plockstat` shows the post-clear histogram, `ko1 cfg plocktrace` the error over time (section 7)."
+     ],
+     "module_cost_declared": "+9 instructions per slot end (all before the stock slot handler), the full path (~+60) once per 65"
+    },
+    {
+     "id": "ce-static",
+     "title": "Competition tuning, static",
+     "group": "Sensor",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Script B (the sensor script at 2 kHz and up with Competition off, both DPI axes <= 6999) writes script C's values on page 5 (51 5F 6D 6E) and page 9 (40 44 47 4F 51 55 56 59 5A 73): the registers that make Competition's sensor tuning, as found by comparing the emulated write logs of B and C. Competition's frame timing (page 6: 53 6D 6E), its DPI downshift cap (page 0: 4F 52) and its extras (3200 CPI preload, 20 ms wait, page-0 rest writes) are left as they are. 14 one-byte edits.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "where": "script B"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "The registers are undocumented for the PAW3950; the effect on tracking and latency is not measured. Above 6999 DPI the stock firmware already runs script C, so this changes nothing there. Test live first: `ko1 cfg poke-script C --pages 05,09`."
+     ],
+     "module_cost_declared": "+0 (mode change only)"
+    },
+    {
+     "id": "xtal",
+     "title": "Crystal read clock",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The sensor read timer counts FLL16M, which the stock firmware never requests: it stays in open loop (rated 20000 ppm; on the mouse ~2000 ppm off and wandering against the crystal-timed radio slots). This requests it at 30 ppm (bypass from the crystal) right after the radio's start-up crystal request and gives it back right before the power-down release, so the crystal is on for the same span as stock.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "start-up / power-down": "one driver request / release each"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "2026-11-05 on the mouse (plock build, `ko1 cfg plockclk xtal`): the lock's learned trim went from -10.8 ticks (-2700 ppm) to 0.0 and the phase held within +-1 us with nothing correcting it. Without a lock it should take the periodic read/frame slips (~8 a second at 4 kHz) down to rare; not measured yet. The dongle has the same driver left the same way (to do)."
+     ],
+     "module_cost_declared": "+0 on every hot path (two calls in the start-up and power-down sequences)"
+    },
+    {
+     "id": "path",
+     "title": "Direct motion path",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The read interrupt runs the motion callback itself when wireless, instead of handing the sample to a thread (wired keeps the thread). Measured with the LAT build in the click bundle: read-to-callback 65 us mean with a long tail -> 46 us.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "sample to queue": "+16 instructions, and no thread switch",
+      "SPI end interrupt": "the callback (~89) moves into it"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live path switch"
+     ],
+     "replaced_by": [],
+     "notes": [],
+     "module_cost_declared": "sample to queue +16 (and no thread switch); the callback moves into the SPI-end interrupt"
+    },
+    {
+     "id": "eager-wake",
+     "title": "Eager motion wake",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The first count after a pause no longer waits for the next sensor read tick. After a run of empty reads the falling edge of the sensor's MOTION pin (P0.09, found with the pin scan) starts a read at once, through the read tick's own call: same SPI burst, same decode, same direct path, so every count is reported exactly once. The frame then leaves in the next radio slot (at 4 kHz there are two slots per read). One shot per pause; the read timer and the radio grid are never touched; wired mode is unchanged. Model at 4 kHz: first count 205 -> 111 us mean, p99 328 -> 177 (data ready to radio start; out/analysis/eager_wake.md).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "path"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "every read": "+10 instructions moving, +12 still (in the direct path)",
+      "GPIOTE interrupt (button edges)": "+7..17 before the stock handler",
+      "an eager read": "one extra sensor read at the start of a movement",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "eager-wake.idle": "empty reads in a row before the edge is armed, 1..200 (default 8)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
+      "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
+      "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."
+     ],
+     "module_cost_declared": "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (button edges) +7..17 before the stock handler; an eager read = one tick op"
+    },
+    {
+     "id": "abs",
+     "title": "Absolute positions (module)",
+     "group": "Motion",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Running position totals instead of deltas, so a lost frame costs no counts and a retry needs no ACK for position. The stock sums are never cleared on the radio path (they are the totals); the radio's motion queue holds one token at most (a sample queues one only when the queue is empty), so no backlog can build; the frame builder reads the live totals (x and y in one load) into every frame it builds, button and wheel frames included, with header 0x0A. Plugging the cable in zeroes the sums before the first wired report. Same-size edits only: no cave, no RAM, no setting.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "motion send": "-5",
+      "idle sample": "-1",
+      "frame build": "+0 (wheel frame -3)",
+      "slot end, read, SPI": "+0",
+      "wired sample": "-6"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "abslite",
+      "the click bundle's live abs switch"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "Always on: flash it with a dongle that has `abs` (RXABS, RXABSSOF, RXSERVO). A stock or RXSOF-only dongle reads totals as movement.",
+      "The dongle keeps its baseline across a mouse reset (power switch, cable unplugged), so the first frame after it can jump (out/abs_patch.py `dongle`); build the dongle with `relink` to fix it.",
+      "A resend carries the totals it was built with (one slot old); the next frame catches up. Refreshing the resend would need code in the slot-end path.",
+      "Not yet run on the mouse."
+     ],
+     "module_cost_declared": "motion send -5, frame build +0 (wheel frame -3), wired sample -6; no setting, no RAM, no call out. Needs an RXABS-family receiver"
+    },
+    {
+     "id": "live-delta",
+     "title": "Live motion in every frame (module)",
+     "group": "Motion",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Every radio frame carries all the motion not yet sent, taken at the moment the frame is built, as an ordinary delta. The stock sums only grow on the radio path; the radio's motion queue holds one token at most, so no backlog builds; the frame builder sends the difference between the sums and what earlier frames carried (4 bytes of RAM) and records it. Button and wheel frames carry pending motion too. Link searching drops motion as stock does; plugging the cable in zeroes the sums. Same-size edits, stock receiver.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "abs"
+     ],
+     "cost": {
+      "motion send": "-5",
+      "idle sample": "-1",
+      "frame build": "-1",
+      "slot end, read, SPI": "+0"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Groundwork for sensor-paced reads (several reads per report, out/analysis/sensor_paced.md); useful alone: a frame no longer carries motion queued earlier.",
+      "Excludes abs (the same sites). A resend carries the frame as built, as in stock.",
+      "Checked on the real code, including the frame build landing at every instruction of a motion callback. Not yet run on the mouse."
+     ],
+     "module_cost_declared": "motion send -5, frame build -1, slot end +0; 4 bytes of RAM (STATS + 144); stock receiver (header 2)"
+    },
+    {
+     "id": "eager-busy",
+     "title": "Sensor-paced reads (module)",
+     "group": "Motion",
+     "status": "rejected",
+     "family": "module",
+     "kind": "fixed",
+     "what": "While the mouse moves, the CPU's idle loop watches the sensor's MOTION pin and starts a read on every sensor frame with motion, instead of relying only on the read timed before each frame. With live-delta each frame then takes whatever has been summed, so no read phase or lead matters and the per-power-up difference of an unlocked read goes away. When the mouse is still, wired or idle for a few reads, the core sleeps as stock. The timed read keeps running and catches the first motion after a rest.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "path",
+      "live-delta"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "eager-wake"
+     ],
+     "cost": {
+      "direct path (per read)": "+10 moving / +12 still",
+      "slot end, radio, buttons": "+0",
+      "while moving": "the core spins instead of sleeping"
+     },
+     "options": {
+      "eager-busy.window": "timed reads without motion before the spin stops, 1..255 (default 16)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path and live-delta. Option eager-busy.window = timed reads without motion before the spin stops (default 16).",
+      "Model: newest motion at the frame build 114 -> 85 us mean at 4 kHz (out/analysis/sensor_paced.md); battery cost not measured.",
+      "Checked on the real code (spin, masking, SPI flag, exits; mutations).",
+      "DO NOT USE: on the mouse (2026-11-15) it froze the report stream for 0.7..1.2 s, several times in 20 s, and left many 2..26 ms gaps while moving and clicking; live-delta alone is clean. Cause not found."
+     ],
+     "module_cost_declared": "direct path +10 (moving) / +12 (still) per read; every other hot path +0; while moving the core spins instead of sleeping"
+    },
+    {
+     "id": "click-core",
+     "title": "Two-contact click modes, fixed at flash time",
+     "group": "Buttons",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top (NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds nothing even with no debounce. Clicks are reported from the button interrupt and checked at every read tick; the stock debounce engine keeps running, its own report for a fast / safe button is dropped. Needs Speed Click on: this build makes it the factory default (after a factory reset); otherwise `ko1 cfg set speed-click on`.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "read tick": "+40 with one safe button, +67 with safe + fast (the core polls and filters the non-stock switches)",
+      "press edge": "+26",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "click-core.left": "fast | safe | stock (default safe)",
+      "click-core.right": "fast | safe | stock (default safe)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [
+      "the click bundle's live click-mode switch"
+     ],
+     "replaced_by": [],
+     "notes": [
+      "Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
+      "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
+      "The core is generated for the chosen modes: no mode decoding, no code for a stock button, no division (the legacy core: +92 per read tick with modes on)."
+     ],
+     "module_cost_declared": "read tick +~60 (the core polls and filters the non-stock switches at every read), press edge +~40; nothing else"
+    },
+    {
+     "id": "rlock",
+     "title": "Read lock on the radio timer (rlock)",
+     "group": "Timing",
+     "status": "experimental",
+     "family": "module",
+     "kind": "live",
+     "what": "The sensor read moves from the stock read timer (TIMER130: FLL16M, slow global domain) to TIMER021, which sits beside the radio slot timer and counts the same crystal. The two cannot drift, so no control loop holds them together: the read fires a fixed count before the frame build. Every frame build is captured on TIMER021 in hardware (TIMER020 COMPARE[6] through a free local DPPI channel); when the dongle stretches a slot the capture shows it exactly and one period is lengthened by that amount. All rates 1..8 kHz; at 8 kHz one read per 125 us slot, locked (stock: 115 us, unlocked). Without a live grid (link down, wired, sleep) the stock timer reads as before.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "plock",
+      "probe"
+     ],
+     "cost": {
+      "slot end, radio, ACK handler": "+0 (nothing is hooked there; plock: +9 on every radio-timer interrupt)",
+      "stock read tick": "+14 instructions while not locked (every 16th tick the hand-over test)",
+      "locked read": "its own interrupt (vector 41), about 45 instructions before the stock tick (rlock.diag adds about 14); a correction about 15 more"
+     },
+     "options": {
+      "rlock.lead": "the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 80); `ko1 cfg lock-lead` still changes it live",
+      "rlock.diag": "on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest entry delay); a measurement build"
+     },
+     "settings": [
+      "lock",
+      "lock-lead"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Hardware basis (2026-11-12, `ko1 cfg chainprobe` on the user's mouse): TIMER021 usable, offset to the slot timer steady within 1 us, IRQ 41 delivered, the frame-build compare captured with 0 us of spread.",
+      "A stretched slot costs two reads its length (1 us for the fine servo's stretches) and one correction; `ko1 cfg rlockstat` shows corrections, holdovers, faults and hand-overs.",
+      "The lead is limited to slot - 32 us (93 us at 4 and 8 kHz) and is kept in 2 us steps.",
+      "Replaces plock (not selectable together); the read no longer depends on the crystal request of `xtal`.",
+      "Each read also records how late its handler started (TIMER021 CC4 captured at entry): `rlockstat` shows the reads that started after their frame build (those miss it; at 8 kHz each also costs the next read a holdover) and the largest entry delay.",
+      "2026-11-13 on the user's mouse: LOCKED at 4 and 8 kHz, 0 faults in 10 s windows (README_rlock.md). Feel, e2e and sleep / wake not yet reported.",
+      "Design and checks in out/rlock_patch.py, plan/16-chain-sync.md section 2, plan/17-chain-sync-handoff.md."
+     ],
+     "module_cost_declared": "slot end, radio, ACK: +0; the stock read tick +14 while not locked (the hand-over test); locked, the read runs from its own interrupt (~50 instructions before the tick, 19 of them the entry-delay count)"
+    },
+    {
+     "id": "motion-edge",
+     "title": "Frame-phase detector (MOTION edge)",
+     "group": "Diagnostics",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Where the sensor's frames fall against the read (plan/17 WP6, Q12). With its mode on (`ko1 cfg motionphase --fps <the build's fps-fixed>`), every read re-arms eager-wake's MOTION edge and the edge interrupt stamps TIMER021 into 34-entry snapshots; the host reads and restarts them and work/motion_phase.py fits the frame period against the radio grid (ppm), the beat of the frame phase against the read (how often a fixed-size latency step comes round), the edge's delay after the read and its spread. The stamp is taken in software at interrupt entry.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "rlock",
+      "eager-wake",
+      "path"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot paths": "+3 per read and +3 per edge of ours while the mode is off; one GPIOTE interrupt per read while it runs"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "A measurement build: needs rlock, eager-wake and path. No eager read is started while the mode is on; it is off after power-up and after the command ends.",
+      "Move the mouse steadily during the run: the edge only exists for frames with motion."
+     ],
+     "module_cost_declared": "mode off: every read +3 (the mode test in the direct path), every edge of ours +3; mode on (measurement only): one GPIOTE interrupt per read"
+    },
+    {
+     "id": "spaceprobe",
+     "title": "Flash space probe",
+     "group": "Diagnostics",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Is the flash behind the stock image's last page usable for code? The survey (2026-11-14, `ko1 fw dump`) read 464 KiB of erased flash from 0x0E08C000 to 0x0E100000. This build puts a 32-byte marker function at 0x0E08C000, 0x0E08D000, 0x0E090000 and 0x0E09F000. The flasher's verify (and a dump) shows whether the bootloader wrote them; `ko1 cfg spaceprobe` calls each through the probe (op 6), which shows whether the CPU may run code there. Nothing else calls them.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "probe"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot paths": "+0"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "A one-off measurement build (with probe; rlock conflicts with probe): flash it, run the script, flash the daily build back.",
+      "A marker that cannot execute faults on the command, not at boot: the mouse resets and runs as before."
+     ],
+     "module_cost_declared": "+0 (blocks nothing calls except probe op 6)"
+    },
+    {
+     "id": "probe",
+     "title": "Register probe (chain-sync ground truth)",
+     "group": "Diagnostics",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "A register peek / poke command for the questions emulation cannot answer (plan/16 section 8): may the radio core use TIMER021, does it share the slot grid's clock, is IRQ 41 delivered, does local DPPI capture the grid, what the cross-domain bridges hold, and whether DPPIC133 (the read timer's controller) is granted. `ko1 cfg chainprobe` runs them in order and says what each answer means; `ko1 cfg probe` is the raw command. Peripheral and system control addresses only.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "GET 0x96": "a length test before the lock commands or the stock reply"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Diagnostic: flash it for the probe run, not for use.",
+      "An access the system controller's configuration refuses can fault and reset the mouse: the script puts those steps last and reports a lost reply as the answer. Nothing is written to flash.",
+      "Its code is in the tail; software ISR table entry 41 (TIMER021, never enabled by stock) points at its counting handler."
+     ],
+     "module_cost_declared": "+0 on every hot path (a command handler; one software-ISR-table entry for IRQ 41, which stock never enables)"
+    },
+    {
+     "id": "anti-slam",
+     "title": "Anti-slam: the landing window of the buttons",
+     "group": "Buttons",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Putting the mouse down hard, or jerking it up, can close a switch with no finger on it. The stock firmware already locks every button out for 28 ms after a landing (the lift-off thread; the stock debounce engine ignores edges for that long and looks at the pin again at the end; Speed Click's timer path makes the same decisions), but click-core's reports do not go through that engine, so they bypass it. This module makes the window's length an option and, with click-core: (1) holds a fast / safe press that starts inside the window: it is reported when the window is over if the contacts still say pressed, and never if they are back by then; (2) vetoes a press made while the other button is in the middle of a throw (its NC open, not yet reported pressed): a slam throws both plungers at once, a real click almost never does. The veto adds no wait to any other press; a vetoed press is looked at again after anti-slam.pair ms, so a real one is delayed, not lost. (3) Optionally (anti-slam.lifted) holds a press while the mouse is lifted. Only a lift that lasted anti-slam.minlift arms the window, so lift-flag flutter on the pad does not delay clicks by a whole window; a bounce inside a window re-arms it. Releases of reported presses are never held. The landing event is the vendor's own (the lifted flag going from 1 to 0).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "window option": "+0 on every path (one immediate)",
+      "with click-core: press change": "+13 instructions in the core (+16 with lifted, +5 without the veto)",
+      "release": "+4 (+2 without the veto)",
+      "unchanged tick": "+0",
+      "lift / landing": "once per lift and per landing in the lift-off thread (off every deadline path): it waits out minlift / the window on its own semaphore",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "anti-slam.window": "1..255 ms (default 28, the vendor's own landing lockout)",
+      "anti-slam.minlift": "0..255 ms (default 5; with click-core): a shorter lift is flutter and arms no window; 0 = every lift does",
+      "anti-slam.pair": "0..31 ms (default 5; with click-core, both buttons fast / safe): veto a press made while the other button is in the middle of a throw, look at it again after this long; 0 = no veto",
+      "anti-slam.lifted": "on | off (default off; with click-core): also hold a press while the mouse is lifted (clicks in the air wait for the landing)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Alone it only sets the window of the stock lockout (the default 28 ms changes nothing); the new behaviour needs click-core.",
+      "Needs the lifted flag: profile +0x19 (the vendor's lifted press delay, 20 ms by default, not exposed by the panel as far as is known) must not be 0, or the firmware never sees a lift or a landing.",
+      "The flag follows the sensor's Lift_Stat, a threshold on a quality that only halves when lifted (SQUAL about 145 on the pad, 60..72 lifted): landing may be reported at or after touch-down; the pair veto does not depend on the flag at all, so it also covers a slam that never trips the lift sensor.",
+      "Pin logger, 2026-11-04: 34 of 40 slam throws moved the other button within 0.5 ms, against 1 of 22 real clicks; slam throws keep NO closed <= 2.5 ms, real clicks >= 43 ms.",
+      "A real press made while the other button is mid-throw (a fast chord) is reported anti-slam.pair ms late; every other press has no added wait.",
+      "With anti-slam.lifted=on a press made in the air waits for the landing plus the window; off by default, so clicks in the air are not delayed.",
+      "Analysis, emulation of the stock lockout and of Speed Click's path, and the hardware test (pin logger): out/analysis/anti_slam.md, work/anti_slam_probe.py.",
+      "Emulation only; not yet run on the mouse. The window (28 ms) and minlift (5 ms) defaults have no slam measurement behind them yet; the pair default (5 ms) rests on the pin-logger traces."
+     ],
+     "module_cost_declared": "window option +0 on every path; with click-core: the lift and landing branches of the lift-off thread (once per lift / landing, off every deadline path), and on a state change only: a press +13 instructions (+16 with lifted; +5 without the veto), a release +4 (+2 without the veto); nothing on an unchanged tick"
+    },
+    {
+     "id": "lock",
+     "title": "Phase lock (legacy)",
+     "group": "Timing",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "The main build's phase lock: rewrites the read period at a slot end after a frame build, with restore and rescue rules.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "slot end": "+124 per idle slot end with track on (34 before the stock handler), +128 at a frame build"
+     },
+     "options": {},
+     "settings": [
+      "lock",
+      "lock-lead"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "plock"
+     ],
+     "notes": []
+    },
+    {
+     "id": "db",
+     "title": "Debounce engine and settings area (legacy bundle)",
+     "group": "Buttons",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "Four things in one: live debounce overrides (\u00b5s codes), \u00b5s button timers, live frame-rate presets, and the saved-settings area (also holds the legacy lock's lead and on/off).",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "buttons": "+47 per press edge, +60 per release edge, +22 per release timer",
+      "slot end": "+2..4 through the legacy lock"
+     },
+     "options": {},
+     "settings": [
+      "debounce",
+      "fps"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "debounce-fixed",
+      "fps-fixed",
+      "store (planned)",
+      "debounce-live (planned)",
+      "us-timers (planned)",
+      "fps-live (planned)"
+     ],
+     "notes": []
+    },
+    {
+     "id": "track",
+     "title": "Idle tracking (legacy)",
+     "group": "Timing",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "A second copy of the legacy lock's correction that runs on idle slot ends.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "lock",
+      "db"
+     ],
+     "conflicts": [],
+     "cost": {
+      "slot end": "+30 per idle slot end when on"
+     },
+     "options": {},
+     "settings": [
+      "lock-track"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "plock"
+     ],
+     "notes": []
+    },
+    {
+     "id": "click",
+     "title": "Two-contact click logic (legacy bundle)",
+     "group": "Buttons",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "live",
+     "what": "Click modes stock / fast / safe and Speed Click handling, plus the live switches for absolute positions, the motion path and set-down smoothing. Needs track only because of how the bundle was built, not functionally.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "track"
+     ],
+     "conflicts": [],
+     "cost": {
+      "read tick": "+30 (even in stock click mode)",
+      "buttons": "+100 per press edge",
+      "motion": "+32 (abs, path tests)",
+      "slot end": "+16"
+     },
+     "options": {},
+     "settings": [
+      "click-mode",
+      "abs",
+      "path",
+      "set-down-smoothing",
+      "lock-track"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "click-core",
+      "abs",
+      "path",
+      "sds"
+     ],
+     "notes": []
+    },
+    {
+     "id": "rx",
+     "title": "Dock screen status (legacy)",
+     "group": "Dock",
+     "status": "legacy",
+     "family": "legacy",
+     "kind": "fixed",
+     "what": "Sends the mouse's status (lock lead, channel) to the dongle's dock screen. Its code sits in cave space laid out for the legacy builds.",
+     "selectable": false,
+     "in_main_build": true,
+     "needs": [
+      "lock",
+      "db",
+      "fix-a",
+      "fix-b",
+      "lod"
+     ],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0",
+      "radio": "extra status messages every ~2 s"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "rx (planned module)"
+     ],
+     "notes": []
+    },
+    {
+     "id": "abslite",
+     "title": "Absolute positions, lite (standalone)",
+     "group": "Motion",
+     "status": "rejected",
+     "family": "legacy",
+     "kind": "fixed",
+     "what": "Four in-place edits: the stock sums become running totals. Smaller hot path than stock. Pairs only with the dongle's abslite.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "fix-a",
+      "fix-b",
+      "lod",
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abs"
+     ],
+     "cost": {
+      "motion": "-5"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [
+      "abs"
+     ],
+     "notes": [
+      "Rejected on feel (towed on a string); cause unknown. Confounded: its dongle (RXABSLITE) also dropped the SOF fix and the servo.",
+      "From the code: per-sample totals queued behind a resend age every later frame by a slot until a slot without a sample; a refused last send waits for the next movement; button frames carry 0, 0; plugging the cable in jumps."
+     ]
+    },
+    {
+     "id": "click-live",
+     "title": "Two-contact click modes, live",
+     "group": "Buttons",
+     "what": "click-core with the mode switchable on the mouse (`ko1 cfg click-mode`), at the cost of its test.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "store",
+     "title": "Saved settings area",
+     "group": "Settings",
+     "what": "The saved block for live settings that must survive power-off; only modules with saved settings need it.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "debounce-live",
+     "title": "Debounce, live",
+     "group": "Buttons",
+     "what": "The debounce times changeable on the mouse (`ko1 cfg set debounce`).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "us-timers",
+     "title": "Microsecond button timers",
+     "group": "Buttons",
+     "what": "Sub-millisecond debounce resolution (1 ms floor on hardware).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "fps-live",
+     "title": "Sensor frame rate, live",
+     "group": "Sensor",
+     "what": "Frame-rate presets changeable on the mouse (`ko1 cfg set fps`).",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    },
+    {
+     "id": "rx-module",
+     "title": "Dock screen status (module)",
+     "group": "Dock",
+     "what": "The status feed without the legacy layout.",
+     "status": "planned",
+     "family": "module",
+     "selectable": false,
+     "kind": "",
+     "needs": [],
+     "conflicts": [],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [],
+     "in_main_build": false
+    }
+   ]
+  },
+  "dongle": {
+   "features": [
+    {
+     "id": "layout",
+     "title": "Dock screen layout",
+     "group": "Screen",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The new layout on the dongle's application core.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "hot path": "+0 (screen core)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "abs",
+     "title": "Absolute positions (dongle)",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The receiving half of absolute positions: a frame with header bit 3 carries running totals and is turned back into a delta (a lost frame then costs no counts). Delta frames (every mouse build without abs: the modules, stock) pass as stock. Pairing: a mouse that sends totals NEEDS this; this does not need anything on the mouse. Independent of sof and servo since 2026-11-02: leave it out with a delta-only mouse.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "dispatcher (radio thread)": "+15 per delta frame, +37 per totals frame; +0 when left out"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "With a module mouse without abs it is pure overhead: build the dongle with sof and servo but without abs (RXSOF / RXSOFSERVO). The mouse's `abs` module needs it.",
+      "The baseline survives a mouse reset (power switch, cable unplugged), so the first totals frame after it hands on new - old baseline unless a step of 16384 resyncs (out/abs_patch.py dongle). Fixed by the dongle feature `relink` (experimental)."
+     ]
+    },
+    {
+     "id": "sof",
+     "title": "SOF phase fix",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The USB interrupt captures the SOF-sync timer itself instead of after the thread hop. Needs nothing else (before 2026-11-02 it was built on abs).",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [],
+     "conflicts": [],
+     "cost": {
+      "USB interrupt": "+8 per SOF"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "servo",
+     "title": "Host SOF servo at 4 kHz",
+     "group": "Radio",
+     "status": "current",
+     "family": "dongle",
+     "kind": "live",
+     "what": "The stock host-SOF servo enabled at 4 kHz, a live setting (`ko1 cfg rxservo`), on from power-up. Needs sof (it shifts sof's capture); with or without abs.",
+     "selectable": true,
+     "in_main_build": true,
+     "needs": [
+      "sof"
+     ],
+     "conflicts": [
+      "timelog"
+     ],
+     "cost": {
+      "USB interrupt": "+18 per SOF (with sof)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "abslite",
+     "title": "Absolute positions, lite (dongle)",
+     "group": "Radio",
+     "status": "rejected",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The receiver side of the mouse's standalone abslite; drops sof and servo.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abs",
+      "sof",
+      "servo",
+      "fine",
+      "timelog"
+     ],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Rejected with the mouse's abs lite."
+     ]
+    },
+    {
+     "id": "fine",
+     "title": "Fine servo (v8 estimator)",
+     "group": "Radio",
+     "status": "diagnostic",
+     "family": "dongle",
+     "kind": "live",
+     "what": "On from power-up in its build (adaptive; `ko1 cfg rxservo fine off` until a replug). One gated phase estimator owns the SOF servo at 4 and 8 kHz: 1 us stretches from the estimate, one computed stretch onto the set point when it is more than 15 us away, bad samples counted and never acted on; stock's +40 / 200 - d / +50 never run while it is set. State in 32 bytes of RAM at 0x23028000 behind a magic word. v9 measures the processing time (evaluation -> endpoint armed, p99.9) and the poll position, and with --adaptive walks the set point toward 125 + poll - p99.9 - 8 us within the rate's ceiling. v8 held at 4 and 8 kHz on hardware 2026-11-09; v9 is emulation only (out/analysis/sof_sync_research.md).",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "servo",
+      "abs"
+     ],
+     "conflicts": [],
+     "cost": {
+      "radio interrupt": "103..129 tail instructions per evaluated frame while it is on (v7: 112..116)",
+      "dwc2 thread": "about 50 per mouse report armed (v9)",
+      "USB interrupt": "about 25 per IN transfer complete (v9)",
+      "RAM": "64 bytes at 0x23028000"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "timelog",
+     "title": "Dongle timing log",
+     "group": "Radio",
+     "status": "diagnostic",
+     "family": "dongle",
+     "kind": "live",
+     "what": "A measurement build (`ko1 cfg rxlog`); excludes servo.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [
+      "sof",
+      "abs"
+     ],
+     "conflicts": [
+      "servo"
+     ],
+     "cost": {},
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": []
+    },
+    {
+     "id": "relink",
+     "title": "Forget the abs baseline at link-up",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The dongle's abs baseline outlived a mouse reset: the mouse's totals restart at 0, so its first frame handed on new - old baseline (a cursor jump) unless a step of 16384 resynced. This clears the baseline's valid byte in the radio interrupt's link-up block (once per link, through the veneer RXSERVO and RXFINE already use, told apart by lr), so the first frame of every new link only sets the baseline. A checked variant of whichever abs radio core is built, applied before xtal and the clock variant.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "abs"
+     ],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "per frame": "+0",
+      "link-up": "~8 instructions once per link"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real radio interrupt at every rate and servo setting on RXABS, RXABSSOF, RXSERVO, RXSERVOOFF, RXFINE and RXTIMELOG (baseline invalid, everything else as the base build leaves it), and the reset scenario on the real dispatcher (16 of 16 trials jumped without it, 0 with it). Not yet run on hardware. H: every mouse reset goes through a link loss and a new link on the dongle.",
+      "Deliberately not a timer: with the link up the totals are continuous, and a resync after a pause would drop the first frame's counts."
+     ]
+    },
+    {
+     "id": "coalesce",
+     "title": "Report coalescing (dongle)",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The HID report ring (25 entries) keeps the report on the bus as its oldest entry until the host collects it, and every newer entry waits one poll per entry ahead of it; after missed polls the backlog stays as long as the mouse sends one report per poll. This merges a new motion report into the newest queued entry (never the one in flight) when the button bits are equal, bytes 6..7 are 0 and the wheel / dx / dy sums fit; otherwise the report is queued as stock does. A button edge always keeps its own report. With the host on time (ring depth 0..1) every byte equals stock. A checked variant of whichever radio core is built (out/rx_coalesce_patch.py), the stock one too; after relink, before xtal.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "consumer thread": "18..26 instructions per motion report, ~65 on a merge",
+      "interrupts": "+0",
+      "RAM": "none"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real consumer, ring and IN-complete code against a reference model on random stall / burst traces (counts, button edges, the in-flight report kept; equal to stock byte for byte while the host is on time); six mutations caught. A 20-poll stall left stock with a standing backlog of 20 reports, this with 1 (out/rx_coalesce_patch.py backlog). Not run on hardware.",
+      "H: how often the host misses polls on the user's machine, and so whether this is ever felt; the timing log (README_rxlog.md) shows the queue depth after a missed poll."
+     ]
+    },
+    {
+     "id": "ruler",
+     "title": "Fine servo ruler on TIMER021 (dongle)",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The fine servo's measurement moves to the radio core's own TIMER021: every received frame's ADDRESS is captured in hardware (RADIO PUBLISH_ADDRESS re-pointed from stock's dormant DPPI channel 2 to channel 10, TIMER021 CAPTURE[3]), and the USB interrupt keeps the last two SOF times on TIMER021 as well. The sample becomes d = arrival + the tracked mean evaluation age - the SOF, at full width: the same meaning as before (set points carry over), without the radio interrupt's latency spread. v8's estimator, gates and law are unchanged. A checked variant of the RXFINE radio core (out/rx_ruler_patch.py), right after the fine default, before relink.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "fine"
+     ],
+     "conflicts": [
+      "abslite",
+      "rxprobe",
+      "timelog"
+     ],
+     "cost": {
+      "SOF interrupt": "+5 instructions",
+      "evaluation (v8 set)": "about 45 instructions instead of 9",
+      "RAM": "20 bytes at 0x23028040"
+     },
+     "options": {},
+     "settings": [
+      "rxservo fine"
+     ],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Basis (M, 2026-11-13, rxprobe): TIMER021 usable on the dongle, channel 10 routes, ADDRESS captured on TIMER021 with the mouse moving.",
+      "H: the captured ADDRESS is the received frame's, not the ACK's (the ACK's TXEN is written before the evaluation, its ADDRESS comes after the ramp-up). An age outside 4..250 us refuses the sample instead of using it; `ko1 cfg rxruler` shows the ages and the rejects.",
+      "Emulation: the real radio interrupt on the ruler image against v8's model fed the same d (3000 random cases, every branch: normal, the earlier SOF, refused age, re-arm, lost RAM), the SOF stub, the status command and the chain; ten mutations caught. Not run on hardware.",
+      "Ledger: production (L1); the status command and the age statistics are diagnostic inside production."
+     ]
+    },
+    {
+     "id": "rxprobe",
+     "title": "Register probe (dongle)",
+     "group": "Diagnostics",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "A register peek / poke command on the dongle's radio core, the twin of the mouse's `probe`: read, write, write a byte, two task triggers back to back, two captures back to back. `ko1 cfg rxchainprobe` asks the dongle's own questions (plan/17 WP2): is its TIMER021 usable, which TIMER020 / RADIO publish words and DPPIC020 channels stock uses, does a free local DPPI channel route, is the DWT cycle counter there. Peripheral (0x5xxxxxxx), system control (0xE000Exxx) and DWT (0xE0001xxx) addresses only. A checked variant of whichever radio core is built (out/rx_probe_patch.py), the stock one too; after coalesce, before xtal.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "per frame / report": "+0",
+      "group-6 commands": "~6 instructions in front",
+      "RAM": "none"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real stub against a reference model on random requests (every op, the address guard, alignment, PRIMASK restored), every other group-6 command passed on untouched, and the real RXSERVO / RXFINE handlers giving the same replies behind it; nine mutations caught. Not run on hardware.",
+      "U: whether the application core forwards all 16 request bytes. The tag is the last byte, so a shortened request shows as a tag mismatch, never as a wrong answer. An access the system controller refuses may reset the dongle (the script puts such steps last)."
+     ]
+    },
+    {
+     "id": "display",
+     "title": "Dock display + host API",
+     "group": "Screen",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The dock screen as a host-driven display. The dongle keeps its own watch face; the host can push pictures, text or a host-rendered face (`ko1 screen push | text | clock`, or ko1_screen.Display / Canvas from Python), or a SCENE: a small program (ko1_scene JSON -> bytecode: animations, images, text, numbers and bars bound to live values, the clock, conditions, host variables) that the dongle itself draws at 20 fps with no host, and can SAVE into its own MRAM (two slots, header written last, verified) so it runs from power-up (`ko1 screen scene FILE --save`, `preview`, `vars`, `forget`, `mram-test`). The host also reads the dock's live mouse status (battery, DPI, polling, link quality, lock lead, channel) plus the engine's state (`ko1 screen status [--loop]`). Each message is one 64-byte feature report to the receiver (target 0, group 6, cmd 0x70 PUT / 0x71 STATUS); only changed bytes are sent (a full picture is ~20 reports, a minute tick 1..3). In host mode a keepalive returns the screen to the face when the host stops. Radio core (out/rx_display_patch.py): a 392-byte relay in front of the group-6 handler, run only in the protocol thread: it copies the message into a 512-byte mailbox in the shared IPC memory (0x2F0BFE00, rad->app icbmsg blocks 20..31) and cleans the cache; no interrupt, no IPC message, no lock, no wait. Application core (out/display_patch.py --variant display): the engine polls the mailbox every ~5 ms in the screen thread. AGENT_TASK_dongle_display.md stage C.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "face",
+      "dprobe",
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0 (nothing in any interrupt, the mouse unchanged)",
+      "group-6 commands": "~10 instructions in front",
+      "USB": "one control transfer per message, capped by the host (default 10/s; gate D3 measures it)",
+      "RAM": "radio core none; application core 1 KiB host framebuffer + 32 B at 0x2F010000 (arena)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the relay on the real radio image (stock and RXSERVO) against a model, 2000 requests (pass-through with registers intact, full / no engine / missing tag, cache order, write guard); the engine end to end with the real relay (20 FB_WRITEs with backpressure land byte for byte and reach the SPI bytes, keepalive, fill, bad messages, a radio-core restart); the host SDK against both (tests/test_screen.py). Not run on hardware.",
+      "Before daily use: the probe (dprobe) must show A = 0 and M = 0 over a day (the engine RAM and the mailbox unused by stock), and an e2e / rxlog A/B with `ko1 screen clock` running (gate D3)."
+     ]
+    },
+    {
+     "id": "dprobe",
+     "title": "Dock display probe",
+     "group": "Diagnostics",
+     "status": "diagnostic",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "A one-off hardware probe for the display engine's open questions, on the dongle's application core only. The dock screen shows four counters instead of the layout: A = words that changed in the RAM the engine would use (0x2F010000..0x2F06EFFF, filled with an address pattern at start, re-checked 1024 words per frame, a full pass about every 5 s), M = changed words in the planned host mailbox (0x2F0BFE00..0x2F0BFFFF, rad->app icbmsg blocks 20..31), P = completed passes, F = a heartbeat (about 1 per second). The image also carries an inert 32 KiB tail at 0x0E046000, so the flash and its verify show whether the application image can grow past its page. A and M must stay 0 through a normal day. Same hooks as `face` (so the two conflict). AGENT_TASK_dongle_display.md gates A1, A2, C1.",
+     "selectable": false,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "face",
+      "display"
+     ],
+     "cost": {
+      "hot path": "+0 (radio core, mouse and USB unchanged)",
+      "screen core": "1024 RAM words checked per frame (~20 frames/s)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: fill, snapshot, a changed word in each region counted once, the scan wrapping and counting a pass, screen-off path, write guard. Not run on hardware."
+     ]
+    },
+    {
+     "id": "face",
+     "title": "Dock watch face",
+     "group": "Screen",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "A display engine on the dongle's application core draws a baked watch face instead of the stock layout: a scrolling animation, the battery in large digits with a bar, and the DPI, about 20 frames per second, from the status block the radio core already writes. It runs in the screen thread at its stock 1 ms sleep (renders every 50th pass, then sleeps as stock), flushes with the stock blit, and draws nothing while the screen sleeps. A checked variant of whichever application core is built (layout or stock; out/display_patch.py), after the screen timeout. AGENT_TASK_dongle_display.md (stage A).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "dprobe",
+      "display"
+     ],
+     "cost": {
+      "hot path": "+0 (radio core, mouse and USB unchanged)",
+      "screen core": "one frame per 50 passes: ~1 KB over SPI",
+      "RAM": "the stock framebuffer + 4 bytes at 0x2F040000 (unused malloc arena)"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Emulation: the real lcd_app loop, engine, blit and flush (one k_sleep(32 ticks) per pass, 8 x (3 + 128) SPI bytes = the stock page commands + the framebuffer, screen-off path, a 40-case value sweep under a write guard, 2 frames per 100 passes); a tampered image and an engine writing outside its RAM are caught. The status is fed through the real stock unpack (block -> state struct -> screen).",
+      "Hardware (2026-11-14): the first build's animation and flush ran on the dongle; its face read the status block directly and showed the no-status placeholder (the stock unpack consumes the block's tag). Fixed to read the stock state struct; the fix is not yet seen on the dongle.",
+      "H until gate A2: the counter word at 0x2F040000 is not used by anything else (the arena is initialised but malloc is not linked). Gate A3: an rxlog/e2e A/B with the face running before daily use."
+     ]
+    },
+    {
+     "id": "xtal",
+     "title": "Crystal 16 MHz (dongle)",
+     "group": "Radio",
+     "status": "experimental",
+     "family": "dongle",
+     "kind": "fixed",
+     "what": "The radio core's FLL16M (the clock of TIMER130 and of the SOF-sync timer TIMER131 the USB servo measures with) switched from open loop to bypass from the crystal, right after the start-up crystal request; the dongle never releases the crystal. Three LRCCONF register writes, as the clock driver's own mode switch, without its request record (no dongle RAM is proven free). A checked variant of whichever radio core is built (out/xtal_patch.py), the stock one too.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "abslite"
+     ],
+     "cost": {
+      "hot path": "+0",
+      "start-up": "three register writes"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "The mouse's same clock ran ~2000 ppm off and wandered (2026-11-05). On the dongle the servo work (R3: the fine servo never held, levels jumping ~9 times a second) measured with this clock: the first thing to re-test with it on."
+     ]
+    }
+   ]
+  }
+ },
+ "settings": [
+  {
+   "name": "abs",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "click-mode",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "debounce",
+   "provided_by": [
+    "db"
+   ]
+  },
+  {
+   "name": "fps",
+   "provided_by": [
+    "db"
+   ]
+  },
+  {
+   "name": "lock",
+   "provided_by": [
+    "plock",
+    "rlock",
+    "lock"
+   ]
+  },
+  {
+   "name": "lock-lead",
+   "provided_by": [
+    "plock",
+    "rlock",
+    "lock"
+   ]
+  },
+  {
+   "name": "lock-track",
+   "provided_by": [
+    "track",
+    "click"
+   ]
+  },
+  {
+   "name": "lod",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "lod-mm",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "lod-raw",
+   "provided_by": [
+    "lod"
+   ]
+  },
+  {
+   "name": "path",
+   "provided_by": [
+    "click"
+   ]
+  },
+  {
+   "name": "set-down-smoothing",
+   "provided_by": [
+    "click"
+   ]
+  }
+ ],
+ "builds": {
+  "main": {
+   "profile": "ABLODLOCKDBTRACKCLICKRX",
+   "status": "legacy",
+   "what": "`ko1 install mouse`: the legacy bundle (fix-a, fix-b, lod, lock, db, track, click, rx). The everyday build until modules replace it."
+  },
+  "minimal": {
+   "profile": "ABLODSDS",
+   "status": "current",
+   "what": "fix-a, fix-b, lod, sds: nothing on the report path."
+  },
+  "dongle-noabs": {
+   "profile": "RXLAYOUT + RXSOFSERVO",
+   "status": "current",
+   "what": "The dongle for a mouse without abs (every module build): layout, sof, servo; the dispatcher stays stock."
+  },
+  "stock": {
+   "profile": null,
+   "status": "current",
+   "what": "The official firmware (`ko1 install --build stock`)."
+  }
+ },
+ "how_to_build": {
+  "cli": "ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,debounce-fixed,plock --mouse-options debounce-fixed.post=6",
+  "check_only": "ko1 features build mouse --mouse-features=... --mouse-options ...   (builds and runs every check, never flashes)",
+  "features_file": {
+   "mouse": {
+    "features": "fix-a,fix-b,lod,sds,fps-fixed",
+    "options": {
+     "fps-fixed": "13.3k"
+    }
+   }
+  },
+  "generator": "out/modbuild.py (modules); out/stats_patch.py (legacy bundle)"
+ }
+}

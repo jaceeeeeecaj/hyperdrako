@@ -1,0 +1,10 @@
+{
+ "name": "dock_rad",
+ "hex": "official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex",
+ "ram": [["0x23000000", "0x40000"], ["0x2F0B0000", "0x10000"]],
+ "periph": [],
+ "ram_code": [["0x0E0C44AC", "0x230007A0", "0x1F20"]],
+ "data": [],
+ "stack": "0x23030000",
+ "note": "receiver radio core. RAM code 0x230007A0..0x230026C0 is loaded from 0x0E0C44AC (AGENT_TASK_dongle_telemetry.md); the code is also run at its flash addresses, where intra-region calls keep their offsets (V: out/rx_e2e.py)"
+}

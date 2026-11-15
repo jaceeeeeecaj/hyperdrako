@@ -15,7 +15,7 @@ Plain standard-library Python, so the SAME script works from any of:
   python3 ko1_setup.py --force       wipe and rebuild
 
 .ko1-env/python   standalone CPython 3.12 for Windows x64 (astral-sh/python-build-standalone, SHA-256 pinned)
-.ko1-env/lib      hidapi, unicorn, capstone Windows wheels (exact PyPI files, SHA-256 pinned), unzipped
+.ko1-env/lib      hidapi, unicorn, capstone, keystone Windows wheels (exact PyPI files, SHA-256 pinned), unzipped
 .ko1-env/buildlib PyInstaller + deps (only with --with-build)
 Nothing is installed anywhere else; delete .ko1-env to undo.
 """
@@ -47,6 +47,9 @@ WHEELS = [  # (filename, url, sha256) - the exact files, never "latest"
     ("capstone-5.0.9-py3-none-win_amd64.whl",
      "https://files.pythonhosted.org/packages/50/e6/6f06fdb6a9ed32b2f7cd9c036b92d5324112c3ef7080f2c71efc367d40dd/capstone-5.0.9-py3-none-win_amd64.whl",
      "732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0"),
+    ("keystone_engine-0.9.2-py2.py3-none-win_amd64.whl",      # the checks re-assemble the patch code to compare it
+     "https://files.pythonhosted.org/packages/a4/8d/58471cb026de45397b29ba4b37ae3e20b434fae14c4b92fd3e9771a7bac8/keystone_engine-0.9.2-py2.py3-none-win_amd64.whl",
+     "c91db1ff16d9d094e00d1827107d1b4afd5e63ce19b491a0140e660635000e8b"),
 ]
 BUILD_WHEELS = [  # optional layer (--with-build): what `ko1 build-exe` needs to make ko1.exe with PyInstaller
     ("altgraph-0.17.5-py2.py3-none-any.whl",
@@ -150,7 +153,8 @@ def env_ok(env_dir):
     return (os.path.isfile(py) and os.path.isfile(ready)
             and os.path.isfile(os.path.join(lib, "capstone", "lib", "capstone.dll"))
             and any(n.startswith("hid.") and n.endswith(".pyd") for n in os.listdir(lib))
-            and os.path.isdir(os.path.join(lib, "unicorn")))
+            and os.path.isdir(os.path.join(lib, "unicorn"))
+            and os.path.isdir(os.path.join(lib, "keystone")))
 
 
 def build(env_dir, force=False):
@@ -183,7 +187,7 @@ def build(env_dir, force=False):
                 shutil.rmtree(os.path.join(py_dir, junk), ignore_errors=True)
         else:
             log("[1/2] Python already present (not re-downloaded)")
-        log("[2/2] hidapi, unicorn, capstone (Windows wheels, hash-checked)")
+        log("[2/2] hidapi, unicorn, capstone, keystone (Windows wheels, hash-checked)")
         shutil.rmtree(lib, ignore_errors=True)
         os.makedirs(lib)
         for name, url, sha in WHEELS:

@@ -1,0 +1,10 @@
+{
+ "sha256": "482a61164dab1fe9c95d839e33638086b64cd65777ac60e5a6d013dc7994ae9a",
+ "length": 6710,
+ "address": "0x0E046000",
+ "symbols": {
+  "engine_idle": "0x0E04600C",
+  "engine_redraw": "0x0E046654",
+  "engine_boot": "0x0E046FB0"
+ }
+}

@@ -78,6 +78,13 @@ FPS_SITES = {"B": (0x0E0839D4, 0x0E0839DC, 0x0E0839F4, 0x0E0839FC, 0x0E083A14), 
              "C": (0x0E083CD2, 0x0E083CDA, 0x0E083CF2, 0x0E083CFA, 0x0E083D12),   # in FPS_FIELDS order
              "D": (0x0E083FF8, 0x0E084000, 0x0E084018, 0x0E084020, 0x0E084038),
              "copy2": (0x0E0846DE, 0x0E0846E6, 0x0E0846FE, 0x0E084706, 0x0E08471E)}
+CE_RETIRED = False                    # set by stats_patch (click build): CE mode's script D is gone (its flash is cave), so it has no frame-rate sites
+
+
+def fps_sites():
+    return {k: v for k, v in FPS_SITES.items() if not (CE_RETIRED and k == "D")}
+
+
 FPS_STOCK = {"B": (0x03, 0x02, 0x8F, 0x70, 0x14), "C": (0x02, 0x02, 0x98, 0x80, 0x14),
              "D": (0x02, 0x02, 0x98, 0x80, 0x14), "copy2": (0x03, 0x01, 0x8F, 0x70, 0x28)}
 FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (in units)
@@ -89,7 +96,8 @@ FPS_PRESETS = (  # name, 07:42 unit (x 1.25 us), longest frame, shortest frame (
     ("8-16k", 25, 4, 2), ("8-13k", 20, 5, 3), ("8-12k", 33, 3, 2),
     ("9.2k", 29, 3, 3), ("6.9k", 29, 4, 4), ("5.5k", 29, 5, 5), ("4.6k", 29, 6, 6),
     ("9.2-13.8k", 29, 3, 2), ("6.9-13.8k", 29, 4, 2), ("5.5-13.8k", 29, 5, 2),
-    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3))
+    ("4-8k", 20, 10, 5), ("13.3k", 20, 3, 3),
+    ("13.3k-b", 60, 1, 1))   # "-b": both multipliers 1, the frame is 07:42 x 1.25 us (13.3k-b = the 75 us frame of 13.3k). A second one (20k-b) did not fit the PINLOG diagnostic build's cave
 FPS_REPLY_LEN = 28                    # + [19] = number of presets, [20..27] = values in effect, 100 us units
 # ---- fine debounce (same builds): the button timers count in us instead of ms. The kernel tick is 32 us; every
 # ms -> ticks conversion on the button path is ceil(v * 31250 / 1000), which becomes ceil(v * 1 / 32) for v in us
@@ -313,7 +321,7 @@ def fps_lines(tab):
 def fps_site_edits(wfps):
     sp = _sp()
     e = []
-    for script, sites in FPS_SITES.items():
+    for script, sites in fps_sites().items():
         for j, site in enumerate(sites):
             stub = FPS_STUBS.index((FPS_FIELDS[j][1], FPS_STOCK[script][j]))
             e.append(("fps_site", site, sp.assemble([f"bl #{wfps + 8 * stub:#x}"], site)))
@@ -672,8 +680,10 @@ def db_checks(stock, pat, F, out=print):
             out_.append((page, r, v))
         return out_
     scripts = {"B": sp.SCRIPT["B"], "C": sp.SCRIPT["C"], "D": sp.SCRIPT["D"], "copy2": sp.SCRIPT["copy2"]}
+    if CE_RETIRED:
+        del scripts["D"]
     fps = fps_present(stock, pat)
-    hooked = FPS_SITES if fps else HF_SITES
+    hooked = fps_sites() if fps else HF_SITES
     base = bytearray(pat)                   # the same image with only the frame-rate sites back to stock bytes
     for sites in hooked.values():
         for site in sites:
@@ -682,14 +692,14 @@ def db_checks(stock, pat, F, out=print):
     base = bytes(base)
     if fps:
         # the sites hold exactly the stock "movs r1, #v; movs r0, #reg" the stubs reproduce
-        for script, sites in FPS_SITES.items():
+        for script, sites in fps_sites().items():
             for j, site in enumerate(sites):
                 o = site - sp.IMAGE_BASE
                 if stock[o:o + 4] != bytes([FPS_STOCK[script][j], 0x21, FPS_FIELDS[j][1], 0x20]):
                     F(f"frame-rate site {site:#x} ({script}) is not movs r1, #{FPS_STOCK[script][j]:#x}; "
                       f"movs r0, #{FPS_FIELDS[j][1]:#x}")
         for i, (name_, k_, slow, fast) in enumerate(FPS_PRESETS):
-            if not (2 <= fast <= slow and slow * k_ >= 40 and 10 <= k_ <= 40):
+            if not (1 <= fast <= slow and fast * k_ >= 40 and 10 <= k_ <= 60):     # shortest frame 50 us (20k); the -b presets are 1 x k
                 F(f"preset {name_}: frame times out of the allowed range")
         settings = [(0, None), (F_LOCK_OFF, None), (0xFC, None), (F_HF | len(FPS_PRESETS) << 2, None),
                     (F_HF | 63 << 2, None)]

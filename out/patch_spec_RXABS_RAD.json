@@ -1,0 +1,23 @@
+{
+ "profile": "RXABS_RAD",
+ "image_base": "0x0E0B1000",
+ "stock_sha256": "925ce5288590ddd19a54d6192dcb390aff430c3fe524e3dc1980ca4b31337dcc",
+ "mode": "abs",
+ "edits": [
+  {
+   "address": "0x0E0C4A60",
+   "expected_old_bytes": "bdf81330adf80a30bdf81530adf80c30",
+   "new_bytes": "48f2110cc0f60c6ce04700bf00bf00bf",
+   "reason": "call the delta function instead of copying dx and dy"
+  }
+ ],
+ "appended": [
+  {
+   "address": "0x0E0C8010",
+   "bytes": "10b5bdf81b00bdf81d109df8192047f6e464c2f2003412f0080f22d02278002a18d06288a3886080a180801a80b2c91a89b202b2b2f5804f10da02f58043002b0cdd0ab2b2f5804f08da02f58043002b04dd08e0012222706080a1800020002101e000222270adf81200adf8141010bd",
+   "length": 112
+  }
+ ],
+ "baseline": "0x23007EE4",
+ "image_length": 94336
+}

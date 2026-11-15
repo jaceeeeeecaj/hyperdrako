@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-ko1_flash.py - unofficial cross-platform (Linux / Windows / macOS) flasher for the CRDRAKO KO-ONE mouse.
+ko1_flash.py - unofficial cross-platform (Linux / Windows / macOS) flasher for the CRDRAKO KO-ONE mouse
+and its 8K receiver (dongle).
 
 Re-implements what the CRDRAKO PANEL web driver does, reverse-engineered from
 the panel's JavaScript (index-*.js) and Config/env-models.json.  Untested against
@@ -8,21 +9,26 @@ real hardware by its author: read the notes before using `flash`.
 
 Transport : HID feature reports on the 64-byte vendor interface, report ID 0,
             via ko1_hid.py: /dev/hidraw* on Linux (no dependencies), hidapi on Windows/macOS.
-Mouse     : app 373E:006A (wired)  ->  bootloader 373E:B06A
-Image     : Intel HEX, flashed as raw bytes at absolute addresses (0x0E067000..)
+Mouse     : app 373E:006A (wired)  ->  bootloader 373E:B06A, one image (0x0E067000..)
+Receiver  : app 373E:006B          ->  bootloader 373E:B06B (--device receiver), two images, one per MCU;
+            the MCU is the packet's target byte: 0 = Cpuapp (screen, button; 0x0E03A800..),
+            1 = Cpurad (radio, USB; 0x0E0B1000..). Same 0xB0 command set as the mouse.
+Image     : Intel HEX, flashed as raw bytes at absolute addresses
 
 Commands:
   list                    show HID interfaces for VID 373E
-  info                    read firmware version in normal mode (read-only)
-  flash FILE.hex          enter bootloader if needed, erase, program, verify, exit
-  verify FILE.hex         compare device flash against FILE.hex (needs bootloader)
-  dump -o OUT.hex         read flash back from the bootloader into a HEX file
+  info                    read firmware version(s) in normal mode (read-only)
+  flash FILE.hex...       enter bootloader if needed, erase, program, verify, exit
+                          (receiver: the Cpuapp and the Cpurad hex, in one bootloader session, like the panel)
+  verify FILE.hex...      compare device flash against the file(s) (needs bootloader)
+  dump -o OUT.hex         read flash back from the bootloader into HEX file(s)
   enter-bl / exit-bl      jump to / leave the bootloader
   udev-rule               print a udev rule so you don't need root (Linux only)
 """
 import argparse
 import sys
 import time
+from collections import namedtuple
 
 VID = 0x373E
 APP_PID = 0x006A
@@ -31,6 +37,19 @@ IMAGE_BASE = 0x0E067000          # start of the stock image (vector table)
 XOR = 0x55                       # panel obfuscates payload bytes 11..63 with this
 CLS_BL = 0xB0                    # "bootloader" command class
 STATUS_OK = (0xA1, 0x02)         # panel accepts both
+
+# One flashable MCU. `target` is the packet's [2] byte. Delays are the panel's per-MCU minimums (seconds):
+# per program packet, per 4 KiB block (the panel's nCacheSize), per verify read.
+Mcu = namedtuple("Mcu", "target key name base size program_delay block_delay verify_delay")
+MOUSE_MCU = Mcu(0, "mouse", "mouse (Cpurad)", IMAGE_BASE, 150740, 0.001, 0.001, 0.001)
+RX_APP = Mcu(0, "app", "receiver Cpuapp (screen, button)", 0x0E03A800, 46148, 0.001, 0.001, 0.001)
+RX_RAD = Mcu(1, "rad", "receiver Cpurad (radio, USB)", 0x0E0B1000, 94212, 0.004, 0.005, 0.005)
+# env-models.json: Receiver4K8KPID 006B, Receiver4K8KBLPID B06B, Receiver4K8KFWFile_00/_01, ReceiverOneMcuMultiHex 1
+Device = namedtuple("Device", "key pid bl_pid mcus exit_target")
+DEVICES = {
+    "mouse": Device("mouse", APP_PID, BL_PID, (MOUSE_MCU,), 0),
+    "receiver": Device("receiver", 0x006B, 0xB06B, (RX_APP, RX_RAD), 1),
+}
 
 
 # ---------------------------------------------------------------- HID transport
@@ -88,8 +107,8 @@ class Link:
         raise ProtocolError("device never acknowledged the packet")
 
     # --- normal-mode query
-    def app_version(self):
-        self.dev.set_report(pkt(self.target, 16, 0, 0x81))
+    def app_version(self, target=None):
+        self.dev.set_report(pkt(self.target if target is None else target, 16, 0, 0x81))
         time.sleep(0.1)
         n = self.get()
         if n[0] in STATUS_OK and n[5] == 0x81:
@@ -116,8 +135,8 @@ class Link:
     def enter_bl(self):
         self._send_and_reset(pkt(self.target, 1, 0, 0, bytes([CLS_BL])))
 
-    def exit_bl(self):
-        self._send_and_reset(pkt(self.target, 1, CLS_BL, 4, bytes([CLS_BL])))
+    def exit_bl(self, target=None):
+        self._send_and_reset(pkt(self.target if target is None else target, 1, CLS_BL, 4, bytes([CLS_BL])))
 
     def erase(self, timeout=10.0):
         p = pkt(self.target, 8, CLS_BL, 1)
@@ -230,12 +249,14 @@ def build_program_packets(base, img, target=0):
     return out
 
 
-def sanity_check(base, img, force):
+def sanity_check(base, img, force, mcu=MOUSE_MCU):
     import struct
     sp, reset = struct.unpack_from("<II", img, 0)
     problems = []
-    if base != IMAGE_BASE:
-        problems.append(f"image starts at {base:#x}, stock image starts at {IMAGE_BASE:#x}")
+    if base != mcu.base:
+        problems.append(f"image starts at {base:#x}, the stock {mcu.name} image starts at {mcu.base:#x}")
+    if len(img) > 2 * mcu.size:
+        problems.append(f"image is {len(img)} bytes, more than twice the stock {mcu.name} image ({mcu.size})")
     if not (0x20000000 <= sp < 0x30000000):
         problems.append(f"initial SP {sp:#x} does not look like RAM")
     if not (reset & 1 and base <= reset < base + len(img)):
@@ -258,10 +279,12 @@ def progress(label, i, total, t0):
     sys.stdout.flush()
 
 
-def program(link, pkts, delay):
+def program(link, pkts, delay, block_delay=None):
+    """Every 128th packet (one 4 KiB block in the panel's nCacheSize bookkeeping) waits block_delay."""
     t0 = time.time()
+    block_delay = delay if block_delay is None else max(block_delay, delay)
     for i, (_, _, p) in enumerate(pkts, 1):
-        link.request(p, delay=delay)
+        link.request(p, delay=block_delay if i % 128 == 0 else delay)
         if i % 64 == 0 or i == len(pkts):
             progress("program", i, len(pkts), t0)
     print()
@@ -289,6 +312,30 @@ def open_link(args, pid):
     return Link(open_node(pick_config_node(nodes, args.node)), args.target)
 
 
+def device(args):
+    return DEVICES[args.device]
+
+
+def mcu_target(args, mcu):
+    """The mouse honours an explicit --target (as before); receiver MCUs always use their own index."""
+    if args.device == "mouse" and args.target_given:
+        return args.target
+    return mcu.target
+
+
+def exit_target(args):
+    if args.device == "mouse":
+        return args.target
+    return device(args).exit_target      # the panel leaves the receiver bootloader with target 1
+
+
+def app_versions(args, link):
+    """[(label, version)] read in normal mode: one per MCU."""
+    if args.device == "mouse":
+        return [("firmware", link.app_version())]
+    return [(f"firmware {m.key} ({m.name})", link.app_version(m.target)) for m in device(args).mcus]
+
+
 def ensure_bootloader(args):
     link = open_link(args, args.bl_pid)
     if link:
@@ -296,8 +343,11 @@ def ensure_bootloader(args):
     app = open_link(args, args.pid)
     if not app:
         raise SystemExit(f"No device found ({VID:04X}:{args.pid:04X} or {VID:04X}:{args.bl_pid:04X}).")
-    print(f"App-mode firmware version: {app.app_version()}")
-    if not args.yes and input("Enter bootloader now? The mouse stops working until the flash ends [y/N] ").lower() != "y":
+    for label, v in app_versions(args, app):
+        print(f"App-mode {label} version: {v}")
+    what = ("The mouse stops working" if args.device == "mouse"
+            else "The receiver (and the wireless mouse) stops working")
+    if not args.yes and input(f"Enter bootloader now? {what} until the flash ends [y/N] ").lower() != "y":
         raise SystemExit("aborted")
     app.enter_bl()
     app.dev.close()
@@ -307,15 +357,43 @@ def ensure_bootloader(args):
     return Link(open_node(pick_config_node(nodes, args.node)), args.target)
 
 
-def wait_bl_ready(link):
+def wait_bl_ready(link, target=None):
+    if target is not None:
+        link.target = target
     for _ in range(50):
         v = link.bl_version()
         if v and "B" in v.upper():
-            print(f"Bootloader version: {v}")
+            print(f"Bootloader version{'' if target is None else f' (target {target})'}: {v}")
             time.sleep(1.0)
             return v
         time.sleep(0.5)
     raise SystemExit("Device did not report bootloader mode.")
+
+
+def assign_images(args, paths, require_all):
+    """Map each hex file to the MCU whose stock image starts at the same address -> [(mcu, path, base, img)]."""
+    dev = device(args)
+    plan = []
+    for path in paths:
+        base, img = load_hex(path)
+        mcu = next((m for m in dev.mcus if m.base == base), None)
+        if mcu is None and len(dev.mcus) == 1:
+            mcu = dev.mcus[0]                    # mouse: sanity_check() reports the unexpected base
+        if mcu is None:
+            raise SystemExit(f"{path}: image starts at {base:#x}, which is not where either receiver image starts ("
+                             + ", ".join(f"{m.key} {m.base:#x}" for m in dev.mcus)
+                             + "). The MCU is chosen by image base; refusing.")
+        if any(m is mcu for m, *_ in plan):
+            raise SystemExit(f"two images given for the {mcu.name}")
+        plan.append((mcu, path, base, img))
+    if len(dev.mcus) == 1 and len(plan) != 1:
+        raise SystemExit("the mouse takes exactly one hex file")
+    plan.sort(key=lambda x: x[0].target)
+    if require_all and len(plan) < len(dev.mcus) and not args.single:
+        raise SystemExit("The panel always writes both receiver images in one bootloader session. Give the Cpuapp "
+                         "and the Cpurad hex (the stock one for the core you are not changing), or add --single "
+                         "to write only this one (a path the panel never takes).")
+    return plan
 
 
 def cmd_list(a):
@@ -329,32 +407,42 @@ def cmd_info(a):
     link = open_link(a, a.pid)
     if not link:
         raise SystemExit("App-mode device not found (is it in bootloader mode? try bl-info via enter-bl).")
-    print("firmware:", link.app_version() or "no valid reply")
+    for label, v in app_versions(a, link):
+        print(f"{label}:", v or "no valid reply")
 
 
 def cmd_flash(a):
-    base, img = load_hex(a.hexfile)
-    print(f"{a.hexfile}: {len(img)} bytes at {base:#010x}-{base + len(img) - 1:#010x}")
-    sanity_check(base, img, a.force)
-    pkts = build_program_packets(base, img, a.target)
-    print(f"  {len(pkts)} program packets")
+    plan = assign_images(a, a.hexfiles, require_all=True)
+    staged = []
+    for mcu, path, base, img in plan:
+        t = mcu_target(a, mcu)
+        print(f"{path}: {len(img)} bytes at {base:#010x}-{base + len(img) - 1:#010x} -> {mcu.name}, target {t}")
+        sanity_check(base, img, a.force, mcu)
+        pkts = build_program_packets(base, img, t)
+        print(f"  {len(pkts)} program packets")
+        staged.append((mcu, t, base, img, pkts))
     if a.dry_run:
-        print("  first packet:", pkts[0][2].hex(" "))
+        for mcu, t, base, img, pkts in staged:
+            print(f"  first packet ({mcu.key}):", pkts[0][2].hex(" "))
         print("dry run: nothing sent")
         return
     link = ensure_bootloader(a)
     try:
-        wait_bl_ready(link)
+        for mcu, t, *_ in staged:
+            wait_bl_ready(link, t)
         if not a.yes and input("ERASE and reflash? Do not unplug until it finishes. Type YES: ") != "YES":
             raise SystemExit("aborted")
-        print("erasing...")
-        link.erase()
-        program(link, pkts, a.delay)
-        verify(link, base, img, a.delay)
+        for mcu, t, base, img, pkts in staged:
+            link.target = t
+            print(f"[{mcu.key}] erasing...")
+            link.erase()
+            program(link, pkts, max(a.delay, mcu.program_delay), mcu.block_delay)
+            verify(link, base, img, max(a.delay, mcu.verify_delay))
+            print(f"[{mcu.key}] verify OK")
         print("verify OK; exiting bootloader")
-        link.exit_bl()
+        link.exit_bl(exit_target(a))
     except BaseException:
-        print("\n!! Flash did not complete. The device is (probably) still in the bootloader.\n"
+        print(f"\n!! Flash did not complete. The {a.device} is (probably) still in the bootloader.\n"
               "!! Do NOT unplug it; fix the cause and re-run `flash` - it detects bootloader mode.",
               file=sys.stderr)
         raise
@@ -363,16 +451,21 @@ def cmd_flash(a):
     nodes = wait_for_node(VID, a.pid, 30, "app firmware")
     app = Link(open_node(pick_config_node(nodes, a.node)), a.target)
     time.sleep(0.5)
-    print("running firmware version:", app.app_version() or "?")
+    if a.device == "mouse":
+        print("running firmware version:", app.app_version() or "?")
+    else:
+        for label, v in app_versions(a, app):
+            print(f"running {label}: {v or '?'}")
     print("Done. The vendor recommends 'Reset Settings' in the panel after a major update.")
 
 
 def cmd_verify(a):
-    base, img = load_hex(a.hexfile)
+    plan = assign_images(a, a.hexfiles, require_all=False)
     link = ensure_bootloader(a)
-    wait_bl_ready(link)
-    verify(link, base, img, a.delay)
-    print("device flash matches", a.hexfile)
+    for mcu, path, base, img in plan:
+        wait_bl_ready(link, mcu_target(a, mcu))
+        verify(link, base, img, max(a.delay, mcu.verify_delay))
+        print("device flash matches", path)
     leave_bootloader(link, a)
 
 
@@ -380,37 +473,68 @@ def leave_bootloader(link, a):
     if a.stay:
         print("staying in bootloader (--stay); run `exit-bl` when done")
         return
-    link.exit_bl()
+    link.exit_bl(exit_target(a))
     link.dev.close()
-    print("left bootloader; waiting for the mouse to come back...")
+    print(f"left bootloader; waiting for the {a.device} to come back...")
     time.sleep(1.0)
     nodes = wait_for_node(VID, a.pid, 30, "app firmware")
     app = Link(open_node(pick_config_node(nodes, a.node)), a.target)
     time.sleep(0.5)
-    print("running firmware version:", app.app_version() or "?")
+    if a.device == "mouse":
+        print("running firmware version:", app.app_version() or "?")
+    else:
+        for label, v in app_versions(a, app):
+            print(f"running {label}: {v or '?'}")
+
+
+def dump_jobs(a):
+    """[(mcu, start, length, template_or_None, output_path)]"""
+    dev = device(a)
+    likes = {}
+    for path in a.like or []:
+        start, tmpl = load_hex(path)
+        mcu = next((m for m in dev.mcus if m.base == start), dev.mcus[0] if len(dev.mcus) == 1 else None)
+        if mcu is None:
+            raise SystemExit(f"--like {path}: starts at {start:#x}, not at either receiver image base")
+        likes[mcu.key] = (path, start, len(tmpl))
+    if len(dev.mcus) == 1:
+        mcus = list(dev.mcus)
+    else:
+        mcus = [m for m in dev.mcus if a.mcu in (m.key, "both")]
+    jobs = []
+    for m in mcus:
+        out = a.output
+        if len(mcus) > 1:
+            stem = out[:-4] if out.lower().endswith(".hex") else out
+            out = f"{stem}_{m.key}.hex"
+        if m.key in likes:
+            path, start, length = likes[m.key]
+            jobs.append((m, start, length, path, out))
+        else:
+            start = int(a.start, 0) if a.start else m.base
+            length = int(a.length, 0) if a.length else m.size
+            jobs.append((m, start, length, None, out))
+    return jobs
 
 
 def cmd_dump(a):
-    if a.like:
-        start, tmpl = load_hex(a.like)
-        length = len(tmpl)
-    else:
-        start, length = int(a.start, 0), int(a.length, 0)
+    jobs = dump_jobs(a)
     link = ensure_bootloader(a)
-    wait_bl_ready(link)
-    out, t0 = bytearray(), time.time()
-    total = (length + 31) // 32
-    for i in range(total):
-        out += link.read32(start + 32 * i)
-        if (i + 1) % 64 == 0 or i + 1 == total:
-            progress("dump", i + 1, total, t0)
-    print()
-    data = bytes(out[:length])
-    if a.like:
-        write_hex_like(a.like, a.output, start, data)
-    else:
-        write_hex(a.output, start, data)
-    print(f"wrote {a.output} ({length} bytes from {start:#010x})")
+    for mcu, start, length, tmpl, out_path in jobs:
+        wait_bl_ready(link, mcu_target(a, mcu))
+        out, t0 = bytearray(), time.time()
+        total = (length + 31) // 32
+        for i in range(total):
+            out += link.read32(start + 32 * i)
+            if (i + 1) % 64 == 0 or i + 1 == total:
+                progress(f"dump {mcu.key}", i + 1, total, t0)
+        print()
+        data = bytes(out[:length])
+        if tmpl:
+            write_hex_like(tmpl, out_path, start, data)
+        else:
+            write_hex(out_path, start, data)
+        print(f"wrote {out_path} ({length} bytes from {start:#010x}, {mcu.name})")
     leave_bootloader(link, a)
 
 
@@ -423,7 +547,7 @@ def cmd_exit(a):
     link = open_link(a, a.bl_pid)
     if not link:
         raise SystemExit("bootloader device not found")
-    link.exit_bl()
+    link.exit_bl(exit_target(a))
     print("sent exit-bootloader")
 
 
@@ -433,38 +557,52 @@ def cmd_udev(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pid", type=lambda x: int(x, 0), default=APP_PID, help="app PID (default 0x006A)")
-    ap.add_argument("--bl-pid", type=lambda x: int(x, 0), default=BL_PID, help="bootloader PID (default 0xB06A)")
-    ap.add_argument("--target", type=int, default=0, help="target ID byte (wired mouse = 0)")
+    ap.add_argument("--device", choices=sorted(DEVICES), default="mouse",
+                    help="mouse (373E:006A/B06A, default) or receiver (373E:006B/B06B, two images)")
+    ap.add_argument("--pid", type=lambda x: int(x, 0), default=None, help="app PID (default: per --device)")
+    ap.add_argument("--bl-pid", type=lambda x: int(x, 0), default=None, help="bootloader PID (default: per --device)")
+    ap.add_argument("--target", type=int, default=None,
+                    help="target ID byte (wired mouse = 0; the receiver's MCUs use 0 and 1 automatically)")
     ap.add_argument("--node", help="force a device path (/dev/hidrawN on Linux; see `list`)")
     ap.add_argument("--backend", choices=["auto", "hidraw", "hidapi"], default=None,
                     help="HID backend (default: hidraw on Linux, hidapi elsewhere)")
-    ap.add_argument("--delay", type=float, default=0.001, help="per-packet delay in seconds")
+    ap.add_argument("--delay", type=float, default=0.001,
+                    help="minimum per-packet delay in seconds (each MCU's panel delay is used if larger)")
     ap.add_argument("--yes", action="store_true", help="skip confirmation prompts")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     sub.add_parser("info").set_defaults(fn=cmd_info)
     f = sub.add_parser("flash")
-    f.add_argument("hexfile")
+    f.add_argument("hexfiles", nargs="+", metavar="FILE.hex",
+                   help="mouse: one hex; receiver: the Cpuapp and the Cpurad hex (matched by image base)")
     f.add_argument("--dry-run", action="store_true")
     f.add_argument("--force", action="store_true", help="skip image sanity checks")
+    f.add_argument("--single", action="store_true", help="receiver: allow writing only one of the two images")
     f.set_defaults(fn=cmd_flash)
     v = sub.add_parser("verify")
-    v.add_argument("hexfile")
+    v.add_argument("hexfiles", nargs="+", metavar="FILE.hex")
     v.add_argument("--stay", action="store_true", help="remain in the bootloader afterwards")
     v.set_defaults(fn=cmd_verify)
     d = sub.add_parser("dump")
-    d.add_argument("-o", "--output", required=True)
-    d.add_argument("--start", default=hex(IMAGE_BASE))
-    d.add_argument("--length", default="150740", help="bytes (default: size of the v1.9 mouse image)")
-    d.add_argument("--like", metavar="FILE.hex",
-                   help="use this hex's address range and record layout (output diffs cleanly against it)")
+    d.add_argument("-o", "--output", required=True,
+                   help="output hex; receiver with --mcu both: a stem, writes <stem>_app.hex and <stem>_rad.hex")
+    d.add_argument("--mcu", choices=["app", "rad", "both"], default="both", help="receiver: which image (default both)")
+    d.add_argument("--start", default=None, help="start address (default: the stock image base)")
+    d.add_argument("--length", default=None, help="bytes (default: size of the stock v1.9 image)")
+    d.add_argument("--like", metavar="FILE.hex", action="append",
+                   help="use this hex's address range and record layout (output diffs cleanly against it); "
+                        "receiver: give it once per image")
     d.add_argument("--stay", action="store_true", help="remain in the bootloader afterwards")
     d.set_defaults(fn=cmd_dump)
     sub.add_parser("enter-bl").set_defaults(fn=cmd_enter)
     sub.add_parser("exit-bl").set_defaults(fn=cmd_exit)
     sub.add_parser("udev-rule").set_defaults(fn=cmd_udev)
     a = ap.parse_args(argv)
+    dev = DEVICES[a.device]
+    a.pid = dev.pid if a.pid is None else a.pid
+    a.bl_pid = dev.bl_pid if a.bl_pid is None else a.bl_pid
+    a.target_given = a.target is not None
+    a.target = 0 if a.target is None else a.target
     try:
         if a.backend:
             ko1_hid.set_backend(a.backend)

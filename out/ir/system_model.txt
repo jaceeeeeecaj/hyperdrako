@@ -1,0 +1,290 @@
+# KO-ONE system model (mouse + 8K dongle): domains, stages, timings, code
+
+Reference configuration for the numbers: wireless, 4 kHz polling, 13.3k fps sensor, phase lock on (lead 92 us), direct path, absolute positions, global clock 64 MHz (user profile ko1-profile1). Slot period = half the report period (V at 1 kHz and 2 kHz, H at 4 kHz: 125 us).
+
+## Domains (rows of the map)
+- Sensor: PAW3950, SPI slave, own clock
+- Mouse hardware: nRF54H20 radio core peripherals: timers, SPIM+DMA, DPPI, RADIO
+- Mouse interrupts: hardware priority 0 (most urgent) .. 7
+- Mouse threads: Zephyr; lower number = more urgent, negative = cooperative
+- Air: 2.4 GHz proprietary link, slot grid, 39-entry hop table
+- Dongle hardware: nRF54H20 radio core peripherals (the app core is an IPC stub)
+- Dongle interrupts: hardware priority 0 .. 7
+- Dongle threads: cooperative threads are not preempted by other threads
+- USB and host: host controller polls; OS input stack
+
+## Stages in time order (motion path first, then click)
+[m_buttons] Button contacts  (Mouse hardware; hardware peripheral)
+  does: Two contacts per main button, read by GPIOTE edge and by the read tick poll.
+  time: poll: <= one read tick after a contact change  [V] (pipeline_model.md)
+  flow: -> m_click (irq, edge / poll)
+[m_rdtimer] Read timer  (Mouse hardware; hardware peripheral)
+  does: RDTIMER 0x5F9A2000, 1 us ticks from the mouse's own crystal, compare = report period; its compare raises IRQ 418.
+  time: period: report period: 250 us at 4 kHz, 500 us at 2 kHz (115 us at 8 kHz)  [V] (README_latency.md)
+  time: drift vs radio grid: 1.1..1.3 permille (idle slots)  [M] (radiolog)
+  patched: LOCK: retimes CC0 against the slot capture (lead before the frame build)
+  patched: TRACK: feed-forward trim while idle
+  flow: <- m_slot_timer (phase, L1 read lock (patched)); -> m_tick_isr (irq, compare -> IRQ 418)
+  revisions touching it: R6, R7, R11
+[m_tick_isr] Read tick ISR  (Mouse interrupts; interrupt, hw 7, IRQ 418)
+  does: Clears the compare, counts against the report divider, gates on the sensor state, then calls spi_burst. A start is refused (returns 0) while the previous transfer is still in flight; after two refusals in a row it calls spi_abort.
+  time: work: ~145 instructions in the tick op, plus ISR entry and kernel calls  [V] (fwir static count; not a time)
+  code: rdtimer_tick 0e0709b4 434 B 173 instr; worst path app 167 svc 2156 mram 167 loops 3
+  code: rdtimer_isr 0e06c0a8 122 B 50 instr; worst path app 1104 svc 6479 mram 1021 loops 8  | patched: 50 instr, app 1050 svc 6553 mram 970
+  code: paw_tick_op 0e07cc84 158 B 70 instr; worst path app 144 svc 2156 mram 144 loops 3
+  note: Runs at the LOWEST hardware level (7): everything urgent can run on top of it.
+  note: Re-inits the sensor after 4 consecutive bad reads (observation byte != 0xB7).
+  flow: <- m_rdtimer (irq, compare -> IRQ 418); -> m_spi (dma, spi_burst starts the DMA)
+  revisions touching it: R2
+[s_frame] Sensor frame  (Sensor; sensor)
+  does: PAW3950 integrates motion in frames and accumulates counts; an SPI burst returns the last completed frame, so a read's data is 0..one frame old.
+  time: frame period: 75 us at 13.3k fps (50 us at 20k)  [H] (fps preset; datasheet gives no frame time)
+  time: age of a read: 0..75 us, mean ~37 us (free-running read vs frame)  [H] (pipeline_model.md)
+  time: set-down smoothing: reduced (0x0C:0x4D = 0x02) after a landing  [V] (hyperdrako-set-down-smoothing)
+  note: Lift flag, SQUAL, motion sync live here; the firmware never gates motion on Lift_Stat (README_lod.md).
+  note: Datasheet 7.5.2: with Motion Sync on, the MCU must poll at a fixed interval (+-2 %) and read the deltas twice after MOTION goes low.
+  flow: -> m_spi (data, last completed frame)
+  revisions touching it: R6, R10
+[m_spi] SPI burst + DMA  (Mouse hardware; hardware peripheral)
+  does: spi_burst programs SPIM EasyDMA for 6 bytes (status, observation, dx16, dy16) with basepri raised, starts the transfer and returns; the end interrupt (IRQ 421) completes it. spi_abort is the recovery path, not part of a normal read.
+  time: transfer: ~10 us (8 MHz SPI, 6 bytes + setup)  [V] (README_latency.md)
+  time: tick -> decode: ~30 us median (SPI + DMA + second interrupt)  [M] (LAT build, mouse_flow.md)
+  time: recovery (spi_abort): after two consecutive refused starts: TASKS_STOP, wait up to 100 x 1 us for STOPPED, reset the SPIM on timeout  [V] (read in code (0x0E06BC70, called from 0x0E07CD0A); whether it ever runs: U)
+  code: spi_burst 0e06bf3c 162 B 56 instr; worst path app 86 svc 0 mram 86 loops 2
+  code: spi_abort 0e06bc70 82 B 32 instr; worst path app 100 svc 896 mram 100 loops 4
+  note: The read is ASYNCHRONOUS: the stock note 'synchronous inside the interrupt' was wrong (corrected 2026-10-31).
+  flow: <- s_frame (data, last completed frame); <- m_tick_isr (dma, spi_burst starts the DMA); -> m_spiend_isr (irq, SPIM END -> IRQ 421)
+  revisions touching it: R2, R6
+[m_click] Click + debounce  (Mouse threads; thread)
+  does: Stock: edge interrupt -> debounce engine (work queue timers) -> report. Patched: the two main buttons are evaluated in the edge interrupt (safe/fast modes), poll as the fallback.
+  time: release: still tick-bound  [V] (pipeline_model.md)
+  code: click_edge 23000e10 278 B 106 instr; worst path app 1012 svc 5563 mram 804 loops 4  | patched: 20 instr, app 1055 svc 5674 mram 853
+  code: button_main 0e069f78 42 B 15 instr; worst path app 39 svc 1017 mram 39 loops 1
+  patched: CLICK/DB: edge hook, click modes safe/fast, debounce timer argument 1000 -> 32 in four places
+  flow: <- m_buttons (irq, edge / poll); -> m_send (queue, button report)
+[m_spiend_isr] SPI end ISR  (Mouse interrupts; interrupt, hw 7, IRQ 421)
+  does: Clears the end event, calls the decode op through the driver vtable (+0x44): stores flags/dx/dy, then k_sem_give (stock) or, with 'path direct', calls the motion callback itself (patched WPTH).
+  time: direct path: read tick -> callback done: mean 46.3 us; 99.6 % in 30..59 us; 0.03 % >= 90 us  [M] (LAT build, wireless, 7 s windows)
+  time: thread path: read tick -> callback done: mean 65.3 us; 19.8 % >= 90 us  [M] (LAT build)
+  code: irq421 0e06ba8c 98 B 40 instr; worst path app 193 svc 920 mram 193 loops 4  | patched: 40 instr, app 768 svc 2237 mram 620
+  code: paw_decode_op 0e07ca04 82 B 35 instr; worst path app 66 svc 920 mram 66 loops 1  | patched: 58 instr, app 641 svc 2237 mram 493
+  patched: path direct (WPTH at the decode op's tail): motion_cb runs here instead of in the poll thread
+  note: Same hardware level (7) as the read tick ISR: they cannot preempt each other.
+  flow: <- m_spi (irq, SPIM END -> IRQ 421); -> m_poll (sem, k_sem_give (stock)); -> m_motion_cb (call, direct call (patched))
+  revisions touching it: R1, R2
+[m_poll] Poll-done thread  (Mouse threads; thread, prio 6)
+  does: Stock path: k_sem_take loop; on each decoded sample calls the motion callback. Bypassed when 'path direct' is on.
+  time: thread hop: mean 15.9 us (p99 80 us)  [M] (LAT build)
+  code: paw_poll_done 0e07c9d8 30 B 12 instr; worst path app 611 svc 3217 mram 463 loops 7  | patched: 12 instr, app 606 svc 3254 mram 458
+  note: Priority 6: below every interrupt, the work queue (0) and the button thread (2).
+  flow: <- m_spiend_isr (sem, k_sem_give (stock)); -> m_motion_cb (call)
+[m_motion_cb] Motion callback  (Mouse interrupts; interrupt, hw ?)
+  does: Adds dx/dy, absolute totals, state checks and calls send() to queue a motion entry for the radio.
+  time: callback body: mean 10.2 us direct, 13.4 us thread (p99 20 / 60 us)  [M] (LAT build)
+  code: motion_cb 0e0705f8 466 B 186 instr; worst path app 583 svc 2200 mram 435 loops 6  | patched: 185 instr, app 578 svc 2237 mram 430
+  note: Runs in IRQ 421 (direct) or in the poll thread (stock). Static: the poll-thread path including the callback is ~610 application instructions, ~460 of them executed from MRAM.
+  flow: <- m_spiend_isr (call, direct call (patched)); <- m_poll (call); -> m_send (queue, entry)
+[m_slot_timer] Slot timer  (Mouse hardware; hardware peripheral)
+  does: TIMER020 0x53028000: CC3 = slot period; compares publish to DPPI (START, TXEN, DISABLE, STOP) and raise IRQ 40.
+  time: slot period: 125 us at 4 kHz (H), 250 us at 2 kHz, 500 us at 1 kHz  [V] (README_latency.md)
+  time: grid correction: dongle can move it with an 0xAA correction frame: CC3 = period + byte  [V] (sync_map.md)
+  note: Not retimed by ordinary ACKs; only by the 0xAA frame.
+  flow: <- m_ack_isr (phase, L4 0xAA correction (stock)); -> m_slot_isr (irq, IRQ 40); -> m_radio (dppi, compares -> radio tasks); -> m_rdtimer (phase, L1 read lock (patched))
+  revisions touching it: R7
+[m_slot_isr] Slot ISR + build  (Mouse interrupts; interrupt, hw 0/7, IRQ 40)
+  does: At the slot end, 10 us before the boundary, builds the frame from the TX queue and sets the DPPI channels; the radio then fires at the boundary.
+  time: frame build: 10 us before the boundary  [V] (README_latency.md)
+  code: slot_start_tx 23002d10 1126 B 417 instr; worst path app 409 svc 50 mram 0 loops 0  | patched: 418 instr, app 430 svc 50 mram 22
+  code: irq40 0e072574 28 B 11 instr; worst path app 1027 svc 50 mram 321 loops 10  | patched: 11 instr, app 1181 svc 50 mram 476
+  code: slot_timer_isr 0e079cfc 114 B 44 instr; worst path app 44 svc 0 mram 44 loops 2
+  code: slot_end 23003230 226 B 90 instr; worst path app 1006 svc 50 mram 300 loops 10  | patched: 90 instr, app 1027 svc 50 mram 322
+  code: frame_builder 23002bc4 284 B 122 instr; worst path app 197 svc 30 mram 0 loops 0  | patched: 121 instr, app 218 svc 30 mram 22
+  patched: LOCK / TRACK hooks live on this path (slot capture for the read lock): static worst path grew 2077 -> 2252 instructions
+  note: Hardware level 0 (zero-latency flag): preempts everything, so its length adds to every other path.
+  flow: <- m_send (queue, before P-10 us); <- m_slot_timer (irq, IRQ 40); -> m_radio (task, frame built)
+  revisions touching it: R1, R8, R11
+[m_send] TX queue (send)  (Mouse threads; shared queue / state)
+  does: RAM-resident send(): appends the entry to the radio TX queue (8 deep). Called from five contexts of different priority.
+  time: deadline: the entry must be queued before the frame build, 10 us before the slot boundary  [V] (README_latency.md)
+  code: send 230028bc 106 B 49 instr; worst path app 110 svc 20 mram 43 loops 1
+  note: No priority-masking section is visible inside send (static); who protects the queue state is OPEN (revision R9).
+  flow: <- m_motion_cb (queue, entry); <- m_click (queue, button report); -> m_slot_isr (queue, before P-10 us)
+  revisions touching it: R9
+[m_radio] RADIO + DPPI  (Mouse hardware; hardware peripheral)
+  does: Timer020 compares drive RADIO START/TXEN/DISABLE/STOP through DPPI channels 0..3; channel 4 (TX end -> RXEN) opens the ACK receive window.
+  time: slot boundary -> air: ~10 us plus air time  [H] (README_latency.md)
+  time: ACK window: unknown length  [U] (pipeline_model.md)
+  flow: <- m_slot_timer (dppi, compares -> radio tasks); <- m_slot_isr (task, frame built); <- air_ack (rf); -> air_frame (rf, TX at the boundary); -> m_ack_isr (irq, IRQ 44)
+[air_frame] Motion frame  (Air; radio link)
+  does: One motion frame per read (absolute totals in the abs build); channel hop after 4 slots without an exchange; 39-entry hop table.
+  time: air time: tens of us  [U] (README_latency.md)
+  flow: <- m_radio (rf, TX at the boundary); -> d_radio (rf)
+[d_radio] Dongle radio + timer  (Dongle hardware; hardware peripheral)
+  does: Receives the frame; the radio interrupt clears the dongle's slot timer (TIMER020) at EVENTS_ADDRESS and runs the next slot as period - 19 us, so the grid is re-anchored on every frame, not stepped.
+  time: re-anchor: timer cleared at the ADDRESS interrupt; next slot end = period - 19 us (ADDRESS comes 17..21 us into a slot on time)  [V] (sof_servo.md)
+  flow: <- air_frame (rf); <- d_radio (phase, L3 dongle follows); -> d_egu_isr (irq, EGU -> IRQ 37); -> air_ack (rf, ACK); -> d_radio (phase, L3 dongle follows)
+  revisions touching it: R7
+[m_ack_isr] ACK ISR  (Mouse interrupts; interrupt, hw 1, IRQ 44)
+  does: State machine at the slot end: ACK received -> state 8 (build next), no ACK -> state 6 (resend next slot); applies a 0xAA correction to the slot timer.
+  time: retries: 2.3 % of frames at 2 kHz, 3.5 % at 4 kHz; each costs one slot  [M] (radiolog / pipeline_model.md)
+  time: channel health: 0.5..1 % misses, no bad channel  [M] (channels diagnostic, 30 s)
+  code: irq44 0e072530 24 B 10 instr; worst path app 1474 svc 0 mram 186 loops 32
+  code: radio_ack 23001e58 1148 B 418 instr; worst path app 1464 svc 0 mram 176 loops 32
+  note: Hardware level 1.
+  flow: <- m_radio (irq, IRQ 44); -> m_slot_timer (phase, L4 0xAA correction (stock))
+  revisions touching it: R7
+[air_ack] ACK + downlink  (Air; radio link)
+  does: ACK payload carries the downlink: 0xAA {correction byte} (grid correction), 0xA8 keep-alive, settings.
+  time: correction: byte 106..125 (shift toward the next microframe), 40 or 50 (small steps)  [V] (sync_map.md; units H)
+  flow: <- d_radio (rf, ACK); <- d_usbd (phase, L4 SOF phase -> 0xAA); -> m_radio (rf)
+[d_egu_isr] Receive ISR  (Dongle interrupts; interrupt, hw 6, IRQ 37)
+  does: EGU020 raises IRQ 37: queue_put of the frame, then tail-calls the dispatcher through rf_cb_table+0x30, which decodes the header and builds {flags, mode, dx, dy}.
+  time: dispatch: small (about 360 static instructions)  [V] (fwir static count)
+  code: rx_put_isr 23000e6c 28 B 11 instr; worst path app 364 svc 1023 mram 213 loops 1  | patched: 11 instr, app 407 svc 1013 mram 250
+  code: rx_dispatcher 23000cd4 372 B 152 instr; worst path app 310 svc 1013 mram 213 loops 1  | patched: 154 instr, app 353 svc 1003 mram 250
+  note: Hardware level 6: the USB interrupt (level 4) can run on top of it (static finding, unmeasured).
+  flow: <- d_radio (irq, EGU -> IRQ 37); -> d_push (call)
+  revisions touching it: R5
+[d_push] push_msg (hop)  (Dongle interrupts; interrupt, hw ?)
+  does: Allocates a 0x18-byte message and appends it to the protocol queue 0x23004124: the ONE thread hop on the receive path.
+  time: hop: queue + switch to a cooperative thread  [U] (not measured)
+  code: push_msg 230007a0 72 B 32 instr; worst path app 194 svc 993 mram 163 loops 1
+  flow: <- d_egu_isr (call); -> d_consumer (queue, thread hop)
+[d_consumer] HID consumer  (Dongle threads; thread, prio -13 (cooperative))
+  does: ('SPI_Prepare_Thread') loops on k_queue_get; type 2 (motion) builds the report into ring queue 2; submits straight away when USB is idle.
+  time: report build + submit: about 10..30 us  [H] (README_latency.md)
+  code: hid_msg_consumer 23000998 404 B 166 instr; worst path app 847 svc 4751 mram 565 loops 14
+  code: report_builder 23000898 250 B 90 instr; worst path app 227 svc 1196 mram 121 loops 2
+  code: ring_put 23000b74 140 B 52 instr; worst path app 49 svc 10 mram 0 loops 0
+  note: Cooperative -13: only interrupts preempt it. ring_put masks with basepri; peek/pop take no lock (safe only because both consumers are cooperative: do not change priorities).
+  flow: <- d_push (queue, thread hop); -> d_ring (queue, ring_put); -> host_usb (usb, submit if idle)
+  revisions touching it: R3
+[d_sof_timer] SOF-sync timer  (Dongle hardware; hardware peripheral)
+  does: 0x5F9A3000, 1 us ticks, 250 us period; captured per SOF and when a mouse frame is processed; feeds the host-SOF servo.
+  time: capture point (stock): after the usbd thread processes the SOF event, not at the SOF edge  [V] (dongle_flow.md)
+  revisions touching it: R3, R4
+[d_usb_isr] USB ISR  (Dongle interrupts; interrupt, hw 4, IRQ 134)
+  does: USBHS interrupt: for a SOF builds a type-5 event and calls the event callback (usbd_event_carrier = k_msgq_put NO_WAIT); also endpoint-done events.
+  time: rate: 8000 SOF/s plus one IN-complete per report  [V] (dongle_flow.md)
+  time: worst path: ~2100 application + ~10400 kernel static instructions (all event types)  [V] (fwir static count; real SOF path: U)
+  code: usbhs_isr 0e0b8034 1932 B 671 instr; worst path app 2108 svc 10409 mram 2108 loops 42  | patched: 670 instr, app 2116 svc 10409 mram 2116
+  code: usbd_event_carrier 0e0b7068 10 B 4 instr; worst path app 29 svc 1017 mram 29 loops 0
+  patched: RXABSSOF: a 28-byte hook captures the SOF-sync timer into CC1 (SOFTIMER+0x44) at ISR entry
+  note: Hardware level 4, above the receive ISR (6).
+  flow: -> d_usbd (queue, events (NO_WAIT))
+  revisions touching it: R4, R5
+[d_ring] Report ring (queue 2)  (Dongle threads; shared queue / state)
+  does: Array at 0x23005DDC (stride 0x280); ring 2 is the HID report queue shared by the consumer (put/peek) and usbd (pop/peek).
+  code: ring_pop 23000c4c 56 B 26 instr; worst path app 24 svc 0 mram 0 loops 0
+  code: ring_peek 23000c04 68 B 28 instr; worst path app 26 svc 10 mram 0 loops 0
+  note: Shared state without locks: constraint C2.
+  flow: <- d_consumer (queue, ring_put); -> d_usbd (queue, pop at IN-complete)
+[d_usbd] usbd thread  (Dongle threads; thread, prio -8 (cooperative))
+  does: k_msgq_get loop over USB events: SOF -> hid_sof_cb (stores the SOF phase; the servo itself runs in the radio interrupt on each frame); IN-complete -> hid_in_complete (ring pop, submit next report). The submit only queues: the dwc2 driver thread arms the endpoint.
+  time: SOF-to-capture latency (stock): interrupt-to-thread latency, not measured  [U] (dongle_flow.md)
+  code: usbd 0e0b7078 316 B 116 instr; worst path app 1096 svc 6741 mram 1096 loops 21
+  code: hid_sof_cb 23001908 174 B 77 instr; worst path app 68 svc 0 mram 0 loops 0  | patched: 76 instr, app 67 svc 0 mram 0
+  code: hid_in_complete 23000838 78 B 33 instr; worst path app 110 svc 10 mram 9 loops 3
+  code: report_submit 23000c88 66 B 27 instr; worst path app 26 svc 0 mram 3 loops 2
+  patched: hid_sof_cb reads the ISR-captured CC1 instead of CC0 (removes the queue hop from the SOF reference)
+  note: Cooperative -8: cannot run until the -13 consumer blocks.
+  flow: <- d_ring (queue, pop at IN-complete); <- d_usb_isr (queue, events (NO_WAIT)); -> host_usb (usb, submit); -> air_ack (phase, L4 SOF phase -> 0xAA)
+  revisions touching it: R3, R4
+[host_usb] USB host poll  (USB and host; host)
+  does: High speed, bInterval 1: the host polls every 125 us regardless of the polling rate; a report waits for the next poll.
+  time: wait: 0..125 us, mean ~62 us; only moving the frame arrival changes it, holding a report cannot (usb_submit_phase_design.md)  [H] (structure V (lsusb bInterval 1))
+  time: report rate: follows the mouse: 1998 Hz at 2000, 3998 Hz at 4000  [M] (e2e smoke)
+  flow: <- d_consumer (usb, submit if idle); <- d_usbd (usb, submit); -> host_os (usb)
+  revisions touching it: R3
+[host_os] OS input stack  (USB and host; host)
+  does: evdev / HID stack, then the game. Outside the mouse.
+  time: interval regularity at 2 kHz: 0.16 % late, p99 540 us, no stalls  [M] (ko1 e2e smoke)
+  note: Absolute end-to-end latency is NOT measured anywhere (no photodiode): ko1 e2e measures regularity, not delay.
+  flow: <- host_usb (usb)
+
+Clocks (who owns time) and the loops that tie them:
+  sensor frame       owner sensor             period 75 us at 13.3k fps               corrected by: nothing (free-running)  [H]
+  read timer         owner mouse crystal      period report period (250 us at 4 kHz)  corrected by: patched lock + idle tracking against the slot capture  [V]
+  mouse slot grid    owner mouse (TIMER020)   period 125 us at 4 kHz (H)              corrected by: only the dongle's 0xAA correction frame  [V]
+  dongle slot grid   owner dongle (TIMER020)  period same nominal period              corrected by: itself: timer cleared at each received ADDRESS  [V]
+  dongle SOF timer   owner dongle             period 250 us, captured per SOF         corrected by: state machine measures the SOF interval (123..127 us valid)  [V]
+  host microframes   owner host               period 125 us                           corrected by: the host controller; only observed  [V]
+  L1 Read lock (patched): mouse slot grid -> read timer: retimes the read so the sample is read `lead` before the frame build. State: active; lead 92..94 us in the user's profiles
+  L2 Idle tracking (patched): slot grid -> read timer: feed-forward trim for the 1.1..1.3 permille crystal difference while idle. State: on in the profile; README_latency records it as checked in emulation only, not measured on a mouse
+  L3 Dongle follows the mouse (stock): received frame -> dongle slot grid: timer cleared at each ADDRESS, next slot = period - 19 us. State: V in code; sof_servo.md (replaces the 'bounded 19 us step' reading)
+  L4 Host-SOF servo (stock at 8 kHz; RXSERVO runs it at 4 kHz): USB SOF phase + frame-arrival phase -> mouse slot grid: 0xAA in the ACK stretches one mouse slot by the byte (only later, never earlier). Band: arrival 0..74 us after a SOF. d 75..94 -> byte 200 - d, landing on d = 75 (mod 125); d 95..124 -> byte 40; no SOF seen -> byte 50. State: started only when the link comes up at 8 kHz (code 0x80, V); at other rates only if an 8 kHz link ran before (H). Holds d near 75 when the mouse is slow against the host, saws through 0..40 when fast. RXABSSOF also changes when it fires. How the real loop behaves is U: nothing measured. sof_servo.md
+  untied / caution: sensor frame <-> read timer
+  untied / caution: dongle submit <-> host poll (nothing aligns the submit to the poll)
+  untied / caution: L3 -> L4 -> L1 are in series: a grid step from the dongle lands as a phase step for the read lock
+
+Latency budget, mean per stage (model; reference configuration; NOT a measurement of the whole chain):
+  Sensor age                       37 us  (0..75)  [H] free-running read vs a 75 us frame
+  Read -> frame build (lead)       92 us  (92)  [V] the lock holds the read `lead` before the build; the software path's tail must fit inside it (direct path: 46 us mean, 99.6 % under 60 us)
+  Frame build -> air               10 us  (10)  [V] built 10 us before the boundary
+  Air + dongle receive           ?            [U] air time and ACK handling unmeasured: not in the sum
+  Dongle processing                20 us  (10..30)  [H] ISR + hop + report build (README_latency 10..30 us)
+  USB poll wait                    62 us  (0..125)  [H] uniform over the 125 us microframe unless the submit is phased to the poll
+  sum of the known stages         221 us  + unknown: Air + dongle receive
+  Absolute end-to-end latency is not measured anywhere; ko1 e2e measures regularity. Only the lead (V) and the read-callback tail (M) are measured here.
+
+## Constraints (do not break)
+  C1: Wired USB mode stays stock.
+  C2: Dongle thread priorities must not change: the report ring has no locks; it is safe only because both users are cooperative (dongle_flow.md).
+  C3: Settings that change behaviour default to proven behaviour; diagnostic builds are kept as files but not retested actively.
+  C4: Dongle flashes: backup first, always the pair patched app + patched radio core.
+  C5: Consistency over raw speed: judge a change by its tail and its loss rate before its mean.
+
+Revision candidates (model estimates; nothing here is measured or built; ordered by value / effort as I read it):
+  R1 Retune lock-lead for the direct path  [effort config, risk low, evidence H]  stages: m_slot_isr, m_spiend_isr
+      status: a setting plus a ready tool (`ko1 e2e sweep --vary lock-lead --repeat 3`); not a work item: the user runs it when they want to
+      why: The lead is the read->build budget and it is the biggest software term (92 us). It was tuned with the thread path (lead 64: 19 % misses, 80: 0.9 %, 96: 0.5 %). With the direct path the read->callback tail is far shorter (99.6 % in 30..59 us, 0.03 % >= 90 us) and the profiles still use 92..94.
+      gain: each 4 us step of lead is 4 us of mean latency; 92 -> ~72 would be ~20 us if the miss rate stays near 0.1 % (a miss costs one slot, 125 us at 4 kHz, and is a tail event)
+      verify: `ko1 e2e sweep --vary lock-lead --repeat 3` (current lead and five lower, whole 4 us steps, ~12 s each, restored afterwards, names the lowest that held); then confirm over several minutes of real use
+  R2 Raise the sensor-read interrupts above the level-4..6 ones  [effort hook, risk medium, evidence H]  stages: m_tick_isr, m_spi, m_spiend_isr
+      status: built and checked (ko1 install mouse --irq-level 3); not flashed, not measured
+      why: IRQ 418 (read tick) and 421 (SPI end) sit at the lowest hardware level, 7. A read starts only if the previous transfer's end interrupt has run (spi_burst returns 0 while it is in flight); two refusals in a row trigger the stop-and-reset recovery. So an IRQ 421 held up for a whole read period costs reads, and interrupts at levels 4..6 (EGU020, IRQ 434, five more whose handlers the static graph cannot see) can run on top of both. Level 3 is the most urgent level the kernel's irq_lock (BASEPRI 0x60) still masks, so kernel calls from these ISRs stay legal. IRQ 421's priority register is shared with the SPIM interrupt-enable write, so it needs an 8-byte stub in the free tail. The button interrupt (IRQ 308, H) moves WITH them: all three call send() (the radio queue) and are mutually non-preemptive at level 7 in stock; moving only the read chain would let it interrupt a send() from the button interrupt.
+      gain: static: the contexts that can run on top of the sensor chain drop from 9 to 2 (every level 4/5 interrupt leaves; the radio and slot-timer ISRs, which must stay ahead, remain), worst-case interference 6953 -> 5290 instructions (-24 %). How often levels 4..6 fire in wireless use is unknown, so expect a small tail effect, not a mean change; it only lets R1 go lower if the tail measurably shrinks
+      verify: A/B on the main build: `ko1 install mouse --irq-level 3` vs plain, then `ko1 e2e compare` (late %, p99, stalls) over several minutes of real use. The LAT build cannot take the stub (4 free tail bytes). Shared state (static, global variables only): of the 7 level-4/5 handlers read from the software ISR table (96, 109, 386, 420, 454, EGU020, 434) six share none with the sensor chain; IRQ 434 shares five, two read-write ones that are the kernel's interrupt-exit bookkeeping (f0e073844 / f0e072d28, called by all three ISRs, built for nesting) and three read-only. Not covered: state reached through pointers, and timing assumptions inside those handlers.
+  R3 Arrival phase at the dongle: the servo at 4 kHz (consistency)  [effort hook, risk medium, evidence M]  stages: d_consumer, d_usbd, host_usb, d_sof_timer
+      status: built (RXSERVO, on by default for testing); decoded, measured with RXTIMELOG, simulated; NOT A/B-tested on hardware; mouse-side effect unmeasured
+      why: Measured on the user's dongle: free-running at 4 kHz the arrival phase sweeps the whole microframe and the wait from radio end to the host's collect is a mean of 101 us (p99 166). Stock starts the servo only at 8 kHz; RXSERVO runs it at 4 kHz. The poll lands about 4 us after the SOF hook; the dongle needs about 40 us at the median (tail ~60) from frame end to collectable; a frame arriving later than about RX phase 85 misses its poll (misses 6 % at 80, 48 % at 85, 94 % at 90). So moving the band later does not help.
+      gain: the COARSE servo (what is built) gives consistency, not mean: the simulation puts the spread of the wait at ~137 -> ~55 us with the mean about unchanged. A FINE servo that holds the arrival phase near RX 60..65 would, from the measured miss curve, give a mean wait of ~60..70 us against 101 free-running with almost no misses: about -30 us of mean (H; small samples; plan/14). The earlier 'up to 50 us' was too high
+      verify: README_rxservo.md: `ko1 cfg rxservo off/on` with `ko1 e2e smoke --label ...` three times each, order swapped, then `ko1 e2e compare`. Single runs so far: servo-on late 1.30 % / missed 2.01 % / p99 493 us vs servo-off 0.84 / 1.10 / 363 (inside the noise allowance). Open: the mouse-side effect (a grid step is one report with +byte us of read-to-frame wait, about once a second), the dongle stage split (log defect: CC6/CC7 do not exist on TIMER131), poll stability on other ports, the 8 -> 4 kHz link-switch reset, small signed moves
+  R4 SOF reference at the interrupt or in hardware  [effort large, risk medium, evidence U]  stages: d_usb_isr, d_sof_timer, d_usbd
+      why: Stock takes the SOF phase in the usbd thread after a queue hop (adds interrupt-to-thread jitter to L4). RXABSSOF captures at ISR entry; USB (level 4) and receive (6) share the core, so ISR entry jitter remains.
+      gain: a cleaner phase reference for R3; size not measured
+      verify: check whether the USBHS publishes a SOF event to DPPI (then the capture needs no CPU); compare SOF-capture jitter with the timing log
+  R5 Receive vs USB interrupt order on the dongle  [effort byte, risk medium, evidence U]  stages: d_egu_isr, d_usb_isr
+      why: USB (level 4) can run on top of the receive ISR (level 6). Swapping delays the SOF capture instead; which matters more depends on R4 and on how long the real SOF path is.
+      gain: removes up to one USB-ISR run from the frame-arrival path; unknown size
+      verify: measure the real SOF-event path length first (toggle pin / DWT), then decide
+  R6 Read on the sensor's MOTION pin (hardware chain)  [effort large, risk high, evidence H]  stages: s_frame, m_rdtimer, m_spi
+      why: Reads are free-running against the sensor frame (age 0..75 us, mean ~37 us). MOTION pin -> GPIOTE -> DPPI -> SPIM START would phase the read to the frame and remove IRQ 418 and spi_burst from the path. Datasheet 7.5.2 demands fixed-interval polling (+-2 %) and two reads per MOTION assertion when Motion Sync is on.
+      gain: up to ~37 us of sensor age plus the CPU start path; large redesign of the lock
+      verify: first measure the MOTION pin timing vs the read tick; check whether the stock firmware obeys the 7.5.2 polling rule
+  R7 Simplify the servo chain  [effort large, risk medium, evidence U]  stages: m_slot_timer, m_rdtimer, m_ack_isr, d_radio
+      why: Three loops act in series (dongle follow, host-SOF correction, read lock) plus idle tracking. A grid step lands as a phase step for the read lock. If the 0xAA corrections fire constantly the loops hunt.
+      gain: steadier phase (consistency), not mean latency
+      verify: read `ko1 cfg syncstat` on the SYNC diagnostic build during play: how often 0xAA arrives and how large the steps are
+  R8 Audit the hooks in the level-0 slot ISR  [effort hook, risk low, evidence H]  stages: m_slot_isr
+      why: The patched slot ISR's static worst path grew 2077 -> 2252 instructions (+175, from the lock hooks); level 0 preempts every other path, so its length is added to all of them.
+      gain: removes avoidable preemption time from the sensor chain and the radio; size U
+      verify: radiolog slot-ISR timing; read which hook code can move to the read ISR
+  R9 Audit send() protection  [effort config, risk low, evidence U]  stages: m_send
+      why: send() is entered from five contexts of different priority (slot ISR, read ISR, poll thread, macro thread, radio) and updates the queue state; no basepri section is visible in the function.
+      gain: rare corruption or stalls if unprotected; otherwise none
+      verify: read send() and its callers (asm send); triage the shared-state finding in the symbol file
+  R10 Sensor age: frame rate  [effort config, risk low, evidence H]  stages: s_frame
+      why: Mean age is half a frame: 37 us at 13.3k fps, 25 us at 20k. The fps setting exists.
+      gain: ~12 us at best; may cost power or noise
+      verify: `ko1 cfg set fps` and e2e compare; datasheet 7.2 for the mode limits
+  R11 Adaptive set point for the lead (optional, careful part of phase alignment)  [effort large, risk high, evidence U]  stages: m_slot_isr, m_rdtimer
+      status: design only (plan/14-dynamic-phase.md: phase tracking holds static set points; adapting the set point is a separate decision); do R1 first and let its result decide
+      why: The lead is the one phase with a mean-latency payoff and it is a hand-tuned constant. An AIMD controller in the lock block (a miss raises it by 8 us, N clean reports lower it by 4 us, bounded) would follow the real software tail across surfaces, polling rates and paths. A servo grid step costs the read lock only one report (the lock re-measures at every motion slot end), so feeding grid steps into the read timer is not worth building.
+      gain: the same as R1 where the optimum is stable; better where it moves. Unknown until R1's sweep shows whether it moves
+      verify: prerequisite: a miss signal in the click build (a tick-to-queue timestamp like the LAT build's); the caves are >99 % full across builds (free tail only); the lock once stopped all motion, so the checker model must be extended first
+
+Provenance of the 36 timing claims: H 5, M 10, U 4, V 17  (V code, M measured, D datasheet, H inferred, U unknown)
+
+## How to query
+Ask about a stage id (e.g. m_spiend_isr), a loop (L4) or a revision (R3); `fwir_system.py show ID` prints it in full, `fwir.py flow|fn|asm NAME` goes down to instructions.

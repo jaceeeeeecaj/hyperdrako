@@ -1,0 +1,15 @@
+{
+ "about": "A watch face: the time, large, and the battery as a bar and a number (LOW below 20 %). Runs on the dongle itself; ko1 screen scene scenes/watch.json --save keeps it across power cycles.",
+ "elements": [
+  {"type": "if", "var": "clock_set", "op": "==", "value": 1,
+   "then": [{"type": "clock", "x": 14, "y": 10, "scale": 5}],
+   "else": [{"type": "text", "x": 22, "y": 14, "scale": 4, "text": "--:--"}]},
+  {"type": "if", "var": "status", "op": "==", "value": 1, "then": [
+    {"type": "if", "var": "battery", "op": "<", "value": 20,
+     "then": [{"type": "text", "x": 8, "y": 52, "scale": 2, "text": "LOW"}],
+     "else": [{"type": "bar", "var": "battery", "min": 0, "max": 100, "x": 8, "y": 50, "w": 76, "h": 12}]},
+    {"type": "number", "var": "battery", "x": 119, "y": 51, "scale": 2, "align": "right"},
+    {"type": "text", "x": 120, "y": 51, "scale": 2, "text": "%"}]}
+ ],
+ "assets": {}
+}

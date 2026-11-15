@@ -1,15 +1,16 @@
 # ko1_flash.py
 
-Unofficial cross-platform (Linux, Windows, macOS) firmware tool for the CRDRAKO KO-ONE mouse. It does what the CRDRAKO web panel's update page
+Unofficial cross-platform (Linux, Windows, macOS) firmware tool for the CRDRAKO KO-ONE mouse **and its 8K
+receiver** (`--device receiver`, see [Receiver](#receiver-8k-dongle)). It does what the CRDRAKO web panel's update page
 does (enter the bootloader, erase, program, verify, restart), plus two things the panel can't: read the firmware
-back off the mouse (`dump`) and compare the mouse against a file (`verify`).
+back off the device (`dump`) and compare the device against a file (`verify`).
 
 Python 3. Talks to `/dev/hidraw*` directly on Linux (no packages); on Windows/macOS it uses the `hidapi` package
 (`pip install hidapi`). The transport lives in `ko1_hid.py`; the prebuilt `ko1` executable needs no Python at all
 (`ko1 fw <command>` is this tool).
 
-> Flashing firmware can brick a device. Read **Safety** first. Mouse only: the 8K receiver (dongle) is not
-> supported.
+> Flashing firmware can brick a device. Read **Safety** first. Receiver: `dump` and `flash` are confirmed on
+> one receiver (backup identical to stock, canary booted). Always `dump` a backup first.
 
 ## Requirements
 
@@ -75,8 +76,9 @@ ko1_flash.py flash FILE.hex [--dry-run] [--force]
 4. Erases, programs (4711 packets for the stock image), then reads everything back and compares.
 5. Only if the read-back matches, restarts the mouse and prints the new version.
 
-Sanity checks (skipped only by `--force`): the image must start at `0x0E067000`, its initial stack pointer must
-point into RAM, its reset vector must be a Thumb address inside the image, and it must be under 1 MiB.
+Sanity checks (skipped only by `--force`): the image must start where the stock image does (mouse
+`0x0E067000`), its initial stack pointer must point into RAM, its reset vector must be a Thumb address inside
+the image, and it must be under 1 MiB and under twice the stock image's size.
 
 ### dump
 
@@ -99,15 +101,81 @@ ko1_flash.py verify FILE.hex [--stay]
 Prints `device flash matches FILE.hex` or stops at the first differing address. The reported firmware version
 is the same for stock and patched builds, so use `verify` (not `info`) to tell which image is on the mouse.
 
+## Receiver (8K dongle)
+
+Same commands with `--device receiver` (before the command). The receiver is `373E:006B` normally and
+`373E:B06B` in its bootloader, and it holds **two** images, one per MCU of the nRF54H20:
+
+| MCU | Target byte | Image | Starts at | Size | What it runs |
+|---|---|---|---|---|---|
+| Cpuapp | `0` | `54H_dongle_Cpuapp_App_v01.09.02.05.hex` | `0x0E03A800` | 46148 | screen (`lcd_app`), button (`app_btn`) |
+| Cpurad | `1` | `54H_dongle_Cpurad_App_v01.09.02.05.hex` | `0x0E0B1000` | 94212 | radio, USB, the panel protocol, bootloader entry |
+
+```bash
+ko1 fetch --receiver                                     # both stock receiver images, SHA-256 checked
+ko1 fw --device receiver info                            # both MCUs' versions (read-only)
+
+# 1. back up both images first (same layout as the official files: diff says IDENTICAL on a stock receiver)
+ko1 fw --device receiver dump -o receiver_backup \
+    --like official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex \
+    --like official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex     # -> receiver_backup_app.hex, _rad.hex
+
+# 2. the canary: one byte changed in unreachable padding of each image (out/patch_spec_RXCANARY_*.json)
+ko1 patch RXCANARY official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+ko1 fw --device receiver flash patched_RXCANARY_APP.hex patched_RXCANARY_RAD.hex --dry-run
+ko1 fw --device receiver flash patched_RXCANARY_APP.hex patched_RXCANARY_RAD.hex
+ko1 fw --device receiver verify patched_RXCANARY_APP.hex patched_RXCANARY_RAD.hex
+
+# 3. back to stock at any time
+ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02.05.hex official-firmware/54H_dongle_Cpurad_App_v01.09.02.05.hex
+```
+
+* **`flash` takes both images** and writes them in one bootloader session, in the panel's order: enter the
+  bootloader once, Cpuapp (erase, program, verify), Cpurad (erase, program, verify), then leave with target `1`.
+  Each file goes to the MCU whose stock image starts at the same address; anything else is refused. To write
+  only one, add `--single` (a path the panel never takes; prefer passing the stock file for the other MCU).
+* `verify` and `dump` take one or both; `dump --mcu app|rad|both` (default both; with both, `-o` is a stem).
+* Delays are the panel's per MCU: Cpuapp 1 ms per packet; Cpurad 4 ms per packet, 5 ms per 4 KiB block and
+  5 ms per read-back. `--delay` only raises them.
+* While the receiver is in its bootloader the wireless mouse does not work. Use the mouse's cable, a second
+  mouse or the keyboard to run the commands.
+
+**What is known about the receiver's flashing** (labels as in `AGENT_TASKS_NEXT.md`):
+
+* **P** (panel source, `index-d61b9cb8.js` / `index-fc0939af.js`, `Config/env-models.json` model KO-ONE):
+  bootloader `373E:B06B`, `Receiver4K8KFWFile_00` = Cpuapp, `_01` = Cpurad, `ReceiverOneMcuMultiHex 1`; the
+  packets are the mouse's (`0xB0` class) with the MCU index in the target byte; the delays above.
+* **V** (by script): `ko1 fw --device receiver` builds byte-identical program packets to a line-by-line port
+  of the panel's hex reader and packet builder, for both receiver images and both canaries
+  (`tests/test_ko1.py: test_program_packets_match_the_panel`); backup, flash, verify and exit work end to end
+  against the two-MCU simulator (`tests/fake_hid.py`).
+* **V**: the receiver's radio core enters its bootloader exactly like the mouse does: the same code writes
+  `0xA55AA55A` to `0x2FC0FFFC` (RAM that survives the reset), waits 100 ms and resets (receiver `0x0E0B2BB6`,
+  mouse `0x0E06FDA0`). The app core has no such handler; the request reaches the receiver through its radio
+  core. Neither receiver image contains CRC/hash constants or its own size/end (`work/image_integrity.py`),
+  the same as the mouse image, which boots patched.
+* **Recovery:**
+  * *A flash that stops part way* (unplug, error): the application is erased or incomplete and the bootloader
+    stays up as `B06B`; run the same `flash` command again. (P: the panel's flow; V: simulator.)
+  * *A flashed image that crashes on the Cpurad*: **U, and the real risk.** The bootloader is only entered by
+    the running Cpurad image writing the magic word, so a Cpurad image that crashes before handling USB
+    commands can leave no host-side way back. The last resort would be the nRF54H20's debug port (opening the
+    receiver, a probe). This is why the canary changes one unreachable byte first, and why functional
+    receiver patches follow the mouse rule: nothing new before the link and USB are up, and the
+    bootloader-entry handler is never touched.
+  * *A flashed image that crashes on the Cpuapp* (screen/button): **H**, probably recoverable, since the
+    bootloader entry lives on the Cpurad. Unless the Cpurad waits on the Cpuapp at boot; not checked yet.
+
 ## Options (before the command)
 
 | Option | Meaning |
 |---|---|
-| `--pid` / `--bl-pid` | Normal-mode and bootloader USB product IDs (defaults `0x006A` / `0xB06A`). |
-| `--target N` | Target byte in packets (default `0`, the wired mouse). |
+| `--device mouse\|receiver` | Which device (default `mouse`). Sets the PIDs, image bases and delays. |
+| `--pid` / `--bl-pid` | Normal-mode and bootloader USB product IDs (defaults per device: `0x006A`/`0xB06A`, receiver `0x006B`/`0xB06B`). |
+| `--target N` | Target byte in packets (default `0`, the wired mouse). The receiver's MCUs use `0` and `1` automatically. |
 | `--node PATH` | Force a device path (`/dev/hidrawN`, or the path `list` prints on Windows/macOS) instead of auto-detecting. |
 | `--backend auto\|hidraw\|hidapi` | HID backend; default hidraw on Linux, hidapi elsewhere. |
-| `--delay S` | Delay after each packet in seconds (default `0.001`). |
+| `--delay S` | Minimum delay after each packet in seconds (default `0.001`; a larger per-MCU panel delay wins). |
 | `--yes` | Skip the confirmation prompts. |
 
 Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
@@ -129,7 +197,8 @@ Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
 | Message | Meaning / fix |
 |---|---|
 | `permission denied` / `could not open` | Linux: use `sudo` or install the udev rule. Windows: close the CRDRAKO panel and other mouse software. macOS: grant Input Monitoring. |
-| `No device found` | Check the cable and `lsusb | grep 373e`. `373e:006a` = normal, `373e:b06a` = bootloader (the tool handles both). |
+| `No device found` | Check the cable and `lsusb | grep 373e`. `373e:006a` = normal, `373e:b06a` = bootloader (the tool handles both). Receiver: `373e:006b` / `373e:b06b`, and add `--device receiver`. |
+| `not where either receiver image starts` | A receiver `flash`/`verify` got a file that is not a Cpuapp or Cpurad image (a mouse hex, for example). |
 | `Timed out waiting for bootloader` | The mouse didn't re-enumerate in 20 s; check `lsusb` for `373e:b06a`. |
 | `Refusing to flash: ...` | The file isn't a KO-ONE mouse image for this layout. Don't use `--force` unless you are sure. |
 | `verify mismatch at 0x...` | Mouse and file differ at that address. The mouse stays in the bootloader. |
@@ -150,6 +219,10 @@ Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
 
 ## Status
 
-Used on a real KO-ONE (firmware 1.9.2.5): a byte-exact `dump`, and a stock re-flash that verified and booted.
-The packet builder was also checked byte-for-byte against the panel's own code on the stock image. Patched
-images: see the main README for their status.
+Mouse: used on a real KO-ONE (firmware 1.9.2.5): a byte-exact `dump`, and a stock re-flash that verified and
+booted. The packet builder was also checked byte-for-byte against the panel's own code on the stock image.
+Patched images: see the main README for their status.
+
+Receiver: used on a real receiver (stock v1.9.2.5): `dump` read both images back byte-identical to the official
+files, and `flash` wrote the `RXCANARY` pair (one byte changed per core), which booted: the bootloader accepts
+modified images. Details: `out/dongle_stats_report.md`.
