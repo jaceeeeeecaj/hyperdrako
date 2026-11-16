@@ -20,8 +20,7 @@ Python 3. Talks to `/dev/hidraw*` directly on Linux (no packages); on Windows/ma
   CRDRAKO web panel first.
 
 ```bash
-python3 ko1_flash.py udev-rule      # prints a rule; install it instead of using sudo
-# put the printed line in /etc/udev/rules.d/99-crdrako.rules, then:
+python3 ko1_flash.py udev-rule | sudo tee /etc/udev/rules.d/70-crdrako.rules >/dev/null   # instead of using sudo
 sudo udevadm control --reload && sudo udevadm trigger     # and replug the mouse
 ```
 

@@ -39,11 +39,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(HERE, "display")
 TAIL, TAIL_END = 0x0E045C48, 0x0E046000
 HOST_AT, HOST_END = 0x0E046000, 0x0E048000                # the `display` engine: past the page (gate A1, met on the dongle 2026-11-14), up to the scene store
-STORE_A, SLOT_SIZE = 0x0E048000, 0x2F00                    # host.c: two scene slots, then the MRAM test unit
-STORE_END = STORE_A + 2 * SLOT_SIZE + 16
+STORE_A, BODY_MAX = 0x0E048000, 0x10000                   # host.c: the two slot headers, the two 64 KiB scene bodies, then the MRAM test unit
+STORE_END = STORE_A + 64 + 2 * BODY_MAX + 16
 UPTIME = 0x0E040F30                                        # sys_clock_tick_get (64-bit kernel ticks, 31250 Hz): stubbed in the emulator (it reads the timer)
 ENGINE_RAM = [(0x2F010000, 0x2F010400 + 0x80, "host framebuffer + engine state"), (0x2F010480, 0x2F010480 + 448, "variables"),
-              (0x2F011000, 0x2F011000 + 12000, "staging scene"), (0x2F014000, 0x2F014000 + 12000, "active scene")]
+              (0x2F020000, 0x2F020000 + 0x10000, "staging scene"), (0x2F030000, 0x2F030000 + 0x10000, "active scene")]
 VARIANTS = {"face": dict(src="engine.c", bin="engine.bin", meta="engine.json", profile="FACE_APP", suffix="_FACE", ld="engine.ld", at=TAIL, end=TAIL_END),
             "probe": dict(src="probe.c", bin="probe.bin", meta="probe.json", profile="DPROBE_APP", suffix="_DPROBE", ld="engine.ld", at=TAIL, end=TAIL_END),
             "display": dict(src="host.c", bin="host.bin", meta="host.json", profile="DISPLAY_APP", suffix="_DISPLAY", ld="host.ld", at=HOST_AT, end=HOST_END,
@@ -208,7 +208,7 @@ class Emu:
     def __init__(self, img, guard=True):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
         self.uc = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        u.mem_map(0x0E030000, 0x20000)                      # to 0x0E050000: the image, the page tail and the probe's tail
+        u.mem_map(0x0E030000, 0x40000)                      # to 0x0E070000: the image, the page tail, the probe's tail and the scene store
         u.mem_write(BASE, bytes(img))
         u.mem_map(0x2F000000, 0x80000)
         u.mem_write(DATA_RAM, bytes(img[DATA_FLASH - BASE:DATA_FLASH - BASE + DATA_LEN]))
@@ -635,7 +635,7 @@ def behaviour_display(img, out=print):
         want = p.a.fb()
         q = Pipe(img)
         q.a.uc.mem_write(STORE_A, bytes(p.a.uc.mem_read(STORE_A, STORE_END - STORE_A)))
-        q.a.poke(0x2F0BFC00, bytes([0, 0x5A, 81, 0x06, 0x40, 0x40, 77, 0, 0xC5, 80, 12, 0]))
+        q.a.set_status(81, 1600)                          # the mouse links and its status reaches the stock unpack (the engine shows nothing before that)
         q.passes(1)
         ok = q.frame()
         same_but_host = q.a.fb() != want                  # (host0 is not saved: the HI text must be gone, the rest drawn)

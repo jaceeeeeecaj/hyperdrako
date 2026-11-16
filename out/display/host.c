@@ -33,12 +33,13 @@
  * A scene is validated once at commit / load (every op inside the code, every asset inside the scene, every jump forward and inside, every var known):
  * the per-frame run trusts it. A scene that fails is not run (telemetry byte 5).
  *
- * MRAM store (the Cpuapp's own image area, behind this engine): two slots of SLOT_SIZE at STORE_A / STORE_B, each a 32-byte header {magic, seq, len, crc32}
- * then the scene. The header is written last, so a power cut mid-save leaves the other slot (the previous save) as the newest valid one. At power-up the
+ * MRAM store (the Cpuapp's own image area, behind this engine), from STORE: the two slots' 32-byte headers {magic, seq, len, crc32, 16 zero bytes} side by
+ * side (A, then B), then their bodies of BODY_MAX (the scene, padded with 0xFF to 16 bytes). Headers first, so `ko1 install --scene` writes slot A and an
+ * invalid header B without 64 KiB of padding in between. The header is written last, so a power cut mid-save leaves the other slot (the previous save) as the newest valid one. At power-up the
  * newest valid slot is loaded and run. A write is a plain store of a 16-byte unit (the mouse firmware's Zephyr mram driver does the same: memcpy + dmb),
  * cleaned and read back.
  *
- * Telemetry (mailbox line 1 bytes 8..31): [0..3] version 2, [4] mode, [5] last scene error, [6..7] frames since the last message, [8..9] messages,
+ * Telemetry (mailbox line 1 bytes 8..31): [0..3] version 3 (2: scenes up to 12000 bytes, slots with their headers inline), [4] mode, [5] last scene error, [6..7] frames since the last message, [8..9] messages,
  * [10..11] unknown messages, [12..15] frames drawn, [16..17] active scene length, [18] store: bits 0-1 slot loaded / saved last (0 none, 1 A, 2 B),
  * bit 2 saving, bit 3 last save verified, bit 4 last save failed, [19] MRAM test (0 not run, 1 ok, 2 read back wrong), [20..23] active scene CRC-32.
  * RAM (the unused malloc arena, gate A2): HFB, HS, the 112 variables (448 B), the two scene buffers.
@@ -57,13 +58,13 @@
 #define HS          ((volatile uint32_t *)0x2F010400)  /* engine state, see HS_* */
 #define VARS        ((volatile int32_t *)0x2F010480)   /* NVARS variables: 0..15 and 48..63 this engine's, 16..47 host, 64..111 cfg (host feeder) */
 #define NVARS       112
-#define STAGE       ((uint8_t *)0x2F011000)            /* staging scene buffer */
-#define ACTIVE      ((uint8_t *)0x2F014000)            /* active scene buffer */
-#define SCENE_MAX   12000u
+#define STAGE       ((uint8_t *)0x2F020000)            /* staging scene buffer (64 KiB) */
+#define ACTIVE      ((uint8_t *)0x2F030000)            /* active scene buffer (64 KiB) */
+#define SCENE_MAX   65535u                             /* the scene format's 16-bit offsets and lengths */
 enum { HS_MAGIC_W, HS_CALLS, HS_MODE, HS_KEEP, HS_IDLE, HS_MSGS, HS_UNKNOWN, HS_FRAMES, HS_ERR, HS_LEN, HS_CRC, HS_STORE, HS_TEST,
        HS_SAVE_POS, HS_SAVE_SLOT, HS_SAVE_SEQ, HS_SEC_BASE, HS_CLOCK_SET, HS_TICK_BASE, HS_TICK_BASE_HI, HS_SEQ };
 #define HS_MAGIC    0x32534F48u                        /* "HOS2" */
-#define VERSION     2u
+#define VERSION     3u                             /* 3: 64 KiB scenes, the store with its headers first */
 
 #define MB          0x2F0BFE00u
 #define L0          ((volatile uint32_t *)MB)
@@ -73,10 +74,11 @@ enum { HS_MAGIC_W, HS_CALLS, HS_MODE, HS_KEEP, HS_IDLE, HS_MSGS, HS_UNKNOWN, HS_
 #define RAD_MAGIC   0x31444148u
 #define APP_MAGIC   0x31505041u
 
-#define STORE_A     0x0E048000u
-#define SLOT_SIZE   0x2F00u
-#define STORE_B     (STORE_A + SLOT_SIZE)
-#define STORE_TEST  (STORE_B + SLOT_SIZE)              /* one 16-byte unit for MRAM_TEST */
+#define STORE       0x0E048000u
+#define BODY_MAX    0x10000u
+#define HDR(s)      (STORE + 32u * ((s) - 1u))         /* slot 1 (A) / 2 (B): the two 32-byte headers side by side */
+#define BODY(s)     (STORE + 64u + BODY_MAX * ((s) - 1u))
+#define STORE_TEST  (STORE + 64u + 2u * BODY_MAX)      /* one 16-byte unit for MRAM_TEST */
 #define STORE_MAGIC 0x314E4353u                        /* "SCN1" */
 
 extern int32_t stock_k_sleep(uint32_t lo, uint32_t hi);
@@ -231,7 +233,9 @@ static void refresh_vars(uint32_t frame)
 {
     volatile uint8_t *b = (volatile uint8_t *)0x2F0BFC00;   /* the radio core's status block; bytes 1..11 stay valid (the unpack clears only [0]) */
     stock_dcache_invalidate(b, 12);
-    int present = (b[3] | b[4]) != 0;
+    /* present only once the stock unpack has taken a real status since power-up: its state struct is .bss (zero at boot) and gets a DPI only
+       from a tagged block. The block itself holds leftover RAM until the radio core's first write, which showed as random values after boot. */
+    int present = DPI != 0;
     VARS[0] = present ? b[2] & 0x7F : 0;
     VARS[1] = present ? (b[3] << 8 | b[4]) : 0;
     VARS[2] = present ? (int32_t)polling_hz(b[5]) : 0;
@@ -404,13 +408,18 @@ static void run_scene(const uint8_t *s, uint32_t frame)
 }
 
 /* ---------------------------------------------------------------------------------------------- CRC-32, MRAM store */
+/* CRC-32 (zlib's), a nibble at a time: a 64 KiB scene is a few hundred thousand instructions at commit / power-up, not millions */
+static const uint32_t CRC_NIB[16] = {
+    0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+    0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu};
+
 static uint32_t crc32(const volatile uint8_t *p, uint32_t n)
 {
     uint32_t c = 0xFFFFFFFFu;
     while (n--) {
         c ^= *p++;
-        for (int k = 0; k < 8; k++)
-            c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1)));
+        c = c >> 4 ^ CRC_NIB[c & 15];
+        c = c >> 4 ^ CRC_NIB[c & 15];
     }
     return ~c;
 }
@@ -427,15 +436,15 @@ static void mram_write16(uint32_t addr, const uint32_t w[4])
     stock_dcache_invalidate(m, 16);
 }
 
-/* seq + 1 if the slot at base holds a valid scene, else 0 */
-static uint32_t slot_valid(uint32_t base)
+/* seq + 1 if slot (1 A, 2 B) holds a valid scene, else 0 */
+static uint32_t slot_valid(uint32_t slot)
 {
-    const volatile uint32_t *h = (const volatile uint32_t *)base;
-    stock_dcache_invalidate((volatile void *)base, 32);
-    if (h[0] != STORE_MAGIC || h[2] < 3 || h[2] > SLOT_SIZE - 32)
+    const volatile uint32_t *h = (const volatile uint32_t *)HDR(slot);
+    stock_dcache_invalidate((volatile void *)HDR(slot), 32);
+    if (h[0] != STORE_MAGIC || h[2] < 3 || h[2] > SCENE_MAX)
         return 0;
-    stock_dcache_invalidate((volatile void *)(base + 32), h[2]);
-    if (crc32((const volatile uint8_t *)(base + 32), h[2]) != h[3])
+    stock_dcache_invalidate((volatile void *)BODY(slot), h[2]);
+    if (crc32((const volatile uint8_t *)BODY(slot), h[2]) != h[3])
         return 0;
     return h[1] + 1;
 }
@@ -451,25 +460,25 @@ static void activate(const volatile uint8_t *src, uint32_t len, uint32_t crc)
 
 static void load_store(void)
 {
-    uint32_t a = slot_valid(STORE_A), b = slot_valid(STORE_B);
+    uint32_t a = slot_valid(1), b = slot_valid(2);
     if (!a && !b)
         return;
-    uint32_t base = (a && (!b || (int32_t)(a - b) > 0)) ? STORE_A : STORE_B;
-    const volatile uint32_t *h = (const volatile uint32_t *)base;
+    uint32_t slot = (a && (!b || (int32_t)(a - b) > 0)) ? 1u : 2u;
+    const volatile uint32_t *h = (const volatile uint32_t *)HDR(slot);
     uint32_t len = h[2], crc = h[3], seq = h[1];
     for (uint32_t i = 0; i < len; i++)
-        STAGE[i] = ((const volatile uint8_t *)(base + 32))[i];
+        STAGE[i] = ((const volatile uint8_t *)BODY(slot))[i];
     if (validate(STAGE, len) == 0) {
         activate(STAGE, len, crc);
         HS[HS_SEQ] = seq;
-        HS[HS_STORE] = base == STORE_A ? 1 : 2;
+        HS[HS_STORE] = slot;
     }
 }
 
 /* one 16-byte unit of a pending save per call: the scene units first, then the header's second unit, then its first (magic last) */
 static void save_step(void)
 {
-    uint32_t pos = HS[HS_SAVE_POS], len = HS[HS_LEN], slot = HS[HS_SAVE_SLOT], base = slot == 1 ? STORE_A : STORE_B;
+    uint32_t pos = HS[HS_SAVE_POS], len = HS[HS_LEN], slot = HS[HS_SAVE_SLOT];
     uint32_t units = (len + 15) / 16, w[4];
     if (pos < units) {
         for (int k = 0; k < 4; k++) {
@@ -480,19 +489,19 @@ static void save_step(void)
             }
             w[k] = v;
         }
-        mram_write16(base + 32 + pos * 16, w);
+        mram_write16(BODY(slot) + pos * 16, w);
     } else if (pos == units) {
         w[0] = w[1] = w[2] = w[3] = 0;
-        mram_write16(base + 16, w);
+        mram_write16(HDR(slot) + 16, w);
     } else {
         w[0] = STORE_MAGIC;
         w[1] = HS[HS_SAVE_SEQ];
         w[2] = len;
         w[3] = HS[HS_CRC];
-        mram_write16(base, w);
-        uint32_t ok = slot_valid(base) == HS[HS_SAVE_SEQ] + 1;
+        mram_write16(HDR(slot), w);
+        uint32_t ok = slot_valid(slot) == HS[HS_SAVE_SEQ] + 1;
         for (uint32_t i = 0; ok && i < len; i++)
-            ok = ((const volatile uint8_t *)(base + 32))[i] == ACTIVE[i];
+            ok = ((const volatile uint8_t *)BODY(slot))[i] == ACTIVE[i];
         HS[HS_STORE] = slot | (ok ? 8u : 16u);
         if (ok)
             HS[HS_SEQ] = HS[HS_SAVE_SEQ];
@@ -504,8 +513,8 @@ static void save_step(void)
 static void forget(void)
 {
     uint32_t z[4] = {0, 0, 0, 0};
-    mram_write16(STORE_A, z);
-    mram_write16(STORE_B, z);
+    mram_write16(HDR(1), z);
+    mram_write16(HDR(2), z);
     HS[HS_STORE] &= ~3u;
 }
 

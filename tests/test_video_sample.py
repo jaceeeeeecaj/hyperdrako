@@ -81,8 +81,9 @@ def test_loop_scene_plays_on_the_engine_as_the_model_draws_it(video, dongle):
 
 
 def test_the_longest_loop_that_fits():
-    """64x32 frames: as many as fit in a scene (the docstring's ~46)."""
-    per = 64 * 4
-    n = (sc.SCENE_MAX - 40) // per
-    fr = [[[1] * 64 for _ in range(32)]] * n
-    assert len(sc.compile_scene(v.loop_scene(64, 32, fr, 10))) <= sc.SCENE_MAX and n == 46
+    """Frames as many as fit in a scene (the docstring's numbers): 64x32 reaches the 255-frame cap, 120x64 ~68."""
+    for w, h, want in ((64, 32, 255), (120, 64, 68)):
+        per = w * ((h + 7) // 8)
+        n = min(255, (sc.SCENE_MAX - 40) // per)
+        fr = [[[1] * w for _ in range(h)]] * n
+        assert len(sc.compile_scene(v.loop_scene(w, h, fr, 10))) <= sc.SCENE_MAX and n == want

@@ -350,12 +350,15 @@ def wait_for_node(vid, pid, timeout, what):
 
 def udev_rule_text():
     if sys.platform.startswith("linux"):
-        return ('# Save as /etc/udev/rules.d/70-crdrako.rules (70, not 99: the uaccess tag only works in a file that sorts before 73-seat-late.rules),\n'
+        return ('# Save as /etc/udev/rules.d/70-crdrako.rules (70, not 99: the uaccess tag only works in a file that sorts before 73-seat-late.rules):\n'
+                '#   ./ko1 fw udev-rule | sudo tee /etc/udev/rules.d/70-crdrako.rules >/dev/null\n'
                 '# then: sudo udevadm control --reload && sudo udevadm trigger, and replug the mouse / receiver.\n'
-                'KERNEL=="hidraw*", ATTRS{idVendor}=="373e", MODE="0660", TAG+="uaccess"\n'
-                '# uaccess needs systemd-logind or elogind. Without one (or if it still says permission denied), use a group instead of the line above:\n'
-                '#   KERNEL=="hidraw*", ATTRS{idVendor}=="373e", MODE="0660", GROUP="plugdev"\n'
-                '# and: sudo groupadd -f plugdev && sudo usermod -aG plugdev $USER, then log out and in.')
+                '# CRDRAKO KO-ONE (mouse + 8K receiver, app and bootloader modes)\n'
+                'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="373e", MODE="0660", TAG+="uaccess"\n'
+                '# optional: read access to the evdev nodes (used by ko1_link.py stats)\n'
+                'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="373e", MODE="0660", TAG+="uaccess"\n'
+                '# uaccess needs systemd-logind or elogind. Without one (or if it still says permission denied), use GROUP="plugdev" in place of\n'
+                '# TAG+="uaccess" on both lines, then: sudo groupadd -f plugdev && sudo usermod -aG plugdev $USER, and log out and in.')
     return ("udev rules are Linux-only; nothing to install on this OS.\n"
             "Windows: no setup, but close the CRDRAKO web panel first.\n"
             "macOS: allow your terminal under Privacy & Security > Input Monitoring if opening fails.")

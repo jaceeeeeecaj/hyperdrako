@@ -285,12 +285,15 @@ class Display:
         if e and e.get("version", 0) < 2:
             raise ScreenError(f"the dongle's screen engine is version {e.get('version')}: it has no scenes. Reinstall the dongle with `display` "
                               "(./ko1 install dongle --dongle-features=+display ...) to get the scene engine")
+        import ko1_scene
+        if e and e.get("version") == 2 and len(scene) > ko1_scene.SCENE_MAX_V2:
+            raise ScreenError(f"the scene is {len(scene)} bytes; the dongle's screen engine (version 2) holds {ko1_scene.SCENE_MAX_V2}. Reinstall the dongle "
+                              f"with `display` from this hyperdrako for scenes up to {ko1_scene.SCENE_MAX}")
         for off in range(0, len(scene), 53):
             chunk = scene[off:off + 53]
             self.put(bytes([0x04, off & 0xFF, off >> 8, len(chunk)]) + chunk)
             if on_progress:
                 on_progress(min(1.0, (off + len(chunk)) / len(scene)))
-        import ko1_scene
         self.put(bytes([0x05]) + struct.pack("<HI", len(scene), ko1_scene.crc32(scene)))
         if not run:
             return None

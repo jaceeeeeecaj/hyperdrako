@@ -14,10 +14,10 @@ must draw the same pixels), and what the panel's preview is ported from.
      "assets": {"spinner": {"frames": [[".#.", "###", ".#."], ["#.#", ".#.", "#.#"]]}}}
 
 Elements: clear {value}, rect {x y w h fill clear}, line {x0 y0 x1 y1 clear}, image {asset x y clear}, anim {asset x y period}, number {var x y scale digits
-align clear font}, text {x y scale text font}, bar {var min max x y w h}, clock {x y scale format: HH:MM | HH:MM:SS | MM:SS, font}, if {var op value then else},
-set / add {var value}, face {}. Any element may carry "name" (the studio's layer name) and "hidden": true (left out).
+align clear font}, text {x y scale text font}, bar {var min max x y w h}, clock {x y scale format: HH:MM | HH:MM:SS | MM:SS, font}, if {var op value and then else} ("and": [{var op value}, ...] more
+conditions that must all hold), set / add {var value}, face {}. Any element may carry "name" (the studio's layer name) and "hidden": true (left out).
 font: "small" (3x5, the default) or "stock" (the dock's own 7 px proportional font: STOCK_FONT).
-States (optional): "states": [{"name", "enabled", "var", "op", "value", "elements", "overlay"}, ...] -- screens for situations (boot: uptime < 3, mouse
+States (optional): "states": [{"name", "enabled", "var", "op", "value", "and", "elements", "overlay"}, ...] -- screens for situations (boot: uptime < 3, mouse
 disconnected: mouse_connected == 0, low battery, charging, your own); the first enabled one whose condition holds is drawn instead of "elements";
 "overlay": true states are drawn on top of the shown screen instead, "on": ["@main", "Boot", ...] to only some screens (STATE_TEMPLATES; with_states). Variables (VARS): 0..15 and 48..63 the dongle keeps live (battery, dpi, polling, quality, lock, channel, stage, profile, hour, minute, second, frame,
 status_flag, host_active, clock_set, status, ce, motion_sync, speed_click, status_nibble, dpi_stages, uptime, mouse_connected); host0..host31 (16..47,
@@ -43,8 +43,9 @@ ALIASES = {"charging": "status_flag"}                                  # (the fi
 OPS = {"<": 0, "<=": 1, "==": 2, "!=": 3, ">=": 4, ">": 5}
 CLOCK_FMT = {"HH:MM": 0, "HH:MM:SS": 1, "MM:SS": 2}
 OPLEN = [1, 2, 6, 6, 6, 7, 7, 5, 10, 5, 9, 6, 6, 1, 3]
-SCENE_MAX = 12000
-ENGINE_VERSION = 2                     # the dock engine's telemetry version (out/display/host.c VERSION): 2 = scenes, the store, variables
+SCENE_MAX = 65535                      # the scene format's 16-bit offsets and lengths (engine version 3)
+SCENE_MAX_V2 = 12000                   # what an engine of version 2 holds
+ENGINE_VERSION = 3                     # the dock engine's telemetry version (out/display/host.c VERSION): 2 = scenes, the store, variables; 3 = 64 KiB scenes
 
 
 class SceneError(ValueError):
@@ -188,10 +189,27 @@ def _pbm_rows(path):
     return ["".join("#" if c.get(x, y) else "." for x in range(min(w, 128))) for y in range(min(h, 64))]
 
 
+def _conditions(e):
+    """An if (or a state): its condition var / op / value plus the optional "and": [{"var", "op", "value"}, ...] -> [(var index, op code, value)].
+    All must hold. Compiled as a run of IFs that each skip past the body (and the rest of the run) when false: plain bytecode, nothing new on the dongle."""
+    extra = e.get("and", [])
+    if not isinstance(extra, list) or not all(isinstance(c, dict) and "var" in c for c in extra):
+        raise SceneError('"and" must be a list of conditions {"var", "op", "value"}')
+    if len(extra) > 15:
+        raise SceneError('"and": at most 15 extra conditions')
+    out = []
+    for c in [e] + extra:
+        op = c.get("op", "==")
+        if op not in OPS:
+            raise SceneError(f"if op {op!r}: one of {', '.join(OPS)}")
+        out.append((_var(c["var"]), OPS[op], int(c.get("value", 0))))
+    return out
+
+
 def with_states(scene):
     """The scene's top-level elements with its states folded in: the enabled states, in priority order, as an if / else chain in front of the main
     elements (the first state whose condition holds is drawn, else the main screen). A state: {"name", "enabled" (default true), "var", "op", "value",
-    "elements", "overlay" (default false)}. An overlay state does not replace the screen: while its condition holds its elements are drawn on top of
+    "and" (optional: more conditions that must all hold too), "elements", "overlay" (default false)}. An overlay state does not replace the screen: while its condition holds its elements are drawn on top of
     whichever screen is shown (overlays in list order, after it); "on": [...] limits it to some screens ("@main" = the main screen, else state names;
     absent = every screen). Such overlays are copied into the end of each listed screen's branch (pictures are shared, only the ops repeat).
     Plain bytecode: the dongle needs nothing new for states."""
@@ -201,7 +219,8 @@ def with_states(scene):
             raise SceneError(f"state {st.get('name', '?')!r}: no condition (var, op, value)")
         if "on" in st and not (isinstance(st["on"], list) and all(isinstance(n, str) for n in st["on"])):
             raise SceneError(f"state {st.get('name', '?')!r}: \"on\" must be a list of screen names")
-    cond = lambda st: {"type": "if", "var": st["var"], "op": st.get("op", "=="), "value": st.get("value", 0), "then": st.get("elements", [])}
+    cond = lambda st: {"type": "if", "var": st["var"], "op": st.get("op", "=="), "value": st.get("value", 0), "then": st.get("elements", []),
+                       **({"and": st["and"]} if st.get("and") else {})}
     overlays = [x for x in on if x.get("overlay")]
     per_screen = any("on" in x for x in overlays)                     # then every overlay goes into the branches, keeping their list order
     over = lambda key: [cond(o) for o in overlays if "on" not in o or key in o["on"]] if per_screen else []
@@ -304,12 +323,11 @@ def compile_scene(scene, base_dir="."):
                     raise SceneError(f"clock format {fmt!r}: one of {', '.join(CLOCK_FMT)}")
                 out += bytes([0x09, _u8(g("x"), "x"), _u8(g("y"), "y"), _scale(e), CLOCK_FMT[fmt]])
             elif t == "if":
-                op = g("op", "==")
-                if op not in OPS:
-                    raise SceneError(f"if op {op!r}: one of {', '.join(OPS)}")
+                conds = _conditions(e)
                 then, other = emit(e.get("then", [])), emit(e.get("else", []))
                 jmp = struct.pack("<BH", 0x0E, len(other)) if other else b""
-                out += struct.pack("<BBBiH", 0x0A, _var(e["var"]), OPS[op], int(g("value")), len(then) + len(jmp))
+                for k, (v, op, value) in enumerate(conds):     # "and": one IF per condition, each false one skips the rest and the body
+                    out += struct.pack("<BBBiH", 0x0A, v, op, value, 9 * (len(conds) - 1 - k) + len(then) + len(jmp))
                 base = len(out)
                 for buf, at, key in list(fixups):           # fixups inside the nested bodies move with them
                     if buf is then:
@@ -397,27 +415,28 @@ def validate(s):
     return 0
 
 
-# the engine's MRAM store (out/display/host.c): two slots, each a 32-byte header {magic "SCN1", seq, len, crc32} (+16 zero bytes) then the scene padded
-# with 0xFF to 16 bytes; at power-up the newest valid slot runs. `ko1 install --scene` writes slot A into the flashed image (store_image).
-STORE_A, SLOT_SIZE, STORE_MAGIC = 0x0E048000, 0x2F00, 0x314E4353
-STORE_B = STORE_A + SLOT_SIZE
+# the engine's MRAM store (out/display/host.c, engine version 3): from STORE_A the two slots' 32-byte headers {magic "SCN1", seq, len, crc32} (+16 zero bytes)
+# side by side (A, then B), then their bodies of BODY_MAX each (the scene padded with 0xFF to 16 bytes); at power-up the newest valid slot runs.
+# `ko1 install --scene` writes slot A into the flashed image (store_image).
+STORE_A, BODY_MAX, STORE_MAGIC = 0x0E048000, 0x10000, 0x314E4353
+STORE_HDR_B, STORE_BODY_A = STORE_A + 32, STORE_A + 64
+STORE_BODY_B = STORE_BODY_A + BODY_MAX
 
 
 def store_slot(code, seq=1):
-    """A compiled scene -> the bytes of one store slot as the engine's own save writes them. Refuses a scene the engine would not load."""
+    """A compiled scene -> (header, body) of one store slot as the engine's own save writes them. Refuses a scene the engine would not load."""
     if validate(code):
         raise SceneError(f"the scene does not validate (code {validate(code)}): the engine would not run it")
-    if len(code) > SLOT_SIZE - 32:
-        raise SceneError(f"scene is {len(code)} bytes; a store slot holds {SLOT_SIZE - 32}")
-    body = bytes(code) + b"\xFF" * (-len(code) % 16)
-    return struct.pack("<4I", STORE_MAGIC, seq, len(code), crc32(code)) + bytes(16) + body
+    if len(code) > SCENE_MAX:
+        raise SceneError(f"scene is {len(code)} bytes; a store slot holds {SCENE_MAX}")
+    return struct.pack("<4I", STORE_MAGIC, seq, len(code), crc32(code)) + bytes(16), bytes(code) + b"\xFF" * (-len(code) % 16)
 
 
 def store_image(code):
-    """What `ko1 install --scene` adds behind the application image: (address, bytes) from STORE_A through slot B's header, slot A holding the
-    scene (seq 1) and everything else 0xFF, so a slot B left from earlier saves (if the bootloader's erase does not reach it) is invalid."""
-    slot = store_slot(code)
-    return STORE_A, slot + b"\xFF" * (SLOT_SIZE - len(slot)) + b"\xFF" * 32
+    """What `ko1 install --scene` adds behind the application image: (address, bytes) from STORE_A: header A (seq 1), header B all 0xFF (so a slot B left
+    from earlier saves, if the bootloader's erase does not reach it, is invalid), then the scene in body A. No padding past the scene."""
+    head, body = store_slot(code)
+    return STORE_A, head + b"\xFF" * 32 + body
 
 
 class Model:
@@ -585,6 +604,11 @@ def _rows(rng, w, h):
     return ["".join(rng.choice("#..") for _ in range(w)) for _ in range(h)]
 
 
+def _random_and(rng):
+    return [dict(var=rng.choice(["battery", "host1", "frame", "second"]), op=rng.choice(list(OPS)), value=rng.randrange(-3, 90))
+            for _ in range(rng.randrange(1, 3))]
+
+
 def random_scene(rng, depth=0):
     """A random scene dict covering every element type, nesting, clipping and negative values (tests)."""
     els = []
@@ -616,6 +640,8 @@ def random_scene(rng, depth=0):
                      then=random_scene(rng, depth + 1)["elements"])
             if rng.random() < .5:
                 e["else"] = random_scene(rng, depth + 1)["elements"]
+            if rng.random() < .3:
+                e["and"] = _random_and(rng)
             els.append(e)
         elif t in ("set", "add"):
             els.append(dict(type=t, var=rng.choice([f"host{rng.randrange(4)}", f"cfg_{rng.choice(CFG_VARS)}"]), value=rng.randrange(-100, 100)))
@@ -628,6 +654,8 @@ def random_scene(rng, depth=0):
         states = [dict(name=f"s{k}", enabled=rng.random() < .8, var=rng.choice(["battery", "host1", "frame", "uptime", "mouse_connected"]),
                        op=rng.choice(list(OPS)), value=rng.randrange(-3, 90), overlay=rng.random() < .3, elements=random_scene(rng, 1)["elements"]) for k in range(rng.randrange(1, 4))]
         for st in states:
+            if rng.random() < .3:
+                st["and"] = _random_and(rng)
             if st["overlay"] and rng.random() < .5:
                 st["on"] = rng.sample(["@main", "nope"] + [f"s{k}" for k in range(len(states))], rng.randrange(0, 3))
         return {"elements": els, "states": states, "assets": {"img": {"rows": _rows(rng, rng.randrange(1, 20), rng.randrange(1, 20))},

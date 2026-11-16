@@ -12,6 +12,31 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 Nothing yet.
 
+## 0.3.0 (2026-11-16)
+
+New features and one break, allowed below 1.0: the dock display's saved scene (MRAM store) has a new layout, so a dongle updated to this
+version starts with the built-in face until its scene is saved again (or installed with `--scene`). A 64 KiB scene also needs hardware gate A1b
+(`AGENT_TASK_dongle_display.md`) before daily use.
+
+- Mouse: `pin-poll`, sensor-paced reads from an interrupt (experimental module, needs `path` and `live-delta`, excludes `eager-wake`, `rlock`,
+  `probe`, `motion-edge`; the replacement for the rejected `eager-busy`): while the mouse moves, a hardware timer polls the sensor's MOTION
+  pin every few microseconds and starts a read on every sensor frame with motion. Option `pin-poll.period` (8..64 us, default 16). Checked in
+  emulation; not yet run on a mouse.
+- Dock scenes: `"and": [{"var", "op", "value"}, ...]` on an `if` or a state screen, more conditions that must all hold. Compiled into a run of
+  the existing IF ops (each false one skips the rest and the body), so the engine on the dongle is unchanged (no reflash needed for it).
+- Dock display: scenes up to 64 KiB (65535 bytes, was 12000), e.g. 255 frames of 64x32 or ~68 full-screen frames. Engine version 3: new RAM
+  buffers and a new MRAM store layout (both headers first), so a scene saved by the old engine is not loaded after the update (save it again);
+  `ko1 screen` refuses a scene over 12000 bytes for an old engine and says to reinstall. The store now reaches past the address range the
+  bootloader was shown to write (gate A1b in AGENT_TASK_dongle_display.md): needs a hardware check before daily use. Faster CRC-32 at commit and
+  power-up.
+- Linux udev rule (`ko1 fw udev-rule`, README): matches `SUBSYSTEM=="hidraw"` too, and adds an optional rule for the evdev nodes (read
+  access for `ko1_link.py stats`); its output can be piped straight into `/etc/udev/rules.d/70-crdrako.rules` (README_ko1_flash.md said 99,
+  where `uaccess` does not apply).
+- Dock display (fix): no random values on the dock right after power-up. The engine took the radio core's status block as present when its
+  DPI bytes were non-zero, but until the radio core's first write that block is leftover RAM. It now waits until the stock unpack has taken a
+  real status since power-up (its state struct is zero at boot), as the stock layout does; until then the mouse values are 0 (the stock
+  layout scene shows no digits for 0).
+
 ## 0.2.0 (2026-11-15)
 
 New features and one rejected module (a MINOR release; nothing that worked stops working).

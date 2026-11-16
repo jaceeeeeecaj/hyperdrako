@@ -13,8 +13,8 @@ stream: every frame goes as host pixels. Only the bytes that changed since the l
   ~21 reports, so busy video shows at ~0.5 frames per second at the default rate, a talking head or a slide much faster. Raise --rate only after the
   e2e A/B in AGENT_TASK_dongle_display.md (gate D3). Ctrl-C: the dock goes back to its face (and does so by itself 3 s after the stream stops).
 loop: the clip becomes a scene animation (ko1_scene `anim`), uploaded once (a few seconds); the dongle then plays it on its own at up to 20 frames per
-  second, with no traffic, and --save keeps it across power cycles. A scene is at most 12000 bytes: a W x H frame costs W * ceil(H / 8) bytes, so 64x32
-  holds ~46 frames, 96x48 ~20, 120x64 ~12.
+  second, with no traffic, and --save keeps it across power cycles. A scene is at most 65535 bytes (12000 on a dongle installed before hyperdrako's engine
+  version 3) and an animation at most 255 frames: a W x H frame costs W * ceil(H / 8) bytes, so 64x32 holds 255 frames, 96x48 ~113, 120x64 ~68.
 The picture fills the dock's visible area (x 8..127; the first 8 columns are behind its window), letterboxed (--fill: cropped instead).
 """
 import argparse

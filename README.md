@@ -87,7 +87,7 @@ feature: [FEATURES.md](FEATURES.md) (generated: `./ko1 features catalog`; machin
 | `xtal` | experimental | The sensor read timer runs from the crystal instead of the free-running oscillator. |
 | `ce-static` | experimental | Competition's sensor tuning without Competition mode. |
 | `plock`, `rlock` | experimental | Phase locks: each sensor read lands a lead before the radio frame that sends it ([README_rlock.md](README_rlock.md), [README_latency.md](README_latency.md)). |
-| `abs`, `live-delta`, `eager-busy` | experimental | Absolute positions, motion taken when the frame is built, sensor-paced reads. |
+| `abs`, `live-delta`, `pin-poll` | experimental | Absolute positions, motion taken when the frame is built, sensor-paced reads from an interrupt (`pin-poll` needs `path` and `live-delta`). |
 | `probe`, `motion-edge`, `spaceprobe` | experimental | Measurement tools for open questions (register probe, frame phase, flash space). |
 | `lock`, `db`, `track`, `click`, `rx` | legacy | The bundle in the long-standing main build; replaced by the modules above, kept for comparison. |
 
@@ -197,8 +197,20 @@ Scenes are JSON (`ko1_scene.py` has the format); the panel's Screen tab is an ed
 | Prebuilt `ko1` executable | nothing | `ko1` |
 | Plain Python | Python 3 (`pip install hidapi` on Windows / macOS); building needs `unicorn`, `capstone`, `keystone-engine` | `python3 ko1.py` |
 
-* **Linux:** `sudo ./ko1 ...`, or install the rule from `./ko1 fw udev-rule` into `/etc/udev/rules.d/` and replug. It
-  matches vendor `373e`: the mouse, the receiver and both bootloaders.
+* **Linux:** `sudo ./ko1 ...`, or this udev rule (the same as `./ko1 fw udev-rule` prints), then replug. It matches vendor
+  `373e`: the mouse, the receiver and both bootloaders.
+
+  ```bash
+  sudo tee /etc/udev/rules.d/70-crdrako.rules >/dev/null <<'EOF'
+  # CRDRAKO KO-ONE (mouse + 8K receiver, app and bootloader modes)
+  KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="373e", MODE="0660", TAG+="uaccess"
+  # optional: read access to the evdev nodes (used by ko1_link.py stats)
+  SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="373e", MODE="0660", TAG+="uaccess"
+  EOF
+  sudo udevadm control --reload && sudo udevadm trigger
+  ```
+
+  The file must sort before `73-seat-late.rules` (hence 70, not 99) for `uaccess` to apply.
 * **macOS:** allow your terminal under *Privacy & Security > Input Monitoring*.
 * **Offline machine:** `python ko1_setup.py --pack` on a machine with internet, then unzip `dist/ko1-offline.zip` on the target.
 * **Single executable:** `python build.py`, or the Wine route in [README_ko1_flash.md](README_ko1_flash.md).

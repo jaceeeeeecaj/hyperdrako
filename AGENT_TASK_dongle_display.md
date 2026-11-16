@@ -296,6 +296,50 @@ bootloader's erase does not reach it, is invalid). The image then ends at 0x0E04
 The dongle boots into the scene with no host; a host save replaces it. test_install_scene_option_boots_into_the_scene: that hex through the real lcd_app setup
 in Unicorn shows the scene's first frame. Panel: Install, Tuning card, "Dock scene" (studio scene or library) -> `--scene` in the command + a download.
 
+### Random values after power-up (2026-11-15, user report; fixed, checked in emulation, not flashed)
+After a power-up the dock showed random values for a while. refresh_vars took the status block (0x2F0BFC00) as present when bytes 3..4 (DPI)
+were non-zero; until the radio core's first write the block is leftover RAM. Now present = the stock state struct's DPI != 0: that struct is
+.bss (zero at boot) and the stock unpack fills it only from a tagged block, and only with the mouse linked (no-mouse flag clear). The tests'
+Dongle delivers statuses that way (tagged block, unpack); test_no_random_values_before_the_first_status: junk in the block at boot gives all
+mouse variables 0, the real ones after the first status.
+
+### USB states on the dongle (2026-11-15, read from the stock radio core; V = disassembly, nothing changed)
+* The USB stack is Zephyr's device stack. Its thread (0x0E0B7078) turns driver events into messages for the application: VBUS ready / removed,
+  **suspend** (sets the stack's suspended bit), **resume** (clears it), **bus reset**, SOF (to the classes: the HID SOF callback, the servo). (V)
+* The application's message callback (0x0E0B32CC, registered at 0x0E0B3604) keeps a USB state byte at 0x2300814E (3 while suspended) and flags:
+  suspend sets 0x230080B6 and clears 0x230080B9 / 0x2300814B; resume sets 0x230080B7 and may start a 1 s timer (0x23003EE8); bus reset sets
+  0x230080B8 and starts a 4 s timer (0x23003F20); VBUS ready posts event 8 to the app queue 0x23004034; VBUS ready / removed enable / disable
+  the stack. **Nothing in it resets anything.** (V)
+* Both timers' expiry functions (resume 0x0E0B3254, bus reset 0x0E0B31A8) build the 8-byte message A0 00 02 02 00 7F 01 01 and, when the link
+  state (0x0E0B4C40) is 8 (connected), send it to the mouse (0x0E0C31C8 with 5): the dongle tells the mouse after the host comes back. No reset. (V)
+* The resets in the images: the radio core's bootloader entry (host command class 0xB0), Zephyr's fatal-error reboot (both cores), the app core's
+  reset when the radio core sends 55 AA FF, and three work items (0x0E0B3744 / 37A4 / 3808) behind an event callback (codes 4, 8, 16, 64) that
+  messages 0x114000 (most likely the system controller), not the USB stack. (V)
+* So with VBUS kept (PC sleep; restart / shutdown when the board keeps USB powered: BIOS "ErP" off, "USB power in S4/S5"), the dongle keeps
+  running: the engine's clock and state survive. Whether VBUS stays is the PC's: test with `ko1 screen status` (the engine's frame counter keeps
+  counting only if the dongle did not reboot). (U until that test)
+* The suspended state lives in the radio core's own RAM (0x2300....); the screen engine (application core) cannot read it. Showing "PC asleep" on
+  the dock would need a small radio-core hook in the USB message callback (state changes only, not a hot path) writing it to the shared mailbox.
+
+### 64 KiB scenes, "and" conditions (2026-11-16, engine version 3, checked in emulation, not flashed)
+
+* **"and":** an `if` or a state may carry `"and": [{var, op, value}, ...]` (at most 15 more). Compiled into a run of the existing IF ops: each one, when
+  false, skips the rest of the run and the body (to the else). No engine change; tests/test_scene.py `test_and_conditions_on_the_engine`.
+* **Scenes up to 65535 bytes** (the format's 16-bit offsets and lengths; an animation still holds at most 255 frames): 64x32 holds 255 frames,
+  120x64 about 68. Telemetry version 3; ko1 / the panel refuse a scene over 12000 bytes for a version 2 engine and say to reinstall.
+  * RAM: staging `0x2F020000`, active `0x2F030000`, 64 KiB each (inside the arena gate A2 checked, `0x2F010000..0x2F06EFFF`).
+  * MRAM store, new layout: header A `0x0E048000`, header B `0x0E048020`, body A `0x0E048040`, body B `0x0E058040` (64 KiB each), test unit
+    `0x0E068040`. Headers first, so `ko1 install --scene` writes header A, an invalid header B and the scene, with no 64 KiB of padding. A store saved
+    by a version 2 engine does not load (its body is elsewhere: CRC fails) and the face shows: save again. The Cpurad image starts at `0x0E0B1000`.
+  * CRC-32 by nibble table (was bit by bit): a 64 KiB commit is ~3M instructions in one lcd_app pass in the emulator, ~1.3M for the power-up load of
+    a 64 KiB slot (about 10..25 ms of the screen core once; the radio core is not involved).
+  * **U, new gate A1b (hardware):** gate A1 showed the bootloader writes and verifies up to `0x0E04DFFF`; the store now reaches `0x0E068050`.
+    Check: `ko1 install dongle ... --scene` with a scene over 24 KiB (body A then reaches past `0x0E04E000`) passes flash + verify and boots into
+    it; `ko1 screen mram-test` (the test unit is now at `0x0E068040`) says ok; a 64 KiB save says saved and verified and survives a power cycle.
+  * Gate D4 (MRAM writes vs the radio core's fetch) now covers longer windows: a 64 KiB save is 4096 writes, one per lcd_app pass (~4 s), the same
+    rate as before.
+  * Upload over the relay stays paced at 10 reports per second: 64 KiB is ~1240 reports, about 2 minutes (`--scene` at install has no such cost).
+
 ## 4. Stop conditions
 * Any design that needs code on a Cpurad hot path or interrupt, or a mouse change.
 * No proven-free RAM (A2 fails) and no other owned memory.

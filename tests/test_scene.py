@@ -48,15 +48,30 @@ class Dongle:
     """Both cores driven through the SDK, with the status block and the kernel tick count under control. `store`: MRAM contents kept from an earlier
     Dongle (a power cycle: RAM is lost, MRAM is not)."""
 
-    def __init__(self, image, store=None):
+    def __init__(self, image, store=None, status=True):
         self.p = p = dp.Pipe(image)
         if store is not None:
             p.a.uc.mem_write(dp.STORE_A, store)
-        p.r.uc.mem_write(0x2F0BFC00, STATUS)
-        p.a.poke(0x2F0BFC00, STATUS)
+        if status:
+            self.deliver(STATUS)
         p.a.ticks = 1000 * 31250
         assert p.passes(1)                                      # boot: the engine's first pass initialises its state and loads the MRAM store
         self.d = ks.Display(_Link(p), max_rate=0, sleep=lambda s: p.passes(5))
+
+    def deliver(self, status):
+        """A status from the mouse as the dongle handles it: the radio core writes the block with its tag (0x0C), the stock unpack on the
+        application core takes it into the screen state struct (and clears the tag)."""
+        blk = bytes([0x0C]) + bytes(status[1:])
+        self.p.r.uc.mem_write(0x2F0BFC00, blk)
+        self.p.a.poke(0x2F0BFC00, blk)
+        flag = bytes(self.p.a.uc.mem_read(dp.NO_MOUSE, 1))
+        self.p.a.guard_on = False                               # the unpack writes the stock state; the guard is for the engine
+        try:
+            self.p.a.poke(dp.NO_MOUSE, b"\x00")                 # the stock unpack takes a status only with the mouse linked (no-mouse flag clear)
+            self.p.a.call(dp.UNPACK)
+        finally:
+            self.p.a.poke(dp.NO_MOUSE, flag)                    # (the tests set the link state themselves; the status stays remembered)
+            self.p.a.guard_on = True
 
     def store(self):
         return bytes(self.p.a.uc.mem_read(dp.STORE_A, dp.STORE_END - dp.STORE_A))
@@ -195,6 +210,50 @@ def test_save_survives_a_power_cycle_and_alternates_slots(image):
     dn4.p.a.set_status(81, 1600)                                            # (the face reads the stock unpack's state: feed it through the real unpack)
     face = dn4.frame()
     assert sum(dp.fb_rows(face)[56][10:88]) == 81 * 78 // 100              # the built-in face (battery 81)
+
+
+def test_a_64k_scene_runs_saves_and_boots_from_both_slots(image):
+    """Scenes up to 65535 bytes (engine version 3): a ~64 KB animation is taken, plays frame by frame as the model does, saves into slot A then B
+    (64 KiB bodies) and boots from each after a power cycle. One byte more is refused by the compiler."""
+    rng = random.Random(64)
+    frames = [["".join(rng.choice("#.") for _ in range(120)) for _ in range(64)] for _ in range(68)]
+    scene = {"elements": [{"type": "anim", "asset": "a", "x": 8, "y": 0, "period": 1}], "assets": {"a": {"frames": frames}}}
+    code = sc.compile_scene(scene)
+    assert 64000 < len(code) <= sc.SCENE_MAX
+    dn = Dongle(image)
+    dn.d.status()
+    dn.p.passes(5)
+    assert dn.d.upload_scene(code)["scene_len"] == len(code)
+    for _ in range(3):
+        f = dn.frame()
+        k = struct.unpack("<I", bytes(dn.p.a.uc.mem_read(dp.MBOX + 0x20 + 8 + 12, 4)))[0]
+        assert f in {model_frame(code, [0] * sc.NVARS, n)[0] for n in range(k - 2, k + 3)}, "a frame of the animation"
+    e = dn.d.save()
+    assert e["saved_ok"] and e["store_slot"] == "A" and e["scene_crc"] == sc.crc32(code)
+    dn2 = Dongle(image, dn.store())
+    dn2.d.status()                                                # (the relay sets up the mailbox on the first request after power-up)
+    dn2.p.passes(5)
+    e = dn2.d.wait_engine()
+    assert e["scene_crc"] == sc.crc32(code) and e["store_slot"] == "A"
+    code2 = sc.compile_scene(dict(scene, elements=scene["elements"] + [{"type": "rect", "x": 8, "y": 0, "w": 4, "h": 4}]))
+    dn2.d.upload_scene(code2)
+    assert dn2.d.save()["store_slot"] == "B"
+    dn3 = Dongle(image, dn2.store())
+    dn3.d.status()                                                # (the relay sets up the mailbox on the first request after power-up)
+    dn3.p.passes(5)
+    e = dn3.d.wait_engine()
+    assert e["scene_crc"] == sc.crc32(code2) and e["store_slot"] == "B"
+    frames.append(frames[0])
+    with pytest.raises(sc.SceneError):
+        sc.compile_scene(scene)
+
+
+def test_an_old_engine_is_told_to_reinstall_for_a_big_scene():
+    """A dongle with the version 2 engine (12000-byte scenes): ko1 refuses a bigger scene with the reason instead of sending it."""
+    d = ks.Display(None, max_rate=0, sleep=lambda s: None)
+    d.wait_engine = lambda *a, **k: {"version": 2}
+    with pytest.raises(ks.ScreenError, match="version 2"):
+        d.upload_scene(bytes(sc.SCENE_MAX_V2 + 1))
 
 
 def test_a_power_cut_at_any_point_of_a_save_leaves_a_valid_scene(image):
@@ -339,6 +398,36 @@ def test_overlay_states_on_the_engine(image):
     assert dn.frame() == look(main), "a switched-off overlay is left out"
 
 
+def test_and_conditions_on_the_engine(image):
+    """"and": an if (with an else) and a state screen shown only while all their conditions hold; any one false -> the else / the next screen."""
+    a = {"type": "rect", "x": 10, "y": 10, "w": 8, "h": 8}
+    b = {"type": "rect", "x": 40, "y": 10, "w": 8, "h": 8}
+    both = [{"type": "if", "var": "host0", "op": "==", "value": 1, "and": [{"var": "host1", "op": ">", "value": 5}, {"var": "host2", "op": "!=", "value": 0}],
+             "then": [a], "else": [b]}]
+    state = {"name": "Both", "var": "host0", "op": "==", "value": 1, "and": [{"var": "host1", "op": ">", "value": 5}],
+             "elements": [{"type": "text", "x": 8, "y": 30, "text": "BOTH"}]}
+    main = [{"type": "text", "x": 8, "y": 0, "text": "MAIN"}]
+
+    def look(els):
+        m = sc.Model()
+        m.run(sc.compile_scene({"elements": els}), 0)
+        return bytes(m.fb)
+    dn = Dongle(image)
+    dn.p.a.ticks = 31250 * 5
+    dn.d.status()
+    dn.p.passes(5)
+    dn.d.upload_scene(sc.compile_scene({"elements": both}))
+    for h0, h1, h2, want in ((1, 9, 3, a), (0, 9, 3, b), (1, 5, 3, b), (1, 9, 0, b)):
+        dn.d.vars({"host0": h0, "host1": h1, "host2": h2})
+        assert dn.frame() == look([want]), (h0, h1, h2)
+    dn.d.upload_scene(sc.compile_scene({"elements": main, "states": [state]}))
+    for h0, h1, want in ((1, 9, state["elements"]), (1, 2, main), (0, 9, main)):
+        dn.d.vars({"host0": h0, "host1": h1})
+        assert dn.frame() == look(want), (h0, h1)
+    with pytest.raises(sc.SceneError):
+        sc.compile_scene({"elements": [dict(both[0], **{"and": [{"op": "<"}]})]})
+
+
 def test_overlay_on_some_screens_only(image):
     """"on": an overlay limited to the main screen shows over it but not over the boot screen; one on Boot only, the other way round."""
     badge = {"name": "Badge", "overlay": True, "var": "battery", "op": "<", "value": 100, "on": ["@main"],
@@ -461,10 +550,29 @@ def test_install_scene_option_boots_into_the_scene(tmp_path, monkeypatch):
     assert n == len(code) and base == dp.BASE
     _b, before = ko1_flash.load_hex(app)
     assert img[:len(before)] == before, "the firmware itself is unchanged"
-    assert img[sc.STORE_A - base:sc.STORE_A - base + 32 + len(code)] == sc.store_slot(code)[:32 + len(code)]
-    assert img[sc.STORE_B - base:sc.STORE_B - base + 32] == b"\xFF" * 32 and base + len(img) == sc.STORE_B + 32
+    head, body = sc.store_slot(code)
+    assert img[sc.STORE_A - base:sc.STORE_A - base + 32] == head
+    assert img[sc.STORE_HDR_B - base:sc.STORE_HDR_B - base + 32] == b"\xFF" * 32, "header B invalid"
+    assert img[sc.STORE_BODY_A - base:] == body, "the scene in body A, nothing after it"
     e = _run_lcd_setup(img)
     assert e.fb() == model_frame(code, [0] * sc.NVARS, 0)[0], "power-up: the baked scene, before any host"
     path.write_text(json.dumps({"elements": [{"type": "nope"}]}))
     with pytest.raises(SystemExit):
         ko1.build_scene_variant(app, str(path))
+
+
+def test_no_random_values_before_the_first_status(image):
+    """After power-up the status block holds leftover RAM until the radio core's first write: the engine must show no mouse values then (not
+    junk), and the real ones once a status has been taken by the stock unpack (user report 2026-11-15: random values for a while after boot)."""
+    junk = bytes([0x00, 0xD7, 0xE3, 0x9B, 0x41, 0x77, 0xF2, 0x5C, 0xC5, 0xAA, 0x33, 0x91])
+    dn = Dongle(image, status=False)
+    dn.p.r.uc.mem_write(0x2F0BFC00, junk)
+    dn.p.a.poke(0x2F0BFC00, junk)
+    dn.d.upload_scene(sc.compile_scene({"elements": [{"type": "number", "var": "battery", "x": 8, "y": 0}]}))
+    assert dn.frame()
+    v = dn.vars()
+    assert v[0:8] == [0] * 8 and v[15] == 0 and v[48:53] == [0] * 5, f"no status yet, but the engine shows {v[0:16]} {v[48:55]}"
+    dn.deliver(STATUS)
+    assert dn.frame()
+    v = dn.vars()
+    assert (v[0], v[1], v[15]) == (81, 1600, 1), "the real status, once the stock unpack has taken it"
