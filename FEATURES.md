@@ -393,6 +393,9 @@ The status feed without the legacy layout.
 | `coalesce` | experimental | fixed | Report coalescing (dongle) | consumer thread: 18..26 instructions per motion report, ~65 on a merge; interrupts: +0; RAM: none |  |  |
 | `ruler` | experimental | fixed | Fine servo ruler on TIMER021 (dongle) | SOF interrupt: +5 instructions; evaluation (v8 set): about 45 instructions instead of 9; RAM: 20 bytes at 0x23028040 | `rxservo fine` (live) |  |
 | `rxprobe` | experimental | fixed | Register probe (dongle) | per frame / report: +0; group-6 commands: ~6 instructions in front; RAM: none |  |  |
+| `linkstat` | experimental | live | Link counters (dongle) | radio interrupt: +27 instructions before the stock interrupt (a snapshot), +83 in all per frame; slot timer: +30 per slot end; RAM: 256 bytes at 0x23028080 |  |  |
+| `chanset` | experimental | live | Link channels by setting (dongle) | per frame / slot: +0; link-up: ~23..192 instructions once per link-up; RAM: 16 bytes at 0x23028180 |  |  |
+| `rxspaceprobe` | diagnostic | fixed | Code space probe (dongle) | per frame / report: +0; RAM: none |  |  |
 | `display` | experimental | fixed | Dock display + host API | hot path: +0 (nothing in any interrupt, the mouse unchanged); group-6 commands: ~10 instructions in front; USB: one control transfer per message, capped by the host (default 10/s; gate D3 measures it); RAM: radio core none; application core 1 KiB host framebuffer + 32 B at 0x2F010000 (arena) |  |  |
 | `dprobe` | diagnostic | fixed | Dock display probe | hot path: +0 (radio core, mouse and USB unchanged); screen core: 1024 RAM words checked per frame (~20 frames/s) |  |  |
 | `face` | experimental | fixed | Dock watch face | hot path: +0 (radio core, mouse and USB unchanged); screen core: one frame per 50 passes: ~1 KB over SPI; RAM: the stock framebuffer + 4 bytes at 0x2F040000 (unused malloc arena) |  |  |
@@ -483,6 +486,34 @@ Needs: nothing. Conflicts: abslite.
 * Emulation: the real stub against a reference model on random requests (every op, the address guard, alignment, PRIMASK restored), every other group-6 command passed on untouched, and the real RXSERVO / RXFINE handlers giving the same replies behind it; nine mutations caught. Not run on hardware.
 
 * U: whether the application core forwards all 16 request bytes. The tag is the last byte, so a shortened request shows as a tag mismatch, never as a wrong answer. An access the system controller refuses may reset the dongle (the script puts such steps last).
+
+### `linkstat`: Link counters (dongle) (experimental)
+
+Link telemetry on the dongle's radio core (plan/19 T2): every received frame per channel of the hop set (good, CRC error, address mismatch, RSSI of good frames: mean / best / worst, RSSI of bad ones), per slot phase mod 16 (good, bad, empty slots), hops, slot ends and the longest run of empty slots. Read with `ko1 link live` / `ko1 link once` (group 6 cmd 0x75). Wrappers on the radio and slot-timer shims' literals, no stock code edited; the per-frame work runs after the stock interrupt has prepared the ACK.
+
+Needs: nothing. Conflicts: abslite, timelog.
+
+* Emulation: the real wrappers against a byte-exact model on random frame / miss / CRC / hop sequences, the stock interrupt replaced by a stand-in that scrambles the radio registers; 15 mutations caught; an end-to-end test through the real command stub.
+
+* Hardware (2026-11-16, plan/19 §10/§11): 0.006 % frame errors, RSSI about -40 dBm, 127..278 hops/s from silent slots.
+
+### `chanset`: Link channels by setting (dongle) (experimental)
+
+The 5 link channels the dongle sends the mouse at link-up, by setting instead of the pairing-address set (plan/20 H2, §6c). The stock generator runs unchanged first; its set is then replaced by the set built in (`ko1 install dongle ... --channels F1,..,F5`) or the run-time override (`ko1 link channels set F1,..,F5`, kept in RAM until the dongle loses power; `clear` goes back), or ONE channel (`set 2478`, `--channels 2478`: all five entries the same, so every hop lands on it and the link never switches), if the dongle finds it valid (2402..2480 MHz, more than 2 MHz from the active search pair), else the stock set stays. The mouse takes whatever set the connect reply carries, so this is dongle-only; stock hopping (on silence) is unchanged. A new set takes effect at the next link-up (mouse off and on). `ko1 link channels` shows the set in use and what happened at the last link-up.
+
+Needs: nothing. Conflicts: timelog.
+
+* Emulation: the real generator through the patched entry against the stock image as reference (table, the generator's own side effects, r4..r11), random seeds, search pairs, modes and override RAM; the command (read / set / clear / bad op); 10 mutations caught; an end-to-end set -> link-up -> clear -> refused test through the real stub. Not run on hardware.
+
+* U: that the application core forwards the request's channel bytes ([7..12)); `ko1 link channels set` reads the override back, so a short request shows as a wrong read-back, never as a silent change.
+
+### `rxspaceprobe`: Code space probe (dongle) (diagnostic)
+
+Marker functions written at 0x0E0C9000 .. 0x0E0DE000 and called by group 6 cmd 0x74 (`ko1 cfg rxspaceprobe`), to prove how far the radio core's flash is usable for code. The last radio-core post-pass (its markers end the image).
+
+Needs: nothing. Conflicts: abslite.
+
+* Hardware (2026-11-15): all five markers written and executed: code usable to at least 0x0E0DE020 (86 KB past the old limit).
 
 ### `display`: Dock display + host API (experimental)
 

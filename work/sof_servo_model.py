@@ -718,8 +718,8 @@ class DongleCode:
         self.call(SOF_CB)
         self.get_sof(s)
 
-    def end(self, g, f, link_up=False):
-        """One EVENTS_END: the real ISR from its entry."""
+    def end(self, g, f, link_up=False, entry=None):
+        """One EVENTS_END: the real ISR from its entry (or from `entry`, e.g. vector 44's shim, so a wrapper on its literal runs too)."""
         self.put(g)
         self.w(RADIO + 0x20C, 0)
         self.w(RADIO + 0x218, 1)
@@ -740,7 +740,7 @@ class DongleCode:
         self.b(V["rxbuf"] + 2, f.hdr)
         self.b(0x23006E20, 0)                         # rf_cb_table+0x44: no down-link change pending
         self.b(0x23006E1C, 0 if link_up else 1)       # rf_cb_table+0x40: 1 = the link-up block at 0x23001F24 already ran
-        self.call(RADIO_ISR, count=20000)
+        self.call(RADIO_ISR if entry is None else entry, count=20000)
         self.get(g)
         return bytes(self.uc.mem_read(0x23006F61, 4))
 

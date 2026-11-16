@@ -46,7 +46,7 @@ sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "work")]
 import ko1_flash  # noqa: E402
 import rx_relink_patch as rr  # noqa: E402
 
-IMAGE_BASE, STOCK_LEN, PAGE_END = 0x0E0B1000, 94212, 0x0E0C9000
+IMAGE_BASE, STOCK_LEN, PAGE_END = 0x0E0B1000, 94212, rr.PAGE_END
 RAM_DELTA = 0x14F3C2E4
 BLOCK_FLASH, BLOCK_RAM, BLOCK_LEN = 0x0E0C44BC, 0x230007A0, 0x3B48
 SITE = 0x230009CE                                   # consumer, type-2 case (RAM address; flash = SITE - RAM_DELTA)

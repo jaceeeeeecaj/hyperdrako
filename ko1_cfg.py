@@ -880,6 +880,14 @@ class Mouse:
         d["ram_ok"] = d["magic"] == 0x4C414F43
         return d
 
+    def rxspaceprobe_call(self, idx):
+        """Call the dongle's space-probe marker number idx (out/rx_space_probe.py, group 6 cmd 0x74) -> (index or 0xEE refused, value, marker count).
+        Raises CfgError when the dongle does not answer the command (no rxspaceprobe in its radio core)."""
+        n = self.l.xfer(pkt(0, 2, 6, 0x74, idx), rounds=3, poll=5)
+        if n[6] != 0x53:
+            raise CfgError("the dongle does not answer the space probe: its radio core is not a build with `rxspaceprobe` (`--dongle-features=...,+rxspaceprobe`)")
+        return n[7], int.from_bytes(bytes(n[8:12]), "little"), n[12]
+
     def rxprobe(self, op, addr, val=0):
         """The dongle's register peek / poke (out/rx_probe_patch.py, dongle feature `rxprobe`): group 6 cmd 0x6D to the radio core, the mouse probe's ops
         0, 1, 2, 3, 5. Peripheral, system control and DWT addresses only. Raises ko1_probe.ProbeLost when no reply comes (the dongle most likely reset)."""
@@ -2741,6 +2749,34 @@ def do_syncstat(m, seconds, reset=False, out=print, sleep=time.sleep):
     return d
 
 
+def rxspaceprobe_lines(m):
+    """`ko1 cfg rxspaceprobe`: call each marker from the lowest address up; stop at the first wrong answer or no answer (a fault resets the dongle)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
+    import rx_space_probe as rs
+    L = []
+    ok = 0
+    for k, a in enumerate(rs.MARKS):
+        try:
+            idx, v, cnt = m.rxspaceprobe_call(k)
+        except CfgError as x:
+            if k == 0:
+                raise
+            L.append(f"  {a:#010x}: NO ANSWER ({x}): the call most likely faulted and reset the dongle: flash from here on is not proven usable")
+            break
+        if cnt != len(rs.MARKS):
+            L.append(f"  the dongle reports {cnt} markers, this host expects {len(rs.MARKS)}: a different rxspaceprobe build; stopping")
+            break
+        if idx != k or v != rs.value(a):
+            L.append(f"  {a:#010x}: WRONG ({'refused' if idx == 0xEE else f'index {idx}'}, value {v:#010x}, want {rs.value(a):#010x}): stopping")
+            break
+        L.append(f"  {a:#010x}: ran, returned {v:#010x}")
+        ok += 1
+    top = rs.MARKS[ok - 1] + rs.BLOCK if ok else None
+    head = (f"space probe: {ok} of {len(rs.MARKS)} markers written and executable" +
+            (f"; dongle radio-core flash usable to at least {top:#x} ({top - rs.PAGE_END} bytes past the old limit {rs.PAGE_END:#x})" if ok else ""))
+    return [head] + L
+
+
 def rxcoalesce_text(a, seconds, b):
     """Lines for `ko1 cfg rxcoalesce`: rates over the window (a -> b) and the deepest ring since power-up."""
     d32 = lambda k: (b[k] - a[k]) & 0xFFFFFFFF
@@ -3588,6 +3624,7 @@ def build_parser():
     rp.add_argument("op", choices=("r", "w", "wb", "pair", "cap2"))
     rp.add_argument("addr", nargs="?", default="0", help="peripherals 0x5xxxxxxx, system control 0xE000Exxx, DWT 0xE0001xxx")
     rp.add_argument("value", nargs="?", default="0")
+    sub.add_parser("rxspaceprobe", help="the dongle space probe (dongle feature rxspaceprobe): call each marker behind the radio core's last page (does the CPU run code there?)")
     rco = sub.add_parser("rxcoalesce", help="the dongle's coalesce counters (dongle feature coalesce): reports that waited, merges, the deepest HID ring")
     rco.add_argument("--seconds", type=float, default=10)
     rru = sub.add_parser("rxruler", help="the dongle's ruler (fine servo on TIMER021, hardware arrival; dongle feature ruler): armed, samples / rejects per second, evaluation age")
@@ -4011,6 +4048,9 @@ def main(argv=None):
         elif a.cmd == "spaceprobe":
             import ko1_probe as kp
             for line in kp.space_text(kp.run_space(m.probe)):
+                print(line)
+        elif a.cmd == "rxspaceprobe":
+            for line in rxspaceprobe_lines(m):
                 print(line)
         elif a.cmd == "rxcoalesce":
             for line in rxcoalesce_text(m.rxcoalesce_status(), a.seconds, (time.sleep(a.seconds), m.rxcoalesce_status())[1]):

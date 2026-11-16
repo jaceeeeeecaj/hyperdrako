@@ -15,6 +15,7 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
                                     (receiver: ko1 fw --device receiver ...)
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
   ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
+  ko1 link live | once               the radio link as the dongle sees it: per channel, per slot phase, hops (dongle feature `linkstat`; ko1_linkview.py)
   ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
   ko1 rxpair MOUSE_STOCK MOUSE_PATCHED CPURAD CPUAPP_STOCK CPUAPP_PATCHED   dock status message end to end (mouse -> radio -> dock -> screen)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
@@ -668,6 +669,64 @@ def build_probe_variant(src, skip_tests=False):
     return out
 
 
+def build_linkstat_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core) -> X_K.hex in the working directory: the link counters (out/rx_linkstat_patch.py: the radio and slot-timer
+    shims' literals and the group-6 call redirected, 510 bytes of code behind the end), checked on the real wrappers against the model. Returns the new path."""
+    import ko1_flash
+    ls_mod = _import_out("rx_linkstat_patch")
+    out = os.path.basename(src)[:-4] + "_K.hex"
+    img, loc, _ = ls_mod.build(ls_mod.load(src))
+    ko1_flash.write_hex(out, ls_mod.IMAGE_BASE, img)
+    try:
+        bad = ls_mod.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the linkstat check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the link counters were not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the linkstat variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
+def build_chanset_variant(src, channels=None, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core) -> X_C.hex in the working directory: the link channels by setting (out/rx_chanset_patch.py: the channel
+    generator's entry and the group-6 call redirected, 424 bytes behind the end; `channels` = the built-in set, 5 offsets, or None = stock unless
+    `ko1 link channels set` overrides it), checked on the real generator against the model. Returns the new path."""
+    import ko1_flash
+    cs_mod = _import_out("rx_chanset_patch")
+    out = os.path.basename(src)[:-4] + "_C.hex"
+    img, loc, _ = cs_mod.build(cs_mod.load(src), channels)
+    ko1_flash.write_hex(out, cs_mod.IMAGE_BASE, img)
+    try:
+        bad = cs_mod.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the chanset check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the channel setting was not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the chanset variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
+def build_spaceprobe_variant(src, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core) -> X_SP.hex in the working directory: marker functions behind the last page and the group-6 cmd 0x74 that
+    calls them (out/rx_space_probe.py; checked byte for byte and on the real code, always: the check is quick and a wrong marker would fault). Returns the new path."""
+    import ko1_flash
+    sp_mod = _import_out("rx_space_probe")
+    out = os.path.basename(src)[:-4] + "_SP.hex"
+    img, loc, _ = sp_mod.build(sp_mod.load(src))
+    ko1_flash.write_hex(out, sp_mod.IMAGE_BASE, img)
+    try:
+        bad = sp_mod.check(src, out)
+    except ImportError:
+        sys.exit("the space-probe check needs unicorn and capstone (`./ko1 setup`)")
+    if bad:
+        sys.exit(f"the space-probe variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
 def build_display_relay(src, skip_tests=False):
     """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_D.hex in the working directory: the dock display host relay (group 6 cmds 0x70 / 0x71)
     in front of the group-6 handler (out/rx_display_patch.py: one call redirected, a 392-byte relay appended; protocol thread only, checked on the real shim
@@ -711,7 +770,7 @@ def build_fine_variant(src, setpoint, adaptive=False, skip_tests=False):
     return out
 
 
-def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine_setpoint=None, fine_adaptive=False):
+def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine_setpoint=None, fine_adaptive=False, channels=None):
     """The post-passes of a dongle plan on its radio core, in their fixed order: the fine servo's default (first: it checks bytes at RXFINE's own addresses), the ruler, relink, coalesce, the probe, the display relay, xtal, the clock.
     Returns the final radio core path."""
     if fine_setpoint is not None:
@@ -729,6 +788,15 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
     if plan.get("coalesce"):
         rad = build_coalesce_variant(rad, skip_tests)
         print(f"  dongle radio core with motion reports merged into the newest queued report (coalesce): {rad}")
+    if plan.get("linkstat"):
+        rad = build_linkstat_variant(rad, skip_tests)
+        print(f"  dongle radio core with the link counters (group 6 cmd 0x75; `ko1 link live`): {rad}")
+    if channels is not None and not plan.get("chanset"):
+        sys.exit("--channels needs the channel setting in the dongle selection (--dongle-features=+chanset)")
+    if plan.get("chanset"):
+        rad = build_chanset_variant(rad, channels, skip_tests)
+        what = ", ".join(str(2400 + c) for c in channels) + " MHz" if channels else "stock unless `ko1 link channels set` overrides it"
+        print(f"  dongle radio core with the link channels by setting ({what}; group 6 cmd 0x78): {rad}")
     if plan.get("rxprobe"):
         rad = build_probe_variant(rad, skip_tests)
         print(f"  dongle radio core with the register probe (group 6 cmd 0x6D; diagnostic): {rad}")
@@ -741,6 +809,9 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
     if clock != 64:
         rad = build_clock_variant(rad, clock)
         print(f"  dongle radio core with the global clock at {clock} MHz: {rad}")
+    if plan.get("rxspaceprobe"):                            # last: its markers end the image, nothing may be appended behind them
+        rad = build_spaceprobe_variant(rad, skip_tests)
+        print(f"  dongle radio core with the space probe (markers to 0x0E0DE020, group 6 cmd 0x74; diagnostic): {rad}")
     return rad
 
 
@@ -881,7 +952,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -924,7 +995,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
-            outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive)
+            outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive, channels)
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
     elif mouse:
@@ -1140,6 +1211,9 @@ def cmd_install(argv):
                     help="dongle with +fine: the fine servo's power-up default becomes a STATIC set point D (15..50, d units) instead of adaptive; the measurement hooks stay idle. "
                          "Two bytes of the built image, checked. `ko1 cfg rxservo fine on|off` still switches it until the next power-up (README_rxfine.md)")
     ap.add_argument("--fine-adaptive", action="store_true", help="with --fine-setpoint: adaptive from D instead of static")
+    ap.add_argument("--channels", metavar="F1,..,F5", default=None,
+                    help="dongle with +chanset: the 5 link channels built in (MHz, in hop order, e.g. 2404,2428,2452,2476,2440) instead of the pairing-address set, or ONE channel (e.g. 2478): the link then never switches. "
+                         "The dongle refuses a set within 2 MHz of its search channels and keeps stock then; `ko1 link channels` reads, tests and overrides it without a reflash (plan/20 §6c)")
     ap.add_argument("--scene", metavar="FILE.json", default=None,
                     help="dongle with +display: flash this dock scene (the panel's Screen studio JSON, scenes/*.json) into the engine's store, so the dongle boots into it "
                          "with no host, as after `ko1 screen scene FILE --save`. Compiled and validated before anything is flashed; a later save from the host replaces it")
@@ -1168,6 +1242,18 @@ def cmd_install(argv):
     if a.fine_setpoint is not None and not 15 <= a.fine_setpoint <= 50:
         print("--fine-setpoint is limited to 15..50 (d units)", file=sys.stderr)
         return 2
+    channels = None
+    if a.channels is not None:
+        if a.target == "mouse":
+            ap.error("--channels is for the dongle (it chooses the link channels); use install dongle or install all")
+        cs_mod = _import_out("rx_chanset_patch")
+        try:
+            channels = cs_mod.parse_channels(a.channels)
+        except ValueError as e:
+            print(f"--channels: {e}", file=sys.stderr)
+            return 2
+        for w in cs_mod.spacing_warnings(channels):
+            print(f"--channels warning: {w} (a retry can land in the same Wi-Fi channel)")
     if a.servo == "off" and a.target == "mouse":
         ap.error("--servo is for the dongle; use install dongle or install all")
     if a.irq_level is not None and a.target == "dongle":
@@ -1205,7 +1291,7 @@ def cmd_install(argv):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
-                              scene=a.scene if name == "dongle" else None):
+                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
@@ -1330,6 +1416,9 @@ def main(argv=None):
     if cmd == "soak":
         import ko1_soak
         return ko1_soak.main(rest) or 0
+    if cmd == "link":
+        import ko1_linkview
+        return ko1_linkview.main(rest) or 0
     if cmd == "screen":
         import ko1_screen
         return ko1_screen.main(rest) or 0

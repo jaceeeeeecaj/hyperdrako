@@ -34,7 +34,7 @@ import ko1_flash  # noqa: E402
 HEAD = bytes.fromhex("1fb50f4a0021d2f890340e4843f02003c2f89034")   # push {r0-r4, lr}; ldr r2, =LRCCONF; movs r1, #0; ldr.w r3, [r2, #0x490]; ldr r0, =hfxo; orr r3, #0x20; str.w ...
 LRCCONF = 0x5301E000
 FLL_OPTIONS = bytes.fromhex("204e00001e000200")                   # {20000 ppm, open loop}, {30 ppm, bypass}
-PAGE_END = 0x0E0C9000
+PAGE_END = 0x0E0DE000                               # rx_relink_patch.PAGE_END: the proven dongle code end (plan/19 T0a)
 
 
 def bl_target(hw1, hw2, addr):

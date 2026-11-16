@@ -26,6 +26,7 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "out")]
 import sof_servo_model as sm  # noqa: E402
 
+VEC44_SHIM, VEC40_SHIM = 0x0E0B4AB0, 0x0E0B4AE4      # the dongle's direct-interrupt shims (they call the radio / slot-timer interrupt through a literal)
 BLOCK = {"mouse": (0x0E086AB4, 0x23000C58, 0x2BCC), "dongle": (sm.FLASH_BLOCK, sm.RAM_BLOCK, sm.BLOCK_LEN)}
 RSTATE = 0x2300B20E
 TIMER020, TIMER_REPORT = 0x53028000, 0x5F9A2000
@@ -289,6 +290,24 @@ def dongle_rows(path):
     d.end(g, sm.Frame(timer=110))
     cnt.on = False
     rows["frame received: radio interrupt"] = cnt.result()
+    # the same through the vector shims, so a wrapper on a shim's literal (out/rx_linkstat_patch.py) is counted: a frame (vector 44), then a slot end
+    # with no frame in it (vector 40, TIMER020 COMPARE[2], slot state 4)
+    d2 = sm.DongleCode(path)
+    c2 = Count(d2.uc, ((fl, fl + n),))
+    d2.end(sm.Dongle(sof=sm.Sof(state=3, cur=60, prev=185)), sm.Frame(timer=110), entry=VEC44_SHIM)      # warm-up, not counted (one-time set-up of a wrapper)
+    c2.on = True
+    d2.end(sm.Dongle(sof=sm.Sof(state=3, cur=60, prev=185)), sm.Frame(timer=110), entry=VEC44_SHIM)
+    c2.on = False
+    rows["frame received: via vector 44"] = c2.result()
+    d2.w(0x53028148, 1), d2.b(0x23006E18 + 0x189, 4)
+    c2.reset(), setattr(c2, "on", True)
+    err = None
+    try:
+        d2.call(VEC40_SHIM, count=20000)
+    except Exception as x:  # noqa: BLE001
+        err = str(x)
+    c2.on = False
+    rows["slot end, no frame: via vector 40"] = c2.result((), err)
     s = sm.Sof(state=3, cur=60, prev=185)
     cnt.reset(), setattr(cnt, "on", True)
     d.sof(s, 70, interval=250)

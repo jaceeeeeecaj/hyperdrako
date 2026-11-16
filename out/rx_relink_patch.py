@@ -33,7 +33,10 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "work")]
 import ko1_flash  # noqa: E402
 
-IMAGE_BASE, STOCK_LEN, PAGE_END = 0x0E0B1000, 94212, 0x0E0C9000
+IMAGE_BASE, STOCK_LEN = 0x0E0B1000, 94212
+OLD_PAGE_END = 0x0E0C9000                           # the end of the 4 KiB page the stock image ends in: every dongle pass's limit until 2026-11-15
+PAGE_END = 0x0E0DE000                               # the proven code end (M 2026-11-15, rxspaceprobe: markers written and run up to 0x0E0DE020); one limit for
+                                                    # every dongle post-pass (plan/19 T0a). Past it the flash is erased to 0x0E0E2000 but unproven
 RAM_DELTA = 0x14F3C2E4
 BLOCK_FLASH, BLOCK_RAM, BLOCK_LEN = 0x0E0C44BC, 0x230007A0, 0x3B48
 VENEER_OP = bytes.fromhex("5ff800f0")              # ldr.w pc, [pc, #-0]

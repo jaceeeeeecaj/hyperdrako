@@ -351,6 +351,35 @@ DONGLE = {
                            "nine mutations caught. Not run on hardware.",
                            "U: whether the application core forwards all 16 request bytes. The tag is the last byte, so a shortened request shows as a tag "
                            "mismatch, never as a wrong answer. An access the system controller refuses may reset the dongle (the script puts such steps last)."]),
+    "linkstat": dict(title="Link counters (dongle)", group="Radio", status="experimental", family="dongle", kind="live",
+                     what="Link telemetry on the dongle's radio core (plan/19 T2): every received frame per channel of the hop set (good, CRC error, address "
+                          "mismatch, RSSI of good frames: mean / best / worst, RSSI of bad ones), per slot phase mod 16 (good, bad, empty slots), hops, slot "
+                          "ends and the longest run of empty slots. Read with `ko1 link live` / `ko1 link once` (group 6 cmd 0x75). Wrappers on the radio and "
+                          "slot-timer shims' literals, no stock code edited; the per-frame work runs after the stock interrupt has prepared the ACK.",
+                     cost={"radio interrupt": "+27 instructions before the stock interrupt (a snapshot), +83 in all per frame", "slot timer": "+30 per slot end",
+                           "RAM": "256 bytes at 0x23028080"},
+                     notes=["Emulation: the real wrappers against a byte-exact model on random frame / miss / CRC / hop sequences, the stock interrupt replaced by "
+                            "a stand-in that scrambles the radio registers; 15 mutations caught; an end-to-end test through the real command stub.",
+                            "Hardware (2026-11-16, plan/19 §10/§11): 0.006 % frame errors, RSSI about -40 dBm, 127..278 hops/s from silent slots."]),
+    "chanset": dict(title="Link channels by setting (dongle)", group="Radio", status="experimental", family="dongle", kind="live",
+                    what="The 5 link channels the dongle sends the mouse at link-up, by setting instead of the pairing-address set (plan/20 H2, §6c). The stock "
+                         "generator runs unchanged first; its set is then replaced by the set built in (`ko1 install dongle ... --channels F1,..,F5`) or the "
+                         "run-time override (`ko1 link channels set F1,..,F5`, kept in RAM until the dongle loses power; `clear` goes back), or ONE channel "
+                         "(`set 2478`, `--channels 2478`: all five entries the same, so every hop lands on it and the link never switches), if the dongle finds "
+                         "it valid (2402..2480 MHz, more than 2 MHz from the active search pair), else the stock set stays. The mouse takes whatever set the "
+                         "connect reply carries, so this is dongle-only; stock hopping (on silence) is unchanged. A new set takes effect at the next link-up "
+                         "(mouse off and on). `ko1 link channels` shows the set in use and what happened at the last link-up.",
+                    cost={"per frame / slot": "+0", "link-up": "~23..192 instructions once per link-up", "RAM": "16 bytes at 0x23028180"},
+                    notes=["Emulation: the real generator through the patched entry against the stock image as reference (table, the generator's own side "
+                           "effects, r4..r11), random seeds, search pairs, modes and override RAM; the command (read / set / clear / bad op); 10 mutations "
+                           "caught; an end-to-end set -> link-up -> clear -> refused test through the real stub. Not run on hardware.",
+                           "U: that the application core forwards the request's channel bytes ([7..12)); `ko1 link channels set` reads the override back, so a "
+                           "short request shows as a wrong read-back, never as a silent change."]),
+    "rxspaceprobe": dict(title="Code space probe (dongle)", group="Diagnostics", status="diagnostic", family="dongle", kind="fixed",
+                         what="Marker functions written at 0x0E0C9000 .. 0x0E0DE000 and called by group 6 cmd 0x74 (`ko1 cfg rxspaceprobe`), to prove how far the "
+                              "radio core's flash is usable for code. The last radio-core post-pass (its markers end the image).",
+                         cost={"per frame / report": "+0", "RAM": "none"},
+                         notes=["Hardware (2026-11-15): all five markers written and executed: code usable to at least 0x0E0DE020 (86 KB past the old limit)."]),
     "display": dict(title="Dock display + host API", group="Screen", status="experimental", family="dongle", kind="fixed",
                     what="The dock screen as a host-driven display. The dongle keeps its own watch face; the host can push pictures, text or a host-rendered "
                          "face (`ko1 screen push | text | clock`, or ko1_screen.Display / Canvas from Python), or a SCENE: a small program (ko1_scene JSON -> bytecode: "
