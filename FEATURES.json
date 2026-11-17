@@ -1466,7 +1466,7 @@
      "status": "experimental",
      "family": "dongle",
      "kind": "live",
-     "what": "The 5 link channels the dongle sends the mouse at link-up, by setting instead of the pairing-address set (plan/20 H2, \u00a76c). The stock generator runs unchanged first; its set is then replaced by the set built in (`ko1 install dongle ... --channels F1,..,F5`) or the run-time override (`ko1 link channels set F1,..,F5`, kept in RAM until the dongle loses power; `clear` goes back), or ONE channel (`set 2478`, `--channels 2478`: all five entries the same, so every hop lands on it and the link never switches), if the dongle finds it valid (2402..2480 MHz, more than 2 MHz from the active search pair), else the stock set stays. The mouse takes whatever set the connect reply carries, so this is dongle-only; stock hopping (on silence) is unchanged. A new set takes effect at the next link-up (mouse off and on). `ko1 link channels` shows the set in use and what happened at the last link-up.",
+     "what": "The 5 link channels the dongle sends the mouse at link-up, by setting instead of the pairing-address set (plan/20 H2, \u00a76c). The stock generator runs unchanged first; its set is then replaced by the set built in (`ko1 install dongle ... --channels F1,..,F5`) or the run-time override (`ko1 link channels set F1,..,F5`, forgotten at every dongle restart (replug, reflash), so a built-in setting always wins after a flash; `clear` goes back), or ONE channel (`set 2478`, `--channels 2478`: all five entries the same, so every hop lands on it and the link never switches), or `--channels auto`: once at power-up (the link start, before the mouse can connect; ~25 ms) the dongle measures 2402..2480 MHz every 2 MHz (4 passes x 8 RSSI samples, radio interrupts masked, the radio's registers restored) and holds the channel whose loudest sample was the quietest, away from its search pair; `ko1 link channels scan` shows the band and the pick. In single mode (one channel) the dongle also skips stock's silent-slot hop step (miss count, index step, the re-tune of its running receiver) once its radio is tuned to the channel. All only if the dongle finds it valid (2402..2480 MHz, more than 2 MHz from the active search pair), else the stock set stays. The mouse takes whatever set the connect reply carries, so this is dongle-only; stock hopping (on silence) is unchanged. A new set takes effect at the next link-up (mouse off and on). `ko1 link channels` shows the set in use and what happened at the last link-up.",
      "selectable": true,
      "in_main_build": false,
      "needs": [],
@@ -1474,9 +1474,11 @@
       "timelog"
      ],
      "cost": {
-      "per frame / slot": "+0",
-      "link-up": "~23..192 instructions once per link-up",
-      "RAM": "16 bytes at 0x23028180"
+      "per frame": "+0",
+      "slot end": "single mode: 30 instructions instead of the hop step; else +13..36 in front of it",
+      "link-up": "~30..210 instructions once per link-up",
+      "power-up (auto)": "~25 ms scan once, before the link starts",
+      "RAM": "16 bytes at 0x23028180, 136 at 0x23028200 (the scan)"
      },
      "options": {},
      "settings": [],

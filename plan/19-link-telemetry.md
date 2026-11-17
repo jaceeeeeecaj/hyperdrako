@@ -190,7 +190,7 @@ counters (production candidate), mouse ring (diagnostic), the RAM probes (diagno
 * **Frame ring**, 8 bytes per record: u32 cycles, u8 kind (1 good, 2 CRC error, 3 address error, 4 empty slot end), u8 channel (FREQUENCY & 0x7F),
   u8 RSSI, u8 slot phase | hop index << 4. One record per received frame and per empty slot end: ~8000 records/s at 8 kHz.
 * **Event log**, the same record format, only kinds 2, 3 and "empty run reached N" and "hop": slow enough to cover a whole e2e run.
-* **RAM** (inside the proven 0x23028000..0x2302C000): control 0x23028200 (64 B), event log 0x23028400..0x23029400 (512 records), frame ring
+* **RAM** (inside the proven 0x23028000..0x2302C000): control 0x23028300 (0x23028200..0x23028288 is chanset's scan, plan/20) (64 B), event log 0x23028400..0x23029400 (512 records), frame ring
   0x23029400..0x2302C000 (1408 records, ~0.18 s at 8 kHz). T0b's RAM proof of 0x2302C000..0x23030000 would add 2048 records.
 * **Trigger and freeze**: control = state (0 off, 1 running, 2 triggered: counting down, 3 frozen), trigger kind (manual, empty run >= N, bad frames
   >= N in a row), threshold, post-trigger count (records still written after the trigger, default half the ring), write indexes, trigger index

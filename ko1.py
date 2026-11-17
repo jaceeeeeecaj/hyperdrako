@@ -795,7 +795,8 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
         sys.exit("--channels needs the channel setting in the dongle selection (--dongle-features=+chanset)")
     if plan.get("chanset"):
         rad = build_chanset_variant(rad, channels, skip_tests)
-        what = ", ".join(str(2400 + c) for c in channels) + " MHz" if channels else "stock unless `ko1 link channels set` overrides it"
+        what = ("auto: the quietest channel by a scan at every dongle start, held" if channels == "auto" else ", ".join(str(2400 + c) for c in channels) + " MHz"
+                if channels else "stock unless `ko1 link channels set` overrides it")
         print(f"  dongle radio core with the link channels by setting ({what}; group 6 cmd 0x78): {rad}")
     if plan.get("rxprobe"):
         rad = build_probe_variant(rad, skip_tests)
@@ -1212,7 +1213,7 @@ def cmd_install(argv):
                          "Two bytes of the built image, checked. `ko1 cfg rxservo fine on|off` still switches it until the next power-up (README_rxfine.md)")
     ap.add_argument("--fine-adaptive", action="store_true", help="with --fine-setpoint: adaptive from D instead of static")
     ap.add_argument("--channels", metavar="F1,..,F5", default=None,
-                    help="dongle with +chanset: the 5 link channels built in (MHz, in hop order, e.g. 2404,2428,2452,2476,2440) instead of the pairing-address set, or ONE channel (e.g. 2478): the link then never switches. "
+                    help="dongle with +chanset: the 5 link channels built in (MHz, in hop order, e.g. 2404,2428,2452,2476,2440) instead of the pairing-address set, or ONE channel (e.g. 2478): the link then never switches, or `auto`: the dongle scans the band once at power-up (~25 ms, before the mouse connects) and holds the quietest channel. "
                          "The dongle refuses a set within 2 MHz of its search channels and keeps stock then; `ko1 link channels` reads, tests and overrides it without a reflash (plan/20 §6c)")
     ap.add_argument("--scene", metavar="FILE.json", default=None,
                     help="dongle with +display: flash this dock scene (the panel's Screen studio JSON, scenes/*.json) into the engine's store, so the dongle boots into it "

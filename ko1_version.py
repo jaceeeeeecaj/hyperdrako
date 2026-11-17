@@ -3,8 +3,8 @@
 VERSION holds the release number, SemVer, changed by hand when a release is cut (CHANGELOG.md says what changed):
   MAJOR  something that worked stops working: a ko1 command or flag removed or changed, a patch dropped, the dock engine's message or store format,
          the display relay protocol, the config layout on the mouse
-  MINOR  new features, patches, options or commands
-  PATCH  fixes
+  MINOR  a milestone: the recommended daily build changes (a patch promoted to it or dropped from it), or, below 1.0, a break
+  PATCH  every other release: fixes, and new experimental or diagnostic patches, options, commands and tools
 Below 1.0 everything is experimental, and a MINOR may still break things (the changelog says so when it does).
 
 The full version also says where this copy came from (PEP 440 local part):

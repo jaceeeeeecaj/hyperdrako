@@ -2,8 +2,10 @@
 
 hyperdrako's versions: `VERSION` (SemVer), `ko1 version` prints the full one (with the git commit). The rules are in `ko1_version.py`:
 MAJOR when something that worked stops working (a command or flag, a patch, the dock engine's message or store format, the display relay
-protocol, the settings layout on the mouse), MINOR for new features, patches, options or commands, PATCH for fixes. Below 1.0 everything is
-experimental and a MINOR may still break things; the entry says so when it does.
+protocol, the settings layout on the mouse). MINOR for a milestone: the recommended daily build changes (a patch promoted to it or dropped from
+it), or, below 1.0, a break. PATCH for every other release: fixes, and new experimental or diagnostic patches, options, commands and tools
+(scheme since 0.3.1; 0.1.0..0.3.0 bumped MINOR for every new feature). Below 1.0 everything is experimental and a MINOR may still break
+things; the entry says so when it does.
 
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
@@ -11,6 +13,39 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 ## Unreleased
 
 Nothing yet.
+
+## 0.3.1 (2026-11-17)
+
+Link telemetry and channel choice on the dongle (a PATCH release: new experimental and diagnostic patches; the daily build is unchanged and
+nothing that worked stops working).
+
+- Dongle: `linkstat`, link counters on the radio core: per channel of the hop set the good frames, CRC and address errors, and RSSI (mean,
+  best, worst, and of bad frames); per slot phase the good, bad and empty slots; hops, slot ends and empty runs. Read with `ko1 link live`
+  (a refreshing table, `--log` to JSON lines) and `ko1 link once`. Run on hardware: 0.006 % frame errors at about -40 dBm, and 127..278 hops/s
+  coming from silent slots, not from losses.
+- Dongle: `chanset`, the link channels by setting (dongle only: the mouse takes whatever set the dongle sends at link-up):
+  - `--channels F1,..,F5`: your own 5 channels;
+  - `--channels F` (single mode): one channel and no switching. Once the radio is on the channel, the dongle also skips stock's silent-slot
+    hop step;
+  - `--channels auto`: at every dongle start (~25 ms, before the link) a scan of 2402..2480 MHz picks the quietest channel and holds it;
+  - at run time, `ko1 link channels` (show / `set` / `clear`), `ko1 link channels scan` (the band as the dongle heard it, and the pick) and
+    `ko1 link channels switch F` (move a running link now and measure the outage, with `linkstat`).
+
+  The override set at run time is forgotten at every dongle restart, so a built-in setting wins after a flash. A set within 2 MHz of the
+  dongle's search channels is refused, and stock is kept.
+
+  Run on hardware: a single channel at 2478 MHz (0 errors in 20,600 frames, 0 hops/s), and the auto scan (real readings, a sensible pick).
+- Dongle (fix, before any release): the first single-mode version left the dongle on its search channel after a connect, so the mouse never
+  linked (hardware, 2026-11-16). The skip now needs the radio itself tuned to the channel. A connect-sequence check reproduces the failure on
+  the old version and passes on the fix. The fixed version is not yet run on hardware.
+- Dongle: radio-core flash for patches proven usable to 0x0E0DE020, 86 KB more than before (`rxspaceprobe`, diagnostic, run on hardware). Every
+  dongle post-pass now uses that space.
+- Feature catalog: `linkstat`, `rxspaceprobe` and `chanset` listed (FEATURES.md / .json); the catalog test passes again.
+- Notes: `plan/19-link-telemetry.md` (the observability plan and the first readings), `plan/20-hop-protocol.md` (the channel and hop design:
+  sticky single channel first), `out/analysis/link_telemetry.md` and `out/analysis/hop_static.md` (the stock hop rules read from the code:
+  the pairing-address channel generator, the downlink, the idle slot, the re-tune).
+- Known, not fixed here: two display-engine checks fail on the application core in the `display` build, and the test `test_e2e_slow_clean_stream`
+  fails. Both were already present before these changes; `--skip-tests` hides the display ones.
 
 ## 0.3.0 (2026-11-16)
 

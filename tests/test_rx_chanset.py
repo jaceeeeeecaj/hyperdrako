@@ -22,21 +22,26 @@ def base(cs):
     return cs.load(STOCK)
 
 
-@pytest.mark.parametrize("channels", [SET, None])
+@pytest.mark.parametrize("channels", [SET, None, "auto"])
 def test_checks_pass_on_stock(cs, base, channels):
     img, _, _ = cs.build(base, channels)
     F = []
     n, costs = cs.check_image(base, img, F.append, steps=600, channels=channels)
     assert n > 600 and not F, F[:3]
-    assert all(hi <= 200 for _, hi in costs.values())
+    assert all(hi <= 250 for _, hi in costs.values())                                    # once per link-up, never per frame
     assert cs.built_in(img) == channels
 
 
-@pytest.mark.parametrize("mut", ["nostock", "noguard", "range", "pair", "nomagic", "noconf", "copy4", "nostatus", "noclear", "cmdcopy"])
+SCAN_MUTS = ("nopeak", "nosum", "sguard", "tie", "norestore", "nomask", "keepovr", "noauto")
+
+
+@pytest.mark.parametrize("mut", ["nostock", "noguard", "range", "pair", "nomagic", "noconf", "copy4", "nostatus", "noclear", "cmdcopy", "switch4", "nswcount",
+                                 *SCAN_MUTS, "spage", "hsingle4", "hnocur", "hnofreq", "hreloc1", "hreloc2", "hret"])
 def test_every_mutation_is_caught(cs, base, mut):
-    img, _, _ = cs.build(base, SET if mut != "noconf" else None, mut)
+    ch = None if mut == "noconf" else "auto" if mut in SCAN_MUTS else SET
+    img, _, _ = cs.build(base, ch, mut)
     F = []
-    cs.check_image(base, img, F.append, steps=400, exact=False, channels=SET)
+    cs.check_image(base, img, F.append, steps=400, exact=False, channels=ch if mut != "noconf" else SET)
     assert F, f"mutation {mut} not caught"
 
 
@@ -66,6 +71,7 @@ def test_stock_facts(cs, base):
 def test_channel_parsing(cs):
     assert cs.parse_channels("2404,2428,2452,2476,2440") == SET
     assert cs.parse_channels("4,28,52,76,40") == SET
+    assert cs.parse_channels("auto") == "auto" and cs.spacing_warnings("auto") == []
     assert cs.parse_channels("2478") == [78] * 5 and cs.parse_channels("78") == [78] * 5          # single-channel mode
     assert len(cs.spacing_warnings([78] * 5)) == 1 and "single channel" in cs.spacing_warnings([78] * 5)[0]
     for bad in ("2404,2428", "2401,2428,2452,2476,2440", "2404,2404,2452,2476,2440", "2404,2428,2452,2476,2481", "2401", "2481"):
@@ -132,3 +138,78 @@ def test_end_to_end_set_takes_effect_at_link_up(cs, base, tmp_path):
     d.call(cs.GEN_RAM, count=200000)
     s = r.chanset(0)
     assert s["last"] == cs.ST_REFUSED and s["table"] != bad
+
+
+def test_switch_now_moves_the_table_at_once(cs, base, tmp_path):
+    """op 3: the override goes into the hop table without a link-up (the dongle's next stock hop takes it); refused without an override."""
+    import ko1_flash
+    import ko1_cfg as kc
+    import ko1_linkview as lv
+    import sof_servo_model as sm
+    img, _, addrs = cs.build(base, None)
+    p = tmp_path / "cs.hex"
+    ko1_flash.write_hex(str(p), cs.IMAGE_BASE, img)
+    d = sm.DongleCode(str(p))
+    d.uc.mem_write(cs.HOP_TAB, bytes([24, 59, 74, 4, 44]))
+    d.uc.mem_write(cs.OVR, bytes(cs.OVR_LEN))
+    r = lv.Reader(FakeLink(cs, d, addrs["CMD"]))
+    with pytest.raises(kc.CfgError):
+        r.chanset(3)                                                                      # no override: refused, table kept
+    assert list(d.uc.mem_read(cs.HOP_TAB, 5)) == [24, 59, 74, 4, 44]
+    r.chanset(1, [25] * 5)
+    s = r.chanset(3)
+    assert s["table"] == [25] * 5 and d.b(cs.OVR + cs.O_SW) == 1
+
+
+def test_auto_scan_read_back_end_to_end(cs, base, tmp_path):
+    """--channels auto: the scan block (as the scan leaves it) read through the real command stub, decoded and shown; GEN takes the pick."""
+    import ko1_flash
+    import ko1_linkview as lv
+    import sof_servo_model as sm
+    img, _, addrs = cs.build(base, "auto")
+    p = tmp_path / "csa.hex"
+    ko1_flash.write_hex(str(p), cs.IMAGE_BASE, img)
+    d = sm.DongleCode(str(p))
+    d.uc.mem_write(cs.SEARCH, bytes([11, 61, 0, 0]))
+    d.b(cs.SMODE, 0)
+    d.uc.mem_write(cs.OVR, bytes(cs.OVR_LEN))
+    lvl = {f: 100 - (f % 7) for f in range(2, 81, 2)}
+    lvl[26] = 109                                                                         # the quietest
+    blk = cs.scan_model(lambda f, k: lvl[f], [11, 61, 0, 0], 0)
+    d.uc.mem_write(cs.SCAN, blk)
+    r = lv.Reader(FakeLink(cs, d, addrs["CMD"]))
+    sc = r.scan()
+    assert sc["status"] == 0 and sc["best"] == 26 and sc["peak"][12] == 109 and sc["passes"] == cs.NPASS
+    lines = lv.scan_lines(sc)
+    assert "pick: 2426 MHz" in lines[0] and any(line.strip().startswith("2426") and "<- pick" in line for line in lines)
+    d.call(cs.GEN_RAM, count=200000)
+    s = r.chanset(0)
+    assert s["table"] == [26] * 5 and s["last"] == cs.ST_AUTO and s["builtin"] == "auto"
+    assert any("auto" in line for line in lv.chanset_lines(s))
+
+
+def test_single_mode_skips_the_hop_step(cs, base):
+    """--channels F: the dongle's slot-timer interrupt runs as stock except the hop step, which single mode skips (checked against stock)."""
+    img, _, _ = cs.build(base, [78] * 5)
+    F = []
+    import random
+    import sof_servo_model as sm
+    cs.SENTINEL = sm.SENTINEL
+    n, costs = cs.check_hop(base, img, F.append, random.Random(5), steps=800)
+    assert not F and n > 600, F[:2]
+    assert costs["slot end, single"][1] <= 35 and costs["slot end, hop step"][1] <= 40
+
+
+def test_connect_tunes_the_radio_as_stock(cs, base):
+    """Hardware 2026-11-16: the first single-mode version left the dongle on the search channel after a connect (the mouse never linked).
+    The connect scenario must pass on the fix and fail on that version (`hnofreq`)."""
+    import random
+    import sof_servo_model as sm
+    cs.SENTINEL = sm.SENTINEL
+    good, _, _ = cs.build(base, [78] * 5)
+    F = []
+    assert cs.check_connect(base, good, F.append, random.Random(1)) > 20 and not F, F[:1]
+    old, _, _ = cs.build(base, [78] * 5, "hnofreq")
+    F = []
+    cs.check_connect(base, old, F.append, random.Random(1))
+    assert F and "None slot ends" in F[0]

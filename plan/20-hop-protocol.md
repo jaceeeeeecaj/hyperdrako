@@ -45,6 +45,39 @@ clean band C costs nothing (H, to check in S5): the radio already ramps up every
 value costs no time. The adaptive map removes the one weakness of B (a constantly bad channel costs 1/N of slots). The proactive part (section 6)
 keeps the map ahead of the room.
 
+## 3b. Revised choice (user, 2026-11-16): sticky single channel first
+
+The user reported that one fixed channel feels better than stock, and the data agrees: `chanset` at 2478 ran 20,600 frames with 0 errors at about
+-38 dBm and 0.0 hops/s. The user's rule: the link does not switch unless it finds out that it must. **The default becomes "sticky"**: one
+channel, held, moved only on evidence, with hysteresis and a cooldown. Per-slot hopping (§4) stays as the later option for rooms where no single
+channel holds. Stock hop-on-silence is neutralised by the single-channel table (§6c `single`): the index walks, the frequency never changes.
+
+**Evidence (dongle, where the interference is):**
+* errors on the channel: CRC and address errors per frame (linkstat already counts them);
+* the **noise floor on the channel while nobody sends**: an RSSI sample at the end of an empty slot. The dongle's receiver stays on across
+  slots (hop_static.md S5), so this needs no retune. It shows Wi-Fi or USB 3 noise on the channel before it costs frames. That is the proactive part.
+* later, the mouse's own view (sends with no ACK) through the uplink, with the mouse-side patch.
+
+**Rule (constants from physics and standards, §6b, not from the user's room):** a 500 ms window is "bad" when frame errors exceed 1 % or the
+noise floor is above -75 dBm in more than 25 % of the empty-slot samples. Two bad windows in a row trigger a move. At most one move per 10 s; a
+channel moved off is barred for 60 s.
+
+**Where to move:** candidates in the Wi-Fi gaps first: 2402..2403, 2423..2426, 2448..2451, 2473..2480. These lie outside 802.11 channels
+1 / 6 / 11; in the EU, Wi-Fi channel 13 covers 2462..2482, so the top gap is not free there. Then the rest, best noise floor first (a candidate scan,
+H1, ranks them; before it exists, a fixed order alternating low and high band).
+
+**How both ends move:**
+* Stage S1 (dongle only, no mouse change): the dongle puts the new channel into its table, its own next stock hop takes it there, the mouse
+  loses its ACKs, goes through link loss and search, and its connect request gets the new table (0xAD, S1). Cost: one re-link outage per move. It
+  is acceptable only if the outage is short and moves are rare. **The outage is measured first** (`ko1 link channels switch`).
+* Stage S2 (matched pair): a downlink command "move to B at the next N-th slot", sent with the stock sequence-bit handshake (S2, S4: only to a
+  mouse that announced it), so a move costs a slot, not a re-link. Built only if the S1 outage is too long or moves turn out common.
+
+**Built first instead (user, 2026-11-16):** `--channels auto`, a scan at power-up that picks the quietest channel and holds it, with no switching
+at run time. The automatic move (steps 2..4) waits until that build shows whether it is needed.
+**Steps:** (1) `switch` op: the move by hand, and the outage measured. (2) The noise-floor sample + the error windows in linkstat (read-only).
+(3) The automatic rule on the dongle (S1). (4) S2 if (1) says so.
+
 ## 4. The protocol (matched mouse + dongle, feature `hop` on both)
 
 ### 4.1 Shared slot number (SN)
