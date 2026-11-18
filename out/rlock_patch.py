@@ -244,7 +244,7 @@ def _wrgt_me(me):
              "msp:"] + stop + ["msq:", "movs r0, #0", "b.w rep"] + regs + nvic + sstart + ["nme:"])
 
 
-def wrgt(wroff_at, lead_default=LEAD_DEFAULT, me=None):
+def wrgt(wroff_at, lead_default=LEAD_DEFAULT, me=None, nxt=None):
     """GET 0x96, request length 2 (r4 = the packet; reply length in r3), with the lock builds' codes so `ko1 cfg lock` / `lock-lead` work unchanged:
     0xFC on, 0xFB off, 0xFA query ([6] on, [7..8] lead), 0x80 + lead / 4 set the lead (0 = the flash-time default; re-acquires), 0xDE / 0xDF the
     status block (16 bytes each from STATS + 148). With motion-edge (me): 0xD0..0xD4 its block, 0xD8 start, 0xD9 stop. Anything else: the stock reply."""
@@ -259,15 +259,16 @@ def wrgt(wroff_at, lead_default=LEAD_DEFAULT, me=None):
                "lst:", "subs r0, #0xde", f"add.w r1, r5, #{BASE}", "add.w r1, r1, r0, lsl #4", "adds r2, r4, #6", "movs r3, #16",
                "lc:", "ldrb r0, [r1], #1", "strb r0, [r2], #1", "subs r3, #1", "bne.w lc", "movs r3, #16", "pop {r4, r5, r6, pc}",
                "rep:", "strb r0, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}",
-               "stock:", f"bl #{SQUAL_POST:#x}"] + _a("r3", SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
+               "stock:"] + (["pop {r4, r5, r6, lr}", f"b.w #{nxt:#x}"] if nxt else      # (nxt: crashlog's reader, entered as from the GET site)
+                            [f"bl #{SQUAL_POST:#x}"] + _a("r3", SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]))
 
 
-def functions(addrs, broken=None, lead=LEAD_DEFAULT, diag=False, me=None):
+def functions(addrs, broken=None, lead=LEAD_DEFAULT, diag=False, me=None, nxt=None):
     """lead: the flash-time default (option rlock.lead), used while the live setting (STATS + 150) is 0. diag: the entry-delay counters (option rlock.diag).
     me: motion-edge's commands in WRGT (see _wrgt_me)."""
     off = addrs.get("WROF", sp.CAVE)
     return [("WROF", wroff()), ("WRTK", wrtk(addrs.get("WRHO", sp.CAVE), off, broken)), ("WRHO", wrho(broken, lead)), ("WRIQ", wriq(off, broken, diag)),
-            ("WRSP", wrsp(off, broken)), ("WRGT", wrgt(off, lead, me))]
+            ("WRSP", wrsp(off, broken)), ("WRGT", wrgt(off, lead, me, nxt))]
 
 
 def hooks(old, addrs):

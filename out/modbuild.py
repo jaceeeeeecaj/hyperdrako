@@ -1489,7 +1489,8 @@ class Rlock(Module):
 
     def functions(self, ctx, addrs):
         me = (EW_CH, EW_GPIOTE, EW_INTENCLR, _me_mut(ctx), EW_IDLE, ME_P0IN, EW_INTENSET) if "motion-edge" in ctx.on else None
-        return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me)
+        nxt = addrs.get("WCRR", sp.EXT) if "crashlog" in ctx.on else None    # (crashlog without its hang catcher: its reader behind WRGT's stock path)
+        return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me, nxt)
 
     def hooks(self, ctx, addrs):
         H = rl.hooks(ctx.old, addrs)
@@ -2763,8 +2764,9 @@ class CrashLog(Module):
         o = ctx.old
         if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
             sys.exit("crashlog: the GET 0x96 site is not stock")
-        return crl.hooks(o, addrs) + [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
-                                       "CRASHLOG:get96", "GET 0x96 -> WCRR (length 12: the crash record; else clicklog's reader or the stock reply)", False)] \
+        get = [] if "rlock" in ctx.on else [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
+                                               "CRASHLOG:get96", "GET 0x96 -> WCRR (length 12: the crash record; else clicklog's reader or the stock reply)", False)]
+        return crl.hooks(o, addrs) + get \
             + (crl.hang_hooks(o, addrs) if self.hang(ctx) else [])
 
     def check(self, ctx, img, F):
@@ -2808,8 +2810,10 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("clicklog needs click-core (its read tick) and click-irq (the button interrupt and TIMER021)")
     if "clicklog" in on and {"plock", "rlock", "probe", "motion-edge", "pin-poll"} & set(on):
         raise ValueError("clicklog uses STATS + 0..80 (plock, rlock, motion-edge), the GET 0x96 site (probe, plock, rlock) and TIMER021 (pin-poll): select one")
-    if "crashlog" in on and {"plock", "rlock", "probe"} & set(on):
-        raise ValueError("crashlog's reader owns the GET 0x96 site, which plock, rlock and probe own too: select one")
+    if "crashlog" in on and {"plock", "probe"} & set(on):
+        raise ValueError("crashlog's reader owns the GET 0x96 site, which plock and probe own too: select one")
+    if "crashlog" in on and "rlock" in on and (CrashLog().hang(Ctx(stock, on, opts)) or "clicklog" in on):
+        raise ValueError("crashlog with rlock: only the fault catcher (crashlog.hang=0, no clicklog): the hang catcher's RAM is rlock's (STATS + 148..)")
     if "crashlog" in on and CrashLog().hang(Ctx(stock, on, opts)) and "pin-poll" in on:
         raise ValueError("crashlog.hang hooks the driver's tick word, which pin-poll owns: select one, or crashlog.hang=0")
     if "click-irq" in on and "click-core" not in on:

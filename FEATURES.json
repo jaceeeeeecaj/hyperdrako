@@ -784,7 +784,6 @@
       "rx",
       "abslite",
       "plock",
-      "rlock",
       "probe"
      ],
      "cost": {

@@ -14,6 +14,8 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 - Mouse (finding): `rlock` is broken on hardware with pauses / lifts: the wireless link dies after the first one (README_rlock.md). C, the
   daily selection + live-delta, works with lifts, so eager-wake request + live-delta (no skip) is the build to use.
+- Mouse: `crashlog` with `rlock` (fault catcher only, `crashlog.hang=0`): rlock's GET 0x96 handler passes every request it does not answer to
+  crashlog's reader, so `ko1 cfg crash` works on an rlock build. For finding the rlock crash.
 - Flasher: `ko1 fw flash --fast` (experimental): 0.3 ms per packet instead of 1 ms and shorter bootloader waits; every packet is still
   acknowledged and the whole image verified. Prints the time of erase + program + verify.
 

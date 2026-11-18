@@ -305,7 +305,7 @@ Needs: nothing. Conflicts: lock, db, track, click, rx, abslite.
 
 The stock firmware halts for ever on any fatal error (HardFault, bus / usage fault, kernel oops or panic): the mouse stops until its power is cut, and nothing says why. This module replaces that halt: it writes a 48-byte record (reason, faulting PC, LR and xPSR from the exception frame, CFSR, HFSR, MMFAR, BFAR, the current thread, a crash count, a checksum) to MRAM through the firmware's own storage write, then resets the mouse. The record survives the reset and a power cycle; `ko1 cfg crash` reads it, `ko1 cfg crash --clear` erases it.
 
-Needs: nothing. Conflicts: lock, db, track, click, rx, abslite, plock, rlock, probe.
+Needs: nothing. Conflicts: lock, db, track, click, rx, abslite, plock, probe.
 
 * option `crashlog.hang`: 0 (off, the default) or 100..10000 ms: EXPERIMENTAL hang catcher (the first version gave false hangs, see notes): a CPU that is never idle for this long (a loop or an interrupt storm, which never reaches the fault handler) is recorded (reason 100: the interrupted PC, the active interrupts) and the mouse reset
 
