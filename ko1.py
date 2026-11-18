@@ -1050,8 +1050,10 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             outs[0] = build_clock_variant(outs[0], clock)
             print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
         on_ = set((selection or {}).get("on") or ())
-        direct = "rlock" in on_ or (getattr(selection.get("plan") or {}, "get", lambda *_: None)("options") or {}).get("eager-wake.mode") == "direct" \
-            or "eager-wake.mode=direct" in " ".join(sys.argv)
+        _ewm = (getattr(selection.get("plan") or {}, "get", lambda *_: None)("options") or {}).get("eager-wake.mode")
+        _argv = " ".join(sys.argv)
+        _req = _ewm == "request" or "eager-wake.mode=request" in _argv or "eager-wake.mode request" in _argv
+        direct = ("rlock" in on_ and not _req) or _ewm == "direct" or "eager-wake.mode=direct" in _argv or "eager-wake.mode direct" in _argv
         if not rc and "eager-wake" in on_ and direct and irq_level != 4:      # (only the old direct call reads from IRQ 105)
             sys.exit("eager-wake starts a sensor read from the GPIO interrupt (IRQ 105, hardware level 4): the read chain must be at the same level, so it can "
                      "neither preempt nor be preempted mid-read. Add --irq-level 4, or drop eager-wake")

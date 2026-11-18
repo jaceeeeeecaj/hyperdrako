@@ -10,6 +10,15 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.4.4 (2026-11-18)
+
+- Mouse: `eager-wake.mode=request` works with `rlock` (needs `live-delta`; excludes `motion-edge`). The read stays locked to the radio slot
+  (rlock, TIMER021); a MOTION edge after a pause pends rlock's own read interrupt (IRQ 41) and WERQ, in front of rlock's handler, does one extra
+  read there (TIMER021 untouched, so the lock is untouched). Only while locked, never within 50 us after a read or 20 us before the next.
+  Checked on the real code against models (WEWV on TIMER021, WERQ in every request / event / driver / lock state), every eager-wake and rlock
+  mutation caught or n/a, the ledger gate passes. Before: rlock + eager-wake could only run the old direct mode, which hangs the mouse.
+- `ko1 install`: rlock + eager-wake request no longer asks for `--irq-level 4` (only the direct mode reads from the GPIO interrupt).
+
 ## 0.4.3 (2026-11-18)
 
 - Mouse: `eager-wake.mode=request` together with `live-delta` drops the skip-next-read. With live-delta a frame carries the motion not yet

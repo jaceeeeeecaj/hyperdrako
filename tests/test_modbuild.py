@@ -43,6 +43,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("path", "eager-wake"), {}), (("path", "eager-wake"), {"eager-wake.idle": "3"}),
                                      (("path", "eager-wake"), {"eager-wake.mode": "request", "eager-wake.idle-ms": "10"}),
                                      (("path", "eager-wake", "live-delta"), {"eager-wake.mode": "request"}),
+                                     (("rlock", "path", "eager-wake", "live-delta"), {"eager-wake.mode": "request"}),
                                      (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
                                      (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"}),
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),

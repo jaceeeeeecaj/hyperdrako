@@ -23,3 +23,6 @@ Reading (M for the numbers, H for the causes):
 
 Next: (a) shift A/B, live; (b) dongle = current build + linkstat + chainstat (visibility, one flash); (c) mouse rlock + live-delta + eager-wake
 request on TIMER021.
+
+Built 2026-11-18 (0.4.4): (c), eager-wake request on rlock (WERQ on vector 41, WEWV captures TIMER021 into CC5). The daily selection with it
+cannot keep crashlog / clicklog (both own the GET 0x96 reader that rlock owns).

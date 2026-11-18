@@ -597,7 +597,7 @@ def check_misc(img, addrs, F, rng, lead_default=LEAD_DEFAULT):
                       f"state diff { {x: (g[x], m[x]) for x in g if g[x] != m[x]} } {e.stray[:2]} {e.faults[:1]}")
                 n += 1
     o = lambda a, k: bytes(img[a - IMAGE_BASE:a - IMAGE_BASE + k])
-    for a, new, what in ((ISR_TICK_SITE, sp.assemble([f"bl #{addrs['WRTK']:#x}"], ISR_TICK_SITE), "the tick call"), (VECTOR, struct.pack("<I", addrs["WRIQ"] | 1), "vector 41"),
+    for a, new, what in ((ISR_TICK_SITE, sp.assemble([f"bl #{addrs['WRTK']:#x}"], ISR_TICK_SITE), "the tick call"), (VECTOR, struct.pack("<I", addrs.get("WERQ", addrs["WRIQ"]) | 1), "vector 41"),   # (eager-wake request: WERQ, then WRIQ)
                          (STOP_FN, sp.assemble([f"b.w #{addrs['WRSP']:#x}"], STOP_FN), "the stop function"),
                          (GET_SITE, sp.assemble([f"bl #{addrs['WRGT']:#x}", f"b #{REPLY_DONE:#x}"], GET_SITE), "GET 0x96")):
         if o(a, len(new)) != new:
