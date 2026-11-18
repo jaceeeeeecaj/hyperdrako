@@ -21,7 +21,7 @@ reports a press about 0.5 ms after NO closes, and a release a few ms after NO op
 | Mode | Press is reported when | Release is reported when |
 |---|---|---|
 | `stock` (default) | exactly as before (stock engine and the DB build's debounce) | as before |
-| `fast` | NC has been open for 300 us, rounded up to whole report ticks (3 ticks at 8 kHz, 2 at 4 kHz, 1 at 2 kHz and below) | NC has been closed for the same time |
+| `fast` | NC has been open for `click-irq.fast-us` (default 300 us, timed from the NC edge by TIMER021; **0 = no filter**: at the first opening). Without click-irq: 300 us rounded up to whole report ticks (3 ticks at 8 kHz, 2 at 4 kHz, 1 at 2 kHz and below) | at the NC edge for a press that reached NO; otherwise NC closed for (ticks per ms / 4) + 1 ticks (with `fastguard` also for a shallow press) |
 | `safe` | NC is open **and** NO is closed | NC is closed **and** NO is open |
 
 * `safe` is a latch: anything else keeps the state. A bounce on one contact cannot make a second click, a partial press that never

@@ -50,7 +50,7 @@ CKE = 96 + sp.CK_EDGE
 PIN_NC = (8, 64 + 10)                                        # absolute pin numbers (port * 32 + pin): left NC P0.08, right NC P2.10
 PIN_NO = (5, 64 + 9)                                         # left NO P0.05, right NO P2.09
 POL_TOGGLE, MODE_EVENT = 3, 1
-FAST_DEFAULT, FAST_MIN, FAST_MAX = 300, 50, 2000
+FAST_DEFAULT, FAST_MIN, FAST_MAX = 300, 0, 2000             # 0 = no filter: the press at the NC edge itself (WCIQ runs the core, no compare)
 
 BROKEN = ("noclr", "nochain", "noedge", "nopend", "rising", "nocap", "nosave", "nocancel", "noown")
 
@@ -92,10 +92,14 @@ def wciq(act, fast, nxt, a_wcia, a_wckr, T, br=None, a_wclg=None):
               f"ldrb r0, [r4, #{FLG}]", f"tst r0, #{F_TIMER}", f"beq.w ci_f{b}"]
         L += _a("r3", sp.CK_PINS[b][0] + 0xC) + ["ldr r3, [r3]", f"ubfx r3, r3, #{sp.CK_PINS[b][1]}, #1",
               f"ldrb r1, [r4, #{CKS + b}]", "cmp r1, #0", f"bne.w ci_c{b}", "cmp r3, #1", f"bne.w ci_c{b}"]
-        L += _a("r7", T021) + ([] if br == "nocap" else ["movs r1, #1", "str r1, [r7, #0x48]"]) + [
-              "ldr.w r1, [r7, #0x548]", f"addw r1, r1, #{T}", f"str.w r1, [r7, #{0x540 + 4 * b:#x}]",
-              "movs r1, #0", f"str.w r1, [r7, #{0x140 + 4 * b:#x}]", f"orr r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]", f"b.w ci_f{b}",
-              f"ci_c{b}:"] + ([] if br == "nocancel" else [f"bic r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]"]) + [f"ci_f{b}:"]
+        if T == 0:                                           # fast-us 0, no filter: the press now, from this interrupt (as WCTQ would at the compare)
+            L += [f"movs r1, #{2 + b}", f"strb r1, [r4, #{CKE}]", f"bl #{a_wckr:#x}", "movs r1, #0", f"strb r1, [r4, #{CKE}]", f"b.w ci_f{b}", f"ci_c{b}:"]
+        else:
+            L += _a("r7", T021) + ([] if br == "nocap" else ["movs r1, #1", "str r1, [r7, #0x48]"]) + [
+                  "ldr.w r1, [r7, #0x548]", f"addw r1, r1, #{T}", f"str.w r1, [r7, #{0x540 + 4 * b:#x}]",
+                  "movs r1, #0", f"str.w r1, [r7, #{0x140 + 4 * b:#x}]", f"orr r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]", f"b.w ci_f{b}",
+                  f"ci_c{b}:"]
+        L += ([] if br == "nocancel" else [f"bic r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]"]) + [f"ci_f{b}:"]
     edge = [] if br == "noedge" else ["movs r0, #1", f"strb r0, [r4, #{CKE}]"]
     L += ["cmp r6, #0", "beq.w ci_x"] + edge + [f"bl #{a_wckr:#x}", "movs r0, #0", f"strb r0, [r4, #{CKE}]", "ci_x:"]
     if br == "nosave":
@@ -182,8 +186,10 @@ def model_wcia(act, fast, alloc, cfgs):
 
 
 def model_wciq(act, fast, st, T, now):
-    """st: dict(flags, no[2], nc[2], evt[8], ncl[2] (NC level), cks[2]). -> (events after, core run, CC writes {b: v}, flags after)."""
+    """st: dict(flags, no[2], nc[2], evt[8], ncl[2] (NC level), cks[2]). -> (events after, core runs [edge flag, in order], CC writes {b: v}, flags after).
+    T = 0: no compare; the fast press runs the core at once (edge 2 + b), before the NO channels' run (edge 1)."""
     evt, run, cc, flags, no, nc = list(st["evt"]), False, {}, st["flags"], list(st["no"]), list(st["nc"])
+    runs = []
     cfg = st.get("cfg", [0] * 8)
     for b in act:
         c = no[b] - 1
@@ -204,10 +210,13 @@ def model_wciq(act, fast, st, T, now):
         if not evt[c] or not flags & F_TIMER:
             continue
         if st["cks"][b] == 0 and st["ncl"][b] == 1:
-            cc[b], flags = (now + T) & 0xFFFFFFFF, flags | (F_PEND << b)
+            if T == 0:
+                runs.append(2 + b)
+            else:
+                cc[b], flags = (now + T) & 0xFFFFFFFF, flags | (F_PEND << b)
         else:
             flags &= ~(F_PEND << b)
-    return evt, run, cc, flags, no, nc
+    return evt, runs + ([1] if run else []), cc, flags, no, nc
 
 
 def model_core_timed(modes, edge, pins, cks, guard=False):
@@ -402,14 +411,14 @@ def check(img, addrs, F, modes, T, eager_next=None, solo=False, guard=False, log
             e.b(T021 + 0x540 + 4 * b, cc_old[b], 4)
         regs = {f"r{i}": rng.getrandbits(32) for i in range(4, 12)}
         e.run(addrs["WCIQ"], dict(regs, r0=addrs["WCIQ"] | 1))
-        evt, run, cc, fl, no_w, nc_w = model_wciq(act, fast, st, T, e.now)
+        evt, runs, cc, fl, no_w, nc_w = model_wciq(act, fast, st, T, e.now)
         n += 1
         bad = []
         got_evt = [e.b(GPIOTE + G_EVT + 4 * c, None, 4) for c in range(8)]
         if got_evt != evt:
             bad.append(f"events {got_evt} want {evt}")
-        if [c[0] for c in e.core] != ([1] if run else []):
-            bad.append(f"core runs (edge flag) {[c[0] for c in e.core]} want {[1] if run else []}")
+        if [c[0] for c in e.core] != runs:
+            bad.append(f"core runs (edge flag) {[c[0] for c in e.core]} want {runs}")
         if e.b(sp.STATS + CKE) != 0:
             bad.append("edge flag left set")
         got_cc = {b: e.b(T021 + 0x540 + 4 * b, None, 4) for b in (0, 1) if e.b(T021 + 0x540 + 4 * b, None, 4) != cc_old[b]}

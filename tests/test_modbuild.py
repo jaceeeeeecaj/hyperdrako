@@ -44,6 +44,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
                                      (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"}),
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
+                                     (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-core.relfbf": "4", "click-irq.fast-us": "0"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast"}),
                                      (("btn-resync",), {}), (("click-core", "btn-resync"), {"click-core.relfb": "5"}),
                                      (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfb": "4"}),
@@ -172,7 +173,7 @@ def test_click_irq_options_and_conflicts(mb, stock):
     """click-irq needs click-core; fast-us is checked; with a fast button TIMER021 users are refused, with safe buttons they are not."""
     with pytest.raises(ValueError):
         mb.compose(stock, ("click-irq",))
-    for bad in ("49", "2001", "x"):
+    for bad in ("-1", "2001", "x"):
         with pytest.raises(ValueError):
             mb.compose(stock, ("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": bad})
     with pytest.raises(ValueError):
@@ -180,6 +181,7 @@ def test_click_irq_options_and_conflicts(mb, stock):
     img, _, addrs = mb.compose(stock, ("click-core", "click-irq", "probe"))           # safe buttons: no timer, so the probe may stay
     assert "WCTQ" not in addrs and addrs["WCIQ"] >= mb.sp.EXT
     assert mb.compose(stock, ("click-core", "click-irq"), {"click-irq.fast-us": "300"})[0] == mb.compose(stock, ("click-core", "click-irq"))[0]
+    assert mb.filter_ticks(32, 0) == (1, 9) and mb.filter_ticks(32, None) == (9, 9) and mb.filter_ticks(32, 800) == (27, 9)   # 0 = no filter, None = no click-irq
 
 
 def test_relfb_option(mb, stock):

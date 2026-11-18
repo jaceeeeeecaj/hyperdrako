@@ -15,6 +15,8 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 - `ko1 install` / `ko1 features`: one flag per feature (`--click-core --click-core.left fast --click-irq.fast-us=800 --no-eager-wake --dongle.xtal`),
   values with a space or `=`; translated to the comma lists, which still work (mixing both for one device is refused). Same image as the comma
   form (checked byte for byte apart from the manifest build time).
+- Mouse: `click-irq.fast-us=0` = no filter: a fast press at the first opening of the top contact, run from the button interrupt (no timer); the
+  read-tick fallback presses on its first tick. Every top-contact flicker becomes a click (your recordings: 15 in 10 s of spam clicking).
 - `ko1 cfg clicklog compare` (fix): clicks are paired with the PC's by time, not by position (a top-contact flicker shifted every later pair and
   showed as "shallow clicks held 70 ms"); flickers are counted apart, missing and extra clicks named; the PC capture runs until the contact log
   is drained.

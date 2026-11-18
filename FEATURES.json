@@ -913,7 +913,7 @@
       "read, slot, radio": "+0"
      },
      "options": {
-      "click-irq.fast-us": "50..2000 us (default 300): fast mode, how long the top contact must stay open"
+      "click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)"
      },
      "settings": [],
      "commands": [],

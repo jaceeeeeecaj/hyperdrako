@@ -1260,17 +1260,21 @@ OWN_REC = (5, 6)
 PIN_CNF_OFF = 0x80                                     # PIN_CNF[p] at port + 0x80 + 4p (pin-scan build, run on the mouse); 0x2 reset = disconnected, 0xC = connected + pull-up
 CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
 def fast_us(ctx):
-    """click-irq's fast-us when it times a fast button in this selection, else 0 (the tick filter keeps its stock-like (ticks per ms >> 2) + 1)."""
+    """click-irq's fast-us when it times a fast button in this selection (0 = no filter), else None (the tick filter keeps its stock-like
+    (ticks per ms >> 2) + 1)."""
     if "click-irq" in ctx.on and 1 in ClickCore().modes(ctx):
         return ClickIrq().us(ctx)
-    return 0
+    return None
 
 
 def filter_ticks(tpms, fus):
     """The fast tick filter's lengths in read ticks, (press, release), as the core computes them: with click-irq the press needs fast-us
-    ((ticks per ms * fast-us >> 10) + 2), the release keeps the short (ticks per ms >> 2) + 1 (the latch / edge releases it at once anyway)."""
+    ((ticks per ms * fast-us >> 10) + 2; fast-us 0 = no filter: the first tick that sees NC open), the release keeps the short
+    (ticks per ms >> 2) + 1 (the latch / edge releases it at once anyway). fus None: no click-irq timing, both short."""
     short = (tpms >> 2) + 1
-    return (((tpms * fus) >> 10) + 2, short) if fus else (short, short)
+    if fus is None:
+        return (short, short)
+    return ((((tpms * fus) >> 10) + 2) if fus else 1, short)
 
 
 RFF_SEEN, RFF_HOLD = 0x80, 0x40                       # click-core.relfbf: bits of the same byte (fast buttons); bits 0..5 the count
@@ -1382,7 +1386,7 @@ class ClickCore(Module):
         solo = "anti-slam" in ctx.on            # anti-slam's pair veto acts when both buttons move: its own check covers that against its reference model
         rf, rff, g = self.relfb(ctx), self.relfbf(ctx), self.fguard(ctx)
         fus = fast_us(ctx)
-        n = sp.click_cases(img, F, CKB, modes, solo=solo) if not (rf or rff or g or fus) else rf_check(img, ctx.addrs, F, modes[0], rf, rff, "click-irq" in ctx.on, g, fus)
+        n = sp.click_cases(img, F, CKB, modes, solo=solo) if not (rf or rff or g or fus is not None) else rf_check(img, ctx.addrs, F, modes[0], rf, rff, "click-irq" in ctx.on, g, fus)
         n += sp.click_hook_cases(ctx.stock, img, F, CKB, modes)
         own = [k for k, m in enumerate(modes[0]) if m in (1, 2)]
         if not g:                               # (with fastguard a fast button's edge rule differs from that model: rf_check runs the edges against fast_model)
@@ -1552,7 +1556,7 @@ def fast_model(state, c, rfb, nc, no, edge, b, L, N, ctimer, G=False):
     return (nc, 0, rfb) if c >= (lr if state == 1 else lp) else (state, c, rfb)
 
 
-def rf_check(img, addrs, F, modes, relfb, relfbf=0, ctimer=False, G=False, fus=0):
+def rf_check(img, addrs, F, modes, relfb, relfbf=0, ctimer=False, G=False, fus=None):
     """The real core, run once per read tick (and now and then as an edge), on random contact traces for each safe button with the other one at rest,
     against rf_model: states, counts and reports (pressed / released, button 2 / 3)."""
     import random
@@ -1673,7 +1677,7 @@ def _a(r, a):
     return [f"movw {r}, #{a & 0xFFFF:#x}", f"movt {r}, #{a >> 16:#x}"]
 
 
-def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0, relmut=None, relfbf=0, fguard=False, fus=0):
+def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0, relmut=None, relfbf=0, fguard=False, fus=None):
     """The click core specialised for the modes fixed at flash time (out/stats_patch.py's _click_core is the live original): no flags byte, no mode decoding,
     no code for a stock button, the fast filter length (ticks per ms >> 2) + 1 without a division (= the original's (3 t + 9) / 10 for t = 1, 2, 4, 8, the
     only rates set-period produces). RAM at CKB. Branches instead of IT blocks (out/plock_patch.py: the emulator's IT-block fault)."""
@@ -1686,7 +1690,9 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     for b, _ in act:
         L += _a(regs[b], sp.CK_PINS[b][0] + 0xC) + [f"ldr {regs[b]}, [{regs[b]}]"]
     if any(m == 1 for _, m in act):
-        if fus:                                            # click-irq: the tick filter is at least fast-us long, so the timed press decides and the tick only backs it up
+        if fus == 0:                                       # click-irq.fast-us 0, no filter: the first tick that sees NC open (the interrupt is first anyway)
+            L += ["mov.w r8, #1"]
+        elif fus is not None:                              # click-irq: the tick filter is at least fast-us long, so the timed press decides and the tick only backs it up
             L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", f"movw r8, #{fus}", "mul r0, r0, r8", "lsrs r0, r0, #10", "add.w r8, r0, #2"]
         else:
             L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", "lsrs r0, r0, #2", "add.w r8, r0, #1"]
@@ -1749,7 +1755,7 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
             L += ["kf:"]
         L += ["cmp r0, lr", "bne kf1", "movs r0, #0", f"strb r0, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
               "kf1:", f"ldrb r1, [r3, #{sp.CK_C}]", "adds r1, #1"] + ((["cmp lr, #1", "bne kfp"] + _a("ip", sp.AACB_TPMS) + ["ldrb ip, [ip]", "lsr.w ip, ip, #2",
-              "add.w ip, ip, #1", "cmp r1, ip", "b kfq", "kfp:", "cmp r1, r8", "kfq:"]) if fus and relmut != "symrel" else ["cmp r1, r8"]) + [
+              "add.w ip, ip, #1", "cmp r1, ip", "b kfq", "kfp:", "cmp r1, r8", "kfq:"]) if fus is not None and relmut != "symrel" else ["cmp r1, r8"]) + [
               "blo kf2", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg",
               "kf2:", f"strb r1, [r3, #{sp.CK_C}]", "mov r0, lr"]
     L += ["ckchg:", "cmp r0, lr", "beq ckret"]
@@ -2243,7 +2249,7 @@ class ClickIrq(Module):
             "fallback. Needs click-core; with a fast button it excludes rlock, probe, pin-poll and motion-edge (TIMER021)")
     cost = ("every GPIOTE interrupt (button edges) +~25 before the stock handler, +~20 more per fast button whose NC edge it sees; an NO edge runs the core "
             "once (as WEDG does); a timed fast press = one TIMER021 interrupt; edge row +2 with a fast button; nothing on the read, slot or radio paths")
-    options = {"click-irq.fast-us": f"fast mode: us the NC contact must stay open, {cip.FAST_MIN}..{cip.FAST_MAX} (default {cip.FAST_DEFAULT})"}
+    options = {"click-irq.fast-us": f"fast mode: us the NC contact must stay open, {cip.FAST_MIN}..{cip.FAST_MAX}, 0 = no filter (default {cip.FAST_DEFAULT})"}
     mutations = cip.BROKEN
 
     def modes(self, ctx):

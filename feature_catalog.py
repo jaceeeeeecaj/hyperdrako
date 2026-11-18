@@ -265,7 +265,7 @@ MOUSE = {
                       cost={"GPIOTE interrupt (button edges)": "+~25 instructions before the stock handler (+~20 per fast button whose NC edge it sees)",
                             "NO edge": "one run of the click core (as the stock-edge hook does)", "timed fast press": "one TIMER021 interrupt",
                             "button edge row": "+2 with a fast button", "read, slot, radio": "+0"},
-                      options={"click-irq.fast-us": "50..2000 us (default 300): fast mode, how long the top contact must stay open"},
+                      options={"click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)"},
                       replaces=[],
                       notes=["Hardware basis (2026-11-17, stock + probe build): GPIOTE130's interrupt on the radio core is IRQ 105, enabled, priority 0x80; INTENSET5 has the NC channels; "
                              "a click with IRQ 105 masked set its pending bit. IRQ 308 (the line eager-wake and motion-edge hooked) is not connected.",
