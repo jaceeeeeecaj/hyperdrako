@@ -2753,7 +2753,12 @@ class CrashLog(Module):
     def limit(self, ctx):
         return self.hang(ctx) * 1000 // crl.PERIOD
 
+    @staticmethod
+    def ram(ctx):
+        crl.set_ram(40 if "rlock" in ctx.on else 148)     # (next to rlock the hang catcher's block moves out of rlock's STATS + 148..183)
+
     def functions(self, ctx, addrs):
+        self.ram(ctx)
         nxt = addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None
         F = [("WFLT", crl.wflt(ctx.broken)), ("WCRR", crl.wcrr(nxt, ctx.broken, ew="eager-wake" in ctx.on))]
         if self.hang(ctx):
@@ -2761,6 +2766,7 @@ class CrashLog(Module):
         return F
 
     def hooks(self, ctx, addrs):
+        self.ram(ctx)
         o = ctx.old
         if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
             sys.exit("crashlog: the GET 0x96 site is not stock")
@@ -2770,6 +2776,7 @@ class CrashLog(Module):
             + (crl.hang_hooks(o, addrs) if self.hang(ctx) else [])
 
     def check(self, ctx, img, F):
+        self.ram(ctx)
         n = crl.check(img, ctx.addrs, F, ew="eager-wake" in ctx.on)
         if self.hang(ctx):
             n += crl.check_hang(img, ctx.addrs, F, self.limit(ctx))
@@ -2812,8 +2819,9 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("clicklog uses STATS + 0..80 (plock, rlock, motion-edge), the GET 0x96 site (probe, plock, rlock) and TIMER021 (pin-poll): select one")
     if "crashlog" in on and {"plock", "probe"} & set(on):
         raise ValueError("crashlog's reader owns the GET 0x96 site, which plock and probe own too: select one")
-    if "crashlog" in on and "rlock" in on and (CrashLog().hang(Ctx(stock, on, opts)) or "clicklog" in on):
-        raise ValueError("crashlog with rlock: only the fault catcher (crashlog.hang=0, no clicklog): the hang catcher's RAM is rlock's (STATS + 148..)")
+    if "crashlog" in on and "rlock" in on and ("clicklog" in on or (CrashLog().hang(Ctx(stock, on, opts)) and ("click-irq" in on or "eager-wake" in on))):
+        raise ValueError("crashlog with rlock: no clicklog; with the hang catcher also no click-irq (both would take TIMER022) and no eager-wake (its "
+                         "counters sit in rlock's RAM)")
     if "crashlog" in on and CrashLog().hang(Ctx(stock, on, opts)) and "pin-poll" in on:
         raise ValueError("crashlog.hang hooks the driver's tick word, which pin-poll owns: select one, or crashlog.hang=0")
     if "click-irq" in on and "click-core" not in on:

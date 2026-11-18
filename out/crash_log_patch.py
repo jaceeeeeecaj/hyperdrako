@@ -73,6 +73,14 @@ KERNEL = 0x2300A828                                   # _kernel: cpu.current + 8
 HG = sp.STATS + 148                                   # flags (bit 0 armed, bit 1 tick seen); + 1 the record's reason; + 2 busy samples in a row (u16);
                                                       # + 4 read ticks since the last sample (u16); + 6 idle samples with no read tick in a row (u16)
 PERIOD = 2000                                         # us between samples
+
+
+def set_ram(off=148):
+    """The hang catcher's RAM block (34 bytes) at STATS + off: 148 normally; with rlock (whose RAM is 148..183) at 40 (plock's / clicklog's /
+    motion-edge's block, all excluded next to rlock). Sets HG, HGT, HGC, HGL for the functions, hooks and checks generated after it."""
+    global HG, HGT, HGC, HGL
+    HG = sp.STATS + off
+    HGT, HGC, HGL = HG + 8, HG + 24, HG + 32
 HANG_DEFAULT = 0                                      # ms (off by default: the first version aliased with the read timer, see below)
 IABR = 0xE000E300
 
