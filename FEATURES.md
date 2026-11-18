@@ -251,7 +251,7 @@ The sensor read moves from the stock read timer (TIMER130: FLL16M, slow global d
 
 Needs: nothing. Conflicts: lock, db, track, click, rx, abslite, plock, probe.
 
-* option `rlock.lead`: the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 80); `ko1 cfg lock-lead` still changes it live
+* option `rlock.lead`: the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 92); `ko1 cfg lock-lead` still changes it live
 
 * option `rlock.diag`: on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest entry delay); a measurement build
 

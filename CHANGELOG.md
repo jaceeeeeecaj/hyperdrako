@@ -10,6 +10,14 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.4.5 (2026-11-18)
+
+- Mouse: `rlock.lead` defaults to 92 us (was 80): the read 92 us before the frame build, the largest lead the 125 us slot keeps unclamped.
+  `ko1 cfg lock-lead` still changes it live; `--rlock.lead 80` gives the old one.
+- Tools: `work/motion_rec.py rec --name PART` records any mouse (e.g. `--name endgame`); an empty recording says so instead of crashing;
+  `show` names a frame / report beat only when its line holds at least 2 % of the count residual (before, it explained noise lines with the
+  nearest 13.3k fold).
+
 ## 0.4.4 (2026-11-18)
 
 - Mouse: `eager-wake.mode=request` works with `rlock` (needs `live-delta`; excludes `motion-edge`). The read stays locked to the radio slot

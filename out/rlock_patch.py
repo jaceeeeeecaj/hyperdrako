@@ -81,7 +81,7 @@ MARGIN = 6                                                 # a CC1 written is at
 # BLANK is the pending-correction state: 0 none (CC1 = R); 1 a CC1 != R written for the period the handler started in, before its wrap; 2 written after
 # the wrap, for the period that wrap began. The next read restores (it is the next period), keeps (still the same period) or undoes (the correction
 # ran twice) by comparing that with whether it started past its own wrap.
-LEAD_DEFAULT, LEAD_MIN, LEAD_ROOM, NEG_GUARD = 80, 24, 32, 12
+LEAD_DEFAULT, LEAD_MIN, LEAD_ROOM, NEG_GUARD = 92, 24, 32, 12          # default 92 since 0.4.5 (the user's choice; 80 before)
 LEAD_OPT_MIN, LEAD_OPT_MAX = 48, 92                        # option rlock.lead: 92 = the largest lead the 125 us slot keeps unclamped (2 * ((125 - 32) // 2)); below 48
                                                            # (M = T - 12 < 12) an undo of a twice-applied correction folds into a slot when reads run late (`late`)   # lead <= S - 32 (the read must sit between two frame builds, with room for the handler before the wrap); a shortened period must still end 12 us after the read fired
 HOLD_MAX, RUN_MAX, POLL_MASK = 8, 32, 15

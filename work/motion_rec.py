@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """motion_rec.py -- record the mouse's motion reports from evdev and look for periodic patterns in them.
 
-    sudo python3 work/motion_rec.py rec  OUT.csv [--seconds 15] [--wired]   # move the mouse in steady circles while it records
+    sudo python3 work/motion_rec.py rec  OUT.csv [--seconds 15] [--wired] [--name endgame]   # move the mouse in steady circles while it records
     python3 work/motion_rec.py show FILE.csv [FILE2.csv ...]               # also reads MousePlotter Windows CSVs
 
 What `show` prints, per file:
@@ -17,22 +17,23 @@ import sys
 import time
 
 
-def find_node(wired):
+def find_node(wired, match=None):
+    """The KO-ONE's evdev node (receiver, or the cable with wired), or with match the first mouse whose name contains it (case-insensitive)."""
     name = "CRDRAKO CRDRAKO KO-ONE" if wired else "CRDRAKO CRDRAKO KO-ONE 8K RECEIVER"
     cur = None
     for line in open("/proc/bus/input/devices"):
         if line.startswith("N: Name="):
             cur = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("H: Handlers=") and cur == name and "mouse" in line:
+        elif line.startswith("H: Handlers=") and (cur == name if match is None else match.lower() in (cur or "").lower()) and "mouse" in line:
             ev = [h for h in line.split("=", 1)[1].split() if h.startswith("event")]
             if ev:
                 return "/dev/input/" + ev[0]
-    raise SystemExit(f"no input device {name!r} with a mouse handler")
+    raise SystemExit(f"no input device {match or name!r} with a mouse handler (the names: grep '^N:' /proc/bus/input/devices)")
 
 
-def rec(out, seconds, wired):
+def rec(out, seconds, wired, match=None):
     import select
-    path = find_node(wired)
+    path = find_node(wired, match)
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     rows, dx, dy, dropped, t0 = [], 0, 0, 0, None
     print(f"recording {path} for {seconds} s: move the mouse now (steady circles for the timing analysis; normal aiming with stops and starts for `gaps`)")
@@ -62,6 +63,8 @@ def rec(out, seconds, wired):
         f.write(f"{os.path.basename(path)} (motion_rec, evdev)\n0\nxCount,yCount,eventTime (ms),userTime (ms),timestampSource\n")
         for x, y, t in rows:
             f.write(f"{x},{y},{t:.4f},{t:.4f},interrupt\n")
+    if not rows:
+        raise SystemExit(f"0 reports from {path}: wrong mouse moved? (--name PART picks another mouse, e.g. --name endgame)")
     print(f"{len(rows)} reports -> {out}" + (f"  WARNING: {dropped} SYN_DROPPED (kernel buffer overflow; timing gaps are not the mouse)" if dropped else ""))
 
 
@@ -127,7 +130,10 @@ def show(p, fps=13.3):
             break
     print(f"   counts: {sp.mean():.1f} per report; residual {seg.std() * 100:.0f} % rms; strongest lines: "
           + ", ".join(f"{fj:.0f} Hz (x{pw:.0f}, {sh * 100:.0f} %)" for fj, pw, sh in top))
-    for fj, _, _ in top[:2]:                                         # the line folds back from k * fs +- f: take the fold nearest the nominal frame rate
+    if not top or top[0][2] < 0.02:                                  # a beat line holds a visible share of the residual's power; below 2 % it is rounding noise
+        print("     no count line stands out (each under 2 % of the residual): the residual is rounding noise, not a frame / report beat")
+        top = []
+    for fj, _, _ in top[:2]:                                         # the line folds back from k * fs +- f: take the fold nearest the nominal frame rate (--fps)
         fr = min((k * fs + sgn * fj for k in range(1, 40) for sgn in (1, -1)), key=lambda v: abs(v - fps * 1000))
         if abs(fr - fps * 1000) < 0.06 * fps * 1000:
             print(f"     {fj:.0f} Hz = sensor frames at {fr / 1000:.3f} kHz against {fs:.0f} reports/s: {fr / fs:.3f} frames per report, "
@@ -175,6 +181,7 @@ def main(argv=None):
     r.add_argument("out")
     r.add_argument("--seconds", type=float, default=15)
     r.add_argument("--wired", action="store_true")
+    r.add_argument("--name", help="record another mouse: part of its name in /proc/bus/input/devices (e.g. endgame)")
     s = sub.add_parser("show")
     s.add_argument("files", nargs="+")
     s.add_argument("--fps", type=float, default=13.3, help="nominal sensor frame rate, kHz (to pick the right fold of a count line)")
@@ -182,7 +189,7 @@ def main(argv=None):
     g.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
     if a.cmd == "rec":
-        rec(a.out, a.seconds, a.wired)
+        rec(a.out, a.seconds, a.wired, a.name)
         show(a.out)
     elif a.cmd == "gaps":
         for p in a.files:

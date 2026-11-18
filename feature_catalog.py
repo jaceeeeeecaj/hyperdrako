@@ -182,7 +182,7 @@ MOUSE = {
                         "stock read tick": "+14 instructions while not locked (every 16th tick the hand-over test)",
                         "locked read": "its own interrupt (vector 41), about 45 instructions before the stock tick (rlock.diag adds about 14); a correction about 15 more"},
                   settings=["lock", "lock-lead"],
-                  options={"rlock.lead": "the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 80); `ko1 cfg lock-lead` still changes it live",
+                  options={"rlock.lead": "the lead used while no live one is set (power-up, `lock-lead 0`), us: 48..92 in steps of 2 (default 92); `ko1 cfg lock-lead` still changes it live",
                            "rlock.diag": "on | off (default off): the entry-delay counters in the read interrupt (`rlockstat`: reads started after their build, largest entry delay); a measurement build"},
                   notes=["Hardware basis (2026-11-12, `ko1 cfg chainprobe` on the user's mouse): TIMER021 usable, offset to the slot timer steady within 1 us, IRQ 41 "
                          "delivered, the frame-build compare captured with 0 us of spread.",

@@ -20,7 +20,7 @@ ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,debounce-fixed,click-core
 ```
 
 Options (`--mouse-options k=v,...`):
-* `rlock.lead=N`: the lead used while no live one is set (at power-up and after `lock-lead 0`), 48..92 us in steps of 2, default 80. Valid at every
+* `rlock.lead=N`: the lead used while no live one is set (at power-up and after `lock-lead 0`), 48..92 us in steps of 2, default 92 (80 before 0.4.5). Valid at every
   rate. Above 92 the 125 us slot would clamp it. Below 48 the room for a negative correction is too small when reads run late. On the user's mouse,
   lead 42 at 4 kHz gave 3..6 % late reports in every window, against 0.06 % at 72 (2026-11-13).
 * `rlock.diag=on`: a measurement build with the entry-delay counters (below). Off by default: production builds carry no diagnostic instructions in
@@ -39,7 +39,7 @@ Options (`--mouse-options k=v,...`):
 
 ```
 rlock: LOCKED on TIMER021
-  report period 125 us, slot 125 us, read 80 us before the frame build (lead setting the build default; limit slot - 32 = 93)
+  report period 125 us, slot 125 us, read 92 us before the frame build (lead setting the build default; limit slot - 32 = 93)
   over 10 s: corrections 1.2/s (the dongle's stretches; last -13 us), holdovers 16.1/s, faults 0, hand-overs 0 (total 4)
   reads started after their frame build: 15.9/s (they miss it); largest entry delay since power-up 104 us
 ```
