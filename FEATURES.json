@@ -380,7 +380,9 @@
       "elsewhere": "+0"
      },
      "options": {
-      "eager-wake.idle": "empty reads in a row before the edge is armed, 1..200 (default 8)"
+      "eager-wake.idle-ms": "ms without motion before the edge is armed, 1..60 (default 50; a time at any polling rate, at most 254 reads)",
+      "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
+      "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | direct: the old tick-op call from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)"
      },
      "settings": [],
      "commands": [],
@@ -391,7 +393,7 @@
       "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
       "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."
      ],
-     "module_cost_declared": "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (button edges) +7..17 before the stock handler; an eager read = one tick op"
+     "module_cost_declared": "every read +10 (moving) / +12 (still) in the direct path; every GPIOTE interrupt (IRQ 105: button edges, the armed MOTION edge) +7..17 before the stock handler; an eager read = one tick op. Until 2026-11-18 its wrapper sat on IRQ 308 (dead on this core) and never ran"
     },
     {
      "id": "abs",
@@ -787,19 +789,23 @@
      ],
      "cost": {
       "until a crash": "+0",
-      "GET 0x96": "+4 instructions for other requests"
+      "GET 0x96": "+4 instructions for other requests",
+      "crashlog.hang (default off)": "read tick +12; while awake one TIMER022 sample every 2 ms at NVIC level 0 (~20 instructions); asleep +0"
      },
-     "options": {},
+     "options": {
+      "crashlog.hang": "0 (off, the default) or 100..10000 ms: EXPERIMENTAL hang catcher (the first version gave false hangs, see notes): a CPU that is never idle for this long (a loop or an interrupt storm, which never reaches the fault handler) is recorded (reason 100: the interrupted PC, the active interrupts) and the mouse reset"
+     },
      "settings": [],
      "commands": [],
      "replaces": [],
      "replaced_by": [],
      "notes": [
+      "Hang catcher: every read tick restarts TIMER022 (IRQ 42, its own vector, NVIC level 0); each 2 ms sample asks whether it interrupted the idle thread. Busy for crashlog.hang ms in a row: record + reset. Idle with no read tick since the last sample (asleep): the timer stops 60 s later. A current thread of priority >= 14 counts as idle (the idle thread, and stock's keep-awake spinner 0x0E06ABBC, which the first version took for a hang). A hang record counts where the CPU was (a thread or which interrupt). Manual dump: hold left + right 5 s (a freeze with the CPU idle, which the busy test cannot see): the state of usbd, usbd_app, paw_poll_done, paw_main, button_main and macro_main (what each waits on) is recorded and the mouse reset. Not covered: interrupts fully off (PRIMASK). Excludes pin-poll (the driver's tick word).",
       "Record at MRAM 0x1A7840 (48 bytes), in the unused part of the settings page (settings image 0x1A7000..0x1A7290; the old click build used 0x1A7800).",
       "The exception frame is read only if it is a word-aligned RAM address, so a wild stack pointer cannot fault inside the handler.",
       "Owns the GET 0x96 site (chains to clicklog's reader when both are selected): excludes plock, rlock, probe."
      ],
-     "module_cost_declared": "nothing until a crash; GET 0x96 +4 instructions for other requests"
+     "module_cost_declared": "nothing until a crash; GET 0x96 +4 instructions for other requests; with crashlog.hang (default 1000 ms): read tick +~12, one TIMER022 sample every 2 ms at NVIC level 0 (~20 instructions) while awake, nothing in sleep"
     },
     {
      "id": "clicklog",
@@ -913,7 +919,9 @@
       "read, slot, radio": "+0"
      },
      "options": {
-      "click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)"
+      "click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)",
+      "click-irq.fast-us.left": "0..2000 us: the same for the left button only (default: click-irq.fast-us)",
+      "click-irq.fast-us.right": "0..2000 us: the same for the right button only (default: click-irq.fast-us)"
      },
      "settings": [],
      "commands": [],

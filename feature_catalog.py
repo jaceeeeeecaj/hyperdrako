@@ -105,7 +105,10 @@ MOUSE = {
                             "205 -> 111 us mean, p99 328 -> 177 (data ready to radio start; out/analysis/eager_wake.md).",
                        cost={"every read": "+10 instructions moving, +12 still (in the direct path)", "GPIOTE interrupt (button edges)": "+7..17 before the stock handler",
                              "an eager read": "one extra sensor read at the start of a movement", "elsewhere": "+0"},
-                       options={"eager-wake.idle": "empty reads in a row before the edge is armed, 1..200 (default 8)"},
+                       options={"eager-wake.idle-ms": "ms without motion before the edge is armed, 1..60 (default 50; a time at any polling rate, at most 254 reads)",
+                                "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
+                                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | direct: the old tick-op call "
+                                                   "from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)"},
                        notes=["Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
                               "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
                               "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."]),
@@ -220,10 +223,20 @@ MOUSE = {
                           "and nothing says why. This module replaces that halt: it writes a 48-byte record (reason, faulting PC, LR and xPSR from the exception frame, "
                           "CFSR, HFSR, MMFAR, BFAR, the current thread, a crash count, a checksum) to MRAM through the firmware's own storage write, then resets the "
                           "mouse. The record survives the reset and a power cycle; `ko1 cfg crash` reads it, `ko1 cfg crash --clear` erases it.",
-                     cost={"until a crash": "+0", "GET 0x96": "+4 instructions for other requests"},
-                     options={},
+                     cost={"until a crash": "+0", "GET 0x96": "+4 instructions for other requests",
+                           "crashlog.hang (default off)": "read tick +12; while awake one TIMER022 sample every 2 ms at NVIC level 0 (~20 instructions); asleep +0"},
+                     options={"crashlog.hang": "0 (off, the default) or 100..10000 ms: EXPERIMENTAL hang catcher (the first version gave false hangs, see notes): a CPU that is never idle for this long (a loop or an "
+                                               "interrupt storm, which never reaches the fault handler) is recorded (reason 100: the interrupted PC, the active "
+                                               "interrupts) and the mouse reset"},
                      replaces=[],
-                     notes=["Record at MRAM 0x1A7840 (48 bytes), in the unused part of the settings page (settings image 0x1A7000..0x1A7290; the old click build used 0x1A7800).",
+                     notes=["Hang catcher: every read tick restarts TIMER022 (IRQ 42, its own vector, NVIC level 0); each 2 ms sample asks whether it interrupted "
+                            "the idle thread. Busy for crashlog.hang ms in a row: record + reset. Idle with no read tick since the last sample (asleep): the "
+                            "timer stops 60 s later. A current thread of priority >= 14 counts as idle (the idle thread, and stock's keep-awake spinner 0x0E06ABBC, which "
+                            "the first version took for a hang). A hang record counts where the CPU was (a thread or which interrupt). Manual dump: hold left + "
+                            "right 5 s (a freeze with the CPU idle, which the busy test cannot see): the state of usbd, usbd_app, paw_poll_done, paw_main, "
+                            "button_main and macro_main (what each waits on) is recorded and the mouse reset. Not covered: interrupts fully off (PRIMASK). "
+                            "Excludes pin-poll (the driver's tick word).",
+                            "Record at MRAM 0x1A7840 (48 bytes), in the unused part of the settings page (settings image 0x1A7000..0x1A7290; the old click build used 0x1A7800).",
                             "The exception frame is read only if it is a word-aligned RAM address, so a wild stack pointer cannot fault inside the handler.",
                             "Owns the GET 0x96 site (chains to clicklog's reader when both are selected): excludes plock, rlock, probe."]),
     "clicklog": dict(title="Fast-click tuner: contact log", group="Buttons", status="experimental", family="module", kind="fixed",
@@ -265,7 +278,9 @@ MOUSE = {
                       cost={"GPIOTE interrupt (button edges)": "+~25 instructions before the stock handler (+~20 per fast button whose NC edge it sees)",
                             "NO edge": "one run of the click core (as the stock-edge hook does)", "timed fast press": "one TIMER021 interrupt",
                             "button edge row": "+2 with a fast button", "read, slot, radio": "+0"},
-                      options={"click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)"},
+                      options={"click-irq.fast-us": "0..2000 us (default 300): fast mode, how long the top contact must stay open; 0 = no filter (the press at the first opening, from the interrupt)",
+                               "click-irq.fast-us.left": "0..2000 us: the same for the left button only (default: click-irq.fast-us)",
+                               "click-irq.fast-us.right": "0..2000 us: the same for the right button only (default: click-irq.fast-us)"},
                       replaces=[],
                       notes=["Hardware basis (2026-11-17, stock + probe build): GPIOTE130's interrupt on the radio core is IRQ 105, enabled, priority 0x80; INTENSET5 has the NC channels; "
                              "a click with IRQ 105 masked set its pending bit. IRQ 308 (the line eager-wake and motion-edge hooked) is not connected.",

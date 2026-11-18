@@ -23,3 +23,9 @@ e2e_results/*
 
 # media
 *.mp4
+
+# recordings and probe runs from the user's mouse (ko1 cfg clicklog / chainprobe / pinscan / fine ruler, motion_rec)
+# (every top-level .json is a run or a build's spec, except these two)
+/*.json
+!/FEATURES.json
+!/ko1-patches.example.json

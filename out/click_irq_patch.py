@@ -38,6 +38,7 @@ import stats_patch as sp
 
 GPIOTE, G_EVT, G_CFG, G_INTENSET5 = 0x5F934000, 0x100, 0x510, 0x354
 ALLOC, INST = 0x0E078B30, 0x23003B44                         # nrfx channel allocator (r0 = instance, r1 = &u8 channel); 0x0BAD0000 = success
+EXTRA_STOPS = set()                                          # more addresses where the emulator stops (check() sets WCIQ's tail)
 SHIM = 0x0E078C58                                            # stock: r1 = driver data, r0 = GPIOTE130, b.w the nrfx handler
 SWISR, IRQ_G, IRQ_T, SPURIOUS = 0x0E08A6A0, 105, 41, 0x0E07E737   # software ISR table {arg, isr} x 471 (copied to 0x23004844 at boot)
 T021 = 0x53029000                                            # the fast-press timer: TIMER021 (free unless rlock / probe / pin-poll / motion-edge)
@@ -77,6 +78,11 @@ def _a(r, a):
     return [f"movw {r}, #{a & 0xFFFF:#x}", f"movt {r}, #{a >> 16:#x}"]
 
 
+def per_button(T):
+    """fast-us as given (one int for both buttons, or (left, right)) -> (left, right)."""
+    return tuple(T) if isinstance(T, (tuple, list)) else (T, T)
+
+
 def wciq(act, fast, nxt, a_wcia, a_wckr, T, br=None, a_wclg=None):
     """WCIQ, the software ISR entry 105's function (r0 = itself, r1..r3 free; returns through the stock shim, which reloads r0 / r1)."""
     keep = "r4, r5, r6, r7, lr"
@@ -101,11 +107,11 @@ def wciq(act, fast, nxt, a_wcia, a_wckr, T, br=None, a_wclg=None):
               f"ldrb r0, [r4, #{FLG}]", f"tst r0, #{F_TIMER}", f"beq.w ci_f{b}"]
         L += _a("r3", sp.CK_PINS[b][0] + 0xC) + ["ldr r3, [r3]", f"ubfx r3, r3, #{sp.CK_PINS[b][1]}, #1",
               f"ldrb r1, [r4, #{CKS + b}]", "cmp r1, #0", f"bne.w ci_c{b}", "cmp r3, #1", f"bne.w ci_c{b}"]
-        if T == 0:                                           # fast-us 0, no filter: the press now, from this interrupt (as WCTQ would at the compare)
+        if per_button(T)[b] == 0:                            # fast-us 0, no filter: the press now, from this interrupt (as WCTQ would at the compare)
             L += [f"movs r1, #{2 + b}", f"strb r1, [r4, #{CKE}]", f"bl #{a_wckr:#x}", "movs r1, #0", f"strb r1, [r4, #{CKE}]", f"b.w ci_f{b}", f"ci_c{b}:"]
         else:
             L += _a("r7", T021) + ([] if br == "nocap" else ["movs r1, #1", "str r1, [r7, #0x48]"]) + [
-                  "ldr.w r1, [r7, #0x548]", f"addw r1, r1, #{T}", f"str.w r1, [r7, #{0x540 + 4 * b:#x}]",
+                  "ldr.w r1, [r7, #0x548]", f"addw r1, r1, #{per_button(T)[b]}", f"str.w r1, [r7, #{0x540 + 4 * b:#x}]",
                   "movs r1, #0", f"str.w r1, [r7, #{0x140 + 4 * b:#x}]", f"orr r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]", f"b.w ci_f{b}",
                   f"ci_c{b}:"]
         L += ([] if br == "nocancel" else [f"bic r0, r0, #{F_PEND << b}", f"strb r0, [r4, #{FLG}]"]) + [f"ci_f{b}:"]
@@ -219,10 +225,10 @@ def model_wciq(act, fast, st, T, now):
         if not evt[c] or not flags & F_TIMER:
             continue
         if st["cks"][b] == 0 and st["ncl"][b] == 1:
-            if T == 0:
+            if per_button(T)[b] == 0:
                 runs.append(2 + b)
             else:
-                cc[b], flags = (now + T) & 0xFFFFFFFF, flags | (F_PEND << b)
+                cc[b], flags = (now + per_button(T)[b]) & 0xFFFFFFFF, flags | (F_PEND << b)
         else:
             flags &= ~(F_PEND << b)
     return evt, runs + ([1] if run else []), cc, flags, no, nc
@@ -262,7 +268,7 @@ class _Emu:
         self.a, self.alloc, self.core, self.disp, self.writes, self.stray, self.faults = a, [], [], [], [], [], []
         self.now = 0
         self.stub_core = stub_core
-        self.stops = {SHIM, 0x2303F000}
+        self.stops = {SHIM, 0x2303F000} | EXTRA_STOPS
         ok_ram = [(sp.STATS + NO_, sp.STATS + FLG + 1), (sp.STATS + 93, sp.STATS + 95), (sp.STATS + 96, sp.STATS + 112), (0x2302E000, 0x23030000)]   # (86..90 ours, 93..94 click-core.relfb, 96..111 click-core, anti-slam)
 
         def w(uc, acc, addr, size, val, _):
@@ -328,6 +334,16 @@ def _set_pins(e, levels):
 
 
 def check(img, addrs, F, modes, T, eager_next=None, solo=False, guard=False, log=False):
+    """All checks of click-irq on the built image (WCIQ's tail: the stock shim, or eager_next = eager-wake's wrapper chained in front of it)."""
+    global EXTRA_STOPS
+    EXTRA_STOPS = {eager_next} if eager_next else set()
+    try:
+        return _check(img, addrs, F, modes, T, eager_next, solo, guard, log)
+    finally:
+        EXTRA_STOPS = set()                                  # (other modules' checks use the same emulator)
+
+
+def _check(img, addrs, F, modes, T, eager_next=None, solo=False, guard=False, log=False):
     """All checks of click-irq on the built image. -> number of cases."""
     import random
     import unicorn.arm_const as C
@@ -539,7 +555,7 @@ def _trace_check(img, addrs, F, modes, T, rng, guard=False):
         # the trace: (time us, contact, level); contact 0 = NC, 1 = NO
         ev, t = [], 1000
         if rng.random() < 0.3:                                    # an NC lift at rest, shorter than fast-us
-            w = rng.randint(20, max(21, T - 40))
+            w = rng.randint(20, max(21, per_button(T)[b] - 40))
             ev += [(t, 0, 1), (t + w, 0, 0)]
             t += w + 3000
         for _ in range(rng.randint(1, 3)):
@@ -573,7 +589,7 @@ def _trace_check(img, addrs, F, modes, T, rng, guard=False):
                 break
             lv[k] = v
             if k == 0:
-                timed = tt + T if (lv[0] == 1 and state == 0) else None
+                timed = tt + per_button(T)[b] if (lv[0] == 1 and state == 0) else None
             if guard and modes[b] == 1 and state == 1:
                 if lv[1] == 0:
                     seen = True
@@ -626,7 +642,7 @@ def _trace_check(img, addrs, F, modes, T, rng, guard=False):
         compare_due(10 ** 9)
         n += 1
         if got != want or e.faults or e.stray:
-            F(f"click-irq trace, button {b} mode {modes[b]} fast-us {T}: reports {got[:8]} want {want[:8]} {e.faults[:1]} {e.stray[:2]}")
+            F(f"click-irq trace, button {b} mode {modes[b]} fast-us {per_button(T)[b]}: reports {got[:8]} want {want[:8]} {e.faults[:1]} {e.stray[:2]}")
         presses = [s for _, s in got]
         if any(presses[i] == presses[i + 1] for i in range(len(presses) - 1)):
             F(f"click-irq trace: presses and releases do not alternate {got[:8]}")

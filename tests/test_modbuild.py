@@ -50,6 +50,8 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("btn-resync",), {}), (("click-core", "btn-resync"), {"click-core.relfb": "5"}),
                                      (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfb": "4"}),
                                      (("click-core",), {"click-core.left": "fast", "click-core.fastguard": "on"}),
+                                     (("click-core", "click-irq", "crashlog"), {"click-core.left": "fast", "crashlog.hang": "500"}),
+                                     (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-core.relfbf": "4", "click-irq.fast-us.left": "400", "click-irq.fast-us.right": "900"}),
                                      (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfbf": "5", "click-core.fastguard": "on", "click-core.relfb": "5"})])
 def test_each_module_and_mixes_pass_and_catch_their_mutations(mb, stock, on, opts, tmp_path):
     img, _, addrs = mb.compose(stock, on, opts)

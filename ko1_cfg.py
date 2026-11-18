@@ -3610,6 +3610,9 @@ def build_parser():
     mph.add_argument("--fps", required=True, help="the sensor's frame rate in this build: the fps-fixed preset (16k, 8k, 13.3k, 13.3k-b, ...) or frames per second")
     mph.add_argument("--raw", help="save the run (snapshots and rlock status) as JSON for work/motion_phase.py")
     mph.add_argument("--edges", action="store_true", help="the edge-interrupt mode (needs IRQ 308, which this core does not take: kept for other hardware); default: strobe")
+    ewp = sub.add_parser("eagerstat", help="eager-wake on the mouse (build with eager-wake + crashlog): armed or not, MOTION edges handled, eager reads started; "
+                                           "--seconds N: what changed over N seconds (hold still, then move, a few times)")
+    ewp.add_argument("--seconds", type=float, default=0)
     crp = sub.add_parser("crash", help="the last crash record (mouse build with `crashlog`): reason, faulting PC / LR, fault registers, crash count; --clear erases it")
     crp.add_argument("--clear", action="store_true")
     crp.add_argument("--test", action="store_true", help="trigger a deliberate fault (undefined instruction): the mouse must reset by itself and leave a record")
@@ -4055,6 +4058,50 @@ def main(argv=None):
             if a.raw:
                 save_json(a.raw, run)
                 print(f"saved {a.raw}")
+        elif a.cmd == "eagerstat":
+            def ew_page():
+                m._xtag = 0
+                for _ in range(4):
+                    n = m.l.xfer(pkt(m.t, 12, 1, 0x96, m.profile, 6))
+                    if n[3] == 16 and n[6] == 0x58 and n[7] == 6:
+                        b_ = bytes(n[8:20])
+                        return {"idle": b_[0], "ch": b_[1], "edges": b_[2] | b_[3] << 8, "reads": b_[4] | b_[5] << 8,
+                                "inten": int.from_bytes(b_[6:10], "little")}
+                    if n[3] == 1:
+                        raise CfgError("the mouse does not answer page 6: flash a build with eager-wake and crashlog")
+                raise CfgError("no valid reply for eager-wake's state")
+            def show_ew(d):
+                ch = d["ch"]
+                arm = ("no channel yet (not armed since power-up)" if ch == 0 else "no free GPIOTE channel (eager-wake disabled itself)" if ch == 0xFF
+                       else f"channel {ch - 1}, {'ARMED (waiting for the MOTION edge)' if d['inten'] >> (ch - 1) & 1 else 'disarmed (the mouse is moving, or it fired)'}")
+                print(f"  {arm}; empty reads in a row: {d['idle']}")
+                print(f"  since power-up: MOTION edges handled {d['edges']}, eager reads started {d['reads']}")
+            def page7():
+                m._xtag = 0
+                for _ in range(4):
+                    n = m.l.xfer(pkt(m.t, 12, 1, 0x96, m.profile, 7))
+                    if n[3] == 16 and n[6] == 0x58 and n[7] == 7:
+                        b_ = bytes(n[8:20])
+                        return b_
+                return None
+            d0 = ew_page()
+            show_ew(d0)
+            b7 = page7()
+            if b7:
+                cc0, cnt, saved = b7[0] | b7[1] << 8, b7[2] | b7[3] << 8, b7[4] | b7[5] << 8
+                obs, pend, en, spi, infl, rech = b7[6:12]
+                print(f"  read timer: compare (period) {cc0} us, count now {cnt} us" + ("  <- the count is PAST the compare: the timer will not fire" if cnt >= cc0 else "")
+                      + f"; re-time pending restore: {saved or 'none'}")
+                print(f"  sensor driver: OBS {obs:#04x} ({'healthy' if obs & 0xF7 == 0xB7 else 'NOT healthy'}), request pending {pend}, enabled {en}, "
+                      f"SPI busy {spi}, in flight {infl}, re-check counter {rech}")
+            if a.seconds > 0:
+                print(f"watching {a.seconds:g} s: hold the mouse still a moment, then move it; repeat a few times")
+                time.sleep(a.seconds)
+                d1 = ew_page()
+                show_ew(d1)
+                de, dr = (d1["edges"] - d0["edges"]) & 0xFFFF, (d1["reads"] - d0["reads"]) & 0xFFFF
+                print(f"  over {a.seconds:g} s: {de} MOTION edges handled, {dr} eager reads started "
+                      + ("-> eager-wake fires on IRQ 105 (one per still-then-move)" if de else "-> nothing fired: did the mouse stay still and then move?"))
         elif a.cmd == "crash":
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
             import crash_log_patch as crl
@@ -4087,8 +4134,35 @@ def main(argv=None):
                     print(f"last: {d['reason_text']} (reason {d['reason']}), in {'interrupt ' + str(d['ipsr'] - 16) if d['ipsr'] >= 16 else 'thread mode'}")
                     print(f"  PC   {d['pc']:#010x}  ({where(d['pc'])})")
                     print(f"  LR   {d['lr']:#010x}  ({where(d['lr'])})")
-                    print(f"  r0 {d['r0']:#010x}  r1 {d['r1']:#010x}  r2 {d['r2']:#010x}  r3 {d['r3']:#010x}  r12 {d['r12']:#010x}")
-                    print(f"  at r0: {d['at_r0'][0]:#010x} {d['at_r0'][1]:#010x}   thread {d['thread']:#010x}   BFAR {d['bfar']:#010x}")
+                    if d["reason"] not in (crl.HANG, crl.DUMP):
+                        print(f"  r0 {d['r0']:#010x}  r1 {d['r1']:#010x}  r2 {d['r2']:#010x}  r3 {d['r3']:#010x}  r12 {d['r12']:#010x}")
+                    if d.get("driver"):
+                        v = d["driver"]
+                        print(f"  sensor driver: OBS {v['obs']:#04x} ({'healthy' if v['obs'] & 0xF7 == 0xB7 else 'NOT healthy: the tick op takes the re-check path'}), "
+                              f"obs_b {v['obs_b']}, request pending {v['pending']}, enabled {v['enabled']}, SPI in flight {v['spi_busy']}, burst failures {v['fails']}, "
+                              f"in-flight word {v['inflight']}, re-check counter {v['recheck']}")
+                    if d["reason"] == crl.DUMP:
+                        st_txt = lambda v: ",".join(n for b, n in ((0x02, "WAITING"), (0x04, "not started"), (0x08, "dead"), (0x10, "suspended"), (0x20, "aborting"),
+                                                                    (0x80, "ready/queued")) if v & b) or "running/ready"
+                        print("  threads (state, priority, what it waits on):")
+                        for name, stv, pr, pend in d["threads"]:
+                            prs = pr - 256 if pr > 127 else pr
+                            print(f"    {name:14s} {st_txt(stv):24s} prio {prs:4d}   " + (f"waits on {pend:#010x}" if stv & 0x02 else ""))
+                        print(f"  interrupted context: {'IRQ ' + str(d['ipsr'] - 16) if d['ipsr'] >= 16 else 'thread mode'}   current thread {d['thread']:#010x}   "
+                              f"active interrupts: {', '.join(str(q) for q in d['active_irqs']) or 'none'}")
+                        print(f"  PC {d['pc']:#010x}  LR {d['lr']:#010x}")
+                    if d["reason"] == crl.HANG:
+                        if d.get("bins"):
+                            tot = sum(c for _, c in d["bins"]) or 1
+                            print("  where the CPU was during the hang (samples): " + ", ".join(
+                                f"{'a thread (not idle)' if k == 0 else 'IRQ ' + str(k - 16) + ' (' + crl.IRQ_NAMES.get(k - 16, '?') + ')' if k >= 16 else 'exception ' + str(k)}"
+                                f" {c} ({100 * c // tot} %)" for k, c in d["bins"]))
+                        name = lambda q: f"IRQ {q} ({crl.IRQ_NAMES.get(q, '?')})"
+                        print(f"  active interrupts at the hang: {', '.join(name(q) for q in d['active_irqs']) or 'none (a thread was spinning)'}")
+                        print(f"  interrupted context: {name(d['ipsr'] - 16) if d['ipsr'] >= 16 else 'thread mode'}   thread {d['thread']:#010x}")
+
+                    else:
+                        print(f"  at r0: {d['at_r0'][0]:#010x} {d['at_r0'][1]:#010x}   thread {d['thread']:#010x}   BFAR {d['bfar']:#010x}")
         elif a.cmd == "clicklog" and a.action == "compare":
             import json
             import ko1_clicklog as kcl

@@ -335,3 +335,13 @@ Section 13 concluded "no edge timing of any kind is possible on the mouse's radi
 * **Consequence:** `eager-wake` (and `motion-edge`'s edge) hooked vector 308 and never ran. An edge interrupt on P0.09 is possible after all, through the software ISR entry 105
   (as `click-irq` does for the buttons). Before re-targeting eager-wake: GPIOTE's level (0x80 = 4) against the read chain's level (`--irq-level`), because WEWV starts a sensor
   read from that interrupt; at different levels the read tick and an eager read can interleave. Until then, `eager-wake` in a build is +10 instructions per read for nothing.
+
+## 15. Re-wired to IRQ 105 (2026-11-18, emulation only)
+
+Until now the wrapper WEWV sat on vector 308 and never ran. Consequence in the field: the arming (in the direct path, after `eager-wake.idle` empty
+reads) still enabled the MOTION channel in group 5, i.e. on the live IRQ 105, and since only WEWV disarms it, it stayed armed: every MOTION edge
+raised IRQ 105 and the stock nrfx handler just cleared it (no eager read, only interrupt load).
+Now WEWV is in front of the stock shim in software ISR entry 105 (alone), or chained behind click-irq's WCIQ (WCIQ -> WEWV -> shim). WEWV starts a
+read through the tick op from IRQ 105 (hardware level 4), so `ko1 install` refuses eager-wake unless `--irq-level 4` puts the read chain on the
+same level: equal levels cannot preempt each other, so an eager read and a read tick never interleave. Checks: ew_check (the wrapper and arming
+models), click-irq's checks with WCIQ's tail = WEWV, all mutations caught. Not yet run on the mouse.

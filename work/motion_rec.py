@@ -35,7 +35,7 @@ def rec(out, seconds, wired):
     path = find_node(wired)
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     rows, dx, dy, dropped, t0 = [], 0, 0, 0, None
-    print(f"recording {path} for {seconds} s: move the mouse in steady circles now")
+    print(f"recording {path} for {seconds} s: move the mouse now (steady circles for the timing analysis; normal aiming with stops and starts for `gaps`)")
     end = time.time() + seconds
     while time.time() < end:
         if not select.select([fd], [], [], 0.05)[0]:
@@ -137,6 +137,37 @@ def show(p, fps=13.3):
     print(f"   reports far below / above the local mean (< 0.35x / > 1.75x): {lo * 100:.2f} % / {hi * 100:.2f} %  (a read too few / too many in a report)")
 
 
+def idle_report(p):
+    """The eager-wake.idle question: the gaps in the report stream (a gap = a run of empty reads: the mouse sends nothing without motion). Gaps inside
+    movements (slow passes, direction changes) are short; pauses between movements are long. Prints the histogram and the valley between them, and the
+    idle value (empty reads) that fires on pauses but not inside movements, at this capture's report rate."""
+    import numpy as np
+    x, y, t = (np.array(v, float) for v in load(p))
+    t = t * 1000
+    iv = np.diff(t)
+    P = min((125.0, 250.0, 500.0, 1000.0), key=lambda q: abs(q - float(np.median(iv))))
+    gaps_ms = (iv[iv >= 1.9 * P] - P) / 1000                # the empty stretch: at least one whole missing report (a 379 us USB slip is not one)
+    edges = [0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 50, 75, 100, 200, 500, 1e9]
+    h, _ = np.histogram(gaps_ms, bins=edges)
+    print(f"== gaps in {os.path.basename(p)}: {len(t)} reports at {1e6 / P:.0f} Hz, {len(gaps_ms)} gaps (empty-read runs)")
+    for lo, hi, c in zip(edges[:-1], edges[1:], h):
+        lab = f"{lo:g}-{hi:g} ms" if hi < 1e9 else f">{lo:g} ms"
+        print(f"   {lab:>12s} {c:6d} {'#' * min(60, int(60 * c / max(1, h.max())))}")
+    # the valley: the emptiest bin between the two humps, searched from 1 ms to 100 ms
+    cand = [(c, i) for i, (lo, c) in enumerate(zip(edges[:-1], h)) if 1 <= lo < 100
+            and h[:i].sum() > 0 and h[i + 1:].sum() > 0]          # a valley needs gaps on both sides of it
+    if cand and len(gaps_ms) >= 30:
+        c, i = min(cand, key=lambda z: (z[0], -z[1]))
+        thr = edges[i + 1]                                   # above the valley bin: shorter gaps are inside movements
+        inside = (gaps_ms < thr).sum()
+        print(f"   valley at {edges[i]:g}-{edges[i + 1]:g} ms -> gaps under {thr:g} ms look like gaps inside movements ({inside} of {len(gaps_ms)})")
+        n_ = int(np.ceil(thr * 1000 / P))
+        print(f"   suggested eager-wake.idle = {min(n_, 200)} empty reads ({thr:g} ms at {1e6 / P:.0f} Hz; 1..200)"
+              + ("  (capped: the valley is beyond 200 reads at this rate)" if n_ > 200 else ""))
+    else:
+        print("   too few gaps to suggest a value: record longer normal use (stops and starts)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -147,10 +178,15 @@ def main(argv=None):
     s = sub.add_parser("show")
     s.add_argument("files", nargs="+")
     s.add_argument("--fps", type=float, default=13.3, help="nominal sensor frame rate, kHz (to pick the right fold of a count line)")
+    g = sub.add_parser("gaps", help="the gap histogram and a suggested eager-wake.idle")
+    g.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
     if a.cmd == "rec":
         rec(a.out, a.seconds, a.wired)
         show(a.out)
+    elif a.cmd == "gaps":
+        for p in a.files:
+            idle_report(p)
     else:
         for p in a.files:
             show(p, a.fps)
