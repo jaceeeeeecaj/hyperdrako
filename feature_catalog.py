@@ -107,7 +107,8 @@ MOUSE = {
                              "an eager read": "one extra sensor read at the start of a movement", "elsewhere": "+0"},
                        options={"eager-wake.idle-ms": "ms without motion before the edge is armed, 1..60 (default 50; a time at any polling rate, at most 254 reads)",
                                 "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
-                                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | direct: the old tick-op call "
+                                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read "
+                                                   "timer's own interrupt, which does one extra read without moving the grid | direct: the old tick-op call "
                                                    "from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)"},
                        notes=["Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
                               "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",

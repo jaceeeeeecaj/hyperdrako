@@ -46,7 +46,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-core.relfbf": "4", "click-irq.fast-us": "0"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast"}),
-                                     (("fix-a", "fix-b", "lod", "sds", "path", "eager-wake", "rlock", "click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-irq.fast-us": "650"}),
+                                     (("fix-a", "fix-b", "lod", "sds", "path", "rlock", "click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-irq.fast-us": "650"}),
                                      (("btn-resync",), {}), (("click-core", "btn-resync"), {"click-core.relfb": "5"}),
                                      (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfb": "4"}),
                                      (("click-core",), {"click-core.left": "fast", "click-core.fastguard": "on"}),

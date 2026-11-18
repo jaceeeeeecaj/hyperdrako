@@ -157,7 +157,7 @@ Needs: path. Conflicts: lock, db, track, click, rx, abslite.
 
 * option `eager-wake.idle`: the same as a fixed count of empty reads, 1..200 (instead of idle-ms)
 
-* option `eager-wake.mode`: retime (default): the MOTION edge moves the read timer's next compare to now | direct: the old tick-op call from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)
+* option `eager-wake.mode`: retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own interrupt, which does one extra read without moving the grid | direct: the old tick-op call from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)
 
 * Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).
 

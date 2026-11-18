@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ko1_manifest.py -- what is installed: the build manifest each patched image carries (out/manifest_patch.py), read live from the devices.
 
-    ko1 features installed [--json] [--node /dev/hidrawN]
+    ko1 features installed [--json] [--via auto|receiver|wired] [--node /dev/hidrawN]
 
 The dongle answers group 6 cmd 0x79 itself; the mouse answers GET 0x96 (request length 9, 'M', page) through the dongle (or directly when wired),
 so the mouse must be awake for its half. Images built before manifests existed, stock firmware, and the `spaceprobe` / `rxspaceprobe` diagnostics
@@ -84,24 +84,36 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="ko1 features installed", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--node", help="force a device path (/dev/hidrawN)")
+    ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto",
+                    help="auto (default): the dongle through the receiver and the mouse on its cable when both are plugged in (on the cable it does "
+                         "not answer over the radio), else whichever is there")
     ap.add_argument("--delay", type=float, default=0.02)
     a = ap.parse_args(argv)
     import ko1_cfg as kc
+    links = {}                                                       # "receiver" / "wired" -> Link
     try:
-        dev, pid = kc.open_device("auto", a.node)
+        if a.node or a.via != "auto":
+            dev, pid = kc.open_device(a.via, a.node)
+            links["wired" if pid == kc.PID_WIRED else "receiver"] = kc.Link(dev, a.delay)
+        else:
+            for name, pid in (("receiver", kc.PID_RECEIVER), ("wired", kc.PID_WIRED)):
+                if kc.find_nodes(pid):
+                    dev, _ = kc.open_device(name)
+                    links[name] = kc.Link(dev, a.delay)
+            if not links:
+                raise kc.CfgError("No KO-ONE found (373E:006B receiver or 373E:006A wired).")
     except kc.CfgError as e:
         print(f"ko1 features installed: {e}", file=sys.stderr)
         return 1
-    link = kc.Link(dev, a.delay)
-    wired = pid == kc.PID_WIRED
     res = {}
-    if not wired:
+    if "receiver" in links:
         try:
-            res["dongle"] = (read_pages(dongle_fetch(link), _mp().D_PAGE), None)
+            res["dongle"] = (read_pages(dongle_fetch(links["receiver"]), _mp().D_PAGE), None)
         except (kc.CfgError, ValueError) as e:
             res["dongle"] = (None, str(e))
+    wired = "wired" in links
     try:
-        res["mouse"] = (read_pages(mouse_fetch(link, 0 if wired else 2), _mp().M_PAGE), None)
+        res["mouse"] = (read_pages(mouse_fetch(links["wired"] if wired else links["receiver"], 0 if wired else 2), _mp().M_PAGE), None)
     except (kc.CfgError, ValueError) as e:
         res["mouse"] = (None, str(e) + ("" if wired else "; is the mouse on and awake?"))
     if a.json:

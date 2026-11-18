@@ -433,6 +433,9 @@ class Path(Module):
 EW_NEDGE, EW_NREAD = 176, 178                           # STATS offsets (u16, with crashlog only: its reader's page 6): MOTION edges handled, eager reads started
                                                          # (plock's / rlock's bytes: both are excluded by crashlog)
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
+EW_SPACE = 50                                            # request mode: only if the last read started >= 50 us ago (PixArt burst spacing; stock never reads closer)
+EW_ISPR418, EW_BIT418 = 0xE000E200 + 4 * (418 // 32), 1 << (418 % 32)   # NVIC ISPR13 bit 2: pends the read timer's interrupt
+EW_PM, EW_INTEXIT = 0x0E073844, 0x0E073384               # the stock read ISR's exit: ISR_DIRECT_PM (idle -> pm resume), then the reschedule check
 EW_GUARD, EW_LEAD = 20, 8                                # re-time only with >= 20 us left on both sides of the read period; the read fires 8 us after the edge
                                                          # (2026-11-18: 3 us, and no check, left a compare behind the counter: the reads stopped until a power cycle)
 EW_IDLE, EW_CH = 136, 137                                 # STATS offsets: empty reads in a row; channel + 1 (0 none yet, 0xFF none free). Not 112, 113 (until 2026-11-12): those are the first bytes of the xtal request's onoff client (plock_patch CLI), which WXCO zeroes at every request
@@ -795,9 +798,10 @@ class EagerWake(Module):
     options = {"eager-wake.idle-ms": f"ms without motion before the MOTION edge is armed, 1..60 (default {EW_IDLE_MS_DEFAULT}; worked out from the current "
                                      "rate at every read; at most 254 reads: 63 ms at 4 kHz, 31 ms at 8 kHz)",
                "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
-               "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | direct: the old tick-op call from the GPIO "
-                                  "interrupt (hangs the mouse; diagnosis only, needs --irq-level 4)"}
-    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems")
+               "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own "
+                                  "interrupt, which does one extra read (no grid move) | direct: the old tick-op call from the GPIO interrupt (hangs the mouse; "
+                                  "diagnosis only, needs --irq-level 4)"}
+    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick")
 
     def functions(self, ctx, addrs):
         br = ctx.broken
@@ -806,7 +810,15 @@ class EagerWake(Module):
         stat = "crashlog" in ctx.on                        # (the counters are read through crashlog's reader, page 6)
         cnt = lambda off: ([f"ldrh.w ip, [r0, #{off}]", "add.w ip, ip, #1", f"strh.w ip, [r0, #{off}]"] if stat and br != "nocnt" else [])
         retime = ew_retime(ctx)                            # (with rlock the read is not on TIMER130: the old direct call, kept for motion-edge's measurements)
-        if retime:                                         # the MOTION edge moves the read timer's next compare to now: the read runs in its own interrupt,
+        mode = ew_mode(ctx)
+        if mode == "request":                              # the MOTION edge asks the read's owner for one extra read: a request flag + IRQ 418 pended in software;
+            re = [MRS_IP_, "cpsid i", f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + _a("r2", sp.REPORT_TIMER) + [   # TIMER130 is only read
+                  "movs r1, #1", "str r1, [r2, #0x4c]", "ldr.w r1, [r2, #0x54c]", "ldr.w r3, [r2, #0x540]",
+                  f"cmp r1, #{EW_SPACE}", "blo.w ewrd", f"add.w r1, r1, #{EW_GUARD}", "cmp r1, r3", "bhs.w ewrd",   # spacing: the last read >= 50 us ago,
+                  "movs r1, #1", f"strb r1, [r0, #{EW_SAVED}]"] + ([] if br == "nopend" else _a("r2", EW_ISPR418) + [   # the next one not within 20 us
+                  f"mov.w r1, #{EW_BIT418:#x}", "str r1, [r2]"]) + (
+                  [f"ldrh r1, [r0, #{EW_NREAD}]", "adds r1, #1", f"strh r1, [r0, #{EW_NREAD}]"] if stat and br != "nocnt" else []) + ["ewrd:", MSR_IP_]
+        elif retime:                                       # the MOTION edge moves the read timer's next compare to now: the read runs in its own interrupt,
             rt_ = sp.REPORT_TIMER                          # through the stock dispatcher and every driver gate (2026-11-18: calling the tick op from IRQ 105 hung the mouse)
             re = [MRS_IP_, "cpsid i", f"ldrh r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + _a("r2", rt_) + ["movs r1, #1", "str r1, [r2, #0x4c]",
                   "ldr.w r1, [r2, #0x54c]", "ldr.w r3, [r2, #0x540]", f"cmp r1, #{EW_GUARD}", "blo.w ewrd", f"add.w r1, r1, #{EW_GUARD}", "cmp r1, r3",
@@ -838,8 +850,15 @@ class EagerWake(Module):
                 "ewar:", "pop {r4, r5, r6, pc}"])
         F = [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
         if retime:                                         # WERT, vector 418 (the read timer's direct ISR): put a re-timed period back, then the stock ISR
-            F.append(("WERT", _a("r0", sp.STATS) + [f"ldrh r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + (
-                [] if br == "norestore" else ["str.w r1, [r2, #0x540]"]) + ["movs r1, #0", f"strh r1, [r0, #{EW_SAVED}]", "ewrt:", f"b.w #{EW_ISR418:#x}"]))
+            if mode == "request":                          # a pending request and no compare event: the extra read here, in the read's own interrupt
+                F.append(("WERT", _a("r0", sp.STATS) + [f"ldrb r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"]
+                          + _a("r2", sp.REPORT_TIMER) + ["ldr.w r1, [r2, #0x140]"] + ([] if br == "noevt" else ["cbnz r1, ewrt"]) + [
+                          "push {r4, lr}"] + _a("r3", EW_API) + ["ldr r3, [r3]", "cbz r3, ewrx", "ldr r3, [r3, #0x40]", "cbz r3, ewrx"]
+                          + ([] if br == "notick" else ["blx r3"]) + ["ewrx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
+                          "ewrt:", f"b.w #{EW_ISR418:#x}"]))
+            else:
+                F.append(("WERT", _a("r0", sp.STATS) + [f"ldrh r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + (
+                    [] if br == "norestore" else ["str.w r1, [r2, #0x540]"]) + ["movs r1, #0", f"strh r1, [r0, #{EW_SAVED}]", "ewrt:", f"b.w #{EW_ISR418:#x}"]))
         return F
 
     def hooks(self, ctx, addrs):
@@ -862,13 +881,27 @@ class EagerWake(Module):
         return ew_check(ctx, img, F)
 
 
-def ew_retime(ctx):
-    """eager-wake.mode: retime (default: the MOTION edge moves the read timer's compare) or direct (the old call of the tick op from IRQ 105: hangs the
+def ew_mode(ctx):
+    """eager-wake.mode: retime (default: the MOTION edge moves the read timer's compare), request (it pends the read timer's own interrupt, which
+    runs one extra read itself: no grid move; out/analysis/eager_wake.md section 16) or direct (the old call of the tick op from IRQ 105: hangs the
     mouse, kept only to reproduce that for a diagnosis); with rlock always direct."""
     mode = ctx.opts.get("eager-wake.mode", "retime")
-    if mode not in ("retime", "direct"):
-        raise ValueError("eager-wake.mode: retime | direct")
-    return mode == "retime" and "rlock" not in ctx.on
+    if mode not in ("retime", "request", "direct"):
+        raise ValueError("eager-wake.mode: retime | request | direct")
+    return "direct" if "rlock" in ctx.on else mode
+
+
+def ew_retime(ctx):
+    """True when the read timer's interrupt is wrapped (retime and request): the MOTION edge only asks the read's owner."""
+    return ew_mode(ctx) != "direct"
+
+
+def ew_model_request(handled, req, count, period):
+    """request mode on a handled MOTION edge: -> (IRQ 418 pended, request flag after). Not while one is pending, not within EW_SPACE of the last
+    read's start, not within EW_GUARD of the next."""
+    if not handled or req or count < EW_SPACE or count + EW_GUARD >= period:
+        return False, req
+    return True, 1
 
 
 def ew_model_retime(handled, saved, count, period, count2=None):
@@ -927,6 +960,7 @@ def ew_check(ctx, img, F):
                         e = pp.Emu(img)
                         e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
                         retime = ew_retime(ctx)
+                        request = ew_mode(ctx) == "request"
                         e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
                         saved0 = rng.choice((0, 0, 250, 115))
                         period = rng.choice((115, 250, 500, 1000))
@@ -959,17 +993,28 @@ def ew_check(ctx, img, F):
                         e.periph = []
                         e.run(ctx.addrs["WEWV"], regs)
                         w_evt, w_clr, w_idle, w_tick = ew_model_vec(ch, inten, evt, busy, api_ok, idle)
-                        if retime:                                 # (no tick op call: the edge re-times the read timer instead)
+                        if request:
+                            if saved0 > 255:                       # (the request flag is one byte)
+                                saved0 &= 0xFF
+                                e.uc.mem_write(sp.STATS + EW_SAVED, bytes([saved0]))
+                            w_pend, w_req = ew_model_request(w_clr is not None, saved0, count, period)
+                            w_tick = w_pend
+                        elif retime:                               # (no tick op call: the edge re-times the read timer instead)
                             w_cc0, w_saved = ew_model_retime(w_clr is not None, saved0, count, period, count2)
                             w_tick = len(w_cc0) == 1               # (counted as "eager reads started": the re-times that hold)
                         got_evt = struct.unpack("<I", e.uc.mem_read(G + EW_EVT + 4 * c0, 4))[0]
                         clrs = [v for a, v in e.periph if a == G + EW_INTENCLR]
                         ram = e.uc.mem_read(sp.STATS + EW_IDLE, 2)
-                        bad_w = [(hex(a), v) for a, v in e.periph if a not in (G + EW_INTENCLR, G + EW_EVT + 4 * c0, sp.REPORT_TIMER + 0x4C, sp.REPORT_TIMER + 0x540)]
+                        bad_w = [(hex(a), v) for a, v in e.periph if a not in (G + EW_INTENCLR, G + EW_EVT + 4 * c0, sp.REPORT_TIMER + 0x4C, sp.REPORT_TIMER + 0x540, EW_ISPR418)]
                         shim = [h for h in hits if isinstance(h, tuple)]
                         c_out = struct.unpack("<HH", e.uc.mem_read(sp.STATS + EW_NEDGE, 4))
                         rt_bad = []
-                        if retime:
+                        if request:
+                            pends = [v for a_, v in e.periph if a_ == EW_ISPR418]
+                            got_req = e.uc.mem_read(sp.STATS + EW_SAVED, 1)[0]
+                            if pends != ([EW_BIT418] if w_pend else []) or got_req != w_req or "tick" in hits or [v for a_, v in e.periph if a_ == sp.REPORT_TIMER + 0x540]:
+                                rt_bad = [f"request: pends {pends} want {w_pend}, flag {got_req} want {w_req}, tick op called {hits.count('tick')}"]
+                        elif retime:
                             got_cc0 = [v for a_, v in e.periph if a_ == sp.REPORT_TIMER + 0x540]
                             got_saved = struct.unpack("<H", e.uc.mem_read(sp.STATS + EW_SAVED, 2))[0]
                             if got_cc0 != w_cc0 or got_saved != w_saved or "tick" in hits:
@@ -983,7 +1028,40 @@ def ew_check(ctx, img, F):
                               f"RAM {bytes(ram).hex()} want idle {w_idle}, tick {hits.count('tick')} want {int(w_tick)}, counters {c_out} want {c_want}, shim {len(shim)}, "
                               f"other writes {bad_w[:3]} {e.stray[:2]} {e.faults[:1]} {rt_bad}")
                         n_ok += 1
-    if ew_retime(ctx):                                     # WERT: a saved period goes back into CC0 and is cleared; then the stock ISR, registers as they were
+    if ew_retime(ctx):                                     # (both modes: vector 418 must lead to WERT)
+        v418 = struct.unpack("<I", bytes(img)[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]
+        if v418 != ctx.addrs["WERT"] | 1:
+            F(f"eager-wake: vector 418 is {v418:#x}, not WERT")
+    if ew_mode(ctx) == "request":                          # WERT, request mode: a request without a compare event = the extra read here (tick op, then the
+        for req in (0, 1):                                 # stock exit steps, then back); with the event, or without a request: the stock ISR
+            for evt in (0, 1):
+                for api in (0, 1):
+                    e = pp.Emu(img)
+                    e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
+                    e.uc.mem_write(sp.STATS + EW_SAVED, bytes([req]))
+                    e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
+                    TICK = 0x23021101
+                    e.uc.mem_write(TICK - 1, b"\x70\x47")
+                    e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+                    e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api else 0))
+                    seen = []
+                    for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")):
+                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _, nm=nm: (seen.append(nm), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)))
+                                      if nm != "tick" else seen.append(nm), begin=a_, end=a_)
+                    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("isr"), uc.emu_stop()), begin=EW_ISR418, end=EW_ISR418)
+                    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("ret"), uc.emu_stop()), begin=0x2303F000, end=0x2303F000)
+                    try:
+                        e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
+                        e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
+                        e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
+                    except Exception as x:  # noqa: BLE001
+                        seen.append(f"fault {x}")
+                    want = ["isr"] if not req or evt else (["tick"] if api else []) + ["pm", "exit", "ret"]
+                    n_ok += 1
+                    if seen != want or e.uc.mem_read(sp.STATS + EW_SAVED, 1)[0] != 0 or e.stray or e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000 and "ret" in seen:
+                        F(f"eager-wake WERT request {req} event {evt} driver {api}: {seen} want {want}, flag after {e.uc.mem_read(sp.STATS + EW_SAVED, 1)[0]}, "
+                          f"stray {e.stray[:2]}")
+    elif ew_retime(ctx):                                   # WERT: a saved period goes back into CC0 and is cleared; then the stock ISR, registers as they were
         img_b = bytes(img)
         v = struct.unpack("<I", img_b[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]
         if v != ctx.addrs["WERT"] | 1:
@@ -2614,6 +2692,9 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("crashlog.hang hooks the driver's tick word, which pin-poll owns: select one, or crashlog.hang=0")
     if "click-irq" in on and "click-core" not in on:
         raise ValueError("click-irq needs click-core (it runs click-core's core from the GPIOTE and TIMER021 interrupts)")
+    if "eager-wake" in on and "rlock" in on and "motion-edge" not in on and (opts or {}).get("eager-wake.mode") != "direct":
+        raise ValueError("eager-wake with rlock can only use the direct mode (the read is on TIMER021), which hangs the mouse: drop one of them, or give "
+                         "eager-wake.mode=direct explicitly for a diagnosis")
     if "eager-wake" in on and "pin-poll" in on and "rlock" not in on:
         raise ValueError("eager-wake's re-time keeps the saved read period in pin-poll's RAM bytes (STATS + 138): select one")
     if "eager-wake" in on and "path" not in on:

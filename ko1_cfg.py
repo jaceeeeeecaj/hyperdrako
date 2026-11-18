@@ -71,9 +71,9 @@ def open_device(via, node=None):
     found = [(pid, n) for pid, n in found if n]
     if not found:
         raise CfgError("No KO-ONE found (373E:006B receiver or 373E:006A wired).")
-    if via == "auto" and len(found) > 1:
-        raise CfgError("Both the receiver and the wired mouse are present; "
-                       "choose one with --via receiver|wired.")
+    if via == "auto" and len(found) > 1:                 # both plugged in: the cable (on it the mouse does not answer over the radio)
+        found = [f for f in found if f[0] == PID_WIRED]
+        print("note: the receiver and the wired mouse are both present; using the cable (--via receiver for the receiver)", file=sys.stderr)
     pid, nodes = found[0]
     return open_node(pick_config_node(nodes, node)), pid
 

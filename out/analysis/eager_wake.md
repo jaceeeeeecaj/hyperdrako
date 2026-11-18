@@ -345,3 +345,35 @@ Now WEWV is in front of the stock shim in software ISR entry 105 (alone), or cha
 read through the tick op from IRQ 105 (hardware level 4), so `ko1 install` refuses eager-wake unless `--irq-level 4` puts the read chain on the
 same level: equal levels cannot preempt each other, so an eager read and a read tick never interleave. Checks: ew_check (the wrapper and arming
 models), click-irq's checks with WCIQ's tail = WEWV, all mutations caught. Not yet run on the mouse.
+
+## 16. What a correct "direct" eager read looks like (research, 2026-11-18)
+
+**Reference pattern (D: upstream Zephyr `drivers/input/input_pmw3610.c`).** The MOTION GPIO callback does no SPI at all: it only submits a
+work item (`input_work_submit(&data->motion_work)`); the work handler, in thread context, does the burst read. One context owns the sensor
+and its bus; the interrupt only *asks* it to read. (Some ZMK drivers also mask the MOTION interrupt while handling and re-enable it ~1 ms
+later.) No driver found calls its read path from the MOTION interrupt itself.
+
+**Who owns the sensor here (V, stock code).** The read-timer ISR (IRQ 418, `0x0E06C0A8`) -> dispatcher `0x0E0709B4` -> the driver's tick op
+`0x0E07CC84`, gated by four state bytes: enabled `0x2300BD2D`, in-flight `0x2300A8F4`, request-pending `0x2300BD2C`, and the OBS copy
+`0x2300BD22`. When OBS is not healthy (`& 0xF7 != 0xB7`), every 4th tick the tick op sets pending = 1, drives the GPIO at `0x2300A8F8`
+low, posts message 10 to the sensor thread's queue `0x2300A86C` (`0x0E07CC54`: put with no wait; on a full queue it **purges the queue and
+retries**), and **clears enabled** (`0x0E07CCE0`): no read runs again until the sensor thread has re-checked the sensor and set it back.
+
+**H: how the direct call can freeze the mouse with the CPU idle.** A second, unsynchronised caller (IRQ 105) starts bursts at arbitrary
+moments relative to the owner's rhythm. A burst that reads back a bad status makes OBS look unhealthy -> the driver disables its own reads
+and hands recovery to the sensor thread; if that message is lost (the purge drops whatever else was queued, e.g. a message the thread is
+waiting on) or the recovery does not complete, `enabled` stays 0: no reads, no motion, CPU idle, no fault and no busy CPU, so neither the
+crash catcher nor the hang catcher sees it -- exactly the field symptom. **Test:** the direct-mode build (`eager-wake.mode=direct`) with
+`crashlog`; when it freezes, `ko1 cfg eagerstat` (page 7: enabled / pending / OBS / in flight) or the left+right dump. `enabled 0, pending 1`
+confirms it.
+
+**A correct direct implementation for this firmware** therefore follows the reference pattern: the MOTION edge only *requests* a read from
+the owner, which reads in its own context, through its own gates:
+1. *Re-time* (built, the default): move TIMER130's next compare to now (+8 us, verified); the owner's own interrupt does the read. Cost: the
+   read grid restarts at that moment (phase jump against the radio slots / USB).
+2. *Requested extra read* (not built; no grid move): set a request flag and pend IRQ 418 in software (NVIC ISPR). The wrapper on vector 418
+   sees the flag without a compare event, clears it, and calls the tick op itself (owner context, same gates, same priority as every read),
+   then returns; TIMER130 is never touched, so the regular rhythm continues unchanged. If the compare event is also set, it just clears the
+   flag and lets the stock ISR run (the regular read is happening anyway).
+3. Either way, keep a spacing guard against the previous burst (the stock owner never reads closer than one period; PixArt specifies
+   address-to-data and burst-exit waits, tSRAD / tBEXIT, whose PAW3950 values are not public): request only when the last read started >= ~50 us ago.
