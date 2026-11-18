@@ -10,46 +10,76 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased
+## 0.4.0 (2026-11-18)
+
+MINOR: the recommended build behaves differently. `eager-wake` goes from inert to active, click-core takes left / right away from the stock
+debounce engine and Speed Click, and `eager-wake.idle` is now a time (`eager-wake.idle-ms`, default 50 ms) instead of 8 reads.
+
+### Install and tools
 
 - `ko1 install` / `ko1 features`: one flag per feature (`--click-core --click-core.left fast --click-irq.fast-us=800 --no-eager-wake --dongle.xtal`),
   values with a space or `=`; translated to the comma lists, which still work (mixing both for one device is refused). Same image as the comma
   form (checked byte for byte apart from the manifest build time).
-- Mouse: `click-irq` combines with `rlock` (and probe, pin-poll, motion-edge): next to a TIMER021 owner its fast-press timer moves to TIMER022
-  (IRQ 42, software ISR entry 42; same crystal, 8 CC, unused by stock, per Zephyr's nrf54h20.dtsi). Without them it stays on TIMER021, byte for byte as before.
-- Mouse: `click-irq.fast-us=0` = no filter: a fast press at the first opening of the top contact, run from the button interrupt (no timer); the
-  read-tick fallback presses on its first tick. Every top-contact flicker becomes a click (your recordings: 15 in 10 s of spam clicking).
-- `ko1 cfg clicklog compare` (fix): clicks are paired with the PC's by time, not by position (a top-contact flicker shifted every later pair and
-  showed as "shallow clicks held 70 ms"); flickers are counted apart, missing and extra clicks named; the PC capture runs until the contact log
-  is drained.
-- Mouse: `crashlog` module: a fatal error (HardFault, bus / usage fault, oops, panic) writes a record to MRAM (reason, PC, LR, thread; survives a power
-  cycle) and resets the mouse instead of the stock halt that needed a power cycle. `ko1 cfg crash` / `--clear` / `--test`. Verified on the mouse: the
-  test fault reset it by itself and the record read back as "undefined instruction" at the test's PC.
-- Mouse: `clicklog` (diagnostic module) and `ko1 cfg clicklog record / tune`: a microsecond contact log read over the cable, replayed offline for every
-  fast-us; recommends the lowest one that adds no ghost click, extra press or missed click over safe mode.
-- Mouse (fix): with click-irq, the fast tick filter follows click-irq.fast-us (it was a fixed ~2 ticks and fired on light touches above any fast-us).
-- Mouse: `click-core.fastguard=on` (fast buttons): a brief touch of the top contact no longer releases a fast hold that has not reached the bottom
-  contact (user report: click and hold in fast mode sometimes released at once). `click-core.relfbf=MS`: the release fallback for fast presses that
-  reached the bottom contact, with a hold-off.
-- Tests: mutation checks stop at the first failure, run the mutated module first and run in parallel (`modbuild.py --jobs`); the production
-  selection's check with every mutation takes ~36 s instead of 20..30 min.
-- Finding (stock bug, read in the code; power-on case reproduced): button changes are sent to the radio only while the link is up and never retried, and
-  frames repeat the last queued button state. A release during a link dropout left the button held at the host; a button held at power-on was never seen.
-- Mouse: `btn-resync`, experimental module: re-sends the stock button byte from the read tick until the queue has it (+~14 instructions per tick).
-- Mouse: `click-core.relfb=MS` option (safe buttons): release a press whose two contacts are both open for MS ms, for a top contact that does not register.
-- Finding (measured, 2026-11-17): GPIOTE130's interrupt on the mouse's radio core is IRQ 105, not 308. Edge interrupts work: the stock firmware arms the two NC
-  contacts on it. `eager-wake` and `motion-edge` hooked the dead line 308 and never ran (`out/analysis/eager_wake.md` section 14); `click-core`'s edge hook runs only on
-  NC edges, so a safe press always waited for the next read tick (README_click.md corrected).
-- Mouse: `click-irq`, experimental module (needs click-core): the NO contacts get GPIOTE channels, so a safe press is reported at the NO edge; with a fast button,
-  TIMER021 times the top contact's hold from its edge (`click-irq.fast-us`, default 300). Checked in emulation (arming, interrupts, timer, core, two-contact traces,
-  mutations, ledger +0 on read / slot / radio); not yet run on a mouse.
-- Every patched build carries a build manifest: the hyperdrako version (the release, or release + commit for a build from another commit), the
-  build time, the feature selection and every option (module options, clock, IRQ level, channels, fine set point, scene). `ko1 features
-  installed` reads it live from the dongle and, through it, the mouse (dongle group 6 cmd 0x79; mouse GET 0x96, request length 9), and `out/
-  manifest_patch.py show X.hex` reads it from a file. Nothing changes on any hot path; the space-probe diagnostics carry none.
-- Dongle: `chainstat`, live statistics of the report chain from radio frame to USB host (`ko1 chain start | live | once | stop`): frame
-  spacing, frame -> USB, USB -> armed, armed -> collected, the collection's place in the microframe, the host's interval, frame -> host. Stamped
-  on TIMER021; the first build's DWT cycle counter does not count on the dongle (hardware). Excludes `ruler`.
+- Every patched build carries a build manifest (version, build time, selection, every option); `ko1 features installed` reads it live, `out/
+  manifest_patch.py show X.hex` from a file. Nothing changes on any hot path.
+- `ko1 cfg crash [--clear | --test]`, `ko1 cfg eagerstat [--seconds N]` (eager-wake armed or not, edges handled, re-times, the read timer's period and
+  count, the sensor driver's state), `ko1 cfg clicklog record | tune | compare`.
+- `ko1 cfg clicklog compare` (fix): clicks are paired with the PC's by time, not by position (a top-contact flicker shifted every later pair and showed
+  as "shallow clicks held 70 ms"); flickers are counted apart; the PC capture runs until the contact log is drained.
+- `work/motion_rec.py rec | show | gaps`: records the report stream from evdev; timing against the PC (drift, USB microframe slips), the count
+  spectrum (sensor frames against reports), and the gap histogram with a suggested eager-wake stillness.
+- Dongle: `chainstat`, live statistics of the report chain from radio frame to USB host (`ko1 chain start | live | once | stop`). Excludes `ruler`.
+- Tests: mutation checks stop at the first failure, run the mutated module first and run in parallel (`modbuild.py --jobs`): the production
+  selection's full mutation check takes ~36 s instead of 20..30 min.
+
+### Clicks
+
+- Mouse: click-core **owns** the buttons it runs in fast / safe mode: the stock edge handler re-arms the pin and runs the core (WEDG), the stock
+  debounce engine starts no timer for them (WTSK, so Speed Click's work item is never scheduled), and the four contact pins stay connected with
+  their pull-ups (WPIN, one pin per read tick). Fixes the crash with `debounce-fixed.pre` > 0 (Speed Click's work item re-queued while queued
+  corrupted Zephyr's timer list: precise bus fault in `remove_timeout`, 3 records) and clicks not working with Speed Click off. `debounce-fixed`
+  now applies to middle and side only (and to a button left in `stock` mode).
+- Mouse: `click-irq`, experimental (needs click-core): the NO contacts get GPIOTE channels, so a safe press is reported at the NO edge; a fast
+  press is timed from the NC edge by a hardware timer (`click-irq.fast-us`, default 300; 0 = no filter; `.left` / `.right` per button). Run on the
+  mouse since 2026-11-17. Next to a TIMER021 owner (rlock, probe, pin-poll, motion-edge) its timer moves to TIMER022 (IRQ 42; unused by stock),
+  so it now combines with `rlock`.
+- Mouse: `click-core.fastguard=on`: a brief touch of the top contact no longer releases a fast hold that has not reached the bottom contact.
+  `click-core.relfbf=MS` (fast) and `click-core.relfb=MS` (safe): release a press whose contacts are both open that long (a missed release).
+- Mouse (fix): with click-irq, the read-tick fallback filter follows `click-irq.fast-us` (it was a fixed ~2 ticks).
+- Mouse: `clicklog`, diagnostic: a microsecond contact log for the fast-us tuner. Not for the daily build (it reads both ports every tick).
+- Mouse: `btn-resync`, experimental: re-sends the stock button byte until the radio queue has it (stock fire-and-forget bug, below).
+
+### Motion
+
+- Mouse: `eager-wake` works for the first time. Its wrapper sat on IRQ 308, which is dead on this core: it never started an early read, and its
+  MOTION channel, once armed, stayed armed and raised IRQ 105 on every MOTION edge for nothing. Now on IRQ 105 (behind click-irq's wrapper when
+  both are selected), and it **re-times** the read instead of calling the sensor driver: the MOTION edge after a stillness moves TIMER130's next
+  compare to now + 8 us (checked by a second capture; a late write puts the period straight back), and a wrapper on vector 418 restores the
+  period. Every read is still the stock read; eager-wake only moves the grid once per stop. The first rewiring called the driver's tick op from
+  IRQ 105 and hung the mouse within 20..30 s (kept as `eager-wake.mode=direct` for diagnosis only, needs `--irq-level 4`).
+- Mouse: `eager-wake.idle-ms` (1..60, default 50): the stillness before eager-wake arms, as a time at any polling rate (at most 254 reads: 63 ms at
+  4 kHz, 31 ms at 8 kHz). The old default, 8 reads = 2 ms at 4 kHz, fired ~88 times a second during slow aiming (in-movement gaps reach 1..3 ms) and
+  felt jagged. `eager-wake.idle` (reads) still works.
+
+### Crashes and hangs
+
+- Mouse: `crashlog`: a fatal error (HardFault, bus / usage fault, oops, panic) writes a record to MRAM (survives a power cycle) and resets the
+  mouse instead of the stock halt that needed a power cycle. Verified on the mouse (`ko1 cfg crash --test`).
+- Mouse: `crashlog.hang=MS` (EXPERIMENTAL, default 0 = off): a CPU never idle for MS (a loop or an interrupt storm) is recorded (reason 100: where
+  the CPU was, which interrupts, the sensor driver's state) and the mouse reset; hold left + right 5 s for a manual dump (the key threads' wait
+  states) when it freezes with the CPU idle. The first version reset the mouse on false hangs: its 2 ms sample period was 8 read periods on the
+  same crystal, so every sample landed in the read interrupt, and stock's keep-awake spinner (a priority-14 thread) counted as busy. Now the
+  period is random (1.5..2.5 ms) and priority >= 14 counts as idle.
+
+### Findings
+
+- GPIOTE130's interrupt on the mouse's radio core is IRQ 105, not 308 (measured 2026-11-17).
+- Stock bug: button changes are sent to the radio only while the link is up and never retried; a release during a dropout stayed held at the host,
+  a button held at power-on was never seen.
+- Report timing (`work/motion_rec.py`): the mouse sensor runs at ~13.7k frames/s (with `fps-fixed=13.3k-b`), so each report carries 3 or 4 frames at
+  4 kHz (1 or 2 at 8 kHz): a count ripple at ~1.7 / 2.3 kHz. Wired, the read timer drifts ~34 ppm against the PC's USB clock: a USB microframe slip
+  zone every ~3.9 s, up to ~90 us. Through the receiver at 4 kHz the dongle's reports drift ~50..250 ppm: slip zones every ~0.75 s (stock runs its
+  SOF servo only at 8 kHz).
 
 ## 0.3.1 (2026-11-17)
 
