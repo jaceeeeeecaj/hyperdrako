@@ -46,6 +46,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-core.relfbf": "4", "click-irq.fast-us": "0"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast"}),
+                                     (("fix-a", "fix-b", "lod", "sds", "path", "eager-wake", "rlock", "click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-irq.fast-us": "650"}),
                                      (("btn-resync",), {}), (("click-core", "btn-resync"), {"click-core.relfb": "5"}),
                                      (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfb": "4"}),
                                      (("click-core",), {"click-core.left": "fast", "click-core.fastguard": "on"}),
@@ -176,8 +177,11 @@ def test_click_irq_options_and_conflicts(mb, stock):
     for bad in ("-1", "2001", "x"):
         with pytest.raises(ValueError):
             mb.compose(stock, ("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": bad})
-    with pytest.raises(ValueError):
-        mb.compose(stock, ("click-core", "click-irq", "probe"), {"click-core.left": "fast"})
+    import struct
+    for others, irq in (((), 41), (("probe",), 42)):                  # next to a TIMER021 owner the fast-press timer moves to TIMER022 / software ISR entry 42
+        img, _, addrs = mb.compose(stock, ("click-core", "click-irq") + others, {"click-core.left": "fast"})
+        e = mb.cip.SWISR + 8 * irq - mb.sp.IMAGE_BASE
+        assert struct.unpack("<II", bytes(img[e:e + 8])) == (mb.cip.TIMERS[irq], addrs["WCTQ"] | 1)
     img, _, addrs = mb.compose(stock, ("click-core", "click-irq", "probe"))           # safe buttons: no timer, so the probe may stay
     assert "WCTQ" not in addrs and addrs["WCIQ"] >= mb.sp.EXT
     assert mb.compose(stock, ("click-core", "click-irq"), {"click-irq.fast-us": "300"})[0] == mb.compose(stock, ("click-core", "click-irq"))[0]

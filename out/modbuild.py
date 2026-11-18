@@ -2240,13 +2240,16 @@ class AntiSlam(Module):
         return n
 
 
+T021_USERS = {"rlock", "probe", "pin-poll", "motion-edge"}     # modules that own TIMER021 (and its vector / software ISR entry 41): click-irq moves to TIMER022
+
+
 class ClickIrq(Module):
     """Two-contact clicks from the GPIOTE interrupt (out/click_irq_patch.py): the NO contacts get their own GPIOTE channels, and a fast press is timed by TIMER021."""
     name, cave = "click-irq", True
     what = ("click-core from the button interrupt (IRQ 105, measured 2026-11-17): the NO contacts (P0.05, P2.09) get GPIOTE channels from the stock allocator "
             "at the first button interrupt, so a safe press is reported at the NO edge instead of the next read tick; with a fast button, TIMER021 times "
-            "the NC contact's hold (click-irq.fast-us, default 300 us) from the edge, instead of in whole read ticks. The read-tick poll stays as the "
-            "fallback. Needs click-core; with a fast button it excludes rlock, probe, pin-poll and motion-edge (TIMER021)")
+            "the NC contact's hold (click-irq.fast-us, default 300 us) from the edge, instead of in whole read ticks (on TIMER022 instead when rlock, probe, "
+            "pin-poll or motion-edge own TIMER021). The read-tick poll stays as the fallback. Needs click-core")
     cost = ("every GPIOTE interrupt (button edges) +~25 before the stock handler, +~20 more per fast button whose NC edge it sees; an NO edge runs the core "
             "once (as WEDG does); a timed fast press = one TIMER021 interrupt; edge row +2 with a fast button; nothing on the read, slot or radio paths")
     options = {"click-irq.fast-us": f"fast mode: us the NC contact must stay open, {cip.FAST_MIN}..{cip.FAST_MAX}, 0 = no filter (default {cip.FAST_DEFAULT})"}
@@ -2258,6 +2261,12 @@ class ClickIrq(Module):
     def fast(self, ctx):
         return [b for b, m in enumerate(self.modes(ctx)) if m == 1]
 
+    def timer(self, ctx):
+        """The fast-press timer's IRQ: 42 (TIMER022) when a module that owns TIMER021 is selected, else 41 (TIMER021, the flashed and measured one)."""
+        irq = 42 if T021_USERS & set(ctx.on) else 41
+        cip.use_timer(irq)
+        return irq
+
     def us(self, ctx):
         v = str(ctx.opts.get("click-irq.fast-us", cip.FAST_DEFAULT))
         if not v.isdigit() or not cip.FAST_MIN <= int(v) <= cip.FAST_MAX:
@@ -2265,6 +2274,7 @@ class ClickIrq(Module):
         return int(v)
 
     def functions(self, ctx, addrs):
+        self.timer(ctx)
         m = self.modes(ctx)
         act, fast = [b for b in (0, 1) if m[b] in (1, 2)], self.fast(ctx)
         wckr = addrs.get("WCKR", pp.CAVE)
@@ -2276,10 +2286,12 @@ class ClickIrq(Module):
         return F
 
     def hooks(self, ctx, addrs):
+        self.timer(ctx)
         return cip.hooks(ctx.old, addrs, self.fast(ctx))
 
     def check(self, ctx, img, F):
         a = dict(ctx.addrs, _on=tuple(ctx.on))
+        self.timer(ctx)
         return cip.check(img, a, F, self.modes(ctx), self.us(ctx), solo="anti-slam" in ctx.on, guard=ClickCore().fguard(ctx), log="clicklog" in ctx.on)
 
 
@@ -2404,8 +2416,6 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("crashlog's reader owns the GET 0x96 site, which plock, rlock and probe own too: select one")
     if "click-irq" in on and "click-core" not in on:
         raise ValueError("click-irq needs click-core (it runs click-core's core from the GPIOTE and TIMER021 interrupts)")
-    if "click-irq" in on and ClickIrq().fast(Ctx(stock, on, opts)) and {"rlock", "probe", "pin-poll", "motion-edge"} & set(on):
-        raise ValueError("click-irq with a fast button uses TIMER021 and software ISR entry 41 (rlock, probe, pin-poll, motion-edge): select one, or make both buttons safe")
     if "eager-wake" in on and "path" not in on:
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
     ctx = Ctx(stock, on, opts)

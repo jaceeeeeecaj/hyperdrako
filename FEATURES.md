@@ -345,7 +345,7 @@ Needs: click-core. Conflicts: lock, db, track, click, rx, abslite.
 
 * Hardware basis (2026-11-17, stock + probe build): GPIOTE130's interrupt on the radio core is IRQ 105, enabled, priority 0x80; INTENSET5 has the NC channels; a click with IRQ 105 masked set its pending bit. IRQ 308 (the line eager-wake and motion-edge hooked) is not connected.
 
-* Needs click-core. With a fast button it uses TIMER021 and software ISR entry 41: excludes rlock, probe, pin-poll and motion-edge.
+* Needs click-core. With a fast button it times the press on TIMER021 (software ISR entry 41), or on TIMER022 (entry 42) when rlock, probe, pin-poll or motion-edge own TIMER021, so it combines with all of them.
 
 * Code in the extension behind the image (0x0E08C000.., proven executable by spaceprobe); it runs on every GPIOTE interrupt, start-up included.
 

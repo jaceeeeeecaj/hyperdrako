@@ -40,7 +40,16 @@ GPIOTE, G_EVT, G_CFG, G_INTENSET5 = 0x5F934000, 0x100, 0x510, 0x354
 ALLOC, INST = 0x0E078B30, 0x23003B44                         # nrfx channel allocator (r0 = instance, r1 = &u8 channel); 0x0BAD0000 = success
 SHIM = 0x0E078C58                                            # stock: r1 = driver data, r0 = GPIOTE130, b.w the nrfx handler
 SWISR, IRQ_G, IRQ_T, SPURIOUS = 0x0E08A6A0, 105, 41, 0x0E07E737   # software ISR table {arg, isr} x 471 (copied to 0x23004844 at boot)
-T021 = 0x53029000                                            # TIMER021 (free unless rlock / probe / pin-poll / motion-edge)
+T021 = 0x53029000                                            # the fast-press timer: TIMER021 (free unless rlock / probe / pin-poll / motion-edge)
+TIMERS = {41: 0x53029000, 42: 0x5302A000}                    # TIMER021 / TIMER022: radio core, HFXO, 8 CC, 32 bit (Zephyr nrf54h20.dtsi, cpurad_peripherals);
+                                                             # neither is referenced by the stock image; software ISR entries 41 and 42 are the spurious handler
+
+
+def use_timer(irq):
+    """Pick the fast-press timer: 41 = TIMER021 (the default, as flashed and measured), 42 = TIMER022 (when rlock / probe / pin-poll / motion-edge own
+    TIMER021). The builders, the hooks and the checks all read T021 / IRQ_T, so call this before any of them."""
+    global T021, IRQ_T
+    T021, IRQ_T = TIMERS[irq], irq
 NVIC_IPR, NVIC_ISER1 = 0xE000E400, 0xE000E104
 
 NO_, NC_, FLG = 86, 88, 90                                   # STATS offsets: NO channel + 1 (left, right; 0 = not yet, 0xFF = none); NC channel + 1 (fast); flags
@@ -157,8 +166,8 @@ def hooks(old, addrs, fast, nxt_is_stock=True):
     if fast:
         e41 = SWISR + 8 * IRQ_T
         if old(e41, 8) != struct.pack("<II", 0, SPURIOUS):
-            raise SystemExit("click-irq: software ISR table entry 41 is not free")
-        E.append((e41, old(e41, 8), struct.pack("<II", T021, addrs["WCTQ"] | 1), "CLICKIRQ:swisr41", "software ISR entry 41 (TIMER021): {timer, WCTQ}", True))
+            raise SystemExit(f"click-irq: software ISR table entry {IRQ_T} is not free")
+        E.append((e41, old(e41, 8), struct.pack("<II", T021, addrs["WCTQ"] | 1), f"CLICKIRQ:swisr{IRQ_T}", f"software ISR entry {IRQ_T} (TIMER0{IRQ_T - 20}): {{timer, WCTQ}}", True))
     return E
 
 
