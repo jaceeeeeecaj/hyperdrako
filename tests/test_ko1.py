@@ -1118,8 +1118,9 @@ def _slow_burst(t0, n=200, period=250e-6, every=8, step=1):
 
 
 def test_e2e_slow_clean_stream():
+    import pytest
     import ko1_e2e
-    ev = [e for i in range(6) for e in _slow_burst(i * 0.2, n=100)]
+    ev = [e for i in range(6) for e in _slow_burst(i * 0.3, n=100)]      # (bursts of 0.2 s: 0.1 s apart, not touching)
     b = ko1_e2e.bursts(ev)
     assert len(b) == 6
     m = ko1_e2e.slow_metrics(b, 250e-6)

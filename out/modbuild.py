@@ -433,6 +433,8 @@ class Path(Module):
 EW_NEDGE, EW_NREAD = 176, 178                           # STATS offsets (u16, with crashlog only: its reader's page 6): MOTION edges handled, eager reads started
                                                          # (plock's / rlock's bytes: both are excluded by crashlog)
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
+EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
+EW_DIV = 0x2300AE8A                                      # the stock report divider (timer ticks per report): the skip only at 1 (1 kHz and above)
 EW_SPACE = 50                                            # request mode: only if the last read started >= 50 us ago (PixArt burst spacing; stock never reads closer)
 EW_ISPR418, EW_BIT418 = 0xE000E200 + 4 * (418 // 32), 1 << (418 % 32)   # NVIC ISPR13 bit 2: pends the read timer's interrupt
 EW_PM, EW_INTEXIT = 0x0E073844, 0x0E073384               # the stock read ISR's exit: ISR_DIRECT_PM (idle -> pm resume), then the reschedule check
@@ -801,7 +803,8 @@ class EagerWake(Module):
                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own "
                                   "interrupt, which does one extra read (no grid move) | direct: the old tick-op call from the GPIO interrupt (hangs the mouse; "
                                   "diagnosis only, needs --irq-level 4)"}
-    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick")
+    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick",
+                 "noskip", "noskipclr")
 
     def functions(self, ctx, addrs):
         br = ctx.broken
@@ -850,11 +853,19 @@ class EagerWake(Module):
                 "ewar:", "pop {r4, r5, r6, pc}"])
         F = [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
         if retime:                                         # WERT, vector 418 (the read timer's direct ISR): put a re-timed period back, then the stock ISR
-            if mode == "request":                          # a pending request and no compare event: the extra read here, in the read's own interrupt
-                F.append(("WERT", _a("r0", sp.STATS) + [f"ldrb r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"]
+            if mode == "request":                          # a pending request and no compare event: the extra read here, in the read's own interrupt; then
+                F.append(("WERT", _a("r0", sp.STATS) + [   # the next regular read is skipped once (stock queues one radio entry per read with motion and the
+                          f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrq",   # frame takes one per frame: an extra read would leave the queue one entry ahead,
+                          f"ldrb r1, [r0, #{EW_SKIP}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + [   # every frame one read old, until the next pause)
+                          "ldr.w r1, [r2, #0x140]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SKIP}]"] + (
+                          [] if br == "noskipclr" else ["str.w r1, [r2, #0x140]", "ldr.w r1, [r2, #0x140]"]) + [
+                          "push {r4, lr}", "b.w ewrx",
+                          "ewrq:", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"]
                           + _a("r2", sp.REPORT_TIMER) + ["ldr.w r1, [r2, #0x140]"] + ([] if br == "noevt" else ["cbnz r1, ewrt"]) + [
                           "push {r4, lr}"] + _a("r3", EW_API) + ["ldr r3, [r3]", "cbz r3, ewrx", "ldr r3, [r3, #0x40]", "cbz r3, ewrx"]
-                          + ([] if br == "notick" else ["blx r3"]) + ["ewrx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
+                          + ([] if br == "notick" else ["blx r3"]) + ([] if br == "noskip" else _a("r0", EW_DIV) + ["ldrb r1, [r0]", "cmp r1, #1", "bne.w ewrx"]
+                          + _a("r0", sp.STATS) + ["movs r1, #1", f"strb r1, [r0, #{EW_SKIP}]"]) + [
+                          "ewrx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
                           "ewrt:", f"b.w #{EW_ISR418:#x}"]))
             else:
                 F.append(("WERT", _a("r0", sp.STATS) + [f"ldrh r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + (
@@ -1032,35 +1043,44 @@ def ew_check(ctx, img, F):
         v418 = struct.unpack("<I", bytes(img)[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]
         if v418 != ctx.addrs["WERT"] | 1:
             F(f"eager-wake: vector 418 is {v418:#x}, not WERT")
-    if ew_mode(ctx) == "request":                          # WERT, request mode: a request without a compare event = the extra read here (tick op, then the
-        for req in (0, 1):                                 # stock exit steps, then back); with the event, or without a request: the stock ISR
-            for evt in (0, 1):
-                for api in (0, 1):
-                    e = pp.Emu(img)
-                    e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
-                    e.uc.mem_write(sp.STATS + EW_SAVED, bytes([req]))
-                    e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
-                    TICK = 0x23021101
-                    e.uc.mem_write(TICK - 1, b"\x70\x47")
-                    e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
-                    e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api else 0))
-                    seen = []
-                    for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")):
-                        e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _, nm=nm: (seen.append(nm), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)))
-                                      if nm != "tick" else seen.append(nm), begin=a_, end=a_)
-                    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("isr"), uc.emu_stop()), begin=EW_ISR418, end=EW_ISR418)
-                    e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("ret"), uc.emu_stop()), begin=0x2303F000, end=0x2303F000)
-                    try:
-                        e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
-                        e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
-                        e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
-                    except Exception as x:  # noqa: BLE001
-                        seen.append(f"fault {x}")
-                    want = ["isr"] if not req or evt else (["tick"] if api else []) + ["pm", "exit", "ret"]
-                    n_ok += 1
-                    if seen != want or e.uc.mem_read(sp.STATS + EW_SAVED, 1)[0] != 0 or e.stray or e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000 and "ret" in seen:
-                        F(f"eager-wake WERT request {req} event {evt} driver {api}: {seen} want {want}, flag after {e.uc.mem_read(sp.STATS + EW_SAVED, 1)[0]}, "
-                          f"stray {e.stray[:2]}")
+    if ew_mode(ctx) == "request":                          # WERT, request mode: a request without a compare event = the extra read here (tick op, skip flag at
+        import itertools                                   # divider 1, the stock exit steps, back); a pending skip with the compare event = that regular read skipped
+        for req, skip, evt, api, div in itertools.product((0, 1), (0, 1), (0, 1), (0, 1), (1, 2)):      # (event cleared, exit steps, back); else the stock ISR
+            e = pp.Emu(img)
+            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
+            e.uc.mem_write(sp.STATS + EW_SAVED, bytes([req, skip]))
+            e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
+            e.uc.mem_write(EW_DIV, bytes([div]))
+            TICK = 0x23021101
+            e.uc.mem_write(TICK - 1, b"\x70\x47")
+            e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+            e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api else 0))
+            seen = []
+            for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")):
+                e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _, nm=nm: (seen.append(nm), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)))
+                              if nm != "tick" else seen.append(nm), begin=a_, end=a_)
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("isr"), uc.emu_stop()), begin=EW_ISR418, end=EW_ISR418)
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("ret"), uc.emu_stop()), begin=0x2303F000, end=0x2303F000)
+            try:
+                e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
+                e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
+                e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
+            except Exception as x:  # noqa: BLE001
+                seen.append(f"fault {x}")
+            if req and not evt:                            # the extra read
+                want, w_req, w_skip, w_evt = (["tick"] if api else []) + ["pm", "exit", "ret"], 0, (1 if (api and div == 1) else skip), evt
+            elif req:                                      # a regular read is due anyway: the stock ISR does it
+                want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
+            elif skip and evt:                             # the regular read after an extra one: skipped
+                want, w_req, w_skip, w_evt = ["pm", "exit", "ret"], 0, 0, 0
+            else:
+                want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
+            got = tuple(e.uc.mem_read(sp.STATS + EW_SAVED, 2))
+            got_evt = struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x140, 4))[0]
+            n_ok += 1
+            if seen != want or got != (w_req, w_skip) or got_evt != w_evt or e.stray or ("ret" in seen and e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000):
+                F(f"eager-wake WERT request {req} skip {skip} event {evt} driver {api} divider {div}: {seen} want {want}, flags {got} want {(w_req, w_skip)}, "
+                  f"event {got_evt} want {w_evt}, stray {e.stray[:2]}")
     elif ew_retime(ctx):                                   # WERT: a saved period goes back into CC0 and is cleared; then the stock ISR, registers as they were
         img_b = bytes(img)
         v = struct.unpack("<I", img_b[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]

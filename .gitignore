@@ -29,3 +29,4 @@ e2e_results/*
 /*.json
 !/FEATURES.json
 !/ko1-patches.example.json
+.pytest_full.log

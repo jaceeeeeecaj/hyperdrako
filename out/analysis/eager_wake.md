@@ -377,3 +377,12 @@ the owner, which reads in its own context, through its own gates:
    flag and lets the stock ISR run (the regular read is happening anyway).
 3. Either way, keep a spacing guard against the previous burst (the stock owner never reads closer than one period; PixArt specifies
    address-to-data and burst-exit waits, tSRAD / tBEXIT, whose PAW3950 values are not public): request only when the last read started >= ~50 us ago.
+
+### 16b. Request mode and the radio queue (2026-11-18)
+
+V (out/live_delta_patch.py notes): stock puts one entry into radio queue 2 per read with motion; the frame builder takes one per frame. Request mode's
+first version added a read on top of the regular one at every motion start: two entries in one frame period, so the queue stayed one entry ahead for the
+rest of the movement (every wireless report one period old, until the next empty read). Felt at touchdown after a lift. Fix: after an extra read the
+wrapper on vector 418 skips the next regular read once (clears the compare event, runs the stock exit steps), so each period still makes one entry and the
+grid does not move. Only at report divider 1 (1 kHz and above). Wired reports the sums directly and has no queue. With live-delta (frames take the sums,
+the queue holds one token) the extra read would need no skip.
