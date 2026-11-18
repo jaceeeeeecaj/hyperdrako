@@ -991,6 +991,13 @@ def test_cfg_schema_and_presets(tmp_path, monkeypatch):
     assert code != 0 and "no preset" in out, out
 
 
+def _flashed(path):
+    """What install flashes for a patched image: the same image with the build manifest attached (X_M.hex, ko1.attach_manifest)."""
+    m = path[:-4] + "_M.hex"
+    assert os.path.exists(m), f"no build manifest was attached to {path}"
+    return m
+
+
 def _run_rc(fn, argv):
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -1017,7 +1024,7 @@ def test_install_guided(tmp_path, monkeypatch):
     code, out = run(ko1.main, ["install", "dongle"])
     assert code == 0 and "identical to the official firmware" in out and "dongle: done." in out, out
     assert sorted(sim.erased) == [0, 1], sim.erased
-    for t, path in ((0, "patched_RXLAYOUT_APP.hex"), (1, "patched_RXSERVO_RAD.hex")):
+    for t, path in ((0, "patched_RXLAYOUT_APP.hex"), (1, _flashed("patched_RXSERVO_RAD.hex"))):
         base, img = ko1_flash.load_hex(path)
         assert sim.regions[t][0] == base and bytes(sim.regions[t][1][:len(img)]) == img, path
     assert len(list((tmp_path / "backups").glob("dongle-*_app.hex"))) == 1
@@ -1027,7 +1034,7 @@ def test_install_guided(tmp_path, monkeypatch):
     sim.regions[None] = (mb, mi + bytearray(b"\xff" * 0x1000))
     code, out = run(ko1.main, ["install", "mouse", "--yes"])
     assert code == 0 and "mouse: done." in out, out
-    pb, pimg = ko1_flash.load_hex("patched_ABLODLOCKDBTRACKCLICKRX.hex")
+    pb, pimg = ko1_flash.load_hex(_flashed("patched_ABLODLOCKDBTRACKCLICKRX.hex"))
     assert bytes(sim.regions[None][1][:len(pimg)]) == pimg and list((tmp_path / "backups").glob("mouse-*.hex")), out
     # dry run touches no device
     sim, base, img = fresh_sim()
@@ -1326,6 +1333,7 @@ def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
     monkeypatch.setattr(ko1, "check_deps", lambda: calls.append("deps") or False)        # would stop a normal install; must not be asked with --skip-tests
     monkeypatch.setattr(ko1, "_sha", lambda p: "0" * 64)
     monkeypatch.setattr(ko1, "_fw", lambda args: True)
+    monkeypatch.setattr(ko1, "attach_manifest", lambda dev, src, info, skip=False: src)   # cmd_patch is faked: no image to attach to
     out = io.StringIO()
     for target in ("mouse", "dongle"):
         calls.clear()
@@ -2008,7 +2016,7 @@ def test_irq_level_patch_checked_refuses_unsafe_and_installs(tmp_path, monkeypat
     sim.regions[None] = (mb, mi + bytearray(b"\xff" * 0x1000))
     code, out_ = _run_rc(ko1.main, ["install", "mouse", "--yes", "--irq-level", "3"])
     assert code == 0 and "hardware level 3" in out_ and "mouse: done." in out_, out_
-    pb, pimg = ko1_flash.load_hex("patched_ABLODLOCKDBTRACKCLICKRX_Q3.hex")
+    pb, pimg = ko1_flash.load_hex(_flashed("patched_ABLODLOCKDBTRACKCLICKRX_Q3.hex"))
     assert bytes(sim.regions[None][1][:len(pimg)]) == pimg
     code, out_ = _run_rc(ko1.main, ["install", "dongle", "--irq-level", "3"])
     assert code != 0 and "--irq-level is for the mouse" in out_

@@ -42,11 +42,15 @@ import live_delta_patch as ldp  # noqa: E402
 import eager_busy_patch as ebp  # noqa: E402
 import pin_poll_patch as ppl  # noqa: E402
 import rlock_patch as rl  # noqa: E402
+import click_irq_patch as cip  # noqa: E402
+import btn_resync_patch as brp  # noqa: E402
+import click_log_patch as clg  # noqa: E402
+import crash_log_patch as crl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "click-core", "anti-slam", "probe", "spaceprobe")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog", "crashlog", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL", "click-irq": "CIRQ", "btn-resync": "BRSY", "clicklog": "CLOG", "crashlog": "CRSH"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -1245,7 +1249,32 @@ class PinPoll(Module):
 
 
 CLICK_MODES = {"stock": 0, "fast": 1, "safe": 2}
+# click-core owns its buttons (2026-11-18): for a fast / safe button the stock debounce engine and Speed Click never run (they scheduled kernel timers
+# for left / right on every edge and every landing; a Speed Click work item zeroed while queued crashed the mouse in sys_clock_announce, 3 records)
+TSTART, TSTART_FLASH = 0x23000C60, 0x0E086ABC          # the engine's timer start (RAM code; flash image of it): 10 bytes displaced
+TSTART_OLD = bytes.fromhex("0346" "10b5" "5848")      # mov r3, r0; push {r4, lr}; ldr r0, [pc, #0x160]   (then bl 0x230036D8 = atomic get of 0x230083C8)
+TSTART_FLAG, TSTART_GET, TSTART_RESUME = 0x230083C8, 0x0E07D6E2, 0x23000C6A
+BSTATE = 0x2300A977                                    # the engine's state per button index (12 bytes; +0xA = lockout running)
+BREC = 0x2300452D                                      # the input records (7 bytes): set C = record 5 (left NC P0.08) and 6 (right NC P2.10); [5] = GPIOTE channel
+OWN_REC = (5, 6)
+PIN_CNF_OFF = 0x80                                     # PIN_CNF[p] at port + 0x80 + 4p (pin-scan build, run on the mouse); 0x2 reset = disconnected, 0xC = connected + pull-up
 CKB = sp.STATS + 96                                    # click-core RAM: STATS + 96..102 (CK_INJ, CK_S x2, CK_C x2, CK_EDGE, CK_BUSY); plock uses 0..79 and 176..190
+def fast_us(ctx):
+    """click-irq's fast-us when it times a fast button in this selection, else 0 (the tick filter keeps its stock-like (ticks per ms >> 2) + 1)."""
+    if "click-irq" in ctx.on and 1 in ClickCore().modes(ctx):
+        return ClickIrq().us(ctx)
+    return 0
+
+
+def filter_ticks(tpms, fus):
+    """The fast tick filter's lengths in read ticks, (press, release), as the core computes them: with click-irq the press needs fast-us
+    ((ticks per ms * fast-us >> 10) + 2), the release keeps the short (ticks per ms >> 2) + 1 (the latch / edge releases it at once anyway)."""
+    short = (tpms >> 2) + 1
+    return (((tpms * fus) >> 10) + 2, short) if fus else (short, short)
+
+
+RFF_SEEN, RFF_HOLD = 0x80, 0x40                       # click-core.relfbf: bits of the same byte (fast buttons); bits 0..5 the count
+RF_BACK = 3                                            # click-core.relfb counts: STATS + 93, 94 (= CKB - 3 + button; free in every module)
 CLICK_FUNCS = ("WCKR", "WCLK", "WEDG", "WDSP")
 
 
@@ -1256,8 +1285,11 @@ class ClickCore(Module):
             "and NO closes, released on the reverse (bounce-proof with no debounce). Reported from the button interrupt and checked at every read tick. "
             "Needs Speed Click on (the factory default in this build; `ko1 cfg set speed-click on`)")
     cost = "read tick +~60 (the core polls and filters the non-stock switches at every read), press edge +~40; nothing else"
-    options = {"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)"}
-    mutations = ("modes", "drop", "edge", "filter")
+    options = {"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)",
+               "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
+               "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
+               "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal")
 
     def modes(self, ctx):
         m = []
@@ -1270,6 +1302,30 @@ class ClickCore(Module):
             raise ValueError("click-core: both buttons stock means no click-core; leave the module out")
         return m
 
+    def relfb(self, ctx):
+        v = str(ctx.opts.get("click-core.relfb", "0"))
+        if not v.isdigit() or not 0 <= int(v) <= 20:
+            raise ValueError("click-core.relfb: 0..20 ms (0 = off)")
+        if int(v) and 2 not in self.modes(ctx):
+            raise ValueError("click-core.relfb acts on safe buttons only: set a button to safe, or leave the option out")
+        return int(v)
+
+    def relfbf(self, ctx):
+        v = str(ctx.opts.get("click-core.relfbf", "0"))
+        if not v.isdigit() or not 0 <= int(v) <= 7:
+            raise ValueError("click-core.relfbf: 0..7 ms (0 = off)")
+        if int(v) and 1 not in self.modes(ctx):
+            raise ValueError("click-core.relfbf acts on fast buttons only: set a button to fast, or leave the option out")
+        return int(v)
+
+    def fguard(self, ctx):
+        v = str(ctx.opts.get("click-core.fastguard", "off"))
+        if v not in ("on", "off"):
+            raise ValueError("click-core.fastguard: on | off")
+        if v == "on" and 1 not in self.modes(ctx):
+            raise ValueError("click-core.fastguard acts on fast buttons only: set a button to fast, or leave the option out")
+        return v == "on"
+
     def flags(self, ctx):
         ml, mr = self.modes(ctx)
         if ctx.broken == "modes":
@@ -1278,10 +1334,14 @@ class ClickCore(Module):
 
     def functions(self, ctx, addrs):
         f, b = self.flags(ctx), ctx.broken
-        core = _click_core_lines(f, aslam=AntiSlam().core_opts(ctx) if "anti-slam" in ctx.on else None)
+        core = _click_core_lines(f, aslam=AntiSlam().core_opts(ctx) if "anti-slam" in ctx.on else None,
+                                 ctimer="click-irq" in ctx.on and 1 in self.modes(ctx), relfb=self.relfb(ctx), relmut=b, relfbf=self.relfbf(ctx), fguard=self.fguard(ctx), fus=fast_us(ctx))
         if b == "filter":                                  # a wrong filter length: the reference model must catch it
             core = [x.replace("add.w r8, r0, #1", "add.w r8, r0, #2") for x in core]
-        poll = ["push {r3, lr}"] + _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip", "pop {r3, lr}"] + _a("ip", sp.BURST | 1) + ["bx ip"]
+        rsy = _a("ip", addrs.get("WPIN", sp.EXT) | 1) + ["blx ip"]               # (own_pin: the contacts' inputs stay connected, whatever Speed Click did)
+        rsy += _a("ip", addrs.get("WRSY", sp.EXT) | 1) + ["blx ip"] if "btn-resync" in ctx.on else []
+        rsy += _a("ip", addrs.get("WCLG", sp.EXT) | 1) + ["blx ip"] if "clicklog" in ctx.on else []
+        poll = ["push {r3, lr}"] + _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip"] + rsy + ["pop {r3, lr}"] + _a("ip", sp.BURST | 1) + ["bx ip"]
         edge = (["push {r3, lr}"] + _a("ip", CKB) + ["movs r3, #1", f"strb r3, [ip, #{sp.CK_EDGE}]"]
                 + ([] if b == "edge" else _a("ip", addrs.get("WCKR", pp.CAVE) | 1) + ["blx ip"])
                 + _a("ip", CKB) + ["movs r3, #0", f"strb r3, [ip, #{sp.CK_EDGE}]", "pop {r3, lr}", "push.w {r3, r4, r5, r6, r7, r8, sb, lr}", "mov r5, r0"]
@@ -1291,12 +1351,21 @@ class ClickCore(Module):
                  "wl:", f"ubfx ip, ip, #{sp.CM_SHIFT[0]}, #2", "wm:", "subs.w ip, ip, #1", "cmp ip, #1", "bhi wstock"]
                 + _a("ip", CKB + sp.CK_INJ) + ["ldrb ip, [ip]", "cmp ip, #0", "bne wstock", drop,
                  "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _a("ip", (sp.DISPATCH + 8) | 1) + ["bx ip"])
-        return [("WCKR", core), ("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
+        own = [k for k, m in enumerate(self.modes(ctx)) if m in (1, 2)]
+        edge = own_edge_lines(own, addrs.get("WCKR", pp.CAVE), b)
+        F = [("WCKR", core), ("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
+        if own:
+            F += [("WTSK", own_tstart_lines(own, b)), ("WPIN", own_pin_lines(own, b))]
+        return F
 
     def hooks(self, ctx, addrs):
         o = ctx.old
         jump = lambda t: bytes.fromhex("dff800f0") + struct.pack("<I", t | 1)          # ldr.w pc, [pc] ; .word target (RAM code sites)
-        E = [(0x0E07CCF2, o(0x0E07CCF2, 4), sp.assemble([f"bl #{addrs['WCLK']:#x}"], 0x0E07CCF2), "CLICK:burst_call", "read tick: the click core, then the sensor burst", False),
+        if o(TSTART_FLASH, 6) != TSTART_OLD:
+            sys.exit("click-core: the engine's timer start is not stock")
+        E0 = [(TSTART_FLASH, o(TSTART_FLASH, 10), jump(addrs["WTSK"]) + b"\x00\xbf", "CLICK:tstart", "engine timer start -> WTSK: no timer for a button click-core owns", True)] \
+            if any(m in (1, 2) for m in self.modes(ctx)) else []
+        E = E0 + [(0x0E07CCF2, o(0x0E07CCF2, 4), sp.assemble([f"bl #{addrs['WCLK']:#x}"], 0x0E07CCF2), "CLICK:burst_call", "read tick: the click core, then the sensor burst", False),
              (sp.EDGE_SITE, o(sp.EDGE_SITE, 8), jump(addrs["WEDG"]), "CLICK:edge", "button edge handler -> WEDG (RAM code)", True),
              (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WDSP"]), "CLICK:report_hook", "click report function -> WDSP (RAM code)", True)]
         if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
@@ -1311,20 +1380,300 @@ class ClickCore(Module):
         safe-rule model; all with this build's fixed modes and RAM."""
         modes = [tuple(self.modes(ctx))]
         solo = "anti-slam" in ctx.on            # anti-slam's pair veto acts when both buttons move: its own check covers that against its reference model
-        n = sp.click_cases(img, F, CKB, modes, solo=solo)
+        rf, rff, g = self.relfb(ctx), self.relfbf(ctx), self.fguard(ctx)
+        fus = fast_us(ctx)
+        n = sp.click_cases(img, F, CKB, modes, solo=solo) if not (rf or rff or g or fus) else rf_check(img, ctx.addrs, F, modes[0], rf, rff, "click-irq" in ctx.on, g, fus)
         n += sp.click_hook_cases(ctx.stock, img, F, CKB, modes)
-        n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes, solo=solo)
+        own = [k for k, m in enumerate(modes[0]) if m in (1, 2)]
+        if not g:                               # (with fastguard a fast button's edge rule differs from that model: rf_check runs the edges against fast_model)
+            n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes, solo=solo, skip=tuple(2 + k for k in own))
+        n += own_check(img, ctx.addrs, F, own)
         fac = img[sp.FACTORY_IMAGE - IMAGE_BASE:sp.FACTORY_IMAGE - IMAGE_BASE + 0x290]
         if any(fac[o] != 1 for o in sp.SPEED_DEFAULT_OFFS):
             F("click-core: Speed Click is not on in the factory settings image")
         return n
 
 
+def own_check(img, addrs, F, own):
+    """click-core's ownership of its buttons on the real code: WEDG's bypass (re-arm from the pin, return r1 + 1, the core run once with the edge flag;
+    a stale channel, a flagged set-B index or another button take the stock path), WTSK (no timer and the lockout cleared for an owned button, the
+    exact displaced instructions and the stock resume point for every other), WPIN (bits 1..3 of the owned pins' PIN_CNF, only when wrong)."""
+    import random
+    import unicorn.arm_const as C
+    rng = random.Random(2468)
+    n = 0
+    edge_ram = sp.EDGE_SITE - 0x0E086AB4 + 0x23000C58
+    for trial in range(400):
+        e = cip._Emu(img, addrs)
+        e.stops.add(sp.EDGE_RESUME)
+        k = rng.choice((0, 1))
+        r0 = rng.choice((2 + k, 2 + k, 0x82 + k, 4, 5)) if k in own else 2 + k
+        r1 = rng.getrandbits(1)
+        port, ncp, _ = sp.CK_PINS[k]
+        absn = (port - 0x5F938000) // 0x200 * 32 + ncp
+        ch = rng.choice((0, 3, 4, 7, 8, 0xFF))
+        e.b(BREC + 7 * OWN_REC[k] + 5, ch)
+        cfgs = [rng.getrandbits(18) for _ in range(8)]
+        good = ch < 8 and rng.random() < 0.8
+        if ch < 8:
+            cfgs[ch] = (absn << 4 | 1) if good else (cfgs[ch] & ~0x1FF0) | ((absn + 1) << 4)
+        for c in range(8):
+            e.b(cip.GPIOTE + cip.G_CFG + 4 * c, cfgs[c] & ~0x30000, 4)          # (the dispatch disabled the polarity before the call)
+        lvl = rng.getrandbits(1)
+        cip._set_pins(e, [(lvl, rng.getrandbits(1)) if b == k else (0, 1) for b in (0, 1)])
+        e.run(edge_ram, {"r0": r0, "r1": r1})
+        bypass = k in own and r0 == 2 + k and ch < 8 and good
+        n += 1
+        bad = []
+        if [c[0] for c in e.core] != [1]:
+            bad.append(f"core runs {[c[0] for c in e.core]} (want one, edge flag 1)")
+        if bypass:
+            want_cfg = (cfgs[ch] & ~0x30000) | (0x20000 if lvl else 0x10000)
+            got_cfg = e.b(cip.GPIOTE + cip.G_CFG + 4 * ch, None, 4)
+            if e.end != 0x2303F000 or e.uc.reg_read(C.UC_ARM_REG_R0) != r1 + 1 or got_cfg != want_cfg or (cip.GPIOTE + cip.G_INTENSET5, 1 << ch) not in e.writes:
+                bad.append(f"bypass: end {e.end} r0 {e.uc.reg_read(C.UC_ARM_REG_R0)} want {r1 + 1}, CONFIG {got_cfg:#x} want {want_cfg:#x}, INTENSET {[w for w in e.writes if w[0] == cip.GPIOTE + cip.G_INTENSET5]}")
+        elif e.end != sp.EDGE_RESUME:
+            bad.append(f"stock path expected (index {r0:#x}, channel {ch}, pin ok {good}): end {e.end}")
+        if e.faults or e.stray:
+            bad.append(f"{e.faults[:1]} {e.stray[:2]}")
+        if bad:
+            F(f"click-core own edge, button {k} owned {k in own} index {r0:#x} level {r1} pin {lvl}: " + "; ".join(bad))
+            break
+    # WTSK
+    for trial in range(200):
+        e = cip._Emu(img, addrs)
+        e.stops.add(TSTART_RESUME & ~1)
+        got = []
+        idx = rng.choice((2, 3, 0x82, 0x83, 4, 5, 6))
+        e.b(BSTATE + 12 * (idx & 0x7F) + 0xA, 1)
+        from unicorn import UC_HOOK_CODE
+
+        def get(uc, a_, sz, _):
+            if a_ == TSTART_GET:
+                got.append(uc.reg_read(C.UC_ARM_REG_R0))
+                uc.reg_write(C.UC_ARM_REG_R0, 0x5A)
+                uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR) | 1)
+        e.uc.hook_add(UC_HOOK_CODE, get)
+        r4 = rng.getrandbits(32)
+        e.run(TSTART, {"r0": idx, "r1": 28, "r4": r4})
+        owned = (idx & 0x7F) - 2 in own
+        n += 1
+        if owned:
+            ok = e.end == 0x2303F000 and not got and e.b(BSTATE + 12 * (idx & 0x7F) + 0xA) == 0
+        else:
+            sp_ = e.uc.reg_read(C.UC_ARM_REG_SP)
+            ok = (e.end == TSTART_RESUME & ~1 and got == [TSTART_FLAG] and e.uc.reg_read(C.UC_ARM_REG_R0) == 0x5A and e.uc.reg_read(C.UC_ARM_REG_R3) == idx
+                  and sp_ == 0x23030000 - 8 and struct.unpack("<II", bytes(e.uc.mem_read(sp_, 8))) == (r4, 0x2303F001)
+                  and e.b(BSTATE + 12 * (idx & 0x7F) + 0xA) == 1)
+        if not ok or e.faults:
+            F(f"click-core own timer start, index {idx:#x} owned {owned}: end {e.end}, flag reads {got}, lockout {e.b(BSTATE + 12 * (idx & 0x7F) + 0xA)} {e.faults[:1]}")
+            break
+    # WPIN
+    for trial in range(200):
+        e = cip._Emu(img, addrs)
+        vals = {}
+        for k in (0, 1):
+            port, ncp, nop = sp.CK_PINS[k]
+            for pin in (ncp, nop):
+                v = rng.choice((0x2, 0xC, 0x0, 0x6, 0x30000002, 0x1000000C, rng.getrandbits(32) & ~0xF0000000))
+                vals[(port, pin)] = v
+                e.b(port + PIN_CNF_OFF + 4 * pin, v, 4)
+        regs = {f"r{i}": rng.getrandbits(32) for i in range(12)}
+        e.run(addrs["WPIN"], regs)
+        n += 1
+        for k in (0, 1):
+            port, ncp, nop = sp.CK_PINS[k]
+            for pin in (ncp, nop):
+                v = vals[(port, pin)]
+                want = v if (k not in own or (v & 0xE) == 0xC) else (v & ~0xE) | 0xC
+                got = e.b(port + PIN_CNF_OFF + 4 * pin, None, 4)
+                if got != want:
+                    F(f"click-core own pins: button {k} pin {pin} PIN_CNF {v:#x} -> {got:#x}, want {want:#x}")
+                    return n
+        if {k_: e.uc.reg_read(getattr(C, f"UC_ARM_REG_{k_.upper()}")) for k_ in regs} != regs or e.end != 0x2303F000:
+            F("click-core own pins: registers not kept")
+            break
+    return n
+
+
+def rf_model(state, cnt, nc, no, edge, N):
+    """click-core.relfb on a safe button, one core run: -> (state, count). The latch, plus: pressed with both contacts open counts read ticks (not edges)
+    and releases at N; any other contact state resets the count."""
+    if nc != no:
+        return nc, 0
+    if nc == 1 and state == 1 and N:
+        if edge:
+            return state, cnt
+        cnt += 1
+        return (0, 0) if cnt >= N else (1, cnt)
+    return state, 0
+
+
+def fast_model(state, c, rfb, nc, no, edge, b, L, N, ctimer, G=False):
+    """click-core, one core run for a FAST button: -> (state, filter count, RF byte). edge 1 (or another button's timer) = the safe rule; edge 2 + b = this
+    button's TIMER021 press (follow NC, unless held off); edge 0 = the read tick: with relfbf (N > 0) the fallback (a press that reached NO, then both
+    contacts open for N ticks: released, and held off until a contact closes), then the tick filter (L ticks)."""
+    if edge and G and ctimer and state != 1:           # fastguard + click-irq: an edge while not pressed clears "reached NO" (without click-irq the read tick does)
+        rfb &= RFF_HOLD
+    if edge == 1 or (ctimer and edge >= 2 and edge != 2 + b) or (not ctimer and edge):
+        if G and state == 1:                           # fastguard: an edge sets "reached NO", and releases only a press that did
+            if no == 0:
+                return state, c, rfb | RFF_SEEN
+            if not rfb & RFF_SEEN:
+                return state, c, rfb
+        return (nc if nc != no else state), c, rfb
+    if ctimer and edge == 2 + b:
+        if N and rfb & RFF_HOLD:
+            return (nc if nc != no else state), c, rfb
+        return nc, 0, rfb
+    if N or G:
+        if N and rfb & RFF_HOLD:
+            if nc == 1 and no == 1:
+                return state, 0, rfb
+            rfb = 0
+        if state == 1:
+            if no == 0:
+                rfb = RFF_SEEN
+            elif nc == 1:
+                if N and rfb & RFF_SEEN:
+                    rfb += 1
+                    if rfb & 0x3F >= N:
+                        return 0, 0, RFF_HOLD
+            elif G and rfb & RFF_SEEN:                 # back on NC after reaching NO: the latch's release, now
+                return 0, 0, 0
+            else:
+                rfb = 0
+        else:
+            rfb = 0
+    if nc == state:
+        return state, 0, rfb
+    c += 1
+    lp, lr = L if isinstance(L, tuple) else (L, L)
+    return (nc, 0, rfb) if c >= (lr if state == 1 else lp) else (state, c, rfb)
+
+
+def rf_check(img, addrs, F, modes, relfb, relfbf=0, ctimer=False, G=False, fus=0):
+    """The real core, run once per read tick (and now and then as an edge), on random contact traces for each safe button with the other one at rest,
+    against rf_model: states, counts and reports (pressed / released, button 2 / 3)."""
+    import random
+    rng = random.Random(9393)
+    n = 0
+    for b in (x for x in (0, 1) if modes[x] in (1, 2)):
+        for trial in range(120):
+            e = cip._Emu(img, addrs, stub_core=False)
+            tpms = rng.choice((1, 2, 4, 8))
+            N = tpms * relfb
+            e.b(sp.AACB_TPMS, tpms)
+            e.b(0x2300AE77, rng.randrange(3))
+            if modes[b] == 1:
+                N = tpms * relfbf
+            st, cnt, want, got = 0, 0, [], []
+            rfb = 0
+            seg = []
+            while len(seg) < 400:
+                kind = rng.choice(("rest", "press", "open", "open", "closed", "hover"))
+                if kind == "hover":                        # a fast hold between the contacts, NC touched for one tick (as an edge), then holding again
+                    seg += [(1, 1)] * rng.randint(4, 12) + ["touch"] + [(1, 1)] * rng.randint(2, 8)
+                    continue
+                ln = rng.choice((1, 2, 3, max(1, N - 1), max(1, N), N + 1, 3 * N + 1)) if kind == "open" else rng.randint(1, 40)
+                seg += [{"rest": (0, 1), "press": (1, 0), "open": (1, 1), "closed": (0, 0)}[kind]] * max(1, ln)
+            for item in seg:
+                nc, no = (0, 1) if item == "touch" else item
+                edge = 1 if item == "touch" else int(rng.random() < 0.1)
+                if ctimer and modes[b] == 1 and rng.random() < 0.08:
+                    edge = rng.choice((2 + b, 3 - b))
+                lv = [(0, 1), (0, 1)]
+                lv[b] = (nc, no)
+                cip._set_pins(e, lv)
+                k0 = len(e.disp)
+                if edge == 1:                              # an edge: through the real hook at the start of the stock edge handler (WEDG sets the flag itself)
+                    e.stops.add(sp.EDGE_RESUME)
+                    e.run(sp.EDGE_SITE - 0x0E086AB4 + 0x23000C58, {"r0": 0x7F, "r1": 0})
+                    if e.end != sp.EDGE_RESUME or e.b(sp.STATS + 96 + sp.CK_EDGE) != 0:
+                        F(f"click-core edge hook: did not reach the stock handler's resume point (end {e.end}) or left the edge flag set")
+                else:
+                    e.b(sp.STATS + 96 + sp.CK_EDGE, edge)
+                    e.run(addrs["WCKR"])
+                    e.b(sp.STATS + 96 + sp.CK_EDGE, 0)
+                got += [(d[0], d[1]) for d in e.disp[k0:]]
+                if modes[b] == 2:
+                    ns, cnt = rf_model(st, cnt, nc, no, edge, N)
+                else:
+                    ns, cnt, rfb = fast_model(st, cnt, rfb, nc, no, edge, b, filter_ticks(tpms, fus), N, ctimer, G)
+                if ns != st:
+                    want.append((ns, 2 + b))
+                st = ns
+            n += 1
+            got_cnt = e.b(sp.STATS + 93 + b) if modes[b] == 2 else e.b(sp.STATS + 96 + sp.CK_C + b)
+            got_rfb = e.b(sp.STATS + 93 + b) if modes[b] == 1 else rfb
+            if got != want or e.b(sp.STATS + 96 + sp.CK_S + b) != st or got_cnt != cnt or got_rfb != rfb or e.faults or e.stray:
+                F(f"click-core.relfb={relfb}, button {b}, {tpms} ticks/ms: reports {got[:6]} want {want[:6]}, state {e.b(sp.STATS + 96 + sp.CK_S + b)} want {st}, "
+                  f"count {got_cnt} want {cnt}, rf {got_rfb:#x} want {rfb:#x} {e.faults[:1]} {e.stray[:2]}")
+                break
+    return n
+
+
+def own_edge_lines(own, wckr, br=None):
+    """WEDG, at the start of the stock edge handler (RAM 0x23000E10, r0 = record's button index, r1 = logical level: 0 pressed). The click core runs
+    with the edge flag (as before). Then, for a button click-core owns, entered from its set-C GPIOTE channel (index exactly 2 / 3: the flagged set-B
+    SENSE path keeps the stock code): the channel is re-armed here from the pin's electrical level (high -> falling edge, low -> rising edge;
+    CONFIG polarity bits only, INTENSET5) and r1 + 1 is returned, the dispatch's "do not re-arm" code in both dispatch handlers and both branches
+    (0x23001058 / 0x23001130: ret 1 after a level-0 call, 2 after a level-1 call). The stock engine is never entered for that button: no state, no
+    timer, no report. A channel whose CONFIG no longer names the record's pin is left to the stock code."""
+    L = (["push {r3, lr}"] + _a("ip", CKB) + ["movs r3, #1", f"strb r3, [ip, #{sp.CK_EDGE}]"]
+         + ([] if br == "edge" else _a("ip", wckr | 1) + ["blx ip"])
+         + _a("ip", CKB) + ["movs r3, #0", f"strb r3, [ip, #{sp.CK_EDGE}]", "pop {r3, lr}"])
+    if br != "noown":
+        for k in own:
+            L += [f"cmp r0, #{2 + k}", f"beq.w ow{k}"]
+    L += ["ow_s:", "push.w {r3, r4, r5, r6, r7, r8, sb, lr}", "mov r5, r0"] + _a("r0", sp.EDGE_OBJ) + _a("ip", sp.EDGE_RESUME | 1) + ["bx ip"]
+    for k in own:
+        port, ncp, _ = sp.CK_PINS[k]
+        absn = (port - 0x5F938000) // 0x200 * 32 + ncp
+        L += [f"ow{k}:", "push {r4, r5, r6, lr}"] + _a("r4", BREC + 7 * OWN_REC[k] + 5) + ["ldrb r4, [r4]", "cmp r4, #8", f"bhs.w ox{k}"]
+        L += _a("r6", cip.GPIOTE) + ["add.w r6, r6, r4, lsl #2", f"ldr.w r2, [r6, #{cip.G_CFG:#x}]", "ubfx r3, r2, #4, #9", f"cmp r3, #{absn}", f"bne.w ox{k}"]
+        L += _a("r5", port + 0xC) + ["ldr r5, [r5]", f"ubfx r5, r5, #{ncp}, #1", "bic r2, r2, #0x30000", "cmp r5, #0", f"beq.w ol{k}"]
+        L += ([f"orr r2, r2, #0x10000"] if br == "pol" else ["orr r2, r2, #0x20000"]) + [f"b.w op{k}", f"ol{k}:", "orr r2, r2, #0x10000",
+              f"op{k}:", f"str.w r2, [r6, #{cip.G_CFG:#x}]", "movs r2, #1", "lsls r2, r4"] + _a("r6", cip.GPIOTE) + [f"str.w r2, [r6, #{cip.G_INTENSET5:#x}]",
+              "adds r0, r1, #1", "pop {r4, r5, r6, pc}",
+              f"ox{k}:", "pop {r4, r5, r6, lr}", "b.w ow_s"]
+    return L
+
+
+def own_tstart_lines(own, br=None):
+    """WTSK, in place of the engine's timer start 0x23000C60(index, ms): for a button click-core owns (index & 0x7F = 2 / 3, any input set), clear the
+    lockout flag the caller may just have set (the lift-off thread sets it, then calls this) and return: no kernel timer, stock or Speed Click, is ever
+    scheduled for it. Any other button: the displaced instructions (mov r3, r0; push {r4, lr}; r0 = Speed Click's flag word; its atomic read), then on
+    in the stock code at 0x23000C6A."""
+    L = ["and ip, r0, #0x7f"]
+    if br != "notsk":
+        for k in own:
+            L += [f"cmp ip, #{2 + k}", "beq.w ts_o"]
+    L += ["mov r3, r0", "push {r4, lr}"] + _a("r0", TSTART_FLAG) + _a("ip", TSTART_GET | 1) + ["blx ip"] + _a("ip", TSTART_RESUME | 1) + ["bx ip"]
+    L += ["ts_o:"] + ([] if br == "nolock" else ["movs r1, #12", "mul r1, ip, r1"] + _a("r2", BSTATE + 0xA) + ["movs r3, #0", "strb r3, [r2, r1]"]) + ["bx lr"]
+    return L
+
+
+def own_pin_lines(own, br=None):
+    """WPIN, every read tick: the two contacts of each button click-core owns keep their input buffer connected and their pull-up (PIN_CNF bits 1..3
+    only, and only when they are not: e.g. after the stock Speed Click disable path reconfigured the pin; every other bit, the pin's owner selection
+    included, is kept). Keeps r0..r12 except ip."""
+    L = ["push {r0, r1, r2, r3, lr}"]
+    for k in own:
+        port, ncp, nop = sp.CK_PINS[k]
+        for pin in (ncp, nop):
+            a = port + PIN_CNF_OFF + 4 * pin
+            L += _a("r1", a) + ["ldr r0, [r1]", "and r2, r0, #0xe", "cmp r2, #0xc", f"beq.w pn{k}_{pin}"]
+            L += [] if br == "noheal" else ["bic r0, r0, #0xe", "orr r0, r0, #0xc", "str r0, [r1]"]
+            L += [f"pn{k}_{pin}:"]
+    return L + ["pop {r0, r1, r2, r3, pc}"]
+
+
 def _a(r, a):
     return [f"movw {r}, #{a & 0xFFFF:#x}", f"movt {r}, #{a >> 16:#x}"]
 
 
-def _click_core_lines(flags, ml=None, mr=None, aslam=None):
+def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0, relmut=None, relfbf=0, fguard=False, fus=0):
     """The click core specialised for the modes fixed at flash time (out/stats_patch.py's _click_core is the live original): no flags byte, no mode decoding,
     no code for a stock button, the fast filter length (ticks per ms >> 2) + 1 without a division (= the original's (3 t + 9) / 10 for t = 1, 2, 4, 8, the
     only rates set-period produces). RAM at CKB. Branches instead of IT blocks (out/plock_patch.py: the emulator's IT-block fault)."""
@@ -1337,19 +1686,71 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None):
     for b, _ in act:
         L += _a(regs[b], sp.CK_PINS[b][0] + 0xC) + [f"ldr {regs[b]}, [{regs[b]}]"]
     if any(m == 1 for _, m in act):
-        L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", "lsrs r0, r0, #2", "add.w r8, r0, #1"]
+        if fus:                                            # click-irq: the tick filter is at least fast-us long, so the timed press decides and the tick only backs it up
+            L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", f"movw r8, #{fus}", "mul r0, r0, r8", "lsrs r0, r0, #10", "add.w r8, r0, #2"]
+        else:
+            L += _a("r0", sp.AACB_TPMS) + ["ldrb r0, [r0]", "lsrs r0, r0, #2", "add.w r8, r0, #1"]
     for b, m in act:
         L += [f"ubfx r0, {regs[b]}, #{sp.CK_PINS[b][1]}, #1", f"ubfx r1, {regs[b]}, #{sp.CK_PINS[b][2]}, #1", f"movs r2, #{b}", f"bl {'cksafe' if m == 2 else 'ckfast'}"]
     L += ["ckdone:", "movs r0, #0", f"strb r0, [r7, #{sp.CK_BUSY}]",
           "ckbusy:", "pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}", "bx lr"]
     # r0 = NC level, r1 = NO level, r2 = button; lr = its state; result in r0, then ckchg reports a change
-    if any(m == 2 for _, m in act):
+    if any(m == 2 for _, m in act) and relfb:
+        # release fallback: a reported press with BOTH contacts open (NO left, NC not seen back) for relfb ms of read ticks is released; edges do not
+        # count; any other contact state resets the count (RF: STATS + 93 + button = CKB - 3 + button)
+        thr = ["movs r1, #1"] if relmut == "relthr" else _a("r1", sp.AACB_TPMS) + ["ldrb r1, [r1]", f"movs ip, #{relfb}", "mul r1, r1, ip"]
+        L += ["cksafe:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", "eors r1, r0", "bne ksz",
+              "cmp r0, #1", "bne ksk", "cmp lr, #1", "bne ksk", f"ldrb ip, [r7, #{sp.CK_EDGE}]", "cmp ip, #0", "bne ksh"] + thr + [
+              f"ldrb ip, [r3, #-{RF_BACK}]", "add.w ip, ip, #1", "cmp ip, r1", "bhs ksr", f"strb ip, [r3, #-{RF_BACK}]", "b ksh",
+              "ksr:", "movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]", "movs r0, #0", "b ckchg",
+              "ksz:"] + ([] if relmut == "relkeep" else ["movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]"]) + ["b ckchg",
+              "ksk:", "movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]",
+              "ksh:", "mov r0, lr", "b ckchg"]
+    elif any(m == 2 for _, m in act):
         L += ["cksafe:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", "eors r1, r0", "bne ckchg", "mov r0, lr", "b ckchg"]
     if any(m == 1 for _, m in act):
-        L += ["ckfast:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", f"ldrb ip, [r7, #{sp.CK_EDGE}]", "cmp ip, #1", "bne kf",
-              "eors r1, r0", "bne ckchg", "mov r0, lr", "b ckchg",                                      # from the edge hook, fast acts like safe
-              "kf:", "cmp r0, lr", "bne kf1", "movs r0, #0", f"strb r0, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
-              "kf1:", f"ldrb r1, [r3, #{sp.CK_C}]", "adds r1, #1", "cmp r1, r8", "blo kf2", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg",
+        L += ["ckfast:", "push {r2, lr}", "add.w r3, r7, r2", f"ldrb lr, [r3, #{sp.CK_S}]", f"ldrb ip, [r7, #{sp.CK_EDGE}]"]
+        if ctimer:                                         # click-irq: edge 2 + b = this button's TIMER021 compare (NC held fast-us): follow NC now
+            hold = ([] if relmut == "fhold" else [f"ldrb r4, [r3, #-{RF_BACK}]", f"tst r4, #{RFF_HOLD}", "bne kfe"]) if relfbf else []
+            fresh = ([] if relmut == "gstale" else ["cmp lr, #1", "beq kft", f"ldrb r4, [r3, #-{RF_BACK}]", f"and r4, r4, #{RFF_HOLD}", f"strb r4, [r3, #-{RF_BACK}]", "kft:"]) if fguard else []
+            L += ["cmp ip, #0", "beq kf", "cmp ip, #1", "beq kfe", "sub.w ip, ip, #2", "cmp ip, r2", "bne kfe"] + hold + fresh + [
+                  "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg", "kfe:"]
+        else:
+            L += ["cmp ip, #1", "bne kf"]
+        if fguard:                                         # fastguard: from an edge, a pressed fast button is released only if this press reached NO
+            L += ["cmp lr, #1", "bne kfnp", "cmp r1, #0", "bne kfeg", f"ldrb ip, [r3, #-{RF_BACK}]", f"orr ip, ip, #{RFF_SEEN}", f"strb ip, [r3, #-{RF_BACK}]",
+                  "mov r0, lr", "b ckchg",
+                  "kfeg:", f"ldrb ip, [r3, #-{RF_BACK}]"] + (["b kfen"] if relmut == "gedge" else [f"tst ip, #{RFF_SEEN}", "bne kfen", "mov r0, lr", "b ckchg"]) + [
+                  "kfnp:"] + ([] if relmut == "gstale" or not ctimer else [f"ldrb ip, [r3, #-{RF_BACK}]", f"and ip, ip, #{RFF_HOLD}", f"strb ip, [r3, #-{RF_BACK}]"]) + ["kfen:"]
+        L += ["eors r1, r0", "bne ckchg", "mov r0, lr", "b ckchg"]                                      # from an edge, fast acts like safe
+        if relfbf or fguard:
+            # release fallback for fast buttons (RF byte = CKB - 3 + button: bit 7 NO reached during this press, bit 6 hold-off, bits 0..5 read ticks with both
+            # contacts open). A press that reached NO and then has both contacts open for relfbf ms is released; then no fast press until a contact closes.
+            L += ["kf:", f"ldrb ip, [r3, #-{RF_BACK}]"]
+            if relfbf:
+                L += [f"tst ip, #{RFF_HOLD}", "beq kfa",
+                      "cmp r0, #0", "beq kfh0", "cmp r1, #0", "beq kfh0", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
+                      "kfh0:", "movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]"]
+            L += ["kfa:", "cmp lr, #1", "bne kfz", "cmp r1, #0", "beq kfs", "cmp r0, #1", "bne kfc"]
+            if relfbf:
+                thr = ["movs r4, #1"] if relmut == "fthr" else _a("r4", sp.AACB_TPMS) + ["ldrb r4, [r4]", f"movs r1, #{relfbf}", "mul r4, r4, r1"]
+                L += ["b kfo"] if relmut == "fseen" else [f"tst ip, #{RFF_SEEN}", "beq kfo"]
+                L += ["add.w ip, ip, #1"] + thr + ["and r1, ip, #0x3f", "cmp r1, r4", "bhs kfr", f"strb ip, [r3, #-{RF_BACK}]", "b kfo",
+                      "kfr:", f"movs ip, #{0 if relmut == 'fnohold' else RFF_HOLD}", f"strb ip, [r3, #-{RF_BACK}]", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "movs r0, #0", "b ckchg"]
+            else:
+                L += ["b kfo"]
+            L += ["kfc:"]
+            if fguard:                                     # pressed, NC back, NO open: a press that reached NO is released now (the latch), any other waits for the filter
+                L += [f"tst ip, #{RFF_SEEN}", "beq kfz", "movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "movs r0, #0", "b ckchg"]
+            L += ["kfz:", "movs ip, #0", f"strb ip, [r3, #-{RF_BACK}]", "b kfo",
+                  "kfs:", f"movs ip, #{RFF_SEEN}", f"strb ip, [r3, #-{RF_BACK}]",
+                  "kfo:"]
+        else:
+            L += ["kf:"]
+        L += ["cmp r0, lr", "bne kf1", "movs r0, #0", f"strb r0, [r3, #{sp.CK_C}]", "mov r0, lr", "b ckchg",
+              "kf1:", f"ldrb r1, [r3, #{sp.CK_C}]", "adds r1, #1"] + ((["cmp lr, #1", "bne kfp"] + _a("ip", sp.AACB_TPMS) + ["ldrb ip, [ip]", "lsr.w ip, ip, #2",
+              "add.w ip, ip, #1", "cmp r1, ip", "b kfq", "kfp:", "cmp r1, r8", "kfq:"]) if fus and relmut != "symrel" else ["cmp r1, r8"]) + [
+              "blo kf2", "movs r1, #0", f"strb r1, [r3, #{sp.CK_C}]", "b ckchg",
               "kf2:", f"strb r1, [r3, #{sp.CK_C}]", "mov r0, lr"]
     L += ["ckchg:", "cmp r0, lr", "beq ckret"]
     if aslam:
@@ -1709,21 +2110,27 @@ class AntiSlam(Module):
                 holds.append(h)
                 lifts.append(lf)
             real, (prof, table, s_, c_, seq) = trace(img, 70 + tpms, tpms, ticks, holds, lifts, False)
-            s_, c_, vc = list(s_), list(c_), [0, 0]
-            f_ticks = (3 * tpms + 9) // 10
+            s_, c_, vc, rfc = list(s_), list(c_), [0, 0], [0, 0]
+            f_ticks = filter_ticks(tpms, fast_us(ctx))
+            f_press, f_rel = f_ticks
+            relfb, relfbf, fg = ClickCore().relfb(ctx), ClickCore().relfbf(ctx), ClickCore().fguard(ctx)
             for tick, pins in enumerate(seq):
                 want = []
                 for b in (0, 1):
                     mode = (ml, mr)[b]
                     nc, no, st = pins[2 * b], pins[2 * b + 1], s_[b]
-                    if mode == 2:
+                    if mode == 2 and relfb:
+                        w, rfc[b] = rf_model(st, rfc[b], nc, no, 0, relfb * tpms)
+                    elif mode == 2:
                         w = nc if nc ^ no else st
+                    elif mode == 1 and (relfbf or fg):
+                        w, c_[b], rfc[b] = fast_model(st, c_[b], rfc[b], nc, no, 0, b, f_ticks, relfbf * tpms, False, fg)
                     elif mode == 1:
                         if nc == st:
                             c_[b], w = 0, st
                         else:
                             c = c_[b] + 1
-                            if c >= f_ticks:
+                            if c >= (f_rel if st == 1 else f_press):
                                 c_[b], w = 0, nc
                             else:
                                 c_[b], w = c, st
@@ -1738,7 +2145,7 @@ class AntiSlam(Module):
                         if holds[tick] or (lifted_on and lifts[tick]):
                             continue
                         if V and st == 2:
-                            vc[b] -= f_ticks if mode == 1 else 1
+                            vc[b] -= f_press if mode == 1 else 1
                             if vc[b] > 0:
                                 continue
                             vc[b] = 0
@@ -1827,15 +2234,141 @@ class AntiSlam(Module):
         return n
 
 
+class ClickIrq(Module):
+    """Two-contact clicks from the GPIOTE interrupt (out/click_irq_patch.py): the NO contacts get their own GPIOTE channels, and a fast press is timed by TIMER021."""
+    name, cave = "click-irq", True
+    what = ("click-core from the button interrupt (IRQ 105, measured 2026-11-17): the NO contacts (P0.05, P2.09) get GPIOTE channels from the stock allocator "
+            "at the first button interrupt, so a safe press is reported at the NO edge instead of the next read tick; with a fast button, TIMER021 times "
+            "the NC contact's hold (click-irq.fast-us, default 300 us) from the edge, instead of in whole read ticks. The read-tick poll stays as the "
+            "fallback. Needs click-core; with a fast button it excludes rlock, probe, pin-poll and motion-edge (TIMER021)")
+    cost = ("every GPIOTE interrupt (button edges) +~25 before the stock handler, +~20 more per fast button whose NC edge it sees; an NO edge runs the core "
+            "once (as WEDG does); a timed fast press = one TIMER021 interrupt; edge row +2 with a fast button; nothing on the read, slot or radio paths")
+    options = {"click-irq.fast-us": f"fast mode: us the NC contact must stay open, {cip.FAST_MIN}..{cip.FAST_MAX} (default {cip.FAST_DEFAULT})"}
+    mutations = cip.BROKEN
+
+    def modes(self, ctx):
+        return ClickCore().modes(ctx)
+
+    def fast(self, ctx):
+        return [b for b, m in enumerate(self.modes(ctx)) if m == 1]
+
+    def us(self, ctx):
+        v = str(ctx.opts.get("click-irq.fast-us", cip.FAST_DEFAULT))
+        if not v.isdigit() or not cip.FAST_MIN <= int(v) <= cip.FAST_MAX:
+            raise ValueError(f"click-irq.fast-us: {cip.FAST_MIN}..{cip.FAST_MAX} us")
+        return int(v)
+
+    def functions(self, ctx, addrs):
+        m = self.modes(ctx)
+        act, fast = [b for b in (0, 1) if m[b] in (1, 2)], self.fast(ctx)
+        wckr = addrs.get("WCKR", pp.CAVE)
+        log = "clicklog" in ctx.on
+        F = [("WCIQ", cip.wciq(act, fast, cip.SHIM, addrs.get("WCIA", sp.EXT), wckr, self.us(ctx), ctx.broken, addrs.get("WCLG", sp.EXT) if log else None)),
+             ("WCIA", cip.wcia(act, fast, ctx.broken, log))]
+        if fast:
+            F.append(("WCTQ", cip.wctq(fast, wckr, ctx.broken)))
+        return F
+
+    def hooks(self, ctx, addrs):
+        return cip.hooks(ctx.old, addrs, self.fast(ctx))
+
+    def check(self, ctx, img, F):
+        a = dict(ctx.addrs, _on=tuple(ctx.on))
+        return cip.check(img, a, F, self.modes(ctx), self.us(ctx), solo="anti-slam" in ctx.on, guard=ClickCore().fguard(ctx), log="clicklog" in ctx.on)
+
+
+class BtnResync(Module):
+    """Re-send the mouse's own button state until the radio queue has it (out/btn_resync_patch.py): fixes releases and presses lost while the link was down."""
+    name, cave = "btn-resync", True
+    what = ("button resync: once per read tick, if the link is up and the button byte the stock code would send differs from the last one queued, it is "
+            "sent again (the stock press and release paths drop it when the link is down and never retry: a release during a dropout left the button held "
+            "at the host, a button held at power-on was never seen). Uses the stock send; invents nothing")
+    cost = "read tick +~14 instructions (flag, link and mask test); a send only when the byte differs"
+    mutations = brp.BROKEN
+
+    def functions(self, ctx, addrs):
+        F = [("WRSY", brp.wrsy(ctx.broken))]
+        if "click-core" not in ctx.on:
+            F.append(("WRSC", brp.wrsc(addrs.get("WRSY", sp.EXT))))
+        return F
+
+    def hooks(self, ctx, addrs):
+        if "click-core" in ctx.on:                         # (click-core's WCLK calls WRSY)
+            return []
+        return [(brp.SITE, ctx.old(brp.SITE, 4), sp.assemble([f"bl #{addrs['WRSC']:#x}"], brp.SITE), "RESYNC:burst_call", "read tick: the button resync, then the sensor burst", False)]
+
+    def check(self, ctx, img, F):
+        n = brp.check(img, ctx.addrs, F)
+        if "click-core" in ctx.on:
+            wclk = ctx.addrs["WCLK"] - IMAGE_BASE
+            if sp.assemble(_a("ip", ctx.addrs["WRSY"] | 1), 0) not in bytes(img[wclk:wclk + 64]):
+                F("btn-resync: click-core's WCLK does not load WRSY's address")
+        else:
+            want = sp.assemble([f"bl #{ctx.addrs['WRSC']:#x}"], brp.SITE)
+            if bytes(img[brp.SITE - IMAGE_BASE:brp.SITE - IMAGE_BASE + 4]) != want:
+                F("btn-resync: the read tick does not call WRSC")
+        return n
+
+
+class ClickLog(Module):
+    """A microsecond log of both switches' contacts for the fast-mode tuner (out/click_log_patch.py; diagnostic)."""
+    name, cave = "clicklog", True
+    what = ("contact log for `ko1 cfg clicklog record / tune` (diagnostic): every change of the four contact levels, stamped in microseconds by TIMER021, "
+            "logged on button interrupts and read ticks into a 19-entry ring, read over the cable (GET 0x96, request length 10). Needs click-core and click-irq; "
+            "excludes plock, rlock, probe, motion-edge, pin-poll")
+    cost = "read tick +~12 instructions (sample and compare); a change +~25; every button interrupt +~12; GET handler +4 for other requests"
+    mutations = clg.BROKEN
+
+    def functions(self, ctx, addrs):
+        return [("WCLG", clg.wclg(ctx.broken)), ("WCLR", clg.wclr(ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        if "crashlog" in ctx.on:                           # (crashlog's reader owns the site and hands every other length on to WCLR)
+            return []
+        stock = sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE)
+        if o(pp.GET_SITE, 4) != stock:
+            sys.exit("clicklog: the GET 0x96 site is not stock")
+        return [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCLR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "CLICKLOG:get96",
+                 "GET 0x96 -> WCLR (length 10: the contact log; else the stock reply)", False)]
+
+    def check(self, ctx, img, F):
+        return clg.check(img, ctx.addrs, F)
+
+
+class CrashLog(Module):
+    """A fatal error saves a record in MRAM and resets the mouse instead of halting until a power cycle (out/crash_log_patch.py)."""
+    name, cave = "crashlog", True
+    what = ("crash catcher: every fatal error (HardFault, bus / usage fault, kernel oops / panic) writes the faulting PC, LR, fault status registers, reason and "
+            "thread to MRAM (survives a power cycle) and resets the mouse, instead of the stock halt that needed a power cycle; `ko1 cfg crash` reads it. "
+            "Excludes plock, rlock, probe (the GET 0x96 site)")
+    cost = "nothing until a crash; GET 0x96 +4 instructions for other requests"
+    mutations = crl.BROKEN
+
+    def functions(self, ctx, addrs):
+        nxt = addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None
+        return [("WFLT", crl.wflt(ctx.broken)), ("WCRR", crl.wcrr(nxt, ctx.broken))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
+            sys.exit("crashlog: the GET 0x96 site is not stock")
+        return crl.hooks(o, addrs) + [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
+                                       "CRASHLOG:get96", "GET 0x96 -> WCRR (length 12: the crash record; else clicklog's reader or the stock reply)", False)]
+
+    def check(self, ctx, img, F):
+        return crl.check(img, ctx.addrs, F)
+
+
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), ClickIrq(), BtnResync(), ClickLog(), CrashLog(), Probe(), Rlock(), SpaceProbe(), MotionEdge())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window", "pin-poll.period"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-core.relfb", "click-core.relfbf", "click-core.fastguard"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -1857,6 +2390,16 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("spaceprobe needs probe (its markers are called through the probe's op 6)")
     if "motion-edge" in on and not {"rlock", "eager-wake", "path"} <= set(on):
         raise ValueError("motion-edge needs rlock (its timer and its command handler), eager-wake (the MOTION channel) and path")
+    if "clicklog" in on and not {"click-core", "click-irq"} <= set(on):
+        raise ValueError("clicklog needs click-core (its read tick) and click-irq (the button interrupt and TIMER021)")
+    if "clicklog" in on and {"plock", "rlock", "probe", "motion-edge", "pin-poll"} & set(on):
+        raise ValueError("clicklog uses STATS + 0..80 (plock, rlock, motion-edge), the GET 0x96 site (probe, plock, rlock) and TIMER021 (pin-poll): select one")
+    if "crashlog" in on and {"plock", "rlock", "probe"} & set(on):
+        raise ValueError("crashlog's reader owns the GET 0x96 site, which plock, rlock and probe own too: select one")
+    if "click-irq" in on and "click-core" not in on:
+        raise ValueError("click-irq needs click-core (it runs click-core's core from the GPIOTE and TIMER021 interrupts)")
+    if "click-irq" in on and ClickIrq().fast(Ctx(stock, on, opts)) and {"rlock", "probe", "pin-poll", "motion-edge"} & set(on):
+        raise ValueError("click-irq with a fast button uses TIMER021 and software ISR entry 41 (rlock, probe, pin-poll, motion-edge): select one, or make both buttons safe")
     if "eager-wake" in on and "path" not in on:
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
     ctx = Ctx(stock, on, opts)
@@ -1962,9 +2505,13 @@ def spec(stock, on, opts=None):
     return s
 
 
-COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll", "abs", "live-delta", "click-core", "anti-slam")         # modules with a declared run-time cost; every other module must leave the ledger exactly as stock
+COSTED = ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll", "abs", "live-delta", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog")
+BRSY_GATE = {"read timer interrupt": 20}             # btn-resync: the flag / link / mask test once per read tick (nothing to send)
+TICK_EXTRA = {"btn-resync": {"read timer interrupt": 20}, "clicklog": {"read timer interrupt": 30}}   # read-tick cost of the modules called from click-core's hook
+CIRQ_GUARD_EXTRA = {"button edge: left press": 8}     # with click-core.fastguard: the edge path clears the "reached NO" bit of a released fast button (only with click-irq's timed press)
+CIRQ_GATE = {"button edge: left press": 4, "read timer interrupt": 2}   # click-irq: the timed-edge test on a fast edge; +2 per read tick (the fast filter follows fast-us)
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
-CLICK_GATE = {"read timer interrupt": 100, "button edge: left press": 60}
+CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
 PPL_GATE = {"sample to queue (thread hop)": 40, "SPI end interrupt": 40, "read timer interrupt": 6}   # pin-poll: the ledger's motion read finds the poll stopped, so it
@@ -1994,7 +2541,9 @@ def ledger_gate(stock, on, opts, img, F):
                 F(f"motion-edge: {k!r} {d:+d} against the same selection without it (gate {ME_GATE.get(k, 0):+d})")
         _, st = ledger_gate(stock, rest, opts, noimg, F)
         return rows, st
-    sub = lambda keep: compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
+    def sub(keep):
+        keep = [m for m in keep if m != "clicklog" or {"click-core", "click-irq"} <= set(keep)]     # (a sub-selection without its needs drops the log too)
+        return compose(stock, keep, {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep})[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
     nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll")]
     with tempfile.TemporaryDirectory() as t:
@@ -2014,8 +2563,9 @@ def ledger_gate(stock, on, opts, img, F):
     if "click-core" in on:
         for k in base:
             d = base[k]["total"] - fixed[k]["total"]
-            if d > CLICK_GATE.get(k, 0):
-                F(f"click-core: {k!r} {d:+d} (gate {CLICK_GATE.get(k, 0):+d})")
+            g = CLICK_GATE.get(k, 0) + sum(TICK_EXTRA[m].get(k, 0) for m in TICK_EXTRA if m in on)       # (btn-resync / clicklog run inside click-core's read-tick hook)
+            if d > g:
+                F(f"click-core: {k!r} {d:+d} (gate {g:+d})")
     if "anti-slam" in on:
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")
@@ -2026,6 +2576,26 @@ def ledger_gate(stock, on, opts, img, F):
             allowed = AS_GATE.get(k, 0) if "click-core" in on else 0
             if d > allowed or rows[k].get("periph", 0) != noas[k].get("periph", 0):
                 F(f"anti-slam: {k!r} {d:+d} against the same selection without it (gate {allowed:+d}; the window option alone is +0 everywhere)")
+    if "click-irq" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "click-irq"]))
+            nociq = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - nociq[k]["total"]
+            gate = (CIRQ_GATE.get(k, 0) + (CIRQ_GUARD_EXTRA.get(k, 0) if ClickCore().fguard(Ctx(stock, on, opts)) else 0)
+                    + (TICK_EXTRA["clicklog"].get(k, 0) if "clicklog" in on else 0))                 # (without click-irq the log goes too: its tick cost shows here)
+            if d > gate or (rows[k].get("periph", 0) != nociq[k].get("periph", 0) and "clicklog" not in on):   # (the log's level reads and timer capture are peripheral accesses)
+                F(f"click-irq: {k!r} {d:+d} against the same selection without it (gate {gate:+d})")
+    if "btn-resync" in on:
+        with tempfile.TemporaryDirectory() as t:
+            q = os.path.join(t, "q.hex")
+            ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in on if m != "btn-resync"]))
+            nors = hl.mouse_rows(q)
+        for k in rows:
+            d = rows[k]["total"] - nors[k]["total"]
+            if d > BRSY_GATE.get(k, 0) or rows[k].get("periph", 0) != nors[k].get("periph", 0):
+                F(f"btn-resync: {k!r} {d:+d} against the same selection without it (gate {BRSY_GATE.get(k, 0):+d})")
     if "abs" in on:
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")
@@ -2096,6 +2666,57 @@ def check(stock, img, on, opts, F, addrs=None, verbose=True, broken=None):
             print(f"  {k:34s} {rows[k]['total']:5d} ({rows[k]['total'] - st[k]['total']:+d}), pre {rows[k].get('pre', 0)}")
 
 
+class _Caught(BaseException):
+    """Raised by the mutation runner's failure callback: one failure is enough to call a mutation caught (BaseException, so a check's own
+    `except Exception` cannot swallow it)."""
+
+
+def mutation_caught(stock, on, opts, mname, mut, clean=None):
+    """One mutation: -> (status, message), status "caught" | "not caught" | "crash" | "n/a" (same image as the clean build). Stops at the first
+    failure, and runs the mutated module's own check first (the other modules' checks and the ledger only if that one finds nothing), so a caught
+    mutation costs one check up to its first failing case instead of the whole suite. The verdict is the same as running everything."""
+    try:
+        mi, _, ma = compose(stock, on, opts, (mname, mut))
+    except Exception as x:  # noqa: BLE001  (a crash is not a detection)
+        return "crash", repr(x)
+    if clean is not None and mi == clean:
+        return "n/a", ""
+    first = []
+
+    def F(msg):
+        first.append(msg)
+        raise _Caught()
+    try:
+        for m in [mname] + [x for x in ORDER if x in set(on) and x != mname]:
+            c = Ctx(stock, on, opts)
+            c.addrs = ma
+            MODULES[m].check(c, mi, F)
+        ledger_gate(stock, on, opts, mi, F)
+    except _Caught:
+        return "caught", first[0]
+    except Exception as x:  # noqa: BLE001
+        return "crash", repr(x)
+    return "not caught", ""
+
+
+def _mut_job(args):
+    stock, on, opts, mname, mut, clean = args
+    return (mname, mut), mutation_caught(stock, on, opts, mname, mut, clean)
+
+
+def run_mutations(stock, on, opts, jobs=0, modules=None):
+    """Every mutation of every selected module (or of `modules`), in parallel processes (jobs = 0: one per CPU). -> [((module, mutation), (status, msg))]
+    in ORDER."""
+    clean = compose(stock, on, opts)[0]
+    todo = [(stock, list(on), dict(opts or {}), m, mut, clean) for m in ORDER if m in set(on) and (modules is None or m in modules) for mut in MODULES[m].mutations]
+    jobs = jobs or os.cpu_count() or 1
+    if jobs <= 1 or len(todo) <= 1:
+        return [_mut_job(t) for t in todo]
+    import multiprocessing
+    with multiprocessing.get_context("fork").Pool(min(jobs, len(todo))) as pool:
+        return pool.map(_mut_job, todo, chunksize=1)
+
+
 def parse_opts(s):
     out = {}
     for tok in (s or "").split(","):
@@ -2116,6 +2737,7 @@ def main(argv=None):
     ap.add_argument("--spec")
     ap.add_argument("-o", "--output")
     ap.add_argument("--mutations", action="store_true")
+    ap.add_argument("--jobs", type=int, default=0, help="mutation checks in parallel (default: every CPU)")
     a = ap.parse_args(argv)
     if a.cmd == "show":
         for m in (MODULES[x] for x in ORDER):
@@ -2135,20 +2757,12 @@ def main(argv=None):
         print("RESULT:", "PASS" if not fails else f"FAIL ({len(fails)})")
         if a.mutations and not fails:
             bad = 0
-            clean = compose(stock, on, opts)[0]
-            for mname in (x for x in ORDER if x in set(on)):
-                for mut in MODULES[mname].mutations:
-                    f, crash = [], None
-                    try:
-                        mi, _, ma = compose(stock, on, opts, (mname, mut))
-                        if mi == clean:
-                            print(f"mutation {mname}.{mut:8s}: not applicable to these options (same image)")
-                            continue
-                        check(stock, mi, on, opts, f.append, addrs=ma, verbose=False)
-                    except Exception as x:  # noqa: BLE001  (a crash is not a detection)
-                        crash = repr(x)
-                    print(f"mutation {mname}.{mut:8s}: {len(f):4d} failures" + (f"   <- CRASHED: {crash}" if crash else "" if f else "   <- NOT CAUGHT") + (f"  ({f[0][:80]})" if f else ""))
-                    bad += bool(crash) or not f
+            for (mname, mut), (status, msg) in run_mutations(stock, on, opts, jobs=a.jobs):
+                if status == "n/a":
+                    print(f"mutation {mname}.{mut:8s}: not applicable to these options (same image)")
+                    continue
+                print(f"mutation {mname}.{mut:8s}: " + {"caught": f"caught  ({msg[:80]})", "crash": f"<- CRASHED: {msg}", "not caught": "<- NOT CAUGHT"}[status])
+                bad += status != "caught"
             return 1 if bad else 0
         return 1 if fails else 0
     if not on:

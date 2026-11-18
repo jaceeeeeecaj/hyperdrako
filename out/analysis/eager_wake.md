@@ -321,3 +321,17 @@ clock wanders by several hundred ppm within seconds. **Q12 answered for this pre
 * DPPIC130's channel-group registers reset the mouse on access (not this core's).
 So no path exists from the MOTION edge to a radio-domain timer for this core. With IRQ 308 not connected, **no edge timing of any kind is possible
 on the mouse's radio core; eager-wake is closed for good.** The frame measurement stands on the strobe (polling) alone.
+
+## 14. Correction: the GPIOTE interrupt is IRQ 105, not 308 (M + D + V, 2026-11-17)
+
+Section 13 concluded "no edge timing of any kind is possible on the mouse's radio core". That was the wrong interrupt line.
+* **D:** Zephyr's `nrf54h20_cpurad.dtsi` gives `gpiote130` `interrupts = <105 ...>`; the MDK's radio-core header has `GPIOTE130_0_IRQn = 104`, `GPIOTE130_1_IRQn = 105`.
+* **V:** the stock software ISR table (`0x0E08A6A0`, copied to `0x23004844`) has entry 105 = {`0x0E078C59` (the GPIOTE shim), `0x0E0822A1` (`bx r0`)}; entry 308 holds
+  the spurious handler. The nrfx init `0x0E078A48` enables IRQ 105 (`ite ne; movs r0, #0x69; movs r0, #0x27; bl irq_enable`; FWIR resolved only the second arm, 0x27).
+  The 308 that `0x0E0699CC` enables, and the shim in hardware vector 308, are dead on this core.
+* **M (stock + probe build, wired):** ISER3 = 0x2201 (IRQ 105 enabled), priority byte 0x80; ISER9 bit 20 (308) clear. INTENSET5 = 0x00200018 (channels 3, 4); CONFIG[4] =
+  P0.08 and CONFIG[3] = P2.10, rising, event mode (the two NC contacts). With IRQ 105 masked by ICER3, a left click set EVENTS_IN[4] and **ISPR3 bit 9**: group 5 drives IRQ 105.
+  Reading INTENSET0 (0x5F934304) reset the mouse (the application core's group); do not touch groups 0 and 1.
+* **Consequence:** `eager-wake` (and `motion-edge`'s edge) hooked vector 308 and never ran. An edge interrupt on P0.09 is possible after all, through the software ISR entry 105
+  (as `click-irq` does for the buttons). Before re-targeting eager-wake: GPIOTE's level (0x80 = 4) against the read chain's level (`--irq-level`), because WEWV starts a sensor
+  read from that interrupt; at different levels the read tick and an eager read can interleave. Until then, `eager-wake` in a build is +10 instructions per read for nothing.

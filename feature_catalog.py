@@ -160,7 +160,9 @@ MOUSE = {
                             "engine keeps running, its own report for a fast / safe button is dropped. Needs Speed Click on: this build makes it the factory "
                             "default (after a factory reset); otherwise `ko1 cfg set speed-click on`.",
                        cost={"read tick": "+40 with one safe button, +67 with safe + fast (the core polls and filters the non-stock switches)", "press edge": "+26", "elsewhere": "+0"},
-                       options={"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)"},
+                       options={"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)", "click-core.relfb": "0..20 ms (default 0 = off; safe buttons only): release a reported press whose two contacts have both been open that long (the top contact did not register on the way back). 4..5 ms is above the slowest measured travel (3 ms)",
+                                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons only): the same for a fast press, but only one that reached the bottom contact (a shallow hold between the contacts is a real hold in fast mode); after it, no fast press until a contact closes again",
+                                "click-core.fastguard": "on | off (default off; fast buttons only): an interrupt releases a fast press only if the press reached the bottom contact; a slow or shallow press is released by the read-tick filter instead, so a brief touch of the top contact while holding no longer releases it at once"},
                        replaces=["the click bundle's live click-mode switch"],
                        notes=["Same core, hooks and reference model as the legacy click build, checked on this build's fixed modes; not yet run on the mouse as a module.",
                               "`ko1 cfg set speed-click off` breaks fast / safe clicks on this build (the live coupling of the legacy click build does not apply here).",
@@ -213,6 +215,63 @@ MOUSE = {
                          "An access the system controller's configuration refuses can fault and reset the mouse: the script puts those steps last and reports a "
                          "lost reply as the answer. Nothing is written to flash.",
                          "Its code is in the tail; software ISR table entry 41 (TIMER021, never enabled by stock) points at its counting handler."]),
+    "crashlog": dict(title="Crash catcher", group="Diagnostics", status="experimental", family="module", kind="fixed",
+                     what="The stock firmware halts for ever on any fatal error (HardFault, bus / usage fault, kernel oops or panic): the mouse stops until its power is cut, "
+                          "and nothing says why. This module replaces that halt: it writes a 48-byte record (reason, faulting PC, LR and xPSR from the exception frame, "
+                          "CFSR, HFSR, MMFAR, BFAR, the current thread, a crash count, a checksum) to MRAM through the firmware's own storage write, then resets the "
+                          "mouse. The record survives the reset and a power cycle; `ko1 cfg crash` reads it, `ko1 cfg crash --clear` erases it.",
+                     cost={"until a crash": "+0", "GET 0x96": "+4 instructions for other requests"},
+                     options={},
+                     replaces=[],
+                     notes=["Record at MRAM 0x1A7840 (48 bytes), in the unused part of the settings page (settings image 0x1A7000..0x1A7290; the old click build used 0x1A7800).",
+                            "The exception frame is read only if it is a word-aligned RAM address, so a wild stack pointer cannot fault inside the handler.",
+                            "Owns the GET 0x96 site (chains to clicklog's reader when both are selected): excludes plock, rlock, probe."]),
+    "clicklog": dict(title="Fast-click tuner: contact log", group="Buttons", status="experimental", family="module", kind="fixed",
+                     what="Records every change of both switches' contacts (top and bottom) with microsecond stamps, from the button interrupt and every read tick, "
+                          "into a small ring the host drains over the cable. `ko1 cfg --via wired clicklog record` guides through three phases (real clicks, light "
+                          "touches without clicking, lifts and slams without clicking); `ko1 cfg clicklog tune FILE` replays the recording through the click core's "
+                          "own model for every fast-us from 100 to 1500 us and recommends the lowest value that adds no ghost click, no extra press and no missed click "
+                          "over safe mode, plus a margin, with the latency it gains.",
+                     cost={"read tick": "+~15 instructions (sample and compare)", "a contact change": "+~25", "button interrupt": "+~12",
+                           "GET 0x96": "+4 for other requests", "elsewhere": "+0"},
+                     options={},
+                     replaces=[],
+                     notes=["Needs click-core and click-irq; uses STATS + 0..80 and the GET 0x96 site, so it excludes plock, rlock, probe, motion-edge and pin-poll.",
+                            "Wired only (the reader pops entries; a lost wireless reply would lose them). 19 entries: the recorder reports any it could not keep up with.",
+                            "A measurement build: flash it, record, tune, then flash the daily build with the recommended fast-us (it can stay in, it costs little)."]),
+    "btn-resync": dict(title="Button resync", group="Buttons", status="experimental", family="module", kind="fixed",
+                       what="The stock firmware sends a button change to the radio only while the link is connected, and never retries: the press path (0x230016AC) and "
+                            "the release path (button thread, 0x0E069FEC) ignore send's result, and every frame repeats the last button state that reached the queue. A "
+                            "release made during a link dropout therefore left the button held at the host until the next click (whose press was then dropped as a "
+                            "duplicate), and a button held while the mouse powers on is never seen. Once per read tick this module compares the button byte the stock "
+                            "code would send with the last one queued, and when the link is up and they differ, sends it again through the stock send. It invents nothing "
+                            "and converges within one read tick.",
+                       cost={"read tick": "+~14 instructions (wireless flag, link flags, the masks, one compare)", "a resend": "one stock send when the byte differs", "elsewhere": "+0"},
+                       options={},
+                       replaces=[],
+                       notes=["Found 2026-11-17 by reading the stock image; reproduced by the user: power on with the left button held, and the host never sees it.",
+                              "The link-lost handler (0x23001D64) keeps the remembered buttons; only the full re-init (0x0E072360) clears them.",
+                              "send's enqueue masks interrupts up to BASEPRI 0x60, so the resend from the read tick cannot corrupt the queue; a race with the button thread "
+                              "can at worst queue a duplicate or a stale byte, which the next tick corrects.",
+                              "With click-core it is called from click-core's read-tick hook; without it, it takes that site itself."]),
+    "click-irq": dict(title="Clicks from the button interrupt", group="Buttons", status="experimental", family="module", kind="fixed",
+                      what="click-core's two-contact modes reported from the button interrupt instead of the read tick. The stock firmware arms GPIOTE edge interrupts "
+                           "only on the top (NC) contacts, so a safe press, which needs the bottom (NO) contact closed, always waited for the next read tick (up to 250 us "
+                           "at 4 kHz). At the first button interrupt this module takes one GPIOTE channel per fast / safe button from the stock nrfx allocator for its NO "
+                           "contact (both edges), and runs the click core from the interrupt when one fires: a safe press is reported at the NO edge. With a fast button, "
+                           "TIMER021 times the top contact's hold from its edge (click-irq.fast-us), so a fast press comes exactly that long after the leaf leaves the top "
+                           "contact instead of after whole read ticks (300 us instead of 500..750 us at 4 kHz). Releases already came from the NC edge. The read-tick poll "
+                           "and its filter stay as the fallback; every decision reads the contact levels, so a lost edge costs only latency.",
+                      cost={"GPIOTE interrupt (button edges)": "+~25 instructions before the stock handler (+~20 per fast button whose NC edge it sees)",
+                            "NO edge": "one run of the click core (as the stock-edge hook does)", "timed fast press": "one TIMER021 interrupt",
+                            "button edge row": "+2 with a fast button", "read, slot, radio": "+0"},
+                      options={"click-irq.fast-us": "50..2000 us (default 300): fast mode, how long the top contact must stay open"},
+                      replaces=[],
+                      notes=["Hardware basis (2026-11-17, stock + probe build): GPIOTE130's interrupt on the radio core is IRQ 105, enabled, priority 0x80; INTENSET5 has the NC channels; "
+                             "a click with IRQ 105 masked set its pending bit. IRQ 308 (the line eager-wake and motion-edge hooked) is not connected.",
+                             "Needs click-core. With a fast button it uses TIMER021 and software ISR entry 41: excludes rlock, probe, pin-poll and motion-edge.",
+                             "Code in the extension behind the image (0x0E08C000.., proven executable by spaceprobe); it runs on every GPIOTE interrupt, start-up included.",
+                             "Not yet run on a mouse: check clicks in safe and fast mode, sleep and wake, and that the channels it takes are this core's (a click must still work if not)."]),
     "anti-slam": dict(title="Anti-slam: the landing window of the buttons", group="Buttons", status="experimental", family="module", kind="fixed",
                       what="Putting the mouse down hard, or jerking it up, can close a switch with no finger on it. The stock firmware already locks every button out for 28 ms after "
                            "a landing (the lift-off thread; the stock debounce engine ignores edges for that long and looks at the pin again at the end; Speed Click's timer path makes "
@@ -351,6 +410,22 @@ DONGLE = {
                            "nine mutations caught. Not run on hardware.",
                            "U: whether the application core forwards all 16 request bytes. The tag is the last byte, so a shortened request shows as a tag "
                            "mismatch, never as a wrong answer. An access the system controller refuses may reset the dongle (the script puts such steps last)."]),
+    "chainstat": dict(title="Report chain statistics (dongle)", group="Diagnostics", status="diagnostic", family="dongle", kind="live",
+                      what="Where a report's time goes inside the dongle, live: the frame received, the report handed to USB, the endpoint armed, the host's "
+                           "collection and every SOF are stamped on TIMER021 (the radio core's local timer; the host measures its rate from the SOF interval), and per stage the dongle keeps a count, mean, min, max and an "
+                           "8-bucket histogram: frame spacing, frame -> USB, USB -> armed, armed -> collected (the wait for the host's poll), where in the "
+                           "microframe the host collects, the host's interval, frame -> host, and the microframe itself (calibrates the clock). `ko1 chain start` "
+                           "turns it on; `ko1 chain live` shows a table per window. The hooks sit at the sites the timing log ran on, chained in front of fine's "
+                           "and abs's own stubs there.",
+                      cost={"stopped (power-up)": "14..21 instructions per hook", "radio interrupt": "+30..59 per frame while running",
+                            "USB interrupt": "+26..57 per SOF, up to +157 per collection while running", "threads": "+26..59 per report while running",
+                            "RAM": "312 bytes at 0x23028300"},
+                      notes=["Emulation: every hook entered through its real site on the stock, RXSERVO and RXFINE radio cores (3000 events each against a "
+                             "byte-exact model; registers, flags and the stack as the code it stands in for leaves them; a chained stub entered with the "
+                             "registers its bl gave it), the command; 14 mutations caught. Not run on hardware.",
+                             "The clock: TIMER021, started by `ko1 chain start`, so nothing new runs at boot; excludes `ruler`, which owns it. The first "
+                             "build used the DWT cycle counter: on the dongle it reads but does not count (hardware, 2026-11-17; very likely debug "
+                             "authentication), so every time read 0 while every count was right."]),
     "linkstat": dict(title="Link counters (dongle)", group="Radio", status="experimental", family="dongle", kind="live",
                      what="Link telemetry on the dongle's radio core (plan/19 T2): every received frame per channel of the hop set (good, CRC error, address "
                           "mismatch, RSSI of good frames: mean / best / worst, RSSI of bad ones), per slot phase mod 16 (good, bad, empty slots), hops, slot "

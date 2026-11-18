@@ -222,3 +222,18 @@ Run 2 (39.8 s) was after a dongle replug and had the **same hop set** (2404/2424
 link-up. Errors only at weak RSSI; exactly 2 CRC errors per channel (watch in later runs). The hop protocol that replaces stock's
 hop-on-silence is designed in **plan/20** (per-slot hopping on a shared slot number over an adaptive map, an anchor channel for idle and wake).
 Its first milestone H0 is this plan's T3/T4.
+
+## 12. The dongle's report chain, live (`chainstat`, built 2026-11-17)
+
+The user asked for the same kind of live counters as `linkstat` at every stage of the chain. First the dongle, with no change to the mouse
+(out/rx_chainstat_patch.py, `ko1 chain`):
+* **Clock:** TIMER021, the radio core's local timer, started by the start command (nothing new runs at boot). Each context has its own capture
+  register; the host measures the timer's rate from the SOF interval. The first build used the DWT cycle counter. On the dongle it reads but does
+  not count (hardware, 2026-11-17: every count right, every time 0), very likely because of debug authentication. chainstat excludes `ruler`.
+* **Hooks:** the five sites the timing log ran on hardware (rxlog_build.md): RX, SUBMIT, ARM, COLLECT and SOF. Each one is chained in front of
+  whatever fine or abs already put there.
+* **Statistics:** rx_gap, rx_to_sub, sub_to_arm, arm_to_col, col_phase, col_gap, rx_to_col and sof_gap. Each has a count, mean, min, max and
+  8 buckets.
+* **RAM:** 0x23028300..0x23028438. The tracer's event log (§9) moves behind it.
+
+Next: the mouse side (read start -> data in, frame built -> sent -> ACKed or retried), which also measures the real margin for `rlock.lead`.

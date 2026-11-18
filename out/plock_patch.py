@@ -294,7 +294,7 @@ def start_bytes(broken=None):
 
 CAVES = ((CAVE, CAVE_END), (sp.CAVE2, sp.CAVE2_END), (sp.TAIL, sp.TAIL_END), (sp.EXT, sp.EXT_END))   # the copy1 and copy3 bodies (both retired: modes 3 and 5 exit), the tail, the extension
 # The extension (index 3) takes what does not fit the others: every function falls back to it last, so a selection is no longer limited by the 2.4 KiB of caves.
-REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2, "WEWV": 2, "WEWA": 2, "WEWI": 2, "WPRB": 2, "WPIQ": 2, "WMEV": 3, "WEBY": 2, "WEBI": 2}
+REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLND": 2, "WLFT": 2, "WXTL": 2, "WXCO": 2, "WXON": 2, "WXOF": 2, "WEWV": 2, "WEWA": 2, "WEWI": 2, "WPRB": 2, "WPIQ": 2, "WMEV": 3, "WEBY": 2, "WEBI": 2, "WCIQ": 3, "WCIA": 3, "WCTQ": 3, "WRSY": 3, "WRSC": 3, "WCLG": 3, "WCLR": 3, "WFLT": 3, "WCRR": 3, "WTSK": 3, "WPIN": 3}
 # copy3 for the GET handler, the path and the click core; the TAIL (behind the stock image, proven executable by the click build) only for code whose
 # first run is a click (the edge hook and the report filter, as in the click build); everything else in copy1. Start-up code never falls back to the tail.
 # Placed there on purpose although they can run at start-up: xtal (WXTL/WXCO/WXON/WXOF, the start-up HFXO request) and eager-wake (WEWV, every GPIOTE

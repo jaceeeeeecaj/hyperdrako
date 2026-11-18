@@ -3610,6 +3610,16 @@ def build_parser():
     mph.add_argument("--fps", required=True, help="the sensor's frame rate in this build: the fps-fixed preset (16k, 8k, 13.3k, 13.3k-b, ...) or frames per second")
     mph.add_argument("--raw", help="save the run (snapshots and rlock status) as JSON for work/motion_phase.py")
     mph.add_argument("--edges", action="store_true", help="the edge-interrupt mode (needs IRQ 308, which this core does not take: kept for other hardware); default: strobe")
+    crp = sub.add_parser("crash", help="the last crash record (mouse build with `crashlog`): reason, faulting PC / LR, fault registers, crash count; --clear erases it")
+    crp.add_argument("--clear", action="store_true")
+    crp.add_argument("--test", action="store_true", help="trigger a deliberate fault (undefined instruction): the mouse must reset by itself and leave a record")
+    clp = sub.add_parser("clicklog", help="fast-click tuner (mouse build with `clicklog`, on the cable): record = a guided recording of both switches' contacts; "
+                                          "tune FILE = replay it for every fast-us and recommend the lowest one with no ghost clicks (no device needed)")
+    clp.add_argument("action", choices=("record", "tune", "compare"))
+    clp.add_argument("--seconds", type=int, default=30, help="compare: how long to record")
+    clp.add_argument("file", nargs="?", default="clicks.json", help="the recording (record: written, default clicks.json; tune: read)")
+    clp.add_argument("--rate", type=int, help="tune: the polling rate to replay at (default: the one the recording was made at)")
+    clp.add_argument("--guard", choices=("on", "off"), default="on", help="tune: replay with click-core.fastguard on (default) or off")
     pb = sub.add_parser("probe", help="register peek / poke through the probe module (diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE (one byte) | pair ADDR ADDR | cap2 ADDR ADDR | irqs")
     pb.add_argument("op", choices=("r", "w", "wb", "pair", "irqs", "cap2", "call"))
     pb.add_argument("addr", nargs="?", default="0", help="register address (peripherals 0x5xxxxxxx and the system control space 0xE000Exxx only)")
@@ -3685,6 +3695,12 @@ def main(argv=None):
             return
         if a.cmd == "gaps":
             do_gaps(a.seconds)
+            return
+        if a.cmd == "clicklog" and a.action == "tune":
+            import json
+            import ko1_clicklog as kcl
+            lines, _ = kcl.tune_text(json.load(open(a.file)), a.rate, a.guard == "on")
+            print("\n".join(lines))
             return
         if a.cmd == "options" or (a.cmd == "set" and not a.value):
             do_options(a.name)
@@ -4039,6 +4055,56 @@ def main(argv=None):
             if a.raw:
                 save_json(a.raw, run)
                 print(f"saved {a.raw}")
+        elif a.cmd == "crash":
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
+            import crash_log_patch as crl
+            def page(k):
+                m._xtag = 0
+                for _ in range(4):
+                    n = m.l.xfer(pkt(m.t, 12, 1, 0x96, m.profile, k))
+                    if n[3] == 16 and n[6] == 0x58 and n[7] == k:
+                        return bytes(n[8:20])
+                    if n[3] == 1:
+                        raise CfgError("the mouse does not answer the crash record: flash a build with `crashlog`")
+                raise CfgError("no valid reply for the crash record")
+            if a.test:
+                try:
+                    m.l.xfer(pkt(m.t, 12, 1, 0x96, m.profile, 0xFE))
+                except Exception:  # noqa: BLE001  (the mouse resets mid-request)
+                    pass
+                print("test fault sent: the mouse should reset by itself within a second or two; then run `ko1 cfg crash`")
+            elif a.clear:
+                page(0xFF)
+                print("crash record cleared")
+            else:
+                d = crl.decode(b"".join(page(k) for k in range(6)))
+                if d is None:
+                    print("no crash recorded since the record was last cleared")
+                else:
+                    where = lambda x: "patch code (extension)" if 0x0E08C000 <= x < 0x0E09F000 else "patch code (tail)" if 0x0E08BCE0 <= x < 0x0E08C000 \
+                        else "RAM code (stock block or a hook)" if 0x23000000 <= x < 0x23040000 else "stock flash" if 0x0E067000 <= x < 0x0E08BCE0 else "?"
+                    print(f"crashes recorded: {d['count']}")
+                    print(f"last: {d['reason_text']} (reason {d['reason']}), in {'interrupt ' + str(d['ipsr'] - 16) if d['ipsr'] >= 16 else 'thread mode'}")
+                    print(f"  PC   {d['pc']:#010x}  ({where(d['pc'])})")
+                    print(f"  LR   {d['lr']:#010x}  ({where(d['lr'])})")
+                    print(f"  r0 {d['r0']:#010x}  r1 {d['r1']:#010x}  r2 {d['r2']:#010x}  r3 {d['r3']:#010x}  r12 {d['r12']:#010x}")
+                    print(f"  at r0: {d['at_r0'][0]:#010x} {d['at_r0'][1]:#010x}   thread {d['thread']:#010x}   BFAR {d['bfar']:#010x}")
+        elif a.cmd == "clicklog" and a.action == "compare":
+            import json
+            import ko1_clicklog as kcl
+            try:
+                lines, data = kcl.compare(m, a.seconds, wired=(pid == 0x006A))
+            except RuntimeError as x:
+                raise CfgError(str(x)) from None
+            print("\n".join(lines))
+            with open(a.file if a.file != "clicks.json" else "compare.json", "w") as f:
+                json.dump(data, f)
+        elif a.cmd == "clicklog":
+            import ko1_clicklog as kcl
+            try:
+                kcl.record(m, a.file)
+            except RuntimeError as x:
+                raise CfgError(str(x)) from None
         elif a.cmd == "probe":
             v = m.probe({"r": 0, "w": 1, "wb": 2, "pair": 3, "irqs": 4, "cap2": 5, "call": 6}[a.op], int(a.addr, 0), int(a.value, 0))
             print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))

@@ -1992,7 +1992,7 @@ def click_hook_cases(stock, pat, F, ckb=None, modes=None):
     return n
 
 
-def click_edge_cases(stock, pat, F, ckb=None, modes=None, solo=False):
+def click_edge_cases(stock, pat, F, ckb=None, modes=None, solo=False, skip=()):
     """The button-edge hook WEDG at the start of the stock edge handler: against the stock handler, the registers and RAM at the point where the 8 displaced
     bytes end must be identical (the hook only adds the click core's work); and the core's work must equal the safe-rule model: for each button with
     mode fast or safe, state := NC if NC differs from NO else state, a change is reported through the report function (action byte, 1/0, button 2/3,
@@ -2015,7 +2015,7 @@ def click_edge_cases(stock, pat, F, ckb=None, modes=None, solo=False):
             pins[2 * still], pins[2 * still + 1] = 0, 1
         busy = rng.random() < 0.15
         regs = {f"r{i}": rng.getrandbits(32) for i in range(2, 9)}
-        regs["r0"], regs["r1"] = rng.choice((2, 3, 0x82, 0x83, 4, 5, 0, 1, 0x7F)), rng.getrandbits(1)
+        regs["r0"], regs["r1"] = rng.choice([x for x in (2, 3, 0x82, 0x83, 4, 5, 0, 1, 0x7F) if x not in skip]), rng.getrandbits(1)   # (skip: buttons the build owns: own_check)
         regs["sb"] = rng.getrandbits(32)
         profile, binding = rng.randrange(3), bytes(rng.getrandbits(8) for _ in range(112))
         tpms = rng.choice((1, 2, 4, 8))

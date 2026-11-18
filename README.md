@@ -39,12 +39,16 @@ private Python in `.ko1-env\`. Nothing is installed system-wide.
 **Install the recommended setup** (the same set as the panel's *hyperdrako tune*):
 
 ```
-./ko1 install mouse --mouse-features=fix-a,fix-b,lod,sds,debounce-fixed,click-core,anti-slam,path,fps-fixed,xtal,eager-wake,ce-static \
-  --mouse-options debounce-fixed.pre=1,debounce-fixed.post=2,debounce-fixed.plock=0,debounce-fixed.relock=10,anti-slam.window=40,fps-fixed=13.3k-b \
+./ko1 install mouse --fix-a --fix-b --lod --sds --debounce-fixed --click-core --anti-slam --path --xtal --eager-wake --ce-static \
+  --fps-fixed 13.3k-b --debounce-fixed.post 2 --debounce-fixed.plock 0 --debounce-fixed.relock 10 --anti-slam.window 40 \
   --irq-level 4 --clock 128
 
 ./ko1 install dongle --dongle-features=+xtal,+display --clock 128 --screen-timeout off --scene scenes/stock-layout.json
 ```
+
+One flag per feature: `--NAME` enables a module, `--no-NAME` drops one from the main build, `--NAME.KEY VALUE` (or
+`--NAME.KEY=VALUE`) sets an option and enables its module, `--dongle.NAME` does the same for the dongle. The comma lists
+(`--mouse-features=a,b --mouse-options k=v,...`, `--dongle-features=...`) still work; `ko1 install --help` lists both.
 
 For each device `ko1 install` fetches the official firmware if it is missing (SHA-256 checked), builds your selection and runs
 its checks, reads the device (read only), asks for `YES`, backs up what is on it into `backups/`, then flashes and verifies.

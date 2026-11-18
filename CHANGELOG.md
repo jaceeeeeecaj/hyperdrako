@@ -12,7 +12,40 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
-Nothing yet.
+- `ko1 install` / `ko1 features`: one flag per feature (`--click-core --click-core.left fast --click-irq.fast-us=800 --no-eager-wake --dongle.xtal`),
+  values with a space or `=`; translated to the comma lists, which still work (mixing both for one device is refused). Same image as the comma
+  form (checked byte for byte apart from the manifest build time).
+- `ko1 cfg clicklog compare` (fix): clicks are paired with the PC's by time, not by position (a top-contact flicker shifted every later pair and
+  showed as "shallow clicks held 70 ms"); flickers are counted apart, missing and extra clicks named; the PC capture runs until the contact log
+  is drained.
+- Mouse: `crashlog` module: a fatal error (HardFault, bus / usage fault, oops, panic) writes a record to MRAM (reason, PC, LR, thread; survives a power
+  cycle) and resets the mouse instead of the stock halt that needed a power cycle. `ko1 cfg crash` / `--clear` / `--test`. Verified on the mouse: the
+  test fault reset it by itself and the record read back as "undefined instruction" at the test's PC.
+- Mouse: `clicklog` (diagnostic module) and `ko1 cfg clicklog record / tune`: a microsecond contact log read over the cable, replayed offline for every
+  fast-us; recommends the lowest one that adds no ghost click, extra press or missed click over safe mode.
+- Mouse (fix): with click-irq, the fast tick filter follows click-irq.fast-us (it was a fixed ~2 ticks and fired on light touches above any fast-us).
+- Mouse: `click-core.fastguard=on` (fast buttons): a brief touch of the top contact no longer releases a fast hold that has not reached the bottom
+  contact (user report: click and hold in fast mode sometimes released at once). `click-core.relfbf=MS`: the release fallback for fast presses that
+  reached the bottom contact, with a hold-off.
+- Tests: mutation checks stop at the first failure, run the mutated module first and run in parallel (`modbuild.py --jobs`); the production
+  selection's check with every mutation takes ~36 s instead of 20..30 min.
+- Finding (stock bug, read in the code; power-on case reproduced): button changes are sent to the radio only while the link is up and never retried, and
+  frames repeat the last queued button state. A release during a link dropout left the button held at the host; a button held at power-on was never seen.
+- Mouse: `btn-resync`, experimental module: re-sends the stock button byte from the read tick until the queue has it (+~14 instructions per tick).
+- Mouse: `click-core.relfb=MS` option (safe buttons): release a press whose two contacts are both open for MS ms, for a top contact that does not register.
+- Finding (measured, 2026-11-17): GPIOTE130's interrupt on the mouse's radio core is IRQ 105, not 308. Edge interrupts work: the stock firmware arms the two NC
+  contacts on it. `eager-wake` and `motion-edge` hooked the dead line 308 and never ran (`out/analysis/eager_wake.md` section 14); `click-core`'s edge hook runs only on
+  NC edges, so a safe press always waited for the next read tick (README_click.md corrected).
+- Mouse: `click-irq`, experimental module (needs click-core): the NO contacts get GPIOTE channels, so a safe press is reported at the NO edge; with a fast button,
+  TIMER021 times the top contact's hold from its edge (`click-irq.fast-us`, default 300). Checked in emulation (arming, interrupts, timer, core, two-contact traces,
+  mutations, ledger +0 on read / slot / radio); not yet run on a mouse.
+- Every patched build carries a build manifest: the hyperdrako version (the release, or release + commit for a build from another commit), the
+  build time, the feature selection and every option (module options, clock, IRQ level, channels, fine set point, scene). `ko1 features
+  installed` reads it live from the dongle and, through it, the mouse (dongle group 6 cmd 0x79; mouse GET 0x96, request length 9), and `out/
+  manifest_patch.py show X.hex` reads it from a file. Nothing changes on any hot path; the space-probe diagnostics carry none.
+- Dongle: `chainstat`, live statistics of the report chain from radio frame to USB host (`ko1 chain start | live | once | stop`): frame
+  spacing, frame -> USB, USB -> armed, armed -> collected, the collection's place in the microframe, the host's interval, frame -> host. Stamped
+  on TIMER021; the first build's DWT cycle counter does not count on the dongle (hardware). Excludes `ruler`.
 
 ## 0.3.1 (2026-11-17)
 

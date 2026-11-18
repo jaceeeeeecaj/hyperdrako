@@ -42,21 +42,20 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("click-core", "anti-slam"), {"click-core.right": "stock"}),
                                      (("path", "eager-wake"), {}), (("path", "eager-wake"), {"eager-wake.idle": "3"}),
                                      (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
-                                     (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"})])
+                                     (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"}),
+                                     (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
+                                     (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast"}),
+                                     (("btn-resync",), {}), (("click-core", "btn-resync"), {"click-core.relfb": "5"}),
+                                     (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfb": "4"}),
+                                     (("click-core",), {"click-core.left": "fast", "click-core.fastguard": "on"}),
+                                     (("click-core", "anti-slam", "click-irq", "btn-resync"), {"click-core.left": "fast", "click-core.relfbf": "5", "click-core.fastguard": "on", "click-core.relfb": "5"})])
 def test_each_module_and_mixes_pass_and_catch_their_mutations(mb, stock, on, opts, tmp_path):
     img, _, addrs = mb.compose(stock, on, opts)
     fails = []
     mb.check(stock, img, on, opts, fails.append, verbose=False)
     assert not fails, fails[:4]
-    clean = img
-    for m in on:
-        for mut in mb.MODULES[m].mutations:
-            mi, _, ma = mb.compose(stock, on, opts, (m, mut))
-            if mi == clean:
-                continue
-            f = []
-            mb.check(stock, mi, on, opts, f.append, addrs=ma, verbose=False)
-            assert f, (m, mut)
+    for (m, mut), (status, msg) in mb.run_mutations(stock, on, opts):      # (first failure only, own module first, in parallel: the same verdict)
+        assert status in ("caught", "n/a"), (m, mut, status, msg)
     s = mb.spec(stock, on, opts)
     sj, hx = tmp_path / "s.json", tmp_path / "p.hex"
     json.dump(s, open(sj, "w"))
@@ -167,3 +166,84 @@ def test_features_plan_and_options():
     assert kf.mouse_plan(on, ROOT, {"anti-slam.window": "40"})["generate"]["modular"]
     with pytest.raises(kf.FeatureError):
         kf.resolve("mouse", "anti-slam,lock")                                           # the module and the legacy bundle clash, like the other modules
+
+
+def test_click_irq_options_and_conflicts(mb, stock):
+    """click-irq needs click-core; fast-us is checked; with a fast button TIMER021 users are refused, with safe buttons they are not."""
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("click-irq",))
+    for bad in ("49", "2001", "x"):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": bad})
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("click-core", "click-irq", "probe"), {"click-core.left": "fast"})
+    img, _, addrs = mb.compose(stock, ("click-core", "click-irq", "probe"))           # safe buttons: no timer, so the probe may stay
+    assert "WCTQ" not in addrs and addrs["WCIQ"] >= mb.sp.EXT
+    assert mb.compose(stock, ("click-core", "click-irq"), {"click-irq.fast-us": "300"})[0] == mb.compose(stock, ("click-core", "click-irq"))[0]
+
+
+def test_relfb_option(mb, stock):
+    """click-core.relfb: 0 (the default) is the build without it; 1..20 ms; refused without a safe button."""
+    assert mb.compose(stock, ("click-core",), {"click-core.relfb": "0"})[0] == mb.compose(stock, ("click-core",))[0]
+    assert mb.compose(stock, ("click-core",), {"click-core.relfb": "5"})[0] != mb.compose(stock, ("click-core",))[0]
+    for bad in ("21", "x"):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core",), {"click-core.relfb": bad})
+    with pytest.raises(ValueError):
+        mb.compose(stock, ("click-core",), {"click-core.left": "fast", "click-core.right": "fast", "click-core.relfb": "5"})
+
+
+def test_fast_guard_options(mb, stock):
+    """relfbf 0..7 and fastguard on|off need a fast button; off / 0 are the build without them."""
+    base = mb.compose(stock, ("click-core",), {"click-core.left": "fast"})[0]
+    assert mb.compose(stock, ("click-core",), {"click-core.left": "fast", "click-core.relfbf": "0", "click-core.fastguard": "off"})[0] == base
+    for k, bad in (("click-core.relfbf", "8"), ("click-core.relfbf", "x"), ("click-core.fastguard", "yes")):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core",), {"click-core.left": "fast", k: bad})
+    for k, v in (("click-core.relfbf", "5"), ("click-core.fastguard", "on")):
+        with pytest.raises(ValueError):
+            mb.compose(stock, ("click-core",), {k: v})               # both buttons safe
+
+
+def test_clicklog_tuner_finds_the_touch_threshold():
+    """Synthetic recording: real clicks (NC bounce, travel 0.4..2 ms), light touches (NC lifts <= 450 us, never NO), lifts with slams that reach NO
+    (safe presses too: not counted against fast). The tuner must call fast-us >= 450 clean, < 450 not, and recommend a clean value with a margin."""
+    import random
+    import ko1_clicklog as kcl
+    rng = random.Random(3)
+    lv = lambda l, r: l[0] | l[1] << 1 | r[0] << 2 | r[1] << 3
+    def phase(label, events):
+        st, tl = [[0, 1], [0, 1]], [(0, 0b1010)]
+        for t, b, nc, no in sorted(events):
+            st[b] = [nc, no]
+            tl.append((t, lv(*st)))
+        return {"label": label, "timeline": tl}
+    clicks, t = [], 1000
+    for k in range(20):
+        b, travel, hold = k % 2, rng.choice((400, 700, 1200, 2000)), rng.randint(20000, 80000)
+        clicks += [(t, b, 1, 1), (t + 15, b, 0, 1), (t + 30, b, 1, 1), (t + travel, b, 1, 0), (t + travel + hold, b, 1, 1), (t + 2 * travel + hold, b, 0, 1)]
+        t += 2 * travel + hold + 60000
+    touch, t = [], 1000
+    for k in range(30):
+        w = rng.randint(50, 450)
+        touch += [(t, k % 2, 1, 1), (t + w, k % 2, 0, 1)]
+        t += 30000
+    lift = [(1000, 0, 1, 1), (1300, 0, 1, 0), (3000, 0, 1, 1), (3400, 0, 0, 1)]
+    rec = {"rate": 4000, "phases": [phase("click", clicks), phase("touch", touch), phase("lift", lift)]}
+    import click_log_patch as clg
+    rows, best = clg.tune(rec)
+    by = {r["T"]: r for r in rows}
+    assert all(by[T]["ghosts_fast"] == 0 for T in range(450, 1501, 50))
+    assert by[400]["ghosts_fast"] > 0 and by[100]["ghosts_fast"] > by[400]["ghosts_fast"]
+    assert all(by[T]["missed_fast"] == 0 and by[T]["extra_fast"] == 0 for T in range(100, 1501, 50))
+    assert best is not None and best >= 450 + 100 and by[best]["gain_us"] > 0
+
+
+def test_clicklog_cuts_a_contact_that_never_closes():
+    """A top contact seen opening but never closing before the log ends (a change lost to a full ring) is unknown: no ghost at any fast-us."""
+    import click_log_patch as clg
+    tl = [(0, 0b1010), (1000, 0b1011), (1200, 0b1010), (5000, 0b1110)]          # left: a 200 us lift; right: opens at 5 ms, never closes
+    rec = {"rate": 4000, "phases": [{"label": "lift", "timeline": tl}, {"label": "click", "timeline": [(0, 0b1010)]}]}
+    rows, _ = clg.tune(rec)
+    assert all(r["ghosts_fast"] == 0 for r in rows if r["T"] != "safe" and r["T"] >= 250)
+    assert clg.cut_open_tail(tl, 1) == tl[:3] and clg.cut_open_tail(tl, 0) == tl

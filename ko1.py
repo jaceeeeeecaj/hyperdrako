@@ -16,6 +16,7 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
   ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
   ko1 link live | once               the radio link as the dongle sees it: per channel, per slot phase, hops (dongle feature `linkstat`; ko1_linkview.py)
+  ko1 chain start | live | once | stop   the dongle's report chain, frame to USB host, per stage in us (dongle feature `chainstat`; ko1_chainview.py)
   ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
   ko1 rxpair MOUSE_STOCK MOUSE_PATCHED CPURAD CPUAPP_STOCK CPUAPP_PATCHED   dock status message end to end (mouse -> radio -> dock -> screen)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
@@ -28,6 +29,7 @@ Flashing firmware can brick a device. Read README.md first.
 """
 import os
 import sys
+import textwrap
 
 STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
@@ -710,6 +712,67 @@ def build_chanset_variant(src, channels=None, skip_tests=False):
     return out
 
 
+def build_chainstat_variant(src, clock=DEFAULT_CLOCK, skip_tests=False):
+    """patched_X_RAD.hex (any dongle radio core) -> X_T.hex in the working directory: the report chain statistics (out/rx_chainstat_patch.py: five
+    hooks chained in front of whatever the passes before put at their sites, the group-6 call redirected), checked through the real sites against
+    the model. `clock` sets the histogram widths. Returns the new path."""
+    import ko1_flash
+    ct_mod = _import_out("rx_chainstat_patch")
+    out = os.path.basename(src)[:-4] + "_T.hex"
+    img, loc, _ = ct_mod.build(ct_mod.load(src), clock)
+    ko1_flash.write_hex(out, ct_mod.IMAGE_BASE, img)
+    try:
+        bad = ct_mod.check(src, out, quick=skip_tests)
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the chainstat check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
+        print("  WARNING: unicorn is missing, the chain statistics were not emulated (--skip-tests)")
+        bad = 0
+    if bad:
+        sys.exit(f"the chainstat variant of {src} failed its check; nothing was sent to the device")
+    return out
+
+
+def attach_manifest(dev, src, info, skip_tests=False):
+    """The last step of every patched build: the build manifest (out/manifest_patch.py: what made this image, including the hyperdrako version)
+    and its reader, behind the image end. Returns the new path (X_M.hex)."""
+    import ko1_flash
+    mp = _import_out("manifest_patch")
+    base, data = mp.load(src)
+    try:
+        img, loc = mp.build(dev, base, data, info)
+    except SystemExit as e:                               # a site this reader does not know (a legacy profile), or no room: the build goes on without one
+        print(f"  no build manifest for {src}: {e}")
+        return src
+    out = os.path.basename(src)[:-4] + "_M.hex"
+    ko1_flash.write_hex(out, base, img)
+    try:
+        F = []
+        mp.check_image(dev, base, data, img, F.append, info={k: v for k, v in info.items() if k != "built"})
+        for f in F[:5]:
+            print("  [FAIL]", f)
+        if F:
+            sys.exit(f"the manifest of {src} failed its check; nothing was sent to the device")
+        print(f"  [PASS] manifest: {len(loc['raw'])} bytes, read back through the {'group-6 command' if dev == 'dongle' else 'GET 0x96 site'}")
+    except ImportError:
+        if not skip_tests:
+            sys.exit("the manifest check needs unicorn (`./ko1 setup`); --skip-tests builds it unchecked")
+    return out
+
+
+def manifest_info(dev, profile, selection, opts):
+    """What the manifest records: the hyperdrako version (release, or release + commit), the build time, the selection and every option given."""
+    import datetime
+    import ko1_version
+    on = sorted(selection["on"]) if selection and selection.get("on") is not None else []
+    gen = ((selection or {}).get("plan") or {}).get("generate") or {}
+    options = {k: v for k, v in opts.items() if v not in (None, False)}
+    if gen.get("options"):
+        options["modules"] = gen["options"]
+    return {"ko1": ko1_version.version(), "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "features": on, "base": profile, "options": options}
+
+
 def build_spaceprobe_variant(src, skip_tests=False):
     """patched_X_RAD.hex (any dongle radio core) -> X_SP.hex in the working directory: marker functions behind the last page and the group-6 cmd 0x74 that
     calls them (out/rx_space_probe.py; checked byte for byte and on the real code, always: the check is quick and a wrong marker would fault). Returns the new path."""
@@ -798,6 +861,9 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
         what = ("auto: the quietest channel by a scan at every dongle start, held" if channels == "auto" else ", ".join(str(2400 + c) for c in channels) + " MHz"
                 if channels else "stock unless `ko1 link channels set` overrides it")
         print(f"  dongle radio core with the link channels by setting ({what}; group 6 cmd 0x78): {rad}")
+    if plan.get("chainstat"):
+        rad = build_chainstat_variant(rad, clock if clock in (64, 128, 256) else 128, skip_tests)
+        print(f"  dongle radio core with the report chain statistics (group 6 cmd 0x76; `ko1 chain start`, `ko1 chain live`): {rad}")
     if plan.get("rxprobe"):
         rad = build_probe_variant(rad, skip_tests)
         print(f"  dongle radio core with the register probe (group 6 cmd 0x6D; diagnostic): {rad}")
@@ -1020,6 +1086,19 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     if rc:
         print(f"{name}: the build or its checks failed; nothing was sent to the device.", file=sys.stderr)
         return False
+    if not stock_only:
+        on = set((selection or {}).get("on") or ())
+        if on & {"spaceprobe", "rxspaceprobe"}:
+            print("  no build manifest: the space probe's markers end the image (a diagnostic build)")
+        else:
+            opts = {"clock": clock, "build": build if mouse and build != "main" else None, "irq_level": irq_level if mouse else None}
+            if not mouse:
+                opts.update(servo=servo if servo != "on" else None, channels=(channels if channels == "auto" else [2400 + c for c in channels]) if channels else None,
+                            fine_setpoint=fine_setpoint, fine_adaptive=fine_adaptive or None, scene=os.path.basename(scene) if scene else None,
+                            screen_timeout=screen_timeout)
+            k = 0 if mouse else 1
+            outs[k] = attach_manifest("mouse" if mouse else "dongle", outs[k], manifest_info(name, profile, selection, opts), skip_tests)
+            print(f"  {name} with its build manifest (`ko1 features installed` reads it back): {outs[k]}")
     for o in outs:
         print(f"  {o}  sha256 {_sha(o)[:8]}")
     print("[3/5] device check (read only)")
@@ -1107,10 +1186,21 @@ def _resolve_selections(a, target):
 
 
 def cmd_features(argv):
-    """`ko1 features`: list / resolve patch selections without touching a device; `ko1 features build mouse|dongle` builds and checks, never flashes."""
+    """`ko1 features`: list / resolve patch selections without touching a device; `ko1 features build mouse|dongle` builds and checks, never flashes;
+    `ko1 features installed` reads the build manifests from the devices."""
+    import ko1_args
+    try:
+        argv = ko1_args.translate(list(argv))          # per-feature flags (--click-core --click-core.left fast ...) -> the comma lists
+    except ko1_args.ArgError as x:
+        print(f"ko1: {x}", file=sys.stderr)
+        return 2
+    if argv and argv[0] == "installed":
+        import ko1_manifest
+        return ko1_manifest.main(argv[1:])
     import argparse
     import ko1_features as kf
-    ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="per-feature flags (instead of the comma lists):\n" + ko1_args.__doc__.split("\n\n", 1)[1])
     ap.add_argument("action", nargs="?", choices=("show", "build", "catalog"), default="show")
     ap.add_argument("--json", action="store_true", help="catalog: the machine-readable form (FEATURES.json)")
     ap.add_argument("device", nargs="?", choices=("mouse", "dongle"), help="build: which firmware")
@@ -1179,17 +1269,29 @@ def cmd_features(argv):
     if rc:
         print("the build or its checks failed; nothing was written for flashing.", file=sys.stderr)
         return 1
+    on = set(res[a.device][0] or ())
+    if not on & {"spaceprobe", "rxspaceprobe"}:
+        k = 0 if a.device == "mouse" else 1
+        info = manifest_info(a.device, plans[a.device].get("name") or plans[a.device].get("profile"), {"on": on, "plan": plans[a.device]}, {"clock": a.clock})
+        outs[k] = attach_manifest(a.device, outs[k], info, a.no_check)
     print("\nBuilt (NOT flashed): " + " ".join(outs) + f"\nFlash with: ko1 fw {'--device receiver ' if a.device == 'dongle' else ''}flash {' '.join(outs)} --dry-run")
     return 0
 
 
 def cmd_install(argv):
+    import ko1_args
+    try:
+        argv = ko1_args.translate(list(argv))          # per-feature flags (--click-core --click-core.left fast ...) -> the comma lists
+    except ko1_args.ArgError as x:
+        print(f"ko1: {x}", file=sys.stderr)
+        return 2
     import argparse
     ap = argparse.ArgumentParser(
-        prog="ko1 install",
-        description=f"Guided update with the main builds (mouse {MAIN_MOUSE}, dongle {MAIN_DONGLE}): fetches the official "
+        prog="ko1 install", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=textwrap.fill(f"Guided update with the main builds (mouse {MAIN_MOUSE}, dongle {MAIN_DONGLE}): fetches the official "
                     "firmware, builds and checks the patch, backs up what is on the device, flashes and verifies. "
-                    "Asks for YES before anything is changed.")
+                    "Asks for YES before anything is changed.", 100),
+        epilog="per-feature flags (instead of the comma lists):\n" + ko1_args.__doc__.split("\n\n", 1)[1])
     ap.add_argument("target", nargs="?", choices=("mouse", "dongle", "all"), help="default: ask")
     ap.add_argument("--dry-run", action="store_true", help="fetch, build and check, validate the images; touch no device")
     ap.add_argument("--yes", action="store_true", help="do not ask for YES (unattended)")
@@ -1420,6 +1522,9 @@ def main(argv=None):
     if cmd == "link":
         import ko1_linkview
         return ko1_linkview.main(rest) or 0
+    if cmd == "chain":
+        import ko1_chainview
+        return ko1_chainview.main(rest) or 0
     if cmd == "screen":
         import ko1_screen
         return ko1_screen.main(rest) or 0
