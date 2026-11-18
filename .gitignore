@@ -30,3 +30,5 @@ e2e_results/*
 !/FEATURES.json
 !/ko1-patches.example.json
 .pytest_full.log
+.pytest_mem.log
+/radio_runs/*/

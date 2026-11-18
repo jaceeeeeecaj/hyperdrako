@@ -251,11 +251,19 @@ def model_core_timed(modes, edge, pins, cks, guard=False):
 
 
 # ------------------------------------------------------------------------------------------------ checks on the real code
+_N_EMU = 0
+
+
 class _Emu:
     """The image in Unicorn: RAM, the radio and global peripherals, the NVIC. Calls to the allocator, WCKR (optional) and the click report function are
     stubbed; reaching the stock shim (or the return address) stops."""
 
     def __init__(self, img, a, stub_core=True):
+        global _N_EMU
+        _N_EMU += 1
+        if _N_EMU % 25 == 0:                           # (emulators sit in reference cycles; Python cannot see their native memory)
+            import gc
+            gc.collect()
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.mem_map(sp.IMAGE_BASE, (len(img) + 0xFFFF) & ~0xFFFF)

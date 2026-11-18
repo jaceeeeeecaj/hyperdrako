@@ -55,12 +55,12 @@ def test_needs(mb, stock):
 
 def test_off_build_is_unchanged(mb, stock):
     """Without the module, eager-wake's and rlock's code carry none of it (the module adds nothing to a production build)."""
-    c = mb.Ctx(stock, ("rlock", "path", "eager-wake"), {})
+    c = mb.Ctx(stock, ("rlock", "path", "eager-wake"), {"eager-wake.mode": "direct"})
     assert mb._me_vec(c, {}) == [] and mb._me_read(c, {}) == []
     import rlock_patch as rl
     assert dict(rl.functions({}, None))["WRGT"] == dict(rl.functions({}, None, me=None))["WRGT"]
     assert not any("0xd8" in x for x in dict(rl.functions({}, None))["WRGT"])
-    _, _, addrs = mb.compose(stock, ("rlock", "path", "eager-wake"))
+    _, _, addrs = mb.compose(stock, ("rlock", "path", "eager-wake"), {"eager-wake.mode": "direct"})   # (rlock + eager-wake needs mode direct)
     assert "WMEV" not in addrs
 
 

@@ -42,6 +42,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("click-core", "anti-slam"), {"click-core.right": "stock"}),
                                      (("path", "eager-wake"), {}), (("path", "eager-wake"), {"eager-wake.idle": "3"}),
                                      (("path", "eager-wake"), {"eager-wake.mode": "request", "eager-wake.idle-ms": "10"}),
+                                     (("path", "eager-wake", "live-delta"), {"eager-wake.mode": "request"}),
                                      (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
                                      (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"}),
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
@@ -124,10 +125,12 @@ def test_eager_wake_needs_path_and_its_window(mb, stock):
         with pytest.raises(ValueError):
             mb.compose(stock, ("path", "eager-wake"), {"eager-wake.idle": bad})
     img, _, addrs = mb.compose(stock, ("path", "eager-wake"))
-    assert mb.compose(stock, ("path", "eager-wake"), {"eager-wake.idle": "8"})[0] == img          # 8 is the default
-    assert img[mb.EW_VEC - mb.IMAGE_BASE:mb.EW_VEC - mb.IMAGE_BASE + 4] == (addrs["WEWV"] | 1).to_bytes(4, "little")
+    assert mb.compose(stock, ("path", "eager-wake"), {"eager-wake.idle-ms": str(mb.EW_IDLE_MS_DEFAULT)})[0] == img   # idle-ms 50 is the default
+    import click_irq_patch as cip                                   # (since 2026-11-18 the wrapper sits in software ISR entry 105, GPIOTE130's live line)
+    e105 = cip.SWISR + 8 * cip.IRQ_G - mb.IMAGE_BASE
+    assert img[e105:e105 + 4] == (addrs["WEWV"] | 1).to_bytes(4, "little")
     assert all(addrs[f] >= mb.sp.TAIL for f in ("WEWV", "WEWA", "WEWI"))
-    assert mb.compose(stock, ("path",))[0] != img and mb.compose(stock, ("path",))[0][mb.EW_VEC - mb.IMAGE_BASE:mb.EW_VEC - mb.IMAGE_BASE + 4] == (mb.EW_SHIM | 1).to_bytes(4, "little")
+    assert mb.compose(stock, ("path",))[0] != img and mb.compose(stock, ("path",))[0][e105:e105 + 4] == (cip.SHIM | 1).to_bytes(4, "little")
 
 
 def test_bad_options_and_clashes_are_refused(mb, stock):

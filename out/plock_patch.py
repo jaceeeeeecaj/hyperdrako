@@ -452,11 +452,19 @@ def build(stock, path=False, broken=None):
 
 
 # ------------------------------------------------------------------------------------------------ check: emulation of the real code
+_N_EMU = 0
+
+
 class Emu:
     """The patched image in Unicorn with the RAM block at its run address. The stock radio handler is replaced by `bx lr` (the wrapper is what is checked; the ledger runs the real one).
     The read timer is a model: count(now), TASKS_CLEAR, captures that land after `lag` reads; every write outside the allowed RAM is recorded."""
 
     def __init__(self, img):
+        global _N_EMU
+        _N_EMU += 1
+        if _N_EMU % 25 == 0:                           # (emulators sit in reference cycles; Python cannot see their native memory)
+            import gc
+            gc.collect()
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_READ, UC_HOOK_CODE
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.mem_map(IMAGE_BASE, (len(img) + 0x2FFF) & ~0xFFF)

@@ -10,6 +10,18 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.4.3 (2026-11-18)
+
+- Mouse: `eager-wake.mode=request` together with `live-delta` drops the skip-next-read. With live-delta a frame carries the motion not yet
+  sent (sums - BASE) instead of one queue entry per read, so the extra read leaves no backlog: it only lets the next frame carry the motion
+  start earlier, and every regular read stays on the grid.
+- Tests: the suite's memory use (Unicorn emulators in reference cycles; up to ~59 GB) is collected per mutation job and periodically in the
+  emulator wrappers; mutation workers are capped at 8 and replaced every 8 jobs. Peak for the whole suite ~46 GB -> it finishes.
+- Tests: three stale expectations fixed (eager-wake's default is idle-ms 50 and its wrapper sits in software ISR entry 105; rlock with
+  eager-wake needs mode direct; mouse abs is a modular build and the main dongle set carries abs).
+- Tools: `radio_runs/measure.sh` (one session: builds, polling, servo, channels, then the report timeline and the dongle's chain / link
+  counters at 4 and 8 kHz). First run and reading: `out/analysis/radio_tighten_20261118.md`.
+
 ## 0.4.2 (2026-11-18)
 
 - Tests: `test_e2e_slow_clean_stream` built touching bursts and lacked an import (failing since 0.3.1); request mode has its own module test selection.

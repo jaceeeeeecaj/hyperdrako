@@ -854,16 +854,17 @@ class EagerWake(Module):
         F = [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
         if retime:                                         # WERT, vector 418 (the read timer's direct ISR): put a re-timed period back, then the stock ISR
             if mode == "request":                          # a pending request and no compare event: the extra read here, in the read's own interrupt; then
-                F.append(("WERT", _a("r0", sp.STATS) + [   # the next regular read is skipped once (stock queues one radio entry per read with motion and the
-                          f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrq",   # frame takes one per frame: an extra read would leave the queue one entry ahead,
-                          f"ldrb r1, [r0, #{EW_SKIP}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + [   # every frame one read old, until the next pause)
-                          "ldr.w r1, [r2, #0x140]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SKIP}]"] + (
-                          [] if br == "noskipclr" else ["str.w r1, [r2, #0x140]", "ldr.w r1, [r2, #0x140]"]) + [
-                          "push {r4, lr}", "b.w ewrx",
+                skip = "live-delta" not in ctx.on          # (with live-delta the frames carry sums - BASE, not queue entries: an extra read leaves no backlog,
+                F.append(("WERT", _a("r0", sp.STATS) + [   # so nothing is skipped; out/analysis/eager_wake.md section 16b) the next regular read is skipped once
+                          f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrq"] + ([   # (stock queues one radio entry per read with motion and the frame takes one
+                          f"ldrb r1, [r0, #{EW_SKIP}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + [   # per frame: an extra read would leave the queue one entry
+                          "ldr.w r1, [r2, #0x140]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SKIP}]"] + (   # ahead, every frame one read old,
+                          [] if br == "noskipclr" else ["str.w r1, [r2, #0x140]", "ldr.w r1, [r2, #0x140]"]) + [   # until the next pause)
+                          "push {r4, lr}", "b.w ewrx"] if skip else ["b.w ewrt"]) + [
                           "ewrq:", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"]
                           + _a("r2", sp.REPORT_TIMER) + ["ldr.w r1, [r2, #0x140]"] + ([] if br == "noevt" else ["cbnz r1, ewrt"]) + [
                           "push {r4, lr}"] + _a("r3", EW_API) + ["ldr r3, [r3]", "cbz r3, ewrx", "ldr r3, [r3, #0x40]", "cbz r3, ewrx"]
-                          + ([] if br == "notick" else ["blx r3"]) + ([] if br == "noskip" else _a("r0", EW_DIV) + ["ldrb r1, [r0]", "cmp r1, #1", "bne.w ewrx"]
+                          + ([] if br == "notick" else ["blx r3"]) + ([] if br == "noskip" or not skip else _a("r0", EW_DIV) + ["ldrb r1, [r0]", "cmp r1, #1", "bne.w ewrx"]
                           + _a("r0", sp.STATS) + ["movs r1, #1", f"strb r1, [r0, #{EW_SKIP}]"]) + [
                           "ewrx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
                           "ewrt:", f"b.w #{EW_ISR418:#x}"]))
@@ -1046,6 +1047,7 @@ def ew_check(ctx, img, F):
     if ew_mode(ctx) == "request":                          # WERT, request mode: a request without a compare event = the extra read here (tick op, skip flag at
         import itertools                                   # divider 1, the stock exit steps, back); a pending skip with the compare event = that regular read skipped
         for req, skip, evt, api, div in itertools.product((0, 1), (0, 1), (0, 1), (0, 1), (1, 2)):      # (event cleared, exit steps, back); else the stock ISR
+            live = "live-delta" in ctx.on
             e = pp.Emu(img)
             e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
             e.uc.mem_write(sp.STATS + EW_SAVED, bytes([req, skip]))
@@ -1067,11 +1069,11 @@ def ew_check(ctx, img, F):
                 e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
             except Exception as x:  # noqa: BLE001
                 seen.append(f"fault {x}")
-            if req and not evt:                            # the extra read
-                want, w_req, w_skip, w_evt = (["tick"] if api else []) + ["pm", "exit", "ret"], 0, (1 if (api and div == 1) else skip), evt
+            if req and not evt:                            # the extra read (with live-delta no skip is ever set)
+                want, w_req, w_skip, w_evt = (["tick"] if api else []) + ["pm", "exit", "ret"], 0, (1 if (api and div == 1 and not live) else skip), evt
             elif req:                                      # a regular read is due anyway: the stock ISR does it
                 want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
-            elif skip and evt:                             # the regular read after an extra one: skipped
+            elif skip and evt and not live:                # the regular read after an extra one: skipped (live-delta: a stray flag is ignored)
                 want, w_req, w_skip, w_evt = ["pm", "exit", "ret"], 0, 0, 0
             else:
                 want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
@@ -3043,8 +3045,12 @@ def mutation_caught(stock, on, opts, mname, mut, clean=None):
 
 
 def _mut_job(args):
+    import gc
     stock, on, opts, mname, mut, clean = args
-    return (mname, mut), mutation_caught(stock, on, opts, mname, mut, clean)
+    try:
+        return (mname, mut), mutation_caught(stock, on, opts, mname, mut, clean)
+    finally:
+        gc.collect()                                       # (a check stopped by an exception leaves emulators in reference cycles: tens of GB until collected)
 
 
 def run_mutations(stock, on, opts, jobs=0, modules=None):
@@ -3052,11 +3058,13 @@ def run_mutations(stock, on, opts, jobs=0, modules=None):
     in ORDER."""
     clean = compose(stock, on, opts)[0]
     todo = [(stock, list(on), dict(opts or {}), m, mut, clean) for m in ORDER if m in set(on) and (modules is None or m in modules) for mut in MODULES[m].mutations]
-    jobs = jobs or os.cpu_count() or 1
+    jobs = jobs or min(8, os.cpu_count() or 1)             # (8 at most by default: each worker holds a check's emulators; 16 put the suite at ~38 GB)
     if jobs <= 1 or len(todo) <= 1:
         return [_mut_job(t) for t in todo]
+    import gc
     import multiprocessing
-    with multiprocessing.get_context("fork").Pool(min(jobs, len(todo))) as pool:
+    gc.collect()                                           # (the workers are forks: nothing uncollected goes into 16 copies)
+    with multiprocessing.get_context("fork").Pool(min(jobs, len(todo)), maxtasksperchild=8) as pool:
         return pool.map(_mut_job, todo, chunksize=1)
 
 
@@ -3080,7 +3088,7 @@ def main(argv=None):
     ap.add_argument("--spec")
     ap.add_argument("-o", "--output")
     ap.add_argument("--mutations", action="store_true")
-    ap.add_argument("--jobs", type=int, default=0, help="mutation checks in parallel (default: every CPU)")
+    ap.add_argument("--jobs", type=int, default=0, help="mutation checks in parallel (default: every CPU, at most 8)")
     a = ap.parse_args(argv)
     if a.cmd == "show":
         for m in (MODULES[x] for x in ORDER):

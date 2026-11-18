@@ -386,3 +386,5 @@ rest of the movement (every wireless report one period old, until the next empty
 wrapper on vector 418 skips the next regular read once (clears the compare event, runs the stock exit steps), so each period still makes one entry and the
 grid does not move. Only at report divider 1 (1 kHz and above). Wired reports the sums directly and has no queue. With live-delta (frames take the sums,
 the queue holds one token) the extra read would need no skip.
+Built 2026-11-18: with live-delta selected, request mode omits the skip (WERT has no skip branch; the extra read only raises the sums, the next
+frame carries them, every regular read stays). Mutations noskip / noskipclr are then n/a.

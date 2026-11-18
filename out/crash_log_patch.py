@@ -278,6 +278,9 @@ def check(img, addrs, F, ew=False):
     n = 0
 
     def emu():
+        import gc
+        if random.random() < 0.04:
+            gc.collect()                                   # (see plock_patch.Emu: emulators in reference cycles)
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.mem_map(sp.IMAGE_BASE, (len(img) + 0xFFFF) & ~0xFFFF)
         uc.mem_write(sp.IMAGE_BASE, bytes(img))
@@ -527,6 +530,9 @@ def check_hang(img, addrs, F, limit):
     n = 0
 
     def emu():
+        import gc
+        if random.random() < 0.04:
+            gc.collect()                                   # (see plock_patch.Emu: emulators in reference cycles)
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.mem_map(sp.IMAGE_BASE, (len(img) + 0xFFFF) & ~0xFFFF)
         uc.mem_write(sp.IMAGE_BASE, bytes(img))

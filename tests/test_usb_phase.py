@@ -330,9 +330,10 @@ def test_abslite_is_smaller_than_stock_and_caught_when_wrong():
 def test_abslite_features():
     import ko1_features as kf
     assert "abs" not in kf.main_set("mouse") and "abslite" not in kf.main_set("dongle")
-    assert kf.mouse_plan(frozenset({"abs"}), ROOT)["profile"] == "ABSLITE"
+    pl = kf.mouse_plan(frozenset({"abs"}), ROOT)                       # (mouse abs is a modular build now, not the ABSLITE profile)
+    assert pl["profile"] is None and pl["generate"]["modular"] and pl["features"] == ["abs"]
     assert kf.dongle_plan(frozenset({"abslite"}))["profile"] == "RXABSLITE"
-    assert any(l == "warning" and "abslite" in m for l, m in kf.warnings(frozenset({"abs"}), kf.main_set("dongle")))
+    assert any(l == "warning" and "abslite" in m for l, m in kf.warnings(frozenset({"abs"}), kf.main_set("dongle") - {"abs"}))   # (the main dongle set carries abs now)
     assert not any("abslite" in m for l, m in kf.warnings(frozenset({"abs"}), frozenset({"abslite"})))
     assert any("no receiver" in m or "layout" in m for l, m in kf.warnings(kf.main_set("mouse"), frozenset({"abs"})))
 
