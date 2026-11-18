@@ -10,6 +10,14 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.4.2 (2026-11-18)
+
+- Tests: `test_e2e_slow_clean_stream` built touching bursts and lacked an import (failing since 0.3.1); request mode has its own module test selection.
+- Mouse (fix): `eager-wake.mode=request` skips the next regular read after its extra one. Stock queues one radio entry per read with
+  motion and sends one per frame, so the extra read left the queue one entry ahead for the rest of the movement: every wireless report one
+  period old until the next pause (felt at touchdown after a lift). Now one entry per period again, and the read grid still does not move
+  (1 kHz and above).
+
 ## 0.4.1 (2026-11-18)
 
 - Mouse: rlock + eager-wake is refused unless `eager-wake.mode=direct` is given (or motion-edge needs it): with rlock eager-wake could only
