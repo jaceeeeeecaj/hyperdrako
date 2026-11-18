@@ -67,6 +67,10 @@ def pkt(target, length, cls, cmd, args=b""):
     return bytes(p)
 
 
+FAST = False                                     # flash --fast (set in main)
+FAST_DELAY = 0.0003                              # --fast per-packet wait, s (the panel: 1 ms)
+
+
 class ProtocolError(RuntimeError):
     pass
 
@@ -76,6 +80,7 @@ class Link:
 
     def __init__(self, dev, target=0, delay=0.001):
         self.dev, self.target, self.delay = dev, target, delay
+        self.poll_gap = 0.002    # --fast: 0.0002 (ask again sooner while the bootloader reports busy)
         self.off = None          # leading junk bytes in replies (0 or 1), auto-detected
 
     # reply layout: native[0]=status (0xA1 ok), native[4]/[5] echo request [4]/[5]
@@ -87,13 +92,18 @@ class Link:
             self.off = 1
         return raw[self.off or 0:]
 
-    def request(self, p, delay=None, tries=500, poll=30, poll_gap=0.002):
+    def request(self, p, delay=None, tries=500, poll=30, poll_gap=None):
         """Send p until the device acks with status OK and echoes class 0xB0
-        (the panel's program/verify loop).  Safe to resend program/read packets."""
+        (the panel's program/verify loop).  Safe to resend program/read packets.
+        delay 0 (--fast): no fixed wait, the reply is polled at once and again while the bootloader says busy."""
         delay = self.delay if delay is None else delay
+        poll_gap = self.poll_gap if poll_gap is None else poll_gap
+        if not delay:
+            poll = max(poll, 300)
         for _ in range(tries):
             self.dev.set_report(p)
-            time.sleep(delay)
+            if delay:
+                time.sleep(delay)
             n = self.get()
             if n[0] in STATUS_OK and n[4] == CLS_BL:
                 return n
@@ -364,7 +374,7 @@ def wait_bl_ready(link, target=None):
         v = link.bl_version()
         if v and "B" in v.upper():
             print(f"Bootloader version{'' if target is None else f' (target {target})'}: {v}")
-            time.sleep(1.0)
+            time.sleep(0.2 if FAST else 1.0)
             return v
         time.sleep(0.5)
     raise SystemExit("Device did not report bootloader mode.")
@@ -432,13 +442,21 @@ def cmd_flash(a):
             wait_bl_ready(link, t)
         if not a.yes and input("ERASE and reflash? Do not unplug until it finishes. Type YES: ") != "YES":
             raise SystemExit("aborted")
+        t_start = time.time()
+        if a.fast:
+            link.poll_gap = 0.0002
         for mcu, t, base, img, pkts in staged:
             link.target = t
             print(f"[{mcu.key}] erasing...")
             link.erase()
-            program(link, pkts, max(a.delay, mcu.program_delay), mcu.block_delay)
-            verify(link, base, img, max(a.delay, mcu.verify_delay))
+            if a.fast:                                   # 0.3 ms instead of the panel's 1 ms per packet (not 0: a reply read too soon could be the last
+                program(link, pkts, FAST_DELAY, FAST_DELAY)    # packet's ack); each packet still acked before the next, then all of it verified
+                verify(link, base, img, FAST_DELAY)
+            else:
+                program(link, pkts, max(a.delay, mcu.program_delay), mcu.block_delay)
+                verify(link, base, img, max(a.delay, mcu.verify_delay))
             print(f"[{mcu.key}] verify OK")
+        print(f"erase + program + verify: {time.time() - t_start:.1f} s" + ("" if a.fast else "  (--fast skips the fixed per-packet waits)"))
         print("verify OK; exiting bootloader")
         link.exit_bl(exit_target(a))
     except BaseException:
@@ -578,6 +596,8 @@ def main(argv=None):
     f.add_argument("--dry-run", action="store_true")
     f.add_argument("--force", action="store_true", help="skip image sanity checks")
     f.add_argument("--single", action="store_true", help="receiver: allow writing only one of the two images")
+    f.add_argument("--fast", action="store_true", help="0.3 ms per packet instead of 1 ms, shorter bootloader waits (every packet is still acknowledged, then all of it verified); "
+                                                       "experimental: if a flash fails, run it again without --fast")
     f.set_defaults(fn=cmd_flash)
     v = sub.add_parser("verify")
     v.add_argument("hexfiles", nargs="+", metavar="FILE.hex")
@@ -598,6 +618,8 @@ def main(argv=None):
     sub.add_parser("exit-bl").set_defaults(fn=cmd_exit)
     sub.add_parser("udev-rule").set_defaults(fn=cmd_udev)
     a = ap.parse_args(argv)
+    global FAST
+    FAST = bool(getattr(a, "fast", False))
     dev = DEVICES[a.device]
     a.pid = dev.pid if a.pid is None else a.pid
     a.bl_pid = dev.bl_pid if a.bl_pid is None else a.bl_pid

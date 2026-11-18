@@ -1,5 +1,11 @@
 # The read lock on the radio timer (`rlock`, mouse module)
 
+> **Broken on hardware (2026-11-18): do not use in a daily build.** With today's selections (tested with and without click-irq,
+> eager-wake and live-delta, lead 80 and 92) the mouse loses its wireless link after the first pause or lift: nothing reaches the PC, not even
+> clicks, until a power cycle; on the cable it still answers. `rlockstat` afterwards: not locked, 1 hand-over, 0 faults (so it locked once
+> and let go through the stop / restart path, not a fault). Its 2026-11-13 hardware runs were continuous circles only. Cause not found yet:
+> next step is a receiver with `linkstat` to see what the link does at the stall.
+
 **What it is.** The stock mouse reads the sensor from TIMER130, which counts the open-loop FLL16M clock, so the read drifts against the radio slot grid.
 `rlock` moves the read to TIMER021. That timer sits beside the slot timer (TIMER020) and counts the same crystal, so the two cannot drift and no control
 loop is needed. The read fires a fixed `lead` before the frame build, and every frame build is captured on TIMER021 in hardware (TIMER020 COMPARE[6]

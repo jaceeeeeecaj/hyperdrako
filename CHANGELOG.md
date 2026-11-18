@@ -10,6 +10,13 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## Unreleased
+
+- Mouse (finding): `rlock` is broken on hardware with pauses / lifts: the wireless link dies after the first one (README_rlock.md). C, the
+  daily selection + live-delta, works with lifts, so eager-wake request + live-delta (no skip) is the build to use.
+- Flasher: `ko1 fw flash --fast` (experimental): 0.3 ms per packet instead of 1 ms and shorter bootloader waits; every packet is still
+  acknowledged and the whole image verified. Prints the time of erase + program + verify.
+
 ## 0.4.5 (2026-11-18)
 
 - Mouse: `rlock.lead` defaults to 92 us (was 80): the read 92 us before the frame build, the largest lead the 125 us slot keeps unclamped.
