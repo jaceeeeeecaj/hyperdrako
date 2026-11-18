@@ -10,6 +10,17 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.4.1 (2026-11-18)
+
+- Mouse: rlock + eager-wake is refused unless `eager-wake.mode=direct` is given (or motion-edge needs it): with rlock eager-wake could only
+  be the direct mode, which hangs the mouse, and it was chosen silently.
+- Mouse: `eager-wake.mode=request` (experimental; the default stays `retime` until it has run on the mouse): the MOTION edge only asks the read's
+  owner for one extra read, as the reference drivers do (Zephyr's PixArt driver: the motion interrupt submits work, never reads; out/analysis/
+  eager_wake.md section 16). It sets a request flag and pends the read timer's interrupt (IRQ 418) in software; the wrapper on vector 418 then
+  calls the driver's tick op itself, in the read's own interrupt and through its gates, and runs the stock ISR's exit steps. TIMER130 is never
+  touched, so the read grid keeps its rhythm (no phase jump, the likely cause of the jagged feel with `retime`). Only if the last read started
+  >= 50 us ago and the next is not due within 20 us; a compare event at the same time leaves the read to the stock ISR.
+
 ## 0.4.0 (2026-11-18)
 
 MINOR: the recommended build behaves differently. `eager-wake` goes from inert to active, click-core takes left / right away from the stock
