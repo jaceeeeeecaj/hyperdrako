@@ -75,6 +75,7 @@ class Watch:
         self.host_presses = collections.Counter()
         self.mouse = None
         self.mouse_err = None
+        self.scan = find_event_nodes             # (the device scan: a test gives its own)
         self.mlock = threading.Lock()          # (one transaction at a time on the config interface)
         self.deficit = {"left": [0, 0], "right": [0, 0]}   # per button: (mouse presses - host presses) seen, reported
         self.last_click = None                 # the mouse's last counters (page 2/3)
@@ -109,24 +110,44 @@ class Watch:
 
     # ------------------------------------------------------------------ the host side (evdev)
     def reader(self, nodes):
-        fds = {}
-        for path, name in nodes:
-            try:
-                fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = (path, name)
-            except OSError as x:
-                print(f"cannot open {path}: {x} (run with sudo)", file=sys.stderr)
+        """Reads every KO-ONE input node; re-scans for nodes every 2 s (the cable makes the mouse another device: 2026-11-19, a session went
+        blind after a switch to wired), and drops a node that went away."""
+        fds, warned = {}, set()
+
+        def open_new(found):
+            have = {p for p, _ in fds.values()}
+            for path, name in found:
+                if path in have:
+                    continue
+                try:
+                    fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = (path, name)
+                    if self.seq or len(fds) > len(found):
+                        self.add(time.time(), "device", note=f"listening on {path} ({name})")
+                except OSError as x:
+                    if path not in warned:
+                        warned.add(path)
+                        print(f"cannot open {path}: {x} (run with sudo)", file=sys.stderr)
+        open_new(nodes)
         if not fds:
-            print("no KO-ONE input device to read", file=sys.stderr)
-            return
-        acc = {}
+            print("no KO-ONE input device to read yet; waiting for one", file=sys.stderr)
+        acc, next_scan = {}, time.time() + 2
         while True:
-            r, _, _ = select.select(list(fds), [], [], 1.0)
+            if time.time() >= next_scan:
+                next_scan = time.time() + 2
+                open_new(self.scan())
+            r, _, _ = select.select(list(fds), [], [], 1.0) if fds else (time.sleep(1.0) or [], [], [])
             for fd in r:
                 try:
                     data = os.read(fd, EVENT.size * 64)
                 except BlockingIOError:
                     continue
-                except OSError:
+                except OSError:                            # (the device went away: unplugged, switched)
+                    path, name = fds.pop(fd)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    self.add(time.time(), "device", note=f"{path} ({name}) went away")
                     continue
                 for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
                     sec, usec, typ, code, val = EVENT.unpack_from(data, off)
@@ -189,6 +210,11 @@ class Watch:
                 if self.last_click is None:
                     self.add(now, "mouse", note="counters connected", press=c["press"], release=c["release"])
                     base_host = dict(self.host_presses)
+                elif self._reset(self.last_click, c):     # the mouse restarted or changed transport: compare from here on
+                    self.add(now, "mouse", note="the mouse's counters restarted or it switched wired / wireless: comparing from here",
+                             press=c["press"], release=c["release"], transport=(c.get("delivery") or {}).get("transport"))
+                    self.deficit = {"left": [0, 0], "right": [0, 0]}
+                    base_host = dict(self.host_presses)
                 else:
                     p0 = self.last_click
                     for i, b in enumerate(("left", "right")):
@@ -203,6 +229,17 @@ class Watch:
                 self.last_click = c
             self._stuck_scan(c)
             time.sleep(self.a.poll_s)
+
+    @staticmethod
+    def _reset(p0, c):
+        """A restart (the counters went backwards: a jump of more than 128 mod 256 is not 5 s of clicking) or a transport change."""
+        d0, d1 = p0.get("delivery") or {}, c.get("delivery") or {}
+        if d0.get("transport") != d1.get("transport"):
+            return True
+        jumps = [(c["press"][i] - p0["press"][i]) & 0xFF for i in (0, 1)] + [(c["release"][i] - p0["release"][i]) & 0xFF for i in (0, 1)]
+        if d0 and d1:
+            jumps.append((d1["resent"] - d0["resent"]) & 0xFF)
+        return any(j > 128 for j in jumps)
 
     def missed_step(self, now, b, dm, dh):
         """One poll: the mouse reported dm presses of b, the host received dh. A deficit counts once it outlives a poll (a press can reach the

@@ -112,3 +112,33 @@ def test_mark_saves_the_span_before_it(tmp_path):
     assert open(base + ".csv").read().count("\n") == 4                # (header, the two clicks, the mark itself; the press 30 s back is out)
     assert [e for e in w.snapshot()[0] if e["kind"] == "MARK"][0]["note"] == "left felt stuck"
     srv.shutdown()
+
+
+def test_a_restart_or_a_transport_change_rebaselines():
+    p0 = {"press": (184, 95), "release": (184, 95), "delivery": {"resent": 95, "transport": 1}}
+    assert cw.Watch._reset(p0, {"press": (125, 1), "release": (125, 1), "delivery": {"resent": 0, "transport": 0}})
+    assert cw.Watch._reset(p0, {"press": (185, 95), "release": (185, 95), "delivery": {"resent": 95, "transport": 0}})
+    assert not cw.Watch._reset(p0, {"press": (190, 96), "release": (190, 96), "delivery": {"resent": 97, "transport": 1}})
+
+
+def test_reader_picks_up_a_node_that_appears_later(tmp_path):
+    fifo = str(tmp_path / "ev2")
+    os.mkfifo(fifo)
+    w = cw.Watch(args(tmp_path))
+    found = []
+    w.scan = lambda: list(found)
+    threading.Thread(target=w.reader, args=([],), daemon=True).start()
+    time.sleep(0.3)
+    found.append((fifo, "wired"))                      # the cable goes in: a new node
+    fd = None
+    for _ in range(50):
+        try:
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError:
+            time.sleep(0.1)
+    assert fd is not None
+    os.write(fd, ev(time.time(), 1, 0x110, 1))
+    time.sleep(0.5)
+    assert ("down", "left") in [(e["kind"], e.get("button")) for e in w.snapshot()[0]]
+    os.close(fd)

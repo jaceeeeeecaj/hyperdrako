@@ -12,6 +12,9 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Tool (clickwatch): re-scans for KO-ONE input devices every 2 s and listens to new ones (a switch to the cable makes the mouse another
+  device: a session went blind after it), notes devices that go away, and starts the comparison again when the mouse's counters restart
+  or it switches wired / wireless (instead of reporting hundreds of false MISSED presses).
 - Mouse (fix, C click core): the report delivery touches only the bits of the buttons click-core owns; every other bit stays as stock last
   sent it. Composing the whole mask from stock's words included the macro engine's virtual buttons (0x23009C70), which stock ORs into press
   reports but not into releases: re-sends could put back macro bits a release had dropped (phantom middle / side / extra presses,
