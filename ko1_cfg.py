@@ -105,6 +105,16 @@ def eagerstat_stats(m):
             break
         if n[3] == 1:
             break
+    if d.get("click"):
+        m._xtag = 0
+        for _ in range(4):                                 # page 3: the button report's delivery
+            n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 3))
+            if n[3] == 16 and n[6] == 0x45 and n[7] == 3:
+                b = bytes(n[8:20])
+                d["click"]["delivery"] = {"resent": b[0], "still_full": b[1], "want": b[2], "sent": b[3], "transport": b[4], "link": (b[5], b[6])}
+                break
+            if n[3] == 1:
+                break
     return d
 
 
@@ -125,6 +135,11 @@ def clickstat_text(c):
         out.append(f"  {name}: reported {c['press'][i]} presses / {c['release'][i]} releases (u8){'' if diff in (0, 1) else '  <- not one apart'}; "
                    f"click-core state {c['state'][i]}; contacts now {c['contacts'][i]}; fallback byte {c['fallback'][i]:#04x}")
     out.append(f"  presses held by the landing window (ticks) {c['held']}, pair vetoes {c['veto']}; core lock {'BUSY (stuck?)' if c['busy'] else 'free'}, edge flag {c['edge']}")
+    dl = c.get("delivery")
+    if dl:
+        out.append(f"  button report delivery: re-sent {dl['resent']} times (u8), {dl['still_full']} of those the radio queue still full; "
+                   f"mask wanted {dl['want']:#04x}, last sent {dl['sent']:#04x}; {'wireless' if dl['transport'] == 1 else 'wired'}, link {dl['link']}"
+                   + ("" if dl["want"] == dl["sent"] or dl["transport"] != 1 else "  <- not delivered yet"))
     for i, name in enumerate(("left", "right")):
         pressed = c["state"][i] == "pressed"
         if pressed and c["contacts"][i].startswith("released"):

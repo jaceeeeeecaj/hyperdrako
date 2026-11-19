@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (fix, wireless, C click core): stuck buttons and missed clicks during fast flicks. Stock sends the button report (send type 7) from the
+  click report function for a press and from button_main for a release and ignores the result; with the radio's transmit queue full of motion
+  frames the send fails (returns 6) and the report is gone (a lost release = the button stays down on the host; 2026-11-19: left stuck with
+  click-core's presses = releases and the button queue never full). Now every regular read tick compares the pressed mask with the last mask
+  the send got through and sends again until it goes. `ko1 cfg eagerstat` shows the re-sends (page 3). New mutation `noretry`.
 - Mouse (diagnostic): with `eager-wake.stats=on` and click-core, `ko1 cfg eagerstat` also shows per button the presses / releases click-core
   reported, its logical state, the contacts now and the release-fallback byte, the landing window's held presses, pair vetoes and the core's
   lock: run while a button is stuck, it says whether click-core missed the release or reported it and it was lost after (2026-11-19: left

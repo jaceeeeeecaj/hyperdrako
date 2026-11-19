@@ -1093,9 +1093,11 @@ def ew_skip_check(ctx, img, F):
     return n
 
 
-def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0)):
+def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0), masks=(0, 0, 0, 0, 0)):
     """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own).
     ck: click-core is in (page 2: its counters, states, the contacts from pins = (P0 IN, P2 IN), the fallback bytes, edge | lock << 4)."""
+    if page == 3 and ck:
+        return 16, bytes([0x45, 3]) + bytes([ram[CK_STATS_OFF + 6], ram[CK_STATS_OFF + 7], masks[0], masks[1], masks[2], masks[3], masks[4]]) + bytes(5)
     if page == 2 and ck:
         c = CKB - sp.STATS
         p0, p2 = pins
@@ -1197,6 +1199,12 @@ def ew_stats_check(ctx, img, F):
         e.uc.mem_write(sp.STATS, bytes(ram))
         e.uc.mem_write(EW_GPIOTE + EW_INTENSET, struct.pack("<I", inten))
         e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, page]) + bytes(56))
+        ma, mb_, sent, tr, l0, l1 = (rng.getrandbits(32) for _ in range(6))
+        e.uc.mem_write(BTN_MASK_A, struct.pack("<I", ma))
+        e.uc.mem_write(BTN_MASK_B, struct.pack("<I", mb_))
+        for a_, v in ((BTN_SENT, sent), (BTN_TRANSPORT, tr), (BTN_LINK, l0), (BTN_LINK + 1, l1)):
+            e.uc.mem_write(a_, bytes([v & 0xFF]))
+        masks = ((ma | mb_) & 0xFF, sent & 0xFF, tr & 0xFF, l0 & 0xFF, l1 & 0xFF)
         pins = (rng.getrandbits(32), rng.getrandbits(32))
         e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", pins[0]))
         e.uc.mem_write(sp.CK_PINS[1][0] + 0xC, struct.pack("<I", pins[1]))
@@ -1205,7 +1213,8 @@ def ew_stats_check(ctx, img, F):
                       begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
         e.run(pp.GET_SITE, {"r4": PKT}, limit=20000)
-        want = ew_stats_model_reader(bytes(ram), inten, page, "click-core" in ctx.on, pins) if ln == 14 else None
+        ram = bytearray(e.uc.mem_read(sp.STATS, 192))
+        want = ew_stats_model_reader(bytes(ram), inten, page, "click-core" in ctx.on, pins, masks) if ln == 14 else None
         r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
         got = bytes(e.uc.mem_read(PKT + 6, 14))
         n += 1
@@ -1951,7 +1960,7 @@ class ClickCore(Module):
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
                "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
-    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt")
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry")
 
     def modes(self, ctx):
         m = []
@@ -2056,6 +2065,7 @@ class ClickCore(Module):
     def check(self, ctx, img, F):
         n = self._check_mark(ctx, img, F) if "eager-wake" in ctx.on else 0
         n += ck_queue_check(ctx, img, F)
+        n += ck_retry_check(ctx, img, F)
         return n + self._check(ctx, img, F)
 
     def _check_mark(self, ctx, img, F):
@@ -2508,11 +2518,14 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
-CK_C_MUTS = ("nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
+CK_C_MUTS = ("noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
              "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
+CK_RETRY_COST = 6                                        # C: the button report's delivery check per regular tick (transport, both masks, the last sent, compare)
 CK_CNTCOST = 4                                           # eager-wake.stats=on: the click counter per report (address, ldrb, adds, strb)
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
+BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
+BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
 CK_STATS_OFF = 184                                       # eager-wake.stats=on with click-core: click counters at STATS + 184..189 (ew_stats.c page 2)
 CK_QFULL_OFF = 95                                        # STATS offset (u8, saturating): click reports that waited for room in it (click-core C)
 BTN_PURGE_SITES = ((0x0E08762A, 0x0E0875BE), (0x0E06A6CA, 0x0E06A69E))   # the two stock producers' "queue full: purge, put again" -> their exit
@@ -2582,6 +2595,56 @@ def ck_queue_check(ctx, img, F):
     return n
 
 
+def ck_retry_check(ctx, img, F):
+    """C click-core, the button report's delivery (every regular read tick, after the core): wireless and the mask the host should have (pressed
+    masks A | B) differs from the last mask sent -> the send (type 7, msg[2] = that mask), counted (tried; still failing = the send returned 6);
+    wired, or equal: nothing."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    if _impl(ctx, "click-core") != "c" or "WCLK" not in ctx.addrs:
+        return 0
+    stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
+    CS = sp.STATS + CK_STATS_OFF
+    rng = random.Random(7)
+    n = 0
+    for t in range(80):
+        tr = rng.choice((0, 1, 1, 1, 2))
+        ma, mb_ = rng.choice((0, 1, 2, 3, 0x10, rng.getrandbits(32))), rng.choice((0, 0, 0, 4, rng.getrandbits(32)))
+        want = (ma | mb_) & 0xFF
+        sent = rng.choice((want, want, want ^ 1, want ^ 2, rng.getrandbits(8)))
+        ret = rng.choice((1, 6, 3))
+        e = pp.Emu(img)
+        e.allowed += [(sp.STATS, sp.STATS + 192), (0x2302E000, 0x23030000)]
+        e.uc.mem_write(BTN_TRANSPORT, bytes([tr]))
+        e.uc.mem_write(BTN_MASK_A, struct.pack("<I", ma))
+        e.uc.mem_write(BTN_MASK_B, struct.pack("<I", mb_))
+        e.uc.mem_write(BTN_SENT, bytes([sent]))
+        e.uc.mem_write(CS + 6, bytes([0xFF, 7]))
+        e.uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
+        sends = []
+
+        def snd(uc, a_, s_, _, ret=ret):
+            m = uc.reg_read(C.UC_ARM_REG_R1)
+            sends.append((uc.reg_read(C.UC_ARM_REG_R0), uc.mem_read(m + 2, 1)[0]))
+            uc.reg_write(C.UC_ARM_REG_R0, ret)
+            uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
+        e.uc.hook_add(UC_HOOK_CODE, snd, begin=BTN_SEND, end=BTN_SEND)
+        for a_ in [ctx.addrs["WCKR"]] + [ctx.addrs[k] for k in ("WPIN", "WRSY", "WCLG") if k in ctx.addrs]:
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=sp.BURST, end=sp.BURST)
+        e.run(ctx.addrs["WCLK"], {"r0": 0x16, "r1": 6})
+        go = tr == 1 and want != sent
+        w = [(7, want)] if go else []
+        wc = bytes([(0xFF + go) & 0xFF, 7 + (go and ret == 6)])
+        n += 1
+        if sends != w or e.faults or (stats and bytes(e.uc.mem_read(CS + 6, 2)) != wc):
+            F(f"click-core report delivery: transport {tr} want {want:#x} sent {sent:#x} (send returns {ret}): sends {sends} want {w}, "
+              f"counters {bytes(e.uc.mem_read(CS + 6, 2)).hex()} want {wc.hex() if stats else '-'} {e.faults[:1]}")
+            return n
+    return n
+
+
 def ck_wrapped(ctx):
     """click-core's WCKR / WPIN keep every register (the naked wrappers) only for callers in assembly; else they are the C functions themselves."""
     if _impl(ctx, "click-core") != "c":
@@ -2603,7 +2666,8 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              CK_PORT0=sp.CK_PINS[0][0], CK_NC0=sp.CK_PINS[0][1], CK_NO0=sp.CK_PINS[0][2], CK_PORT1=sp.CK_PINS[1][0], CK_NC1=sp.CK_PINS[1][1],
              CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX,
              CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF,
-             CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0)
+             CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0,
+             CK_RETRY=1, CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
     wrap = ck_wrapped(ctx)
     absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
     d.update(CK_WRAP=wrap, CK_MARK=(sp.STATS + EW_EAGER) if "eager-wake" in ctx.on else 0, CK_RSY="btn-resync" in ctx.on, CK_CLG="clicklog" in ctx.on,
@@ -2628,7 +2692,7 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
         names["WTSK"] = ".text.ck_tstart"
     syms = {"stock_click_report": sp.DISPATCH | 1, "stock_burst": sp.BURST | 1, "stock_edge_t": addrs.get("TEDG", sp.EXT) | 1,
             "stock_dispatch_t": addrs.get("TDSP", sp.EXT) | 1, "stock_tstart_t": addrs.get("TTSK", sp.EXT) | 1,
-            "ck_rsy": addrs.get("WRSY", sp.EXT) | 1, "ck_clg": addrs.get("WCLG", sp.EXT) | 1}
+            "ck_rsy": addrs.get("WRSY", sp.EXT) | 1, "ck_clg": addrs.get("WCLG", sp.EXT) | 1, "stock_send": BTN_SEND | 1}
     fns = c_functions([os.path.join("features", "click_core.c"), os.path.join("features", "click_change.c"), os.path.join("features", "click_glue.c")],
                       defs, names, syms, addrs)
     import thunk
@@ -3004,7 +3068,7 @@ class AntiSlam(Module):
                 kinds = [w_ for _, w_, *_ in plain[t][0]]
                 allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
                 if c_core:                                 # (C: no more than the same tick in the assembly build, + the button queue's check per report)
-                    extra, allowed = plain[t][2] - costr[t][2], (CK_QGUARD + (CK_CNTCOST if "eager-wake" in ctx.on and ew_stats_on(ctx.opts) else 0)) * len(kinds)
+                    extra, allowed = plain[t][2] - costr[t][2], (CK_QGUARD + (CK_CNTCOST if "eager-wake" in ctx.on and ew_stats_on(ctx.opts) else 0)) * len(kinds) + CK_RETRY_COST
                 n += 1
                 if (extra > allowed) if c_core else not 0 <= extra <= allowed:
                     F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
@@ -3383,6 +3447,7 @@ def ew_stats_defines(on=()):
     d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
              EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF)
     if "click-core" in set(on):
+        d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK)
         d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     return _cdef(d)
@@ -3603,7 +3668,7 @@ def _ram_decl(ctx):
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
-                      + ([(CK_STATS_OFF, CK_STATS_OFF + 6)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+                      + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "anti-slam": [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],

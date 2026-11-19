@@ -8,6 +8,8 @@
      page 2 (with click-core): left presses / releases reported, right presses / releases (u8 each), presses held by the landing window,
              pair vetoes, the logical state of left / right (0 released, 1 pressed, 2 vetoed), the contacts now (bit 0 left NC, 1 left NO,
              2 right NC, 3 right NO; pressed = NC 1, NO 0), the release-fallback bytes, the edge flag | the core's lock << 4
+     page 3 (with click-core): button reports re-sent, of those the radio queue still full, the mask wanted / last sent, the transport
+             (1 wireless), the link's ready flags (0x2300B20E, +1), 0...
    Anything else: -1 (not ours). Command path only. */
 #include <stdint.h>
 
@@ -53,6 +55,16 @@ __attribute__((used)) int ew_stats_get(uint8_t *pkt)
         d[9] = R8(EW_CKS - 4);                  /* left / right release-fallback byte (bit 7 NO reached, bit 6 hold-off, bits 0..5 count) */
         d[10] = R8(EW_CKS - 3);
         d[11] = (uint8_t)(R8(EW_CKS + 4) | R8(EW_CKS + 5) << 4);   /* the edge flag | the core's lock (1 = busy) << 4 */
+    } else if (page == 3) {                     /* the button report's delivery: re-sends, of those still failing, the mask wanted / last sent,
+                                                   the transport (1 wireless), the link's two ready flags */
+        d[0] = R8(EW_CK + 6);
+        d[1] = R8(EW_CK + 7);
+        d[2] = (uint8_t)(R32(EW_MASK_A) | R32(EW_MASK_B));
+        d[3] = R8(EW_SENT);
+        d[4] = R8(EW_TRANSPORT);
+        d[5] = R8(EW_LINK);
+        d[6] = R8(EW_LINK + 1);
+        d[7] = d[8] = d[9] = d[10] = d[11] = 0;
 #endif
     } else {
         return -1;

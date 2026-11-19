@@ -31,6 +31,36 @@ extern void ck_rsy(void);              /* btn-resync's per-tick check */
 extern void ck_clg(void);              /* clicklog's per-tick sample */
 #endif
 
+/* ------------------------------------------------------------------ the button report, delivered */
+/* Wireless, stock sends the button report (send type 7, 0x0E088718: the button mask, msg[2]) from the click report function for a press and from
+   button_main for a release, and neither looks at the result. When the radio's transmit queue is full (fast flicks: motion frames) the send
+   returns 6 and the report is gone: a lost release = the button stays down on the host, a lost press = a missed click (2026-11-19: left stuck
+   with click-core's 54 presses / 54 releases reported and the button queue never full). The send remembers the last mask it got through
+   (CK_SENT); every regular read tick, a mask that differs from it is sent again until it goes. The send checks the link itself. */
+#if CK_RETRY
+extern uint32_t stock_send(uint32_t type, uint8_t *msg);
+
+static inline __attribute__((always_inline)) void report_retry(void)
+{
+    if (R8(CK_TRANSPORT) != 1)                 /* wireless only (wired: the USB path) */
+        return;
+    uint8_t want = (uint8_t)(R32(CK_MASK_A) | R32(CK_MASK_B));   /* the pressed buttons, as the press path composes them */
+    if (want == R8(CK_SENT))
+        return;
+#ifndef MUT_NORETRY
+    uint8_t m[4] = {0, 0, want, 0};
+    uint32_t r = stock_send(7, m);
+#if CK_STATS
+    R8(CK_STATS + 6) = (uint8_t)(R8(CK_STATS + 6) + 1);                /* re-sends tried */
+    if (r == 6)
+        R8(CK_STATS + 7) = (uint8_t)(R8(CK_STATS + 7) + 1);            /* of those, the radio queue still full */
+#else
+    (void)r;
+#endif
+#endif
+}
+#endif
+
 /* ------------------------------------------------------------------ the read tick */
 __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint32_t d)   /* (the burst takes two; r2, r3 passed on too) */
 {
@@ -41,6 +71,9 @@ __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint3
     }
 #endif
     ck_core();
+#if CK_RETRY
+    report_retry();
+#endif
 #if CK_OWN_PINS
     ck_pin();
 #endif
