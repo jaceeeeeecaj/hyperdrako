@@ -7,6 +7,8 @@ eager-wake.stats=on + click-core) and compares the two, so a click lost on the w
   * STUCK   the host has had a button down for --stuck-ms while the mouse says that button is released (its contacts and click-core)
   * MISSED  over a poll interval the mouse reported more presses of a button than the host received
   * RESENT  the mouse re-sent button reports (its delivery counter moved)
+  * MARK    you said "weirdness happened" (the page's button, M on the page, or Enter in the terminal): the --mark-s seconds before it are saved
+            on their own (mark-*.csv / .json) with the mouse's counters read at that moment
 Everything goes to a JSON-lines log as it happens (--log-dir), and a small local page (http://127.0.0.1:PORT) shows a live timeline, the
 anomalies and the counters, with CSV / JSON export of the window. Ctrl-C writes a final export.
 
@@ -93,7 +95,7 @@ class Watch:
             while self.bins and self.bins[0][0] < cut:
                 self.bins.popleft()
         self.log.write(json.dumps({"seq": ev[0], "t": round(t, 6), "kind": kind, **data}) + "\n")
-        if kind in ("STUCK", "MISSED", "RESENT", "mouse"):
+        if kind in ("STUCK", "MISSED", "RESENT", "mouse", "MARK"):
             print(f"{time.strftime('%H:%M:%S', time.localtime(t))} {kind} {data}", flush=True)
 
     def motion(self, t, d):
@@ -239,6 +241,27 @@ class Watch:
             if self.held:
                 self._stuck_scan()
 
+    # ------------------------------------------------------------------ "weirdness happened"
+    def mark(self, note="", span=None):
+        """A marker at now covering the span before it (default --mark-s): the mouse's counters read right away, the clip [now - span, now]
+        saved on its own (CSV + JSON next to the log)."""
+        now = time.time()
+        span = float(span or self.a.mark_s)
+        c = None if self.a.no_mouse else self.read_mouse()
+        if c is not None:
+            self.last_click = c
+        self.add(now, "MARK", span_s=span, note=note or "", mouse=c)
+        base = os.path.join(self.a.log_dir, time.strftime("mark-%Y%m%d-%H%M%S", time.localtime(now)))
+        open(base + ".csv", "w").write(self.export_csv(now - span, now + 0.001))
+        open(base + ".json", "w").write(self.export_json(now - span, now + 0.001, extra={"mark": {"t": now, "span_s": span, "note": note}}))
+        return base
+
+    def stdin_marks(self):
+        """Enter in the terminal = a mark (whatever was typed before it is the note)."""
+        for line in sys.stdin:
+            base = self.mark(line.strip())
+            print(f"  marked ({self.a.mark_s:g} s before now): {base}.csv / .json", flush=True)
+
     # ------------------------------------------------------------------ export
     def snapshot(self, since=0):
         with self.lock:
@@ -246,8 +269,10 @@ class Watch:
             bins = [(t, m, n) for t, m, n in self.bins]
         return ev, bins
 
-    def export_csv(self):
+    def export_csv(self, t_from=None, t_to=None):
         ev, _ = self.snapshot()
+        if t_from is not None:
+            ev = [e for e in ev if t_from <= e["t"] <= t_to]
         out = io.StringIO()
         w = csv.writer(out)
         w.writerow(["seq", "time", "iso", "kind", "button", "held_ms", "delta", "details"])
@@ -257,10 +282,13 @@ class Watch:
                         e["kind"], e.get("button", ""), e.get("held_ms", ""), e.get("delta", ""), json.dumps(rest) if rest else ""])
         return out.getvalue()
 
-    def export_json(self):
+    def export_json(self, t_from=None, t_to=None, extra=None):
         ev, bins = self.snapshot()
-        return json.dumps({"started": self.t0, "window_min": self.a.window_min, "events": ev,
-                           "motion_bins_ms": BIN_MS, "motion": bins, "mouse_counters": self.last_click}, indent=1)
+        if t_from is not None:
+            ev = [e for e in ev if t_from <= e["t"] <= t_to]
+            bins = [b for b in bins if t_from - BIN_MS / 1000 <= b[0] <= t_to]
+        return json.dumps(dict({"started": self.t0, "window_min": self.a.window_min, "events": ev,
+                                "motion_bins_ms": BIN_MS, "motion": bins, "mouse_counters": self.last_click}, **(extra or {})), indent=1)
 
 
 PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -276,14 +304,22 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 <h1>Click Watch</h1>
 <div class="row" id="stats"></div>
 <div class="row" style="margin:10px 0"><label class="k">span <select id="span"><option>10</option><option selected>30</option><option>120</option><option>600</option></select> s</label>
+<button id="mark" style="background:var(--bad);color:#fff;border-color:var(--bad)">weirdness happened (M)</button>
+<input id="note" placeholder="note (optional)" style="font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--grid);background:var(--card);color:var(--fg);min-width:160px">
+<label class="k">last <select id="mspan"><option>10</option><option selected>20</option><option>30</option><option>60</option></select> s</label>
 <button id="pause">pause</button><a href="/export.csv"><button>export CSV</button></a><a href="/export.json"><button>export JSON</button></a><span class="k" id="log"></span></div>
-<div class="card"><canvas id="tl"></canvas><div class="k">lanes: left (blue), right (orange), other buttons (grey); wheel (teal ticks); motion (green, 50 ms); red: anomaly</div></div>
+<div class="card"><canvas id="tl"></canvas><div class="k">lanes: left (blue), right (orange), other buttons (grey); wheel (teal ticks); motion (green, 50 ms); red: anomaly; shaded: a mark's span</div></div>
 <h1 style="margin-top:14px">Anomalies</h1><div class="card"><table id="anom"><tr><th>time</th><th>kind</th><th>button</th><th>details</th></tr></table></div>
 <h1 style="margin-top:14px">Recent clicks</h1><div class="card"><table id="recent"><tr><th>time</th><th>button</th><th>event</th><th>held ms</th></tr></table></div>
 </main><script>
 let ev=[],bins=[],since=0,paused=false,info={};
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'resume':'pause'};
+async function mark(){const note=document.getElementById('note').value;const span=+document.getElementById('mspan').value;
+ const r=await fetch('/mark',{method:'POST',body:JSON.stringify({note,span})});const j=await r.json();document.getElementById('note').value='';
+ document.getElementById('log').textContent='marked: '+j.saved+'.csv / .json'}
+document.getElementById('mark').onclick=mark;
+document.addEventListener('keydown',e=>{if((e.key==='m'||e.key==='M')&&document.activeElement.id!=='note'){e.preventDefault();mark()}});
 const fmt=t=>{const d=new Date(t*1000);return d.toLocaleTimeString()+'.'+String(d.getMilliseconds()).padStart(3,'0')};
 async function poll(){try{const r=await fetch('/data?since='+since);const j=await r.json();info=j.info;
  for(const e of j.events){ev.push(e);since=e.seq}bins=j.motion;const cut=Date.now()/1000-info.window_min*60;while(ev.length&&ev[0].t<cut)ev.shift();
@@ -292,9 +328,10 @@ function stats(){const s=document.getElementById('stats');const c=info.counters;
  const card=(k,v,b)=>`<div class="card"><div class="k">${k}</div><div class="v ${b?'bad':''}">${v}</div></div>`;
  s.innerHTML=card('left presses',ev.filter(e=>e.kind==='down'&&e.button==='left').length)+card('right presses',ev.filter(e=>e.kind==='down'&&e.button==='right').length)
  +card('stuck',n('STUCK'),n('STUCK'))+card('missed',n('MISSED'),n('MISSED'))+card('re-sent (mouse)',ev.filter(e=>e.kind==='RESENT').reduce((a,e)=>a+e.count,0))
- +card('mouse',c?`L ${c.press[0]}/${c.release[0]} R ${c.press[1]}/${c.release[1]}`:(info.mouse_err||'—'));
+ +card('marks',ev.filter(e=>e.kind==='MARK').length)+card('mouse',c?`L ${c.press[0]}/${c.release[0]} R ${c.press[1]}/${c.release[1]}`:(info.mouse_err||'—'));
  document.getElementById('log').textContent='log: '+info.log}
 function tables(){const a=document.getElementById('anom');const bad=ev.filter(e=>/^[A-Z]/.test(e.kind)&&e.kind!=='RESENT'||e.kind==='long-hold').slice(-50).reverse();
+ const markN=ev.filter(e=>e.kind==='MARK').length;
  a.innerHTML='<tr><th>time</th><th>kind</th><th>button</th><th>details</th></tr>'+bad.map(e=>{const {seq,t,kind,button,...r}=e;
  return `<tr><td>${fmt(t)}</td><td class="bad">${kind}</td><td>${button||''}</td><td>${JSON.stringify(r)}</td></tr>`}).join('');
  const rc=document.getElementById('recent');const cl=ev.filter(e=>e.kind==='down'||e.kind==='up').slice(-40).reverse();
@@ -310,6 +347,7 @@ function draw(){const cv=document.getElementById('tl'),dpr=devicePixelRatio||1,W
  function bar(b,a,z,live){const y=lanes[b]??other;g.fillStyle=css(b==='left'?'--l':b==='right'?'--r':'--o');if(live&&now-a>1.5)g.fillStyle=css('--bad');
   g.fillRect(X(a),y,Math.max(2,X(z)-X(a)),18)}
  g.fillStyle=css('--w');for(const e of ev)if(e.kind==='wheel'&&e.t>t0)g.fillRect(X(e.t),118,2,e.delta>0?-14:14);
+ for(const e of ev)if(e.kind==='MARK'&&e.t>t0-(e.span_s||20)){g.globalAlpha=.15;g.fillStyle=css('--bad');g.fillRect(X(e.t-(e.span_s||20)),0,X(e.t)-X(e.t-(e.span_s||20)),H);g.globalAlpha=1}
  g.fillStyle=css('--bad');for(const e of ev)if(/^[A-Z]/.test(e.kind)&&e.kind!=='RESENT'&&e.t>t0)g.fillRect(X(e.t)-1,0,3,H);
  g.fillStyle=css('--mut');g.font='11px system-ui';g.fillText('left',4,26);g.fillText('right',4,56);g.fillText('other',4,86);g.fillText('wheel',4,114);g.fillText('motion',4,H-4)}
 const BIN=50;poll();
@@ -332,12 +370,25 @@ def serve(w, port):
             self.end_headers()
             self.wfile.write(b)
 
+        def do_POST(self):
+            if self.path.startswith("/mark"):
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError:
+                    body = {}
+                base = w.mark(str(body.get("note", ""))[:500], body.get("span"))
+                self.send(json.dumps({"saved": base}), "application/json")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
         def do_GET(self):
             stamp = time.strftime("%Y%m%d-%H%M%S")
             if self.path.startswith("/data"):
                 since = int(self.path.split("since=")[-1]) if "since=" in self.path else 0
                 ev, bins = w.snapshot(since)
-                self.send(json.dumps({"events": ev, "motion": bins[-4000:], "info": {"window_min": w.a.window_min, "log": w.log_path,
+                self.send(json.dumps({"events": ev, "motion": bins[-4000:], "info": {"window_min": w.a.window_min, "log": w.log_path, "mark_s": w.a.mark_s,
                                                                                      "counters": w.last_click, "mouse_err": w.mouse_err}}), "application/json")
             elif self.path == "/export.csv":
                 self.send(w.export_csv(), "text/csv", f"clickwatch-{stamp}.csv")
@@ -357,7 +408,8 @@ def main(argv=None):
     ap.add_argument("--poll-s", type=float, default=5, help="seconds between reads of the mouse's counters (default 5)")
     ap.add_argument("--port", type=int, default=8777, help="local page port (default 8777; 0 = no page)")
     ap.add_argument("--no-mouse", action="store_true", help="host events only (no reads of the mouse's counters)")
-    ap.add_argument("--log-dir", default="clickwatch_logs", help="where the JSON-lines log and the final export go")
+    ap.add_argument("--log-dir", default="clickwatch_logs", help="where the JSON-lines log, the marks and the final export go")
+    ap.add_argument("--mark-s", type=float, default=20, help="a mark covers this many seconds before it (default 20)")
     a = ap.parse_args(argv)
     nodes = find_event_nodes()
     if not nodes:
@@ -366,11 +418,12 @@ def main(argv=None):
     w = Watch(a)
     print("listening on " + ", ".join(f"{p} ({n})" for p, n in nodes))
     print(f"log: {w.log_path}")
-    for fn, args_ in ((w.reader, (nodes,)), (w.poller, ()), (w.stuck_loop, ())):
+    for fn, args_ in ((w.reader, (nodes,)), (w.poller, ()), (w.stuck_loop, ()), (w.stdin_marks, ())):
         threading.Thread(target=fn, args=args_, daemon=True).start()
     if a.port:
         serve(w, a.port)
         print(f"page: http://127.0.0.1:{a.port}  (Ctrl-C stops and writes the export)")
+    print(f"weirdness? press Enter here (type a note first if you like), the page's button or M on the page: marks the last {a.mark_s:g} s")
     try:
         while True:
             time.sleep(1)

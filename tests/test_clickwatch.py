@@ -30,7 +30,7 @@ B: KEY=1f0000 0 0 0 0
 
 
 def args(tmp, **k):
-    d = dict(window_min=60, stuck_ms=300, poll_s=0.1, port=0, no_mouse=False, log_dir=str(tmp))
+    d = dict(window_min=60, stuck_ms=300, poll_s=0.1, port=0, no_mouse=False, log_dir=str(tmp), mark_s=20)
     d.update(k)
     return argparse.Namespace(**d)
 
@@ -94,4 +94,21 @@ def test_page_and_exports(tmp_path):
     assert [e["kind"] for e in d["events"]] == ["down", "up"]
     assert "held_ms" in get("/export.csv").splitlines()[0]
     assert len(json.loads(get("/export.json"))["events"]) == 2
+    srv.shutdown()
+
+
+def test_mark_saves_the_span_before_it(tmp_path):
+    w = cw.Watch(args(tmp_path, mark_s=20, no_mouse=True))
+    now = time.time()
+    w.add(now - 30, "down", button="left")             # outside the 20 s
+    w.add(now - 5, "down", button="right")
+    w.add(now - 4, "up", button="right", held_ms=1000)
+    srv = cw.serve(w, 0)
+    port = srv.server_address[1]
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/mark", data=json.dumps({"note": "left felt stuck"}).encode(), method="POST")
+    base = json.loads(urllib.request.urlopen(req).read())["saved"]
+    clip = json.load(open(base + ".json"))
+    assert [e["kind"] for e in clip["events"]] == ["down", "up", "MARK"] and clip["mark"]["note"] == "left felt stuck" and clip["mark"]["span_s"] == 20
+    assert open(base + ".csv").read().count("\n") == 4                # (header, the two clicks, the mark itself; the press 30 s back is out)
+    assert [e for e in w.snapshot()[0] if e["kind"] == "MARK"][0]["note"] == "left felt stuck"
     srv.shutdown()
