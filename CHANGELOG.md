@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (fix): eager-wake with click-core: the click filters count read ticks, and an eager read (request) or a moved read (retime) is not a
+  regular tick, so it shortened the fast press / release filters and the release fallback ("retime with C seems to skip filtering"). The
+  eager read now sets a mark (STATS+91) around the tick op (retime: on the moved read) and click-core's poll skips that read. asm and C;
+  new mutation `nomark` in both modules, caught by both models.
+- Composer: `xtal`'s RAM (the state byte and the onoff client + spec) is declared without plock (with plock it was already in plock's).
+- plan/22 section 6: the sensor and click path owned in C, in five steps.
 - Mouse (finding): `rlock` is broken on hardware with pauses / lifts: the wireless link dies after the first one (README_rlock.md). C, the
   daily selection + live-delta, works with lifts, so eager-wake request + live-delta (no skip) is the build to use.
 - Mouse: `crashlog` with `rlock` (fault catcher only, `crashlog.hang=0`): rlock's GET 0x96 handler passes every request it does not answer to

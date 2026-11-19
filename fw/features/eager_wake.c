@@ -212,6 +212,9 @@ __attribute__((used)) void ew_wert(void)
         R32(EW_RT + 0x540) = s;
 #endif
         S16(EW_SAVED) = 0;
+#if EW_MARK
+        S8(EW_EAGER_OFF) = 1;                       /* the moved read: click-core's poll skips it and takes the mark */
+#endif
     }
     [[clang::musttail]] return stock_isr418();
 }
@@ -226,8 +229,14 @@ __attribute__((used)) void ew_wert(void)
 #endif
         fn_t t = tick_op();
         if (t) {
+#if EW_MARK
+            S8(EW_EAGER_OFF) = 1;                   /* an eager read: click-core's poll skips it (its filters count regular reads) */
+#endif
 #ifndef MUT_NOTICK
             t();
+#endif
+#if EW_MARK
+            S8(EW_EAGER_OFF) = 0;
 #endif
 #if EW_SKIP && !defined(MUT_NOSKIP)
             if (R8(EW_DIV) == 1)            /* without live-delta: the next regular read once skipped (no backlog in the radio queue) */
@@ -272,8 +281,14 @@ __attribute__((used)) void ew_werq(void)
     {
         fn_t t = tick_op();
         if (t) {
+#if EW_MARK
+            S8(EW_EAGER_OFF) = 1;
+#endif
 #ifndef MUT_NOTICK
             t();
+#endif
+#if EW_MARK
+            S8(EW_EAGER_OFF) = 0;
 #endif
         }
     }

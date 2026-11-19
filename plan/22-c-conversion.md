@@ -127,3 +127,30 @@ per-tick check (AntiSlam.check) applies the same rule: the C core may not cost m
 | click filters on eager reads | 2.1 | S-READ `read_due` for the click poll, or time-based filters |
 | eager-wake request broken wireless (asm too) | user report | instrument: count WERT extra reads that start an SPI transfer and that end in a decode with motion (eagerstat page) |
 | anti-slam pair veto on by default (5 ms) | it is why the C core differs with / without anti-slam | intended? it is the documented default; confirm with the user |
+
+## 6. Target: the sensor and click path owned in C (user, 2026-11-19)
+
+Today every module patches the stock path (read timer ISR -> dispatcher -> PixArt driver tick op and its state machine -> SPI burst -> SPI end
+ISR -> decode -> semaphore -> driver thread -> motion callback -> radio queue / USB; buttons: GPIOTE -> stock debounce engine -> report) in
+10..15 places, each working around a design it does not own. The direct-mode freeze came from that driver's single-owner assumption.
+
+**Target:** the steady-state path is ours, in C, with one owner each for the sensor read and for the two main buttons. Stock keeps
+initialisation and configuration (sensor power-up scripts, DPI / LOD / angle-snap writes, sleep, lift handling); it reaches the sensor
+through the same SPI, so our read path shares the bus with a lock instead of contending for it.
+
+**What collapses into plain logic:** eager-wake (a `read_now(eager)` call), path and live-delta (the decode feeds the frame directly),
+click-core / click-irq / anti-slam (one button service with time-based filters), the read lock (the read is placed against the slot by its
+owner), and sensor-paced reads (the owner reads per sensor frame when it wants to).
+
+**Steps** (each a flash, each with the checks, the differential test where an old path exists, and a hardware run before the next):
+1. S-READ counters on top of the stock driver: edges, requests, eager reads run, eager bursts, eager decodes, eager decodes with motion,
+   regular reads (`eager-wake.stats=on`, `ko1 cfg eagercount`). Finds why request mode fails wireless.
+2. S-READ owns the read schedule (regular + eager) and is the only caller of the driver's tick op; eager-wake and the click poll become
+   its clients (`read_done(kind)`).
+3. S-READ owns the read transaction: our SPI burst, SPI end and decode, feeding the stock motion callback; the tick op is no longer used in
+   steady state; stock's configuration accesses take the bus lock.
+4. The motion hand-off goes into the radio frame directly (live-delta's role), without the semaphore and the thread hop.
+5. The two main buttons end to end: GPIOTE -> time-based filters (S-TIME) -> the report, the stock debounce engine retired for them.
+
+**Risk:** lifecycle (sleep, lift, sensor re-init, DPI changes from the app, wired / wireless, rate changes). The plan/21 lifecycle harness
+becomes mandatory from step 3.
