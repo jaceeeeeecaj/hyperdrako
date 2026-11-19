@@ -12,7 +12,7 @@ STOCK = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.
 NEED = {"eager-wake": ["path"], "click-irq": ["click-core"], "anti-slam": ["click-core"], "clicklog": ["click-core", "click-irq"],
         "motion-edge": ["rlock", "eager-wake", "path"], "eager-busy": ["path", "live-delta"], "pin-poll": ["path", "live-delta"],
         "btn-resync": ["click-core"], "spaceprobe": ["probe"]}
-SEMANTIC = {("rlock", "eager-wake")}                       # refused only until a mode is given: a choice, not a clash
+SEMANTIC = {("rlock", "eager-wake"), ("plock", "eager-wake")}     # refused only until a mode is given (request): a choice, not a clash
 
 
 @pytest.fixture(scope="module")

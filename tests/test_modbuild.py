@@ -45,7 +45,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
                                      (("path", "eager-wake", "live-delta"), {"eager-wake.mode": "request"}),
                                      (("rlock", "path", "eager-wake", "live-delta"), {"eager-wake.mode": "request"}),
                                      (("click-core", "click-irq", "clicklog", "crashlog"), {"crashlog.hang": "3000"}), (("rlock", "path", "crashlog"), {"crashlog.hang": "0"}),
-                                     (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {}),
+                                     (("fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "click-core"), {"eager-wake.mode": "request"}),
                                      (("fix-a", "fix-b", "lod", "sds", "debounce-fixed", "fps-fixed", "plock", "path", "abs", "click-core", "anti-slam"), {"anti-slam.window": "35", "anti-slam.minlift": "12"}),
                                      (("click-core", "click-irq"), {}), (("click-core", "click-irq"), {"click-core.left": "fast", "click-irq.fast-us": "250"}),
                                      (("click-core", "anti-slam", "click-irq"), {"click-core.left": "fast", "click-core.right": "fast", "click-core.fastguard": "on", "click-core.relfbf": "4", "click-irq.fast-us": "0"}),

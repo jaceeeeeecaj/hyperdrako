@@ -205,17 +205,17 @@ def wapl_body(broken=None, lead=LEAD_DEFAULT):
     return L + ["movs r1, #1", "str r1, [r3, #0xc]", f"strh r2, [ip, #{P_PER}]", "movs r1, #0", f"strb r1, [ip, #{P_CNT}]", "bx lr"]
 
 
-def wget(wapl, wxtl_at=None, lead=LEAD_DEFAULT):
+def wget(wapl, wxtl_at=None, lead=LEAD_DEFAULT, nxt=None):
     """GET 0x96 (r4 = the request / reply packet): length 2 = the lock commands, anything else the stock reply. Returns the reply length in r3.
     Every branch to a label is wide: Keystone can widen a narrow one late without re-resolving the absolute call targets behind it (stats_patch.assemble)."""
     import re
-    return [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+([a-z][a-z0-9]*)$", r"\1.w \2", x) for x in _wget_lines(wapl, wxtl_at or TAIL_DEFAULT, lead)]
+    return [re.sub(r"^(b(?:eq|ne|lo|hi|hs|ls|lt|gt|ge|le|mi|pl)?)\s+([a-z][a-z0-9]*)$", r"\1.w \2", x) for x in _wget_lines(wapl, wxtl_at or TAIL_DEFAULT, lead, nxt)]
 
 
 TAIL_DEFAULT = sp.TAIL + 0x100                                   # (first placement pass: a placeholder for WXTL)
 
 
-def _wget_lines(wapl, wxtl_at=TAIL_DEFAULT, lead=LEAD_DEFAULT):
+def _wget_lines(wapl, wxtl_at=TAIL_DEFAULT, lead=LEAD_DEFAULT, nxt=None):
     return (["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]", "cmp r0, #2", "bne stock", "ldrb r0, [r4, #7]"] + _addr("r1", STATS)
             + ["cmp r0, #0xfc", "beq lon", "cmp r0, #0xfb", "beq loff", "cmp r0, #0xfa", "beq lq3", "cmp r0, #0xf5", "beq lq5", "cmp r0, #0xf4", "beq lq4", "cmp r0, #0xf3", "beq lq6", "cmp r0, #0xf2", "beq lq2", "cmp r0, #0xe8", "beq lhr", "cmp r0, #0xf1", "beq lre", "cmp r0, #0xf0", "beq lra", "cmp r0, #0xed", "beq lrf", "cmp r0, #0xef", "beq lrq", "subs r3, r0, #0xe0", "cmp r3, #4", "bls lhp", "subs r3, r0, #0xea", "cmp r3, #2", "bls lxt",
                "cmp r0, #0x80", "blo stock", "cmp r0, #0xbf", "bhi stock",
@@ -240,7 +240,8 @@ def _wget_lines(wapl, wxtl_at=TAIL_DEFAULT, lead=LEAD_DEFAULT):
                "lq4:", f"ldrb r0, [r1, #{P_EXP}]", f"ldrh r2, [r1, #{P_PAR}]",
                "rep3:", "strb r0, [r4, #6]", "strb r2, [r4, #7]", "lsrs r2, r2, #8", "strb r2, [r4, #8]", "movs r3, #3", "pop {r4, r5, r6, pc}",
                "rep:", "strb r0, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}",
-               "stock:", f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"])
+               "stock:"] + (["pop {r4, r5, r6, lr}", f"b.w #{nxt:#x}"] if nxt else      # (S-CMD: not ours -> the dispatcher's NOTMINE)
+                            [f"bl #{SQUAL_POST:#x}"] + _addr("r3", SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]))
 
 
 def wxco(broken=None):

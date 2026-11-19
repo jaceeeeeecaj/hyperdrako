@@ -75,12 +75,17 @@ HG = sp.STATS + 148                                   # flags (bit 0 armed, bit 
 PERIOD = 2000                                         # us between samples
 
 
-def set_ram(off=148):
-    """The hang catcher's RAM block (34 bytes) at STATS + off: 148 normally; with rlock (whose RAM is 148..183) at 40 (plock's / clicklog's /
-    motion-edge's block, all excluded next to rlock). Sets HG, HGT, HGC, HGL for the functions, hooks and checks generated after it."""
-    global HG, HGT, HGC, HGL
+EW_CNT = 176                                          # STATS offset of eager-wake's two counters that page 6 reports (modbuild EW_NEDGE; 140 next to plock)
+
+
+def set_ram(off=148, compact=False, ew_cnt=176):
+    """The hang catcher's RAM block at STATS + off: 148 normally; with rlock (whose RAM is 148..183) at 40 (plock's / clicklog's / motion-edge's
+    block, all excluded next to rlock). compact (next to plock, whose RAM is 176..190): the sequence word right behind the block (+26, 28 bytes
+    in all, instead of +32). ew_cnt: where eager-wake's counters are (page 6). Sets HG, HGT, HGC, HGL, EW_CNT for what is generated after it."""
+    global HG, HGT, HGC, HGL, EW_CNT
     HG = sp.STATS + off
-    HGT, HGC, HGL = HG + 8, HG + 24, HG + 32
+    HGT, HGC, HGL = HG + 8, HG + 24, HG + (26 if compact else 32)
+    EW_CNT = ew_cnt
 HANG_DEFAULT = 0                                      # ms (off by default: the first version aliased with the read timer, see below)
 IABR = 0xE000E300
 
@@ -224,7 +229,7 @@ def wcrr(nxt=None, br=None, ew=False):
             "movs r5, #0xff", "b.w cr_p",
             "cr_r:", "cmp r5, #0xfe", "bne.w cr_e", "udf #0x42",                                  # page 0xFE: a deliberate fault (test the catcher end to end)
             "cr_e:"] + (["cmp r5, #%d" % EW_PAGE7, "beq.w cr_7", "cmp r5, #%d" % EW_PAGE, "bne.w cr_q"] + _a("r1", sp.STATS) + ["ldrb r0, [r1, #136]", "strb r0, [r4, #8]", "ldrb r0, [r1, #137]",
-            "strb r0, [r4, #9]", "ldr.w r0, [r1, #176]"] + _st4(10) + _a("r1", EW_INTEN5) + ["ldr r0, [r1]"] + _st4(14) + ["movs r0, #0", "strb r0, [r4, #18]",
+            "strb r0, [r4, #9]", f"ldr.w r0, [r1, #{EW_CNT}]"] + _st4(10) + _a("r1", EW_INTEN5) + ["ldr r0, [r1]"] + _st4(14) + ["movs r0, #0", "strb r0, [r4, #18]",
             "strb r0, [r4, #19]", "b.w cr_p",
             "cr_7:"] + _a("r1", RT) + ["ldr.w r0, [r1, #0x540]", "strb r0, [r4, #8]", "lsrs r0, r0, #8", "strb r0, [r4, #9]", "movs r0, #1",
             "str r0, [r1, #0x4c]", "ldr.w r0, [r1, #0x54c]", "strb r0, [r4, #10]", "lsrs r0, r0, #8", "strb r0, [r4, #11]"] + _a("r1", sp.STATS) + [
@@ -408,7 +413,7 @@ def check(img, addrs, F, ew=False):
             uc, st = emu()
             ram = bytes(rng.getrandbits(8) for _ in range(2)) + bytes(rng.getrandbits(8) for _ in range(4))
             uc.mem_write(sp.STATS + 136, ram[:2])
-            uc.mem_write(sp.STATS + 176, ram[2:])
+            uc.mem_write(sp.STATS + EW_CNT, ram[2:])
             inten = rng.getrandbits(32)
             uc.mem_write(EW_INTEN5, struct.pack("<I", inten))
             pkt = bytearray(64)
