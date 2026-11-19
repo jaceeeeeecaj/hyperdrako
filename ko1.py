@@ -1019,7 +1019,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False):
     ask = ask or input
     import time
     import ko1_flash
@@ -1138,7 +1138,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     else:
         print("[4/5] backup skipped (--no-backup)")
     print("[5/5] flash and verify")
-    if not _fw(dev + ["--yes", "flash"] + outs):
+    if not _fw(dev + ["--yes", "flash"] + (["--fast"] if fast else []) + outs):
         print(f"\n!! {name} did not finish. If it is dead or stuck in the bootloader do NOT unplug it: "
               f"run `ko1 install {name}` again.", file=sys.stderr)
         return False
@@ -1313,6 +1313,8 @@ def cmd_install(argv):
                     help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
                          "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
+    ap.add_argument("--fast", action="store_true", help="flash with `ko1 fw flash --fast` (0.3 ms per packet instead of 1 ms; still acknowledged "
+                                                        "and verified; if a flash fails, run it again without --fast)")
     ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK,
                     help=f"global clock in MHz (the fabric, MRAM and fast peripherals; stock 64) built into the firmware being flashed: the mouse build, the dongle's radio core, or both "
                          f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
@@ -1402,7 +1404,7 @@ def cmd_install(argv):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
-                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None):
+                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

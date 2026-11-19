@@ -35,13 +35,23 @@ def _known():
     return mouse, dongle, valued
 
 
+C_IMPL = ("eager-wake", "path", "xtal", "anti-slam", "click-core", "click-irq")     # mouse modules with a C version (`<module>.impl`, plan/22)
+
+
 def translate(argv):
     """argv -> argv with the per-feature flags replaced by --mouse-features / --mouse-options / --dongle-features."""
     mouse, dongle, valued = _known()
     out, m_on, m_off, m_opt, d_on, d_off = [], [], [], [], [], []
+    impl = None
     i = 0
     while i < len(argv):
         tok = argv[i]
+        if tok == "--impl" or tok.startswith("--impl="):       # --impl c|asm: every selected mouse module that has a C version (plan/22)
+            impl = tok.partition("=")[2] or (argv[i + 1] if i + 1 < len(argv) else "")
+            if impl not in ("c", "asm"):
+                raise ArgError("--impl takes c or asm")
+            i += 1 if "=" in tok else 2
+            continue
         if not tok.startswith("--") or tok == "--":
             out.append(tok)
             i += 1
@@ -89,6 +99,11 @@ def translate(argv):
         if on:
             return ",".join(n for n in on if n not in off)
         return ",".join("-" + n for n in off)
+    if impl:
+        if not m_on:
+            raise ArgError("--impl needs the per-feature flags (--click-core ...): it applies to the selected modules")
+        given = {o.split("=", 1)[0] for o in m_opt}
+        m_opt += [f"{m}.impl={impl}" for m in dict.fromkeys(m_on) if m in C_IMPL and f"{m}.impl" not in given]
     if m_on or m_off:
         out.append("--mouse-features=" + sel(m_on, m_off))
     if m_opt:

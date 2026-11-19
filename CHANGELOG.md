@@ -26,6 +26,9 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   unchanged). Checked against the legacy chain build on every request length 0..20 with codes and pages (reply, r3..r7, RAM, writes, return);
   the readers' own checks run through it; mutations caught. **Hardware (2026-11-19): manifest, crash record, eagerstat pages and the contact log
   answered through it; the stock reply for the rest.** `ko1 fw flash --fast` measured: 11.6 s against 15.0 s for erase + program + verify.
+- `ko1 install --fast`: flashes with `ko1 fw flash --fast`. `--impl c` (or `asm`) sets `<module>.impl` for every selected module that has a C
+  version (eager-wake, path, xtal, anti-slam, click-core, click-irq); a module's own `--<module>.impl` wins.
+- Hardware (user, 2026-11-19): the daily selection with all six modules in C works.
 - Mouse: path, xtal, anti-slam, click-core and click-irq in C too (`fw/features/*.c`, `<module>.impl=c`; default still assembly). Identical to
   the assembly under a new differential test (`out/difftest.py`: the same random states through both, every peripheral write, RAM byte,
   stock call and exit compared; 0 differences in every converted function, in the daily selection and in variants); every mutation caught or

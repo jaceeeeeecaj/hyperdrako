@@ -61,3 +61,12 @@ def test_clicklog_compare_pairs_by_time_not_position():
     assert all(st[j][0] + off + 500 == holds[h][0] for j, h in pairs)
     rep = "\n".join(kcl.click_report("left", st, holds))
     assert "+5 top-contact flickers" in rep and "1 physical click(s) missing" in rep and "0 PC click(s)" in rep
+
+
+def test_impl_sets_every_selected_module_with_a_c_version():
+    import ko1_args
+    out = ko1_args.translate(["mouse", "--xtal", "--path", "--click-core", "--click-core.impl", "asm", "--lod", "--impl", "c", "--yes"])
+    opts = next(x for x in out if x.startswith("--mouse-options=")).split("=", 1)[1].split(",")
+    assert "xtal.impl=c" in opts and "path.impl=c" in opts and "click-core.impl=asm" in opts and not any(o.startswith("lod.") for o in opts)
+    with pytest.raises(ko1_args.ArgError):
+        ko1_args.translate(["mouse", "--click-core", "--impl", "rust"])
