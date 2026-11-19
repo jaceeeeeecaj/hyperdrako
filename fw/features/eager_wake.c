@@ -66,9 +66,12 @@ static inline __attribute__((unused)) fn_t tick_op(void)
 /* ------------------------------------------------------------------ per read: the idle count, arming at the threshold */
 __attribute__((used)) void ew_wewi(void)
 {
-    if (R32(EW_SAMPLE) != 0) {              /* this read had motion */
+    uintptr_t st = EW_STATS;                /* one base register for both (the empty asm keeps the compiler from loading two 32-bit constants:
+                                               the per-read path is held to the assembly's cost) */
+    __asm__("" : "+r"(st));
+    if (*(volatile uint32_t *)(st - (EW_STATS - EW_SAMPLE)) != 0) {     /* this read had motion */
 #ifndef MUT_NOZERO
-        S8(EW_IDLE) = 0;
+        *(volatile uint8_t *)(st + EW_IDLE) = 0;
 #endif
         return;
     }
@@ -277,7 +280,7 @@ __attribute__((used)) void ew_werq(void)
     stock_isr_pm();
     stock_isr_exit();
     return;
-wriq:
+wriq: __attribute__((unused));
     [[clang::musttail]] return rlock_wriq();
 }
 #endif

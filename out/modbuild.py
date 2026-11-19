@@ -395,6 +395,10 @@ class Xtal(Module):
 
     def functions(self, ctx, addrs):
         b = ctx.broken
+        if _impl(ctx, "xtal") == "c" and "plock" not in ctx.on:
+            d = dict(XT_STATS=sp.STATS, XT_DEV=pp.FLL_DEV, XT_ACC=0 if b == "xacc" else pp.XACC, XT_API_REQ=pp.API_REQUEST, XT_API_REL=pp.API_CANCEL_OR_RELEASE)
+            return c_functions(os.path.join("features", "xtal.c"), _cdef(d, b, ("xauto",)), {"WXCO": ".text.xt_wxco", "WXON": ".text.xt_wxon", "WXOF": ".text.xt_wxof"},
+                               {"stock_rt_start": pp.HFXO_ON | 1, "stock_rt_stop": pp.HFXO_OFF | 1}, addrs)
         co = addrs.get("WXCO", pp.TAIL_DEFAULT)
         own = [] if "plock" in ctx.on else [("WXCO", pp.wxco(b))]          # (plock brings WXCO for its commands)
         return own + [("WXON", pp.wxon(co, b)), ("WXOF", pp.wxof(co))]
@@ -415,6 +419,14 @@ class Path(Module):
     mutations = ("wired",)
 
     def functions(self, ctx, addrs):
+        cnt = ("WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS") if {"eager-wake", "eager-busy", "pin-poll"} & set(ctx.on) else None
+        if _impl(ctx, "path") == "c":
+            syms = {"stock_sem_give": sp.LAT_SEM_GIVE | 1, "stock_transport": sp.LAT_TRANSPORT | 1}
+            if cnt:
+                syms["path_hook"] = addrs.get(cnt, sp.TAIL) | 1
+            return c_functions(os.path.join("features", "path.c"),
+                               _cdef(dict(PATH_CBPTR=sp.LAT_CBPTR, PATH_SAMPLE=sp.LAT_SAMPLE, PATH_HOOK=bool(cnt)), ctx.broken, ("wired",)),
+                               {"WPTH": ".text.path_wpth"}, syms, addrs)
         L = pp.wpth()
         if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
             L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
@@ -966,6 +978,20 @@ class EagerWake(Module):
 
     def check(self, ctx, img, F):
         return ew_check(ctx, img, F)
+
+
+def _impl(ctx, mod):
+    """`<module>.impl`: asm (default) or c (fw/features/*.c, plan/21 section 10)."""
+    v = ctx.opts.get(f"{mod}.impl", "asm")
+    if v not in ("asm", "c"):
+        raise ValueError(f"{mod}.impl: asm | c")
+    return v
+
+
+def _cdef(d, mut=None, muts=()):
+    """-D list from a dict (ints as hex above 9), plus MUT_<NAME> when the mutation is one of this C file's."""
+    out = [f"{k}={v:#x}" if isinstance(v, int) and not isinstance(v, bool) and v > 9 else f"{k}={int(v) if isinstance(v, bool) else v}" for k, v in d.items()]
+    return out + ([f"MUT_{mut.upper()}"] if mut and mut in muts else [])
 
 
 def ew_c_functions(ctx, addrs):
@@ -1782,6 +1808,10 @@ class ClickCore(Module):
             core = [x.replace("add.w r8, r0, #1", "add.w r8, r0, #2") for x in core]
         if b == "ffus":                                    # the click-irq form of the fast press filter one tick short ((ticks per ms * fast-us >> 10) + 1)
             core = [x.replace("add.w r8, r0, #2", "add.w r8, r0, #1") for x in core]
+        own_ = [k for k, m in enumerate(self.modes(ctx)) if m in (1, 2)]
+        if _impl(ctx, "click-core") == "c":
+            core = None
+            cfn = ck_c_functions(self, ctx, addrs, f, own_)
         rsy = _a("ip", addrs.get("WPIN", sp.EXT) | 1) + ["blx ip"]               # (own_pin: the contacts' inputs stay connected, whatever Speed Click did)
         rsy += _a("ip", addrs.get("WRSY", sp.EXT) | 1) + ["blx ip"] if "btn-resync" in ctx.on else []
         rsy += _a("ip", addrs.get("WCLG", sp.EXT) | 1) + ["blx ip"] if "clicklog" in ctx.on else []
@@ -1797,6 +1827,11 @@ class ClickCore(Module):
                  "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _a("ip", (sp.DISPATCH + 8) | 1) + ["bx ip"])
         own = [k for k, m in enumerate(self.modes(ctx)) if m in (1, 2)]
         edge = own_edge_lines(own, addrs.get("WCKR", pp.CAVE), b)
+        if core is None:                                   # (C: WCKR and WPIN from fw/features/click_core.c; the glue into stock code stays assembly)
+            F = [x for x in cfn if x[0] != "WPIN"] + [("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
+            if own:
+                F += [("WTSK", own_tstart_lines(own, b))] + [x for x in cfn if x[0] == "WPIN"]
+            return F
         F = [("WCKR", core), ("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
         if own:
             F += [("WTSK", own_tstart_lines(own, b)), ("WPIN", own_pin_lines(own, b))]
@@ -2239,6 +2274,54 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
+CK_C_MUTS = ("filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal")
+AS_C_MUTS = ("release", "lifted", "drop", "veto", "held", "vticks", "silent")
+
+
+def ck_c_functions(mod, ctx, addrs, flags, own):
+    """click-core's WCKR (with anti-slam's change path and click-irq's timed press) and WPIN from fw/features/click_core.c."""
+    ml, mr = (flags >> sp.CM_SHIFT[0]) & 3, (flags >> sp.CM_SHIFT[1]) & 3
+    act = [b for b, m in ((0, ml), (1, mr)) if m in (1, 2)]
+    fus = fast_us(ctx)
+    fb = cip.per_button(fus) if fus is not None else (-1, -1)
+    ao = AntiSlam().core_opts(ctx) if "anti-slam" in ctx.on else None
+    pins = own_pins(own) if own else []
+    d = dict(CKB=CKB, CK_TPMS=sp.AACB_TPMS, CK_ML=ml, CK_MR=mr, ASLAM=bool(ao), AS_PAIR=(ao["pair"] if ao and len(act) == 2 else 0),
+             AS_LIFTED_ON=bool(ao and ao["lifted"]), AS_LIFTED=AS_LIFTED, CK_CTIMER="click-irq" in ctx.on and 1 in mod.modes(ctx),
+             CK_RELFB=mod.relfb(ctx), CK_RELFBF=mod.relfbf(ctx), CK_FGUARD=mod.fguard(ctx), CK_FUS0=fb[0], CK_FUS1=fb[1], CK_FUS_ANY=fus is not None,
+             CK_PORT0=sp.CK_PINS[0][0], CK_NC0=sp.CK_PINS[0][1], CK_NO0=sp.CK_PINS[0][2], CK_PORT1=sp.CK_PINS[1][0], CK_NC1=sp.CK_PINS[1][1],
+             CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX)
+    defs = _cdef(d, ctx.broken, CK_C_MUTS)
+    if pins:
+        defs.append("CK_PINCNF_LIST=" + ",".join(f"{port + PIN_CNF_OFF + 4 * pin:#x}" for port, pin in pins))
+    if ao and ao.get("mut") in AS_C_MUTS:
+        defs.append(f"MUT_AS_{ao['mut'].upper()}")
+    names = {"WCKR": ".text.ck_wckr", "WCKC": ".text.ck_core"}
+    if pins:
+        names.update(WPIN=".text.ck_wpin", WPIC=".text.ck_pin")
+    names["WCKH"] = ".text.unlikely.ck_change"
+    return c_functions([os.path.join("features", "click_core.c"), os.path.join("features", "click_change.c")], defs, names,
+                       {"stock_click_report": sp.DISPATCH | 1}, addrs)
+
+
+def ci_c_functions(ctx, addrs, act, fast, T, nxt, log):
+    """click-irq's WCIQ, WCIA, WCTQ from fw/features/click_irq.c."""
+    fb = cip.per_button(T)
+    d = dict(CI_STATS=sp.STATS, CI_GPIOTE=cip.GPIOTE, CI_INST=cip.INST, CI_T=cip.T021, CI_IRQ_T=cip.IRQ_T, CI_LOG=bool(log),
+             CI_INTEN=sum(0x10000 << b for b in fast))
+    for b in (0, 1):
+        d.update({f"CI_ACT{b}": b in act, f"CI_FAST{b}": b in fast, f"CI_CFGNO{b}": cip.cfg_no(b, ctx.broken), f"CI_NCKEY{b}": cip.nc_key(b),
+                  f"CI_PORT{b}": sp.CK_PINS[b][0], f"CI_NCPIN{b}": sp.CK_PINS[b][1], f"CI_FUS{b}": fb[b] if fb[b] is not None else 0})
+    names = {"WCIQ": ".text.ci_wciq", "WCIA": ".text.ci_wcia"}
+    if fast:
+        names["WCTQ"] = ".text.ci_wctq"
+    syms = {"ck_wckr": addrs.get("WCKR", pp.CAVE) | 1, "ci_next": nxt | 1, "stock_gpiote_alloc": cip.ALLOC | 1}
+    if log:
+        syms["ci_log"] = addrs.get("WCLG", sp.EXT) | 1
+    return c_functions(os.path.join("features", "click_irq.c"), _cdef(d, ctx.broken, ("noclr", "nochain", "noedge", "nopend", "nocap", "nosave", "nocancel", "noown")),
+                       names, syms, addrs)
+
+
 def _anti_slam_lines(o, ml, mr, both):
     """anti-slam's part of the core's change path (ckchg, a state change: r0 the new state, lr the old one, r2 the button, r3 = CKB + button, r5 / r6 the
     two buttons' pin words; r1 and ip are free). Never on an unchanged tick.
@@ -2386,6 +2469,11 @@ class AntiSlam(Module):
         lift (AS_REAL := 1); a landing first is flutter: the token goes back for the loop, AS_REAL is left as it is."""
         w, m, b = self.window(ctx), self.minlift(ctx), ctx.broken
         ticks = _as_ticks(w) + (1 if b == "ticks" else 0)
+        if _impl(ctx, "anti-slam") == "c":
+            d = dict(AS_REAL=AS_REAL, AS_HOLD=AS_HOLD, AS_SEM=AS_SEM, AS_TICKS=ticks, AS_MTICKS=_as_ticks(m) + (1 if b == "minticks" else 0), AS_MINLIFT=m)
+            return c_functions(os.path.join("features", "anti_slam.c"), _cdef(d, b, ("real", "regive", "clear", "flutter")),
+                               {"WLND": ".text.as_wlnd", "WLFT": ".text.as_wlft"},
+                               {"stock_sem_take": AS_TAKE | 1, "stock_sem_give2": AS_GIVE | 1, "stock_loader": AS_LOADER | 1, "stock_setter": AS_SETTER | 1}, addrs)
         clr = lambda a: _a("ip", a) + ["movs r4, #0", "strb r4, [ip]"]
         L = (["push {r4, lr}"] + ([] if b == "real" else _a("ip", AS_REAL) + ["ldrb r4, [ip]", "cmp r4, #0", "beq wload"])
              + _a("ip", AS_HOLD) + ["movs r4, #1", "strb r4, [ip]"] + _a("r0", AS_SEM) + [f"movw r2, #{ticks}", "movs r3, #0"] + _a("ip", AS_TAKE | 1)
@@ -2507,6 +2595,11 @@ class AntiSlam(Module):
         V, lifted_on = self.pair(ctx), self.lifted(ctx)
         ref_on = [m for m in ctx.on if m != "anti-slam"]
         ref_img = compose(ctx.stock, ref_on, {k: v for k, v in ctx.opts.items() if k.split(".")[0] != "anti-slam"})[0]
+        # cost reference: assembly, the selection without anti-slam (its relative gate). C (click-core.impl=c): the same selection all in assembly,
+        # and the C core must cost no more than that on every tick (plan/22: compiled code gets absolute budgets; it can be cheaper than the
+        # assembly without anti-slam, which makes a relative +0 meaningless)
+        c_core = _impl(ctx, "click-core") == "c"
+        cost_img = compose(ctx.stock, sorted(ctx.on), {k: v for k, v in ctx.opts.items() if not k.endswith(".impl")})[0] if c_core else None
         n = 0
 
         def pins_of(rng, ticks, solo):
@@ -2565,6 +2658,7 @@ class AntiSlam(Module):
             # 1. one button at a time, window closed, mouse down: indistinguishable from the selection without anti-slam
             plain, _ = trace(img, 40 + tpms, tpms, ticks, zeros, zeros, True)
             refr, _ = trace(ref_img, 40 + tpms, tpms, ticks, zeros, zeros, True)
+            costr = trace(cost_img, 40 + tpms, tpms, ticks, zeros, zeros, True)[0] if c_core else None
             for t in range(ticks):
                 if plain[t][0] != refr[t][0] or plain[t][1][:3] != refr[t][1][:3]:
                     F(f"anti-slam, one button moving, window closed: differs from the selection without it: tpms {tpms} tick {t}: {plain[t][:2]} against {refr[t][:2]}")
@@ -2572,8 +2666,10 @@ class AntiSlam(Module):
                 extra = plain[t][2] - refr[t][2]
                 kinds = [w_ for _, w_, *_ in plain[t][0]]
                 allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
+                if c_core:                                 # (C: no more than the same tick in the assembly build)
+                    extra, allowed = plain[t][2] - costr[t][2], 0
                 n += 1
-                if not 0 <= extra <= allowed:
+                if (extra > 0) if c_core else not 0 <= extra <= allowed:
                     F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
                     break
             # 2. both buttons, window and lifted flag at random: the reference model
@@ -2757,6 +2853,8 @@ class ClickIrq(Module):
         wckr = addrs.get("WCKR", pp.CAVE)
         log = "clicklog" in ctx.on
         nxt = ext_next(ctx.on, addrs, "gpiote105", "WCIQ")                             # (the next GPIOTE client, else the stock shim)
+        if _impl(ctx, "click-irq") == "c":
+            return ci_c_functions(ctx, addrs, act, fast, self.us(ctx), nxt, log)
         F = [("WCIQ", cip.wciq(act, fast, nxt, addrs.get("WCIA", sp.EXT), wckr, self.us(ctx), ctx.broken, addrs.get("WCLG", sp.EXT) if log else None)),
              ("WCIA", cip.wcia(act, fast, ctx.broken, log))]
         if fast:
@@ -2947,15 +3045,20 @@ def c_functions(src, defines, names, symbols, addrs):
     the address the placer offers and every other section at its current address (a placeholder in the first pass: sizes do not depend on where
     code sits, only branch targets do). symbols = {linker symbol: absolute address} (stock code, other modules' entries)."""
     import cbuild
-    key = (src, tuple(defines))
+    srcs = [src] if isinstance(src, str) else list(src)     # (several files: variant-dependent cold code in its own file, plan/22)
+    key = (tuple(srcs), tuple(defines))
     if key not in _c_cache:
-        objs = cbuild.compile_c([os.path.join(ROOT, "fw", src)], list(defines), [os.path.join(ROOT, "fw", "include")])
-        secs = {k: v for k, v in cbuild.sections(objs[0]).items() if k.startswith(".text.")}
+        objs = cbuild.compile_c([os.path.join(ROOT, "fw", x) for x in srcs], list(defines), [os.path.join(ROOT, "fw", "include")])
+        secs = {}
+        for ob in objs:
+            secs.update({k: v for k, v in cbuild.sections(ob).items() if k.startswith((".text.", ".rodata."))})
         missing = set(names.values()) - set(secs)
-        if missing or set(secs) - set(names.values()):
-            raise ValueError(f"{src}: sections {sorted(secs)} do not match the entries {sorted(names.values())}")
+        if missing:
+            raise ValueError(f"{src}: no section for {sorted(missing)} (have {sorted(secs)})")
         _c_cache[key] = (objs, {}, secs)
     objs, links, secs = _c_cache[key]
+    tag = os.path.basename(srcs[0])[:-2].upper()
+    names = dict(names, **{f"_{tag}:{sec}": sec for sec in sorted(secs) if sec not in names.values()})   # (helpers the compiler kept out of line, constant tables)
     sym = tuple(sorted(symbols.items()))
 
     def entry(name):
@@ -3145,7 +3248,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -3327,6 +3430,23 @@ def ledger_gate(stock, on, opts, img, F):
     import hotpath_ledger as hl
     import tempfile
     import ko1_flash
+    c_mods = sorted(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
+    if c_mods:                                             # (plan/22) C: no costlier than the same selection in assembly on every row, the same peripheral
+        asm_opts = {k: v for k, v in opts.items() if not k.endswith(".impl")}      # accesses; the relative gates describe the design budget and run on that
+        asm_img = compose(stock, on, asm_opts)[0]                                   # assembly build
+        with tempfile.TemporaryDirectory() as t:
+            p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
+            ko1_flash.write_hex(p, IMAGE_BASE, img)
+            ko1_flash.write_hex(q, IMAGE_BASE, asm_img)
+            rows_c, rows_a = hl.mouse_rows(p), hl.mouse_rows(q)
+        for k in rows_c:
+            if rows_c[k].get("missing") or rows_c[k].get("fault") or rows_c[k].get("hit_limit"):
+                F(f"ledger row {k!r} (C): {rows_c[k].get('missing')} {rows_c[k].get('fault')}")
+            elif rows_c[k]["total"] > rows_a[k]["total"] or rows_c[k].get("periph", 0) != rows_a[k].get("periph", 0):
+                F(f"C ({', '.join(c_mods)}): {k!r} {rows_c[k]['total']} instructions, {rows_c[k].get('periph', 0)} peripheral accesses against "
+                  f"{rows_a[k]['total']}, {rows_a[k].get('periph', 0)} in assembly")
+        _, st = ledger_gate(stock, on, asm_opts, asm_img, F)
+        return rows_c, st
     if "crashlog" in on and CrashLog().hang(Ctx(stock, on, opts)):    # the hang catcher: its own gate against crashlog.hang=0; every other gate there
         o2 = dict(opts or {}, **{"crashlog.hang": "0"})
         noimg = compose(stock, on, o2)[0]

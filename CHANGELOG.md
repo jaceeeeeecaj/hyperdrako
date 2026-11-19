@@ -26,6 +26,14 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   unchanged). Checked against the legacy chain build on every request length 0..20 with codes and pages (reply, r3..r7, RAM, writes, return);
   the readers' own checks run through it; mutations caught. **Hardware (2026-11-19): manifest, crash record, eagerstat pages and the contact log
   answered through it; the stock reply for the rest.** `ko1 fw flash --fast` measured: 11.6 s against 15.0 s for erase + program + verify.
+- Mouse: path, xtal, anti-slam, click-core and click-irq in C too (`fw/features/*.c`, `<module>.impl=c`; default still assembly). Identical to
+  the assembly under a new differential test (`out/difftest.py`: the same random states through both, every peripheral write, RAM byte,
+  stock call and exit compared; 0 differences in every converted function, in the daily selection and in variants); every mutation caught or
+  n/a (49 / 14); the click core costs 60..66 instructions per unchanged tick against 82 in assembly. New cost rule for C builds: no costlier
+  than the same selection in assembly on any ledger row (the relative gates run on that assembly build). `tests/test_c_modules.py`.
+- Finding (plan/22 section 2.1): click-core's filters count read ticks, and eager-wake (request and retime, assembly and C alike) adds or
+  shortens a read at motion starts: a filter step can be lost at a press-then-move. Not fixed yet.
+- Notes: `plan/22-c-conversion.md` (what the conversion showed, the plan for the remaining modules).
 - Mouse: eager-wake in C (`fw/features/eager_wake.c`, option `eager-wake.impl=c`; default still the assembly): retime, request on the stock,
   plock and rlock timer layouts, crashlog's counters; every mutation a `MUT_*` switch. Same checks as the assembly (5 selections: all pass,
   every mutation caught or n/a). Smaller code (edge 156 vs 180 bytes, read ISR 64 vs 72, per read 72 vs 76) and the same instruction counts on
