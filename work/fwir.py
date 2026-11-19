@@ -63,7 +63,7 @@ MOUSE_BLOCK = (0x0E086AB4, 0x23000C58, 0x2BCC)
 ALIAS = {"ip": 12, "fp": 11, "sl": 10, "sb": 9, "sp": 13, "lr": 14, "pc": 15}
 SYS = {"wfi", "wfe", "sev", "cpsid", "cpsie", "svc", "dmb", "dsb", "isb", "msr", "mrs", "ldrex", "strex", "ldrexb", "strexb", "ldrexh", "strexh",
        "ldaex", "stlex", "clrex", "bkpt"}
-PERIPH_NAMES = {0x5302C000: "RADIO", 0x53028000: "TIMER020", 0x53025000: "EGU020", 0x5F9A2000: "RDTIMER",
+PERIPH_NAMES = {0x5302C000: "RADIO", 0x53028000: "TIMER020", 0x53025000: "EGU020", 0x5F9A2000: "RDTIMER", 0x5F922000: "DPPIC130", 0x5F934000: "GPIOTE130",
                 0xE000E000: "SCS", 0xE000ED00: "SCB"}
 MASK = 0xFFFFFFFF
 SIZES = {"ldr": 4, "ldrb": 1, "ldrh": 2, "ldrsb": 1, "ldrsh": 2, "str": 4, "strb": 1, "strh": 2}

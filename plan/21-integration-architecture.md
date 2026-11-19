@@ -269,7 +269,8 @@ work. D1 is independent of the mouse milestones and can run in parallel.
 
 | Question | Blocks | How |
 |---|---|---|
-| Which TIMER130 CC registers does stock write besides CC0 (period) and CC3 (= 0 in start)? | M5 | static: every store to `0x5F9A2540..0x5F9A2554` |
+| Which TIMER130 CC registers does stock write besides CC0 (period) and CC3 (= 0 in start)? | M5 | **answered (V, `fwir.py touch RDTIMER`, 2026-11-19):** CC0..CC3 only (start 0x0E06C138, stop 0x0E06C1E0, period 0x0E06C240); no PUBLISH / SUBSCRIBE word. CC4 / CC5 are free (eager-wake uses CC3 by TASKS_CAPTURE[3], plock CC0..CC2) |
+| Can TIMER130 capture from DPPIC130 (the MOTION edge's controller)? | M5 hardware route | **answered: no (M, 2026-11-19, `probe` build, wired).** TIMER130 PUBLISH_COMPARE[0] (+0x1C0) and SUBSCRIBE_CAPTURE[4] (+0xD0) both on DPPIC130 channel 5 (enabled, CHEN 0x25): CC4 never captured. The devicetree puts DPPIC133 at 0x5F9A1000 next to TIMER130 and GPIOTE130 near DPPIC130, so the route crosses controllers through a PPIB bridge, which the system controller configures (U). Not probed further: an unowned DPPIC133 access could fault the mouse. **M5 changes to a software capture**: the GPIOTE interrupt (S-EDGE client, re-armed once per read, as motion-edge did) takes TASKS_CAPTURE on TIMER130 into CC4; ISR entry jitter is ~1..2 us against a 75 us frame |
 | Is a live `07:42` write glitch-free (no lost frame, no exposure jump)? | M6 | hardware: write during motion with the M5 capture running |
 | Which DPPIC130 channels are free on this core (stock enables 0 and 2, M) and does the allocator hand them out? | M5 | static + the stock allocator's mask |
 | Can the dongle arm the endpoint from interrupt context without the dwc2 thread? | D1 stage 2 | static read of the dwc2 arm path |
