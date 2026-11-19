@@ -12,6 +12,10 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (fix, C click core): the report delivery touches only the bits of the buttons click-core owns; every other bit stays as stock last
+  sent it. Composing the whole mask from stock's words included the macro engine's virtual buttons (0x23009C70), which stock ORs into press
+  reports but not into releases: re-sends could put back macro bits a release had dropped (phantom middle / side / extra presses,
+  2026-11-19 clickwatch export: left + middle + side + extra together for 115 ms, right + extra for 5 ms).
 - Mouse (fix, wireless, C click core): fast clicks merged into one long press (2026-11-19 clickwatch export: 5 clicks in 0.75 s reached the
   host as one 746 ms press, 4 presses missed). Stock clears a released button's bit in its pressed mask only when the button_main thread
   runs; starved during fast flicks, the release waits there and every press after it finds the bit still set, so nothing is sent. The

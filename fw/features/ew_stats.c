@@ -24,7 +24,7 @@ static void put(uint8_t *d, uint32_t o, uint32_t n)
 }
 
 #ifdef EW_CK
-/* the mask the host should have, as click_glue.c report_retry works it out (stock's masks, the owned buttons' bits from click-core's state) */
+/* the mask the host should have, as click_glue.c report_retry works it out (the last mask sent, the owned buttons' bits from click-core's state) */
 static uint8_t want_mask(void)
 {
     uint32_t own = 0, mine = 0, prof = R8(EW_PROFILE);
@@ -39,7 +39,8 @@ static uint8_t want_mask(void)
         if (R8(EW_CKS + b) == 1)
             mine |= 1u << (fn - 1);
     }
-    return (uint8_t)(((R32(EW_MASK_A) | R32(EW_MASK_B)) & ~own) | mine);
+    uint8_t sent = R8(EW_SENT);
+    return (uint8_t)((sent & ~own) | mine);
 }
 #endif
 

@@ -52,7 +52,7 @@ static inline __attribute__((always_inline, unused)) void own_bit(uint32_t b, ui
     if (R8(CKB + 1 + b) == 1)                  /* pressed (2 = vetoed by anti-slam: not reported) */
         *mine |= bit;
 #else
-    *mine |= R32(CK_MASK_A) & bit;
+    *mine |= R32(CK_MASK_A) & bit;                 /* (mutation: stock's lagging pressed mask) */
 #endif
 }
 
@@ -72,8 +72,12 @@ static inline __attribute__((always_inline)) void report_retry(void)
 #if CK_OWN1
     own_bit(1, prof, &own, &mine);
 #endif
-    uint8_t want = (uint8_t)(((R32(CK_MASK_A) | R32(CK_MASK_B)) & ~own) | mine);
-    if (want == R8(CK_SENT))
+    /* Only the owned buttons' bits are ours to correct; every other bit stays as stock last sent it. (Stock ORs its macro engine's virtual
+       buttons, 0x23009C70, into press reports but not into releases: composing the whole mask from stock's words re-sent macro bits the
+       release had dropped, phantom side / middle / extra presses, 2026-11-19.) */
+    uint8_t sent = R8(CK_SENT);
+    uint8_t want = (uint8_t)((sent & ~own) | mine);
+    if (want == sent)
         return;
 #ifndef MUT_NORETRY
     uint8_t m[4] = {0, 0, want, 0};

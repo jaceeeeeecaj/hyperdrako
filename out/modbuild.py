@@ -1208,7 +1208,7 @@ def ew_stats_check(ctx, img, F):
         prof_ = e.uc.mem_read(0x2300AE77, 1)[0]
         st_ = list(e.uc.mem_read(CKB + 1, 2))
         own_ = [k for k, m_ in enumerate(ClickCore().modes(ctx)) if m_ in (1, 2)] if "click-core" in ctx.on else []
-        masks = (ck_want_model(ma | mb_, ramnow if prof_ < 4 else bytes(0x80), prof_ if prof_ < 4 else 0, st_, own_) if prof_ < 4 else None,
+        masks = (ck_want_model(sent & 0xFF, ramnow if prof_ < 4 else bytes(0x80), prof_ if prof_ < 4 else 0, st_, own_) if prof_ < 4 else None,
                  sent & 0xFF, tr & 0xFF, l0 & 0xFF, l1 & 0xFF)
         pins = (rng.getrandbits(32), rng.getrandbits(32))
         e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", pins[0]))
@@ -2600,9 +2600,9 @@ def ck_queue_check(ctx, img, F):
     return n
 
 
-def ck_want_model(stock_mask, table, prof, states, own_btns):
-    """The button mask the host should have (click_glue.c report_retry): stock's pressed masks, with the bits of the buttons click-core owns taken
-    from click-core's state (entry kind 1 = a mouse button, function 1..8 = bit function - 1; state 1 = pressed)."""
+def ck_want_model(sent, table, prof, states, own_btns):
+    """The button mask the host should have (click_glue.c report_retry): the last mask sent, with the bits of the buttons click-core owns taken
+    from click-core's state (entry kind 1 = a mouse button, function 1..8 = bit function - 1; state 1 = pressed); no other bit is touched."""
     own = mine = 0
     for b in own_btns:
         e = 7 * prof + 16 * (b + 2)
@@ -2612,7 +2612,7 @@ def ck_want_model(stock_mask, table, prof, states, own_btns):
         own |= 1 << (fn - 1)
         if states[b] == 1:
             mine |= 1 << (fn - 1)
-    return ((stock_mask & ~own) | mine) & 0xFF
+    return ((sent & ~own) | mine) & 0xFF
 
 
 def ck_retry_check(ctx, img, F):
@@ -2639,8 +2639,8 @@ def ck_retry_check(ctx, img, F):
             e_ = 7 * prof + 16 * (b_ + 2)
             if rng.random() < 0.8:
                 table[e_ + 2], table[e_ + 4] = 1, rng.choice((1, 2, b_ + 1, 3, 8))
-        want = ck_want_model(ma | mb_, table, prof, states, own_btns)
-        sent = rng.choice((want, want, want ^ 1, want ^ 2, rng.getrandbits(8)))
+        sent = rng.choice((0, 1, 2, 3, 0x1C, 0x1D, rng.getrandbits(8)))
+        want = ck_want_model(sent, table, prof, states, own_btns)
         ret = rng.choice((1, 6, 3))
         e = pp.Emu(img)
         e.allowed += [(sp.STATS, sp.STATS + 192), (0x2302E000, 0x23030000)]
