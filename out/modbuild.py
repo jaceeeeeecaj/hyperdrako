@@ -54,6 +54,33 @@ CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed"
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
+# ------------------------------------------------------------------------------------------------ extension points (plan/21 section 4.3)
+# A stock hook site with several clients: the composer orders the selected clients and gives each its next hop (the next client, or the stock
+# code at the end), so no client knows about another. Chained by tail calls: the cheapest dispatcher (one branch per client).
+EXT_POINTS = {
+    # software ISR entry 105 (GPIOTE130 on this core): every GPIOTE interrupt; r0 = GPIOTE130, r1 = the driver data, as the stock shim takes them
+    "gpiote105": {"clients": (("click-irq", "WCIQ", 10), ("eager-wake", "WEWV", 20)), "tail": 0x0E078C58},
+}
+
+
+def ext_chain(on, point):
+    """-> the selected clients' functions at this point, in order."""
+    return [f for m, f, _ in sorted(EXT_POINTS[point]["clients"], key=lambda c: c[2]) if m in set(on)]
+
+
+def ext_next(on, addrs, point, me):
+    """-> where `me` goes on: the next selected client's address, or the stock code at the end of the point."""
+    ch = ext_chain(on, point)
+    i = ch.index(me)
+    return addrs.get(ch[i + 1], sp.EXT) if i + 1 < len(ch) else EXT_POINTS[point]["tail"]
+
+
+def ext_head(on, point):
+    """-> the function the site points at (None: the site stays stock)."""
+    ch = ext_chain(on, point)
+    return ch[0] if ch else None
+
+
 class Ctx:
     def __init__(self, stock, on, opts, broken=None, peer=None):
         # peer: the (module, mutation) of the mutation check, whichever module it is for: a module that puts code into another's function reads it
@@ -548,7 +575,7 @@ def _me_wmev(br):
              "mv1:", f"ldrb r1, [r0, #{rl.ME_GAP}]", "cmp r1, #63", "bls.w mv2", "movs r1, #63",
              "mv2:", "orr.w r3, r3, r1, lsl #10", f"ldrb r1, [r0, #{rl.ME_N}]", "cbnz r1, mv3", f"ldr r2, [r0, #{rl.ME_RIDX}]", f"str r2, [r0, #{rl.ME_FIRST}]",
              "mv3:", "add.w r2, r0, r1, lsl #1", f"strh r3, [r2, #{rl.ME_ENT}]", "adds r1, #1", f"strb r1, [r0, #{rl.ME_N}]"] + full + ["mv4:"] + gap + [
-             "mvx:", f"b.w #{EW_SHIM:#x}"])
+             "mvx:", f"b.w #{EXT_POINTS['gpiote105']['tail']:#x}"])     # (WMEV ends WEWV's chain: eager-wake is the point's last client)
 
 
 def me_model_edge(st, locked, cc):
@@ -813,6 +840,7 @@ class EagerWake(Module):
         guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
         stat = "crashlog" in ctx.on                        # (the counters are read through crashlog's reader, page 6)
         cnt = lambda off: ([f"ldrh.w ip, [r0, #{off}]", "add.w ip, ip, #1", f"strh.w ip, [r0, #{off}]"] if stat and br != "nocnt" else [])
+        ew_nxt = ext_next(ctx.on, addrs, "gpiote105", "WEWV")   # (the next GPIOTE client, else the stock shim)
         retime = ew_retime(ctx)                            # (with rlock the read is not on TIMER130: the old direct call, kept for motion-edge's measurements)
         mode = ew_mode(ctx)
         rq41 = ew_rq41(ctx)
@@ -847,10 +875,10 @@ class EagerWake(Module):
                 f"ldr.w r3, [r2, #{EW_INTENSET:#x}]", "lsrs r3, r1", "lsls r3, r3, #31", "beq.w ewvs",
                 "add.w r3, r2, r1, lsl #2", f"ldr.w ip, [r3, #{EW_EVT:#x}]", "cmp.w ip, #0", "beq.w ewvs",
                 "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + _me_vec(ctx, addrs) + cnt(EW_NEDGE) + [
-                "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + (re + ["ewvs:", f"b.w #{EW_SHIM:#x}"] if retime or rq41 else guard + [
+                "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + (re + ["ewvs:", f"b.w #{ew_nxt:#x}"] if retime or rq41 else guard + [
                 "push {r4, lr}", f"sub.w r3, r0, #{sp.STATS - EW_API:#x}", "ldr r3, [r3]", "cbz r3, ewvn", "ldr r3, [r3, #0x40]", "cbz r3, ewvn"] + cnt(EW_NREAD) + ["blx r3",
                 "ewvn:", "pop {r4, lr}",
-                "ewvb:", "ewvs:", f"b.w #{EW_SHIM:#x}"]))
+                "ewvb:", "ewvs:", f"b.w #{ew_nxt:#x}"]))
         cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
         alloc = (["sub sp, #8"] + _a("r0", EW_INST) + ["mov r1, sp", f"bl #{EW_ALLOC:#x}", "ldrb r1, [sp]", "add sp, #8", "lsls r0, r0, #16", "beq ewaok"]   # (nrfx: 0x0BAD0000 = success, 0x0BAD0001.. errors)
                  if br != "noalloc" else ["movs r1, #0", "b ewaok"])
@@ -901,7 +929,7 @@ class EagerWake(Module):
                 sys.exit("eager-wake: vector 418 is not the stock read ISR")
             if ctx.broken != "nowert":
                 v418 = [(EW_V418, ctx.old(EW_V418, 4), struct.pack("<I", addrs["WERT"] | 1), "EAGER:vector418", "vector 418 (read timer): WERT puts a re-timed period back, then the stock ISR", True)]
-        if "click-irq" in ctx.on:
+        if ext_head(ctx.on, "gpiote105") != "WEWV":       # (another client holds the entry and chains to WEWV)
             return v418
         e105 = cip.SWISR + 8 * cip.IRQ_G
         if ctx.old(e105, 8) != struct.pack("<II", cip.SHIM | 1, 0x0E0822A1):
@@ -2659,7 +2687,7 @@ class ClickIrq(Module):
         act, fast = [b for b in (0, 1) if m[b] in (1, 2)], self.fast(ctx)
         wckr = addrs.get("WCKR", pp.CAVE)
         log = "clicklog" in ctx.on
-        nxt = addrs.get("WEWV", sp.EXT) if "eager-wake" in ctx.on else cip.SHIM          # (eager-wake's MOTION wrapper next, then the stock shim)
+        nxt = ext_next(ctx.on, addrs, "gpiote105", "WCIQ")                             # (the next GPIOTE client, else the stock shim)
         F = [("WCIQ", cip.wciq(act, fast, nxt, addrs.get("WCIA", sp.EXT), wckr, self.us(ctx), ctx.broken, addrs.get("WCLG", sp.EXT) if log else None)),
              ("WCIA", cip.wcia(act, fast, ctx.broken, log))]
         if fast:
@@ -2673,7 +2701,8 @@ class ClickIrq(Module):
     def check(self, ctx, img, F):
         a = dict(ctx.addrs, _on=tuple(ctx.on))
         self.timer(ctx)
-        return cip.check(img, a, F, self.modes(ctx), self.us(ctx), eager_next=a.get("WEWV") if "eager-wake" in ctx.on else None,
+        nx = ext_next(ctx.on, a, "gpiote105", "WCIQ")
+        return cip.check(img, a, F, self.modes(ctx), self.us(ctx), eager_next=nx if nx != EXT_POINTS["gpiote105"]["tail"] else None,
                          solo="anti-slam" in ctx.on, guard=ClickCore().fguard(ctx), log="clicklog" in ctx.on)
 
 

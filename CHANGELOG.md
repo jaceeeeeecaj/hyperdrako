@@ -26,6 +26,9 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   unchanged). Checked against the legacy chain build on every request length 0..20 with codes and pages (reply, r3..r7, RAM, writes, return);
   the readers' own checks run through it; mutations caught. **Hardware (2026-11-19): manifest, crash record, eagerstat pages and the contact log
   answered through it; the stock reply for the rest.** `ko1 fw flash --fast` measured: 11.6 s against 15.0 s for erase + program + verify.
+- Composer (plan/21 M2): extension points. The GPIOTE interrupt (software ISR entry 105) is the first: the composer orders its clients
+  (click-irq, eager-wake) and gives each its next hop; click-irq no longer names eager-wake, eager-wake no longer steps aside for click-irq.
+  All 46 test images byte-identical.
 - Build: `out/cbuild.py`, C for the firmware: the bundled clang 18 (`ziglang` 0.13.0 in `.tools/`, here or in the parent folder) compiles for
   the Cortex-M33 (-Os, one section per function), links each section at the address the placer gives it against stock symbols as absolute
   addresses, and refuses any section left unplaced. `tests/test_cbuild.py` (skipped without the toolchain): placement, symbol resolution,
