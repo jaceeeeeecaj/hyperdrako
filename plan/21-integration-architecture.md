@@ -252,8 +252,8 @@ can return later as an S-READ input if the software phase measurement proves too
 
 | # | What | Image change | Gate |
 |---|---|---|---|
-| M0 | Composer: resource / service / RAM declarations for every module; conflicts and RAM offsets derived; a resource map per build | **none**: every current selection builds byte-identical | the existing suite + byte-identity on all test selections |
-| M1 | S-CMD: one GET 0x96 dispatcher, generated table | the command path only | every code answered as before (emulation, per code); hardware: `ko1 cfg` commands, crash read |
+| M0 | Composer: resource / service / RAM declarations for every module; conflicts and RAM offsets derived; a resource map per build | **none**: every current selection builds byte-identical | the existing suite + byte-identity on all test selections | **done 2026-11-19** (declared, derived; offsets not yet allocated) |
+| M1 | S-CMD: one GET 0x96 dispatcher, generated table | the command path only | every code answered as before (emulation, per code); hardware: `ko1 cfg` commands, crash read | **done 2026-11-19** (C, `fw/core/s_cmd.c`; on hardware) |
 | M2 | S-EDGE: one IRQ 105 dispatcher; click-irq and eager-wake as clients | GPIOTE path | per-client contracts; hardware: clicks + eager wake |
 | M3 | S-TIME on TIMER022; click-irq timing, hang sampling, clicklog stamps as CC clients | timer users | contracts; hardware: fast clicks, hang catcher, clicklog |
 | M4 | S-READ: request read, stretch_once, phase to slot on TIMER130 (plock's measurement), lifecycle harness | read path | lifecycle harness all events; hardware gate with pauses / lifts / sleep |

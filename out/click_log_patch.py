@@ -55,7 +55,7 @@ def wclg(br=None):
     return L
 
 
-def wclr(br=None):
+def wclr(br=None, nxt=None):
     """WCLR, entered by `bl` from the GET 0x96 site with r4 = the packet; returns the reply length in r3 (the site goes on to REPLY_DONE)."""
     pop = ["ldrb r2, [r5, #%d]" % HEAD, "add.w r3, r5, r2, lsl #2", f"ldr r0, [r3, #{ENT}]",
            "add.w r3, r4, r6, lsl #2", "strb r0, [r3, #8]", "lsrs r0, r0, #8", "strb r0, [r3, #9]", "lsrs r0, r0, #8", "strb r0, [r3, #10]", "lsrs r0, r0, #8",
@@ -67,6 +67,8 @@ def wclr(br=None):
                "lsrs r0, r0, #8", "strb r0, [r3, #11]"]
         adv = ["subs r1, #1", f"strb r1, [r5, #{CNT}]", "adds r6, #1"]
     chain = ([] if br == "nochain" else [f"bl #{sp.SQUAL_POST:#x}"]) + _a("r3", sp.SQUAL_BYTE) + ["ldrb r3, [r3]", "strb r3, [r4, #6]", "movs r3, #1", "pop {r4, r5, r6, pc}"]
+    if nxt:                                              # (S-CMD: not ours -> the dispatcher's NOTMINE, entered as from the site)
+        chain = ["pop {r4, r5, r6, lr}", f"b.w #{nxt:#x}"]
     tag = [] if br == "notag" else ["ldrb r0, [r4, #8]", "strb r0, [r4, #21]"]          # (copied first: the entries overwrite byte 8)
     return (["push {r4, r5, r6, lr}", "ldrb r0, [r4, #3]", f"cmp r0, #{LEN}", "bne.w lr_c"] + tag + _a("r5", sp.STATS) + ["movs r6, #0", "ldrb r0, [r4, #7]", "cmp r0, #1", "bne.w lr_r",
             MRS_IP, "cpsid i", "movs r0, #0", f"strb r0, [r5, #{HEAD}]", f"strb r0, [r5, #{CNT}]", f"strb r0, [r5, #{OVF}]", f"strb r0, [r5, #{GAPF}]", MSR_IP, "b.w lr_p",
@@ -207,9 +209,10 @@ def check(img, addrs, F):
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     starts = sorted(v for k, v in addrs.items() if isinstance(v, int) and not k.startswith("_"))
     for fn in ("WCLG", "WCLR"):
-        a0 = addrs[fn] - sp.IMAGE_BASE
-        end = next((x for x in starts if x > addrs[fn]), addrs[fn] + 400) - sp.IMAGE_BASE          # (this function only, not the next one's code)
-        mn = [i.mnemonic for i in cs.disasm(bytes(img[a0:end]), addrs[fn])]
+        at = addrs.get(fn + "_CODE", addrs[fn])                  # (with S-CMD the reader is run through the dispatcher; its own code is here)
+        a0 = at - sp.IMAGE_BASE
+        end = next((x for x in starts if x > at), at + 400) - sp.IMAGE_BASE          # (this function only, not the next one's code)
+        mn = [i.mnemonic for i in cs.disasm(bytes(img[a0:end]), at)]
         if "cpsid" not in mn or "msr" not in mn or "cpsie" in mn:
             F(f"clicklog {fn}: the ring update is not inside a saved / restored PRIMASK (cpsid ... msr primask)")
     # any other request length: the stock reply (SQUAL)

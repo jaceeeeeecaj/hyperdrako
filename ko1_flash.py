@@ -456,7 +456,7 @@ def cmd_flash(a):
                 program(link, pkts, max(a.delay, mcu.program_delay), mcu.block_delay)
                 verify(link, base, img, max(a.delay, mcu.verify_delay))
             print(f"[{mcu.key}] verify OK")
-        print(f"erase + program + verify: {time.time() - t_start:.1f} s" + ("" if a.fast else "  (--fast skips the fixed per-packet waits)"))
+        print(f"erase + program + verify: {time.time() - t_start:.1f} s" + ("" if a.fast else "  (--fast: 0.3 ms per packet instead of 1 ms)"))
         print("verify OK; exiting bootloader")
         link.exit_bl(exit_target(a))
     except BaseException:

@@ -314,7 +314,7 @@ def place_functions(funcs, spill=False):
             order = (caves[pref], caves[1 - pref], caves[3]) if pref < 2 else (caves[pref], caves[3]) if pref == 2 else (caves[3],)   # preferred, the other body, the extension
             for lo, hi in order:
                 a = (cur[lo] + 3) & ~3
-                code = sp.assemble(lines, a)
+                code = lines(a) if callable(lines) else sp.assemble(lines, a)     # (a callable: C code linked at a, out/cbuild.py)
                 if a + len(code) <= hi:
                     break
             blobs[lo] = blobs[lo].ljust(a - lo, b"\x00")

@@ -20,6 +20,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   conflicts from the declarations and refuses two modules editing the same bytes. Images unchanged. `modbuild.py resources` prints the map;
   `tests/test_resources.py` requires every refused pair to be explained by a declared resource or an edit overlap (all 48 are).
 - Notes: `plan/21-integration-architecture.md` (services, extension points, lifecycle harness, rlock retired, new code in C).
+- Mouse (plan/21 M1): S-CMD, the GET 0x96 dispatcher, the first service in C (`fw/core/s_cmd.c`, `fw/include/stock.h`). When two or more
+  readers are selected (crashlog + clicklog, rlock + crashlog) it owns the reply site and calls them as clients in priority order (rlock,
+  crashlog, clicklog), the stock reply when none answers; the readers' ad-hoc chains are gone. One reader alone keeps its direct hook (images
+  unchanged). Checked against the legacy chain build on every request length 0..20 with codes and pages (reply, r3..r7, RAM, writes, return);
+  the readers' own checks run through it; mutations caught. **Hardware (2026-11-19): manifest, crash record, eagerstat pages and the contact log
+  answered through it; the stock reply for the rest.** `ko1 fw flash --fast` measured: 11.6 s against 15.0 s for erase + program + verify.
 - Build: `out/cbuild.py`, C for the firmware: the bundled clang 18 (`ziglang` 0.13.0 in `.tools/`, here or in the parent folder) compiles for
   the Cortex-M33 (-Os, one section per function), links each section at the address the placer gives it against stock symbols as absolute
   addresses, and refuses any section left unplaced. `tests/test_cbuild.py` (skipped without the toolchain): placement, symbol resolution,

@@ -1489,18 +1489,21 @@ class Rlock(Module):
 
     def functions(self, ctx, addrs):
         me = (EW_CH, EW_GPIOTE, EW_INTENCLR, _me_mut(ctx), EW_IDLE, ME_P0IN, EW_INTENSET) if "motion-edge" in ctx.on else None
-        nxt = addrs.get("WCRR", sp.EXT) if "crashlog" in ctx.on else None    # (crashlog without its hang catcher: its reader behind WRGT's stock path)
+        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else
+               addrs.get("WCRR", sp.EXT) if "crashlog" in ctx.on else None)    # (S-CMD dispatch; legacy: crashlog's reader behind WRGT's stock path)
         return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me, nxt)
 
     def hooks(self, ctx, addrs):
         H = rl.hooks(ctx.old, addrs)
+        if scmd_clients(ctx.on):                           # (S-CMD owns the GET 0x96 site)
+            H = [h for h in H if h[3] != "RLOCK:get96"]
         if "eager-wake" in ctx.on and ew_rq41(ctx) and ctx.peer != ("eager-wake", "nowert"):
             H = [(a, o, struct.pack("<I", addrs["WERQ"] | 1), f, "vector 41 (TIMER021) -> WERQ (eager-wake's extra read), then WRIQ: the locked read", d)
                  if f == "RLOCK:vector41" else (a, o, n, f, r, d) for a, o, n, f, r, d in H]
         return H
 
     def check(self, ctx, img, F):
-        return rl.check(img, ctx.addrs, F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
+        return rl.check(img, _via_scmd(ctx, "WRGT"), F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
 
 
 class Abs(Module):
@@ -2717,11 +2720,12 @@ class ClickLog(Module):
     mutations = clg.BROKEN
 
     def functions(self, ctx, addrs):
-        return [("WCLG", clg.wclg(ctx.broken)), ("WCLR", clg.wclr(ctx.broken))]
+        nxt = addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else None
+        return [("WCLG", clg.wclg(ctx.broken)), ("WCLR", clg.wclr(ctx.broken, nxt))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old
-        if "crashlog" in ctx.on:                           # (crashlog's reader owns the site and hands every other length on to WCLR)
+        if "crashlog" in ctx.on or scmd_clients(ctx.on):   # (S-CMD, or legacy: crashlog's reader owns the site and hands every other length on to WCLR)
             return []
         stock = sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE)
         if o(pp.GET_SITE, 4) != stock:
@@ -2730,7 +2734,7 @@ class ClickLog(Module):
                  "GET 0x96 -> WCLR (length 10: the contact log; else the stock reply)", False)]
 
     def check(self, ctx, img, F):
-        return clg.check(img, ctx.addrs, F)
+        return clg.check(img, _via_scmd(ctx, "WCLR"), F)
 
 
 class CrashLog(Module):
@@ -2759,7 +2763,8 @@ class CrashLog(Module):
 
     def functions(self, ctx, addrs):
         self.ram(ctx)
-        nxt = addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None
+        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else
+               addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None)
         F = [("WFLT", crl.wflt(ctx.broken)), ("WCRR", crl.wcrr(nxt, ctx.broken, ew="eager-wake" in ctx.on))]
         if self.hang(ctx):
             F += [("WHRT", crl.whrt(ctx.broken)), ("WHNG", crl.whng(self.limit(ctx), addrs.get("WFLT", sp.EXT), ctx.broken))]
@@ -2770,17 +2775,148 @@ class CrashLog(Module):
         o = ctx.old
         if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
             sys.exit("crashlog: the GET 0x96 site is not stock")
-        get = [] if "rlock" in ctx.on else [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
+        get = [] if ("rlock" in ctx.on or scmd_clients(ctx.on)) else [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
                                                "CRASHLOG:get96", "GET 0x96 -> WCRR (length 12: the crash record; else clicklog's reader or the stock reply)", False)]
         return crl.hooks(o, addrs) + get \
             + (crl.hang_hooks(o, addrs) if self.hang(ctx) else [])
 
     def check(self, ctx, img, F):
         self.ram(ctx)
-        n = crl.check(img, ctx.addrs, F, ew="eager-wake" in ctx.on)
+        n = crl.check(img, _via_scmd(ctx, "WCRR"), F, ew="eager-wake" in ctx.on)
         if self.hang(ctx):
             n += crl.check_hang(img, ctx.addrs, F, self.limit(ctx))
         return n
+
+# ------------------------------------------------------------------------------------------------ S-CMD: the GET 0x96 dispatcher (plan/21 M1)
+# One owner of the GET 0x96 reply site when two or more modules read requests there; the readers become clients (fw/core/s_cmd.c, built by
+# out/cbuild.py). One reader alone keeps its direct hook, byte for byte as before.
+SCMD_CLIENTS = (("rlock", "WRGT", 10), ("crashlog", "WCRR", 20), ("clicklog", "WCLR", 30))     # (module, reader, priority)
+SCMD_DISPATCH = True                                       # False builds the legacy chains: the reference S-CMD's check compares against
+SCMD_MUTATIONS = ("noclients", "nostock")
+_scmd_cache = {}
+
+
+def _via_scmd(ctx, reader):
+    """A GET 0x96 reader's addresses for its own check: with S-CMD owning the site, the reader is checked through the dispatcher (its requests answered
+    as before, every other one the stock reply), so the check is the same as for the reader alone."""
+    a = dict(ctx.addrs)
+    if scmd_clients(ctx.on):
+        a[reader + "_CODE"], a[reader] = a[reader], a["SCMD"]
+    return a
+
+
+def scmd_clients(on):
+    """-> [(priority, module, reader)] when S-CMD owns the site in this selection, else []."""
+    cl = sorted((p, m, f) for m, f, p in SCMD_CLIENTS if m in set(on))
+    return cl if SCMD_DISPATCH and len(cl) >= 2 else []
+
+
+def _scmd_blob(cl, addrs, a, broken=None):
+    """fw/core/s_cmd.c compiled for these clients and linked at a: s_cmd_entry first (the site's target), then the call shim and the dispatcher."""
+    import cbuild
+    key = (tuple(f for _, _, f in cl), broken)
+    if key not in _scmd_cache:
+        defines = ["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for _, _, f in cl)] + ([f"MUT_{broken.upper()}"] if broken else [])
+        objs = cbuild.compile_c([os.path.join(ROOT, "fw", "core", "s_cmd.c")], defines, [os.path.join(ROOT, "fw", "include")])
+        secs = cbuild.sections(objs[0])
+        order = [x for x in (".text.s_cmd_entry", ".text.s_cmd_call", ".text.s_cmd_get96") if x in secs]
+        if set(secs) - set(order):
+            raise ValueError(f"s_cmd.c: unexpected sections {sorted(set(secs) - set(order))}")
+        _scmd_cache[key] = (objs, secs, order, {})
+    objs, secs, order, links = _scmd_cache[key]
+    syms = {f"client_{f}": addrs.get(f, sp.EXT) | 1 for _, _, f in cl}
+    syms.update(stock_squal_post=sp.SQUAL_POST | 1, stock_squal_byte=sp.SQUAL_BYTE)
+    lk = (a, tuple(sorted(syms.items())))
+    if lk not in links:
+        place, off = {}, a
+        for x in order:
+            place[x] = off
+            off = (off + secs[x] + 3) & ~3
+        out = cbuild.link(objs, place, syms)
+        blob = bytearray(off - a)
+        for x in order:
+            blob[place[x] - a:place[x] - a + len(out[x])] = out[x]
+        links[lk] = bytes(blob)
+    return links[lk]
+
+
+class SCmd(Module):
+    """Not selectable: the composer adds it when two or more GET 0x96 readers are selected."""
+    name, cave = "s-cmd", True
+    what = "GET 0x96 dispatcher: one owner of the reply site, the selected readers as clients in priority order, the stock reply when none answers"
+    cost = "command path only (the protocol thread): +~12 instructions per client tried; hot paths +0"
+    mutations = SCMD_MUTATIONS
+
+    def functions(self, ctx, addrs):
+        cl = scmd_clients(ctx.on)
+        return [("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"]), ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br))]
+
+    def hooks(self, ctx, addrs):
+        o = ctx.old
+        if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
+            sys.exit("s-cmd: the GET 0x96 site is not stock")
+        return [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['SCMD']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "SCMD:get96",
+                 "GET 0x96 -> S-CMD (the selected readers in priority order, else the stock reply)", False)]
+
+    def check(self, ctx, img, F):
+        return scmd_check(ctx, img, F)
+
+
+SCMD = SCmd()
+
+
+def scmd_check(ctx, img, F):
+    """The dispatched site against the legacy chain (the same selection built with SCMD_DISPATCH off): every request length 0..20 with lead codes
+    and pages, the reply bytes, r3, every write to RAM and peripherals, and the return; plus the site's own bytes."""
+    global SCMD_DISPATCH
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    old = SCMD_DISPATCH
+    SCMD_DISPATCH = False
+    try:
+        ref, _, _ = compose(ctx.stock, sorted(ctx.on), ctx.opts)
+    finally:
+        SCMD_DISPATCH = old
+    site = struct.unpack("<I", bytes(img[pp.GET_SITE - sp.IMAGE_BASE:pp.GET_SITE - sp.IMAGE_BASE + 4]))
+    want_site = sp.assemble([f"bl #{ctx.addrs['SCMD']:#x}"], pp.GET_SITE)
+    if bytes(img[pp.GET_SITE - sp.IMAGE_BASE:pp.GET_SITE - sp.IMAGE_BASE + 4]) != want_site:
+        F(f"s-cmd: the GET 0x96 site is {site[0]:#x}, not bl S-CMD")
+    rng = random.Random(96)
+    PKT, REC = 0x23020000, 0x0E1A0000
+    rec = bytes(rng.getrandbits(8) for _ in range(0x10000))
+    ram0 = bytes(rng.getrandbits(8) for _ in range(256))
+
+    def run(image, ln, code, page):
+        e = pp.Emu(image)
+        try:
+            e.uc.mem_map(REC, 0x10000)
+            e.uc.mem_write(REC, rec)
+        except Exception:  # noqa: BLE001  (already mapped by a larger image)
+            pass
+        e.allowed.append((sp.STATS, sp.STATS + 256))
+        e.uc.mem_write(sp.STATS, ram0)
+        e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, code, page]) + bytes(55))
+        calls = []
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (calls.append("squal"), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))),
+                      begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
+        e.uc.mem_write(sp.SQUAL_BYTE, b"\x5a")
+        stop = []
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (stop.append(1), uc.emu_stop()), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
+        e.run(pp.GET_SITE, {"r4": PKT, "r5": 0x5555, "r6": 0x6666, "r7": 0x7777}, limit=20000)
+        regs = tuple(e.uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in (3, 4, 5, 6, 7))
+        return (bytes(e.uc.mem_read(PKT, 64)), regs, bytes(e.uc.mem_read(sp.STATS, 256)), [w for w in e.periph if w[0] < 0xE0000000],
+                calls, bool(stop), e.faults[:1], e.uc.reg_read(C.UC_ARM_REG_SP))
+    n = 0
+    cases = [(ln, code, page) for ln in range(0, 21) for code, page in ((0, 0), (1, 0), (0xFA, 0), (0xDE, 0), (0x94, 0), (0xFF, 0), (6, 2), (7, 3), (5, 5))]
+    for ln, code, page in cases:
+        a, b = run(img, ln, code, page), run(ref, ln, code, page)
+        n += 1
+        if a != b:
+            F(f"s-cmd: request length {ln} code {code:#x} page {page}: dispatched {a[0][3:12].hex()} r3..r7 {a[1]} calls {a[4]} stop {a[5]} {a[6]} | "
+              f"legacy {b[0][3:12].hex()} {b[1]} {b[4]} {b[5]} {b[6]}" + ("; RAM differs" if a[2] != b[2] else ""))
+            break
+    return n
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
@@ -2814,10 +2950,11 @@ def _ram_decl(ctx):
 
 def _hw_decl(ctx):
     on = ctx.on
-    hw = {"rlock": {"TIMER021", "IRQ41", "DPPIC020.ch10"}, "probe": {"TIMER021", "IRQ41"}, "pin-poll": {"TIMER021", "IRQ41"}, "clicklog": {"TIMER021"},
-          "motion-edge": {"TIMER021.CC5"}}
+    hw = {"rlock": {"TIMER021", "IRQ41", "DPPIC020.ch10"}, "probe": {"TIMER021", "IRQ41"}, "pin-poll": {"TIMER021", "IRQ41"}, "motion-edge": {"TIMER021.CC5"}}
     if "click-irq" in on:
         hw["click-irq"] = {"TIMER022", "IRQ42"} if T021_USERS & set(on) else {"TIMER021", "IRQ41"}
+    if "clicklog" in on and "TIMER021" not in hw.get("click-irq", ()):
+        hw["clicklog"] = {"TIMER021"}                      # (its stamps read the TIMER021 click-irq runs; without that, it would need the timer itself)
     if "crashlog" in on and CrashLog().hang(ctx):
         hw["crashlog"] = {"TIMER022", "IRQ42"}
     if "eager-wake" in on and "rlock" in on and ctx.opts.get("eager-wake.mode") == "request":
@@ -2914,7 +3051,7 @@ def compose(stock, on, opts=None, broken=None):
     if dc:
         raise ValueError("resource conflict: " + "; ".join(dc))
     ctx = Ctx(stock, on, opts)
-    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)]
+    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)] + ([SCMD] if scmd_clients(on) else [])
     def funcs(addrs):
         out = []
         for m in cave_mods:
@@ -2926,7 +3063,7 @@ def compose(stock, on, opts=None, broken=None):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     spec_edits, raw = [], []
-    for m in (MODULES[x] for x in on):
+    for m in [MODULES[x] for x in on] + ([SCMD] if scmd_clients(on) else []):
         c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
         c.addrs = addrs
         se = m.spec_edits(c)
@@ -3197,7 +3334,7 @@ def check(stock, img, on, opts, F, addrs=None, verbose=True, broken=None):
             F("image differs from the composer's build of this selection")
             return
     n = {}
-    for m in (MODULES[x] for x in ORDER if x in set(on)):
+    for m in [MODULES[x] for x in ORDER if x in set(on)] + ([SCMD] if scmd_clients(on) else []):
         c = Ctx(stock, on, opts)
         c.addrs = addrs
         n[m.name] = m.check(c, img, F)
@@ -3230,10 +3367,10 @@ def mutation_caught(stock, on, opts, mname, mut, clean=None):
         first.append(msg)
         raise _Caught()
     try:
-        for m in [mname] + [x for x in ORDER if x in set(on) and x != mname]:
+        for m in [mname] + [x for x in ORDER if x in set(on) and x != mname] + (["s-cmd"] if scmd_clients(on) and mname != "s-cmd" else []):
             c = Ctx(stock, on, opts)
             c.addrs = ma
-            MODULES[m].check(c, mi, F)
+            (SCMD if m == "s-cmd" else MODULES[m]).check(c, mi, F)
         ledger_gate(stock, on, opts, mi, F)
     except _Caught:
         return "caught", first[0]
@@ -3256,6 +3393,8 @@ def run_mutations(stock, on, opts, jobs=0, modules=None):
     in ORDER."""
     clean = compose(stock, on, opts)[0]
     todo = [(stock, list(on), dict(opts or {}), m, mut, clean) for m in ORDER if m in set(on) and (modules is None or m in modules) for mut in MODULES[m].mutations]
+    if scmd_clients(on) and (modules is None or "s-cmd" in modules):
+        todo += [(stock, list(on), dict(opts or {}), "s-cmd", mut, clean) for mut in SCMD.mutations]
     jobs = jobs or min(8, os.cpu_count() or 1)             # (8 at most by default: each worker holds a check's emulators; 16 put the suite at ~38 GB)
     if jobs <= 1 or len(todo) <= 1:
         return [_mut_job(t) for t in todo]
