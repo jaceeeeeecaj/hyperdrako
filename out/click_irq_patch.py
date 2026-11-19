@@ -277,7 +277,8 @@ class _Emu:
         self.now = 0
         self.stub_core = stub_core
         self.stops = {SHIM, 0x2303F000} | EXTRA_STOPS
-        ok_ram = [(sp.STATS + NO_, sp.STATS + FLG + 1), (sp.STATS + 93, sp.STATS + 95), (sp.STATS + 96, sp.STATS + 112), (0x2302E000, 0x23030000)]   # (86..90 ours, 93..94 click-core.relfb, 96..111 click-core, anti-slam)
+        ok_ram = [(sp.STATS + NO_, sp.STATS + FLG + 1), (sp.STATS + 93, sp.STATS + 95), (sp.STATS + 96, sp.STATS + 112), (0x2302E000, 0x23030000),
+                  (sp.STATS + 184, sp.STATS + 190)]   # (86..90 ours, 93..94 click-core.relfb, 96..111 click-core, anti-slam; 184..189 click-core's counters)
 
         def w(uc, acc, addr, size, val, _):
             if addr >= 0x50000000:

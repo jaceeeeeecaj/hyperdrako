@@ -12,6 +12,10 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (diagnostic): with `eager-wake.stats=on` and click-core, `ko1 cfg eagerstat` also shows per button the presses / releases click-core
+  reported, its logical state, the contacts now and the release-fallback byte, the landing window's held presses, pair vetoes and the core's
+  lock: run while a button is stuck, it says whether click-core missed the release or reported it and it was lost after (2026-11-19: left
+  stuck after fast clicks with flicks, the button queue never full). +4 instructions per click report.
 - Mouse: no assembly left in a `--impl c` build of the daily selection. click-core's glue into the stock button engine and the read tick
   (WCLK, WEDG, WDSP, WTSK) is C (fw/features/click_glue.c); where a hook displaced a stock function's first instructions, the C code goes on
   through a generated entry thunk (out/thunk.py: stock's own instructions, literals and calls re-encoded, then a jump behind them; anything else

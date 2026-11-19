@@ -96,7 +96,43 @@ def eagerstat_stats(m):
                 return None
         else:
             return None
-    return eagerstat_decode(pages[0], pages[1])
+    d = eagerstat_decode(pages[0], pages[1])
+    m._xtag = 0
+    for _ in range(4):                                     # page 2: click-core's counters and state (builds with click-core)
+        n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 2))
+        if n[3] == 16 and n[6] == 0x45 and n[7] == 2:
+            d["click"] = clickstat_decode(bytes(n[8:20]))
+            break
+        if n[3] == 1:
+            break
+    return d
+
+
+def clickstat_decode(b):
+    st = {0: "released", 1: "pressed", 2: "vetoed (anti-slam pair)"}
+    con = b[8]
+    side = lambda nc, no: ("PRESSED (NC open, NO closed)" if nc and not no else "released (NC closed, NO open)" if not nc and no
+                           else "mid-travel (both open)" if nc and no else "both closed (?)")
+    return {"press": (b[0], b[2]), "release": (b[1], b[3]), "held": b[4], "veto": b[5], "state": (st.get(b[6], b[6]), st.get(b[7], b[7])),
+            "contacts": (side(con & 1, con >> 1 & 1), side(con >> 2 & 1, con >> 3 & 1)), "fallback": (b[9], b[10]), "edge": b[11] & 15,
+            "busy": b[11] >> 4}
+
+
+def clickstat_text(c):
+    out = []
+    for i, name in enumerate(("left", "right")):
+        diff = (c["press"][i] - c["release"][i]) & 0xFF
+        out.append(f"  {name}: reported {c['press'][i]} presses / {c['release'][i]} releases (u8){'' if diff in (0, 1) else '  <- not one apart'}; "
+                   f"click-core state {c['state'][i]}; contacts now {c['contacts'][i]}; fallback byte {c['fallback'][i]:#04x}")
+    out.append(f"  presses held by the landing window (ticks) {c['held']}, pair vetoes {c['veto']}; core lock {'BUSY (stuck?)' if c['busy'] else 'free'}, edge flag {c['edge']}")
+    for i, name in enumerate(("left", "right")):
+        pressed = c["state"][i] == "pressed"
+        if pressed and c["contacts"][i].startswith("released"):
+            out.append(f"  -> {name}: click-core still holds a press the contacts released: the click core missed the release")
+        elif not pressed and c["press"][i] == c["release"][i]:
+            out.append(f"  -> {name}: click-core reported the release (presses = releases): if the host still shows it held, it was lost after us "
+                       "(button_main, the radio, the receiver)")
+    return out
 
 
 def eagerstat_decode(p0, p1):
@@ -114,6 +150,8 @@ def eagerstat_text(d, d0=None, secs=None):
         arm = ("no channel yet (not armed since power-up)" if ch == 0 else "no free GPIOTE channel (eager-wake disabled itself)" if ch == 0xFF
                else f"channel {ch - 1}, {'ARMED (waiting for the MOTION edge)' if d['armed'] else 'disarmed (moving, or it fired)'}")
         out.append(f"  {arm}; empty reads in a row: {d['idle']}; in flight {d['flight']}, mark {d['mark']}, saved/request {d['saved']}")
+        if d.get("click"):
+            out += clickstat_text(d["click"])
         out.append(f"  click reports that waited for room in the button queue (it was full) since power-up: {d['qwait']}"
                    + ("" if d["qwait"] < 255 else "+") + ("  <- button_main fell behind: before this build those were lost presses / releases" if d["qwait"] else ""))
         c = d

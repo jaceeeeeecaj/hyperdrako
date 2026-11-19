@@ -27,6 +27,17 @@
 #define HOLD 0x40
 #define TPMS ((uint32_t)R8(CK_TPMS))
 
+/* eager-wake.stats=on: click counters (CK_STATS = their STATS address; u8, wrapping): +0/+1 left presses / releases reported, +2/+3 right,
+   +4 presses held back by the landing window (each tick it holds one counts), +5 pair vetoes */
+static inline __attribute__((unused)) void ck_cnt(uint32_t o)
+{
+#if CK_STATS && !defined(MUT_NOCKCNT)
+    R8(CK_STATS + o) = (uint8_t)(R8(CK_STATS + o) + 1);
+#else
+    (void)o;
+#endif
+}
+
 extern void stock_click_report(uint32_t code, uint32_t state, uint32_t button, uint32_t entry);
 
 /* x (only with the pair veto): the veto countdown step | the other button's NC level << 31; computed by the caller on a change only, so the
@@ -54,8 +65,10 @@ __attribute__((noinline, cold, used)) void ck_change(uint32_t b, uint32_t v, uin
             return;
         }
 #else
-        if (h)                                          /* the landing window: a press is not taken now */
+        if (h) {                                        /* the landing window: a press is not taken now */
+            ck_cnt(4);
             return;
+        }
 #endif
     }
 #if AS_PAIR
@@ -69,6 +82,7 @@ __attribute__((noinline, cold, used)) void ck_change(uint32_t b, uint32_t v, uin
         goto pass;
 #endif
     CK(CK_S + b) = 2;                                   /* both at once: a slam, look again in AS_PAIR ms */
+    ck_cnt(5);
     VC(b) = (uint8_t)(TPMS * AS_PAIR
 #ifdef MUT_AS_VTICKS
                       + 1
@@ -122,6 +136,7 @@ pass: __attribute__((unused));
 #endif
 #endif
         CK(CK_S + b) = (uint8_t)v;
+        ck_cnt(2 * b + (v ? 0 : 1));
         CK(CK_INJ) = 1;
         uint32_t prof = R8(CK_PROFILE);
         uintptr_t e = CK_PROFTAB + 7 * prof + 16 * (b + 2);

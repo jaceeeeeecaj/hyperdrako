@@ -1093,8 +1093,16 @@ def ew_skip_check(ctx, img, F):
     return n
 
 
-def ew_stats_model_reader(ram, inten, page):
-    """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own)."""
+def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0)):
+    """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own).
+    ck: click-core is in (page 2: its counters, states, the contacts from pins = (P0 IN, P2 IN), the fallback bytes, edge | lock << 4)."""
+    if page == 2 and ck:
+        c = CKB - sp.STATS
+        p0, p2 = pins
+        P = sp.CK_PINS
+        con = ((p0 >> P[0][1]) & 1) | ((p0 >> P[0][2]) & 1) << 1 | ((p2 >> P[1][1]) & 1) << 2 | ((p2 >> P[1][2]) & 1) << 3
+        d = ram[CK_STATS_OFF:CK_STATS_OFF + 6] + bytes([ram[c + 1], ram[c + 2], con, ram[c - 3], ram[c - 2], (ram[c + 5] | ram[c + 6] << 4) & 0xFF])
+        return 16, bytes([0x45, page]) + d
     if page not in (0, 1):
         return None
     if page == 0:
@@ -1180,7 +1188,7 @@ def ew_stats_check(ctx, img, F):
                 return n
     PKT = 0x23020000                                       # the reader, through the GET 0x96 site (S-CMD)
     for trial in range(40):
-        page = rng.choice((0, 1, 1, 2, 0xFF))
+        page = rng.choice((0, 1, 1, 2, 2, 3, 0xFF))
         ln = rng.choice((14, 14, 14, 13, 15))
         e = pp.Emu(img)
         ram = bytearray(rng.getrandbits(8) for _ in range(192))
@@ -1189,12 +1197,15 @@ def ew_stats_check(ctx, img, F):
         e.uc.mem_write(sp.STATS, bytes(ram))
         e.uc.mem_write(EW_GPIOTE + EW_INTENSET, struct.pack("<I", inten))
         e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, page]) + bytes(56))
+        pins = (rng.getrandbits(32), rng.getrandbits(32))
+        e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", pins[0]))
+        e.uc.mem_write(sp.CK_PINS[1][0] + 0xC, struct.pack("<I", pins[1]))
         squal = []
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (squal.append(1), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))),
                       begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
         e.run(pp.GET_SITE, {"r4": PKT}, limit=20000)
-        want = ew_stats_model_reader(bytes(ram), inten, page) if ln == 14 else None
+        want = ew_stats_model_reader(bytes(ram), inten, page, "click-core" in ctx.on, pins) if ln == 14 else None
         r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
         got = bytes(e.uc.mem_read(PKT + 6, 14))
         n += 1
@@ -1940,7 +1951,7 @@ class ClickCore(Module):
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
                "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
-    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge")
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt")
 
     def modes(self, ctx):
         m = []
@@ -2497,10 +2508,12 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
-CK_C_MUTS = ("filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
+CK_C_MUTS = ("nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
              "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
+CK_CNTCOST = 4                                           # eager-wake.stats=on: the click counter per report (address, ldrb, adds, strb)
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
+CK_STATS_OFF = 184                                       # eager-wake.stats=on with click-core: click counters at STATS + 184..189 (ew_stats.c page 2)
 CK_QFULL_OFF = 95                                        # STATS offset (u8, saturating): click reports that waited for room in it (click-core C)
 BTN_PURGE_SITES = ((0x0E08762A, 0x0E0875BE), (0x0E06A6CA, 0x0E06A69E))   # the two stock producers' "queue full: purge, put again" -> their exit
 AS_C_MUTS = ("release", "lifted", "drop", "veto", "held", "vticks", "silent")
@@ -2523,9 +2536,13 @@ def ck_queue_check(ctx, img, F):
     b = next((x for x, m in enumerate(ClickCore().modes(ctx)) if m in (1, 2)), None)
     if b is None:
         return n
+    stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
+    CS = sp.STATS + CK_STATS_OFF
     for used in (0, 3, 6, 7, 8, 7):
         for qf in (0, 5, 0xFF):
             e = pp.Emu(img)
+            c0 = bytes([0xFF, 3, 7, 9, 0xFE, 4])
+            e.uc.mem_write(CS, c0)
             e.allowed += [(BTN_MSGQ, BTN_MSGQ + 0x28), (sp.STATS, sp.STATS + 192)]
             e.uc.mem_write(BTN_MSGQ + 0xC, struct.pack("<I", 7))
             e.uc.mem_write(BTN_MSGQ + 0x20, struct.pack("<I", used))
@@ -2539,10 +2556,29 @@ def ck_queue_check(ctx, img, F):
             full = used >= 7
             w = ([], 0, min(qf + 1, 0xFF)) if full else ([1], 1, qf)
             got = (calls, e.uc.mem_read(CKB + 1 + b, 1)[0], e.uc.mem_read(sp.STATS + CK_QFULL_OFF, 1)[0])
+            wc = bytearray(c0)
+            if stats and not full:
+                wc[2 * b] = (wc[2 * b] + 1) & 0xFF         # (a press reported: counted once; one that waits is not)
             n += 1
+            if stats and bytes(e.uc.mem_read(CS, 6)) != bytes(wc):
+                F(f"click-core counters after a press (queue {used}/7): {bytes(e.uc.mem_read(CS, 6)).hex()} want {bytes(wc).hex()}")
+                return n
             if got != w or e.faults:
                 F(f"click-core button queue used {used}/7, waits {qf}: report calls {got[0]}, state {got[1]}, waits {got[2]}; want {w} {e.faults[:1]}")
                 return n
+    if stats and "anti-slam" in ctx.on:                    # a press in the landing window: held, counted at +4, no report, state kept
+        e = pp.Emu(img)
+        e.allowed += [(BTN_MSGQ, BTN_MSGQ + 0x28), (sp.STATS, sp.STATS + 192)]
+        e.uc.mem_write(CS, bytes(6))
+        e.uc.mem_write(CKB + 1 + b, b"\x00")
+        e.uc.mem_write(CKB + 8, b"\x01")
+        calls = []
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (calls.append(1), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))),
+                      begin=sp.DISPATCH, end=sp.DISPATCH)
+        e.run(ctx.addrs["WCKH"], {"r0": b, "r1": 1, "r2": 0, "r3": 0})
+        n += 1
+        if bytes(e.uc.mem_read(CS, 6)) != bytes([0, 0, 0, 0, 1, 0]) or calls or e.uc.mem_read(CKB + 1 + b, 1)[0] != 0:
+            F(f"click-core counters, a press in the landing window: {bytes(e.uc.mem_read(CS, 6)).hex()} want 000000000100, reports {calls}")
     return n
 
 
@@ -2566,7 +2602,8 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              CK_RELFB=mod.relfb(ctx), CK_RELFBF=mod.relfbf(ctx), CK_FGUARD=mod.fguard(ctx), CK_FUS0=fb[0], CK_FUS1=fb[1], CK_FUS_ANY=fus is not None,
              CK_PORT0=sp.CK_PINS[0][0], CK_NC0=sp.CK_PINS[0][1], CK_NO0=sp.CK_PINS[0][2], CK_PORT1=sp.CK_PINS[1][0], CK_NC1=sp.CK_PINS[1][1],
              CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX,
-             CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF)
+             CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF,
+             CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0)
     wrap = ck_wrapped(ctx)
     absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
     d.update(CK_WRAP=wrap, CK_MARK=(sp.STATS + EW_EAGER) if "eager-wake" in ctx.on else 0, CK_RSY="btn-resync" in ctx.on, CK_CLG="clicklog" in ctx.on,
@@ -2967,7 +3004,7 @@ class AntiSlam(Module):
                 kinds = [w_ for _, w_, *_ in plain[t][0]]
                 allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
                 if c_core:                                 # (C: no more than the same tick in the assembly build, + the button queue's check per report)
-                    extra, allowed = plain[t][2] - costr[t][2], CK_QGUARD * len(kinds)
+                    extra, allowed = plain[t][2] - costr[t][2], (CK_QGUARD + (CK_CNTCOST if "eager-wake" in ctx.on and ew_stats_on(ctx.opts) else 0)) * len(kinds)
                 n += 1
                 if (extra > allowed) if c_core else not 0 <= extra <= allowed:
                     F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
@@ -3341,10 +3378,14 @@ def scmd_clients(on, opts=None):
 C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c"}
 
 
-def ew_stats_defines():
-    """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's)."""
-    return _cdef(dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
-                      EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF))
+def ew_stats_defines(on=()):
+    """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's; with click-core its counters, states and contacts: page 2)."""
+    d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
+             EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF)
+    if "click-core" in set(on):
+        d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
+                 EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
+    return _cdef(d)
 
 
 def scmd_c_clients(on, opts):
@@ -3363,17 +3404,17 @@ def ew_stats_on(opts):
     return v == "on"
 
 
-def _scmd_blob(cl, addrs, a, broken=None):
+def _scmd_blob(cl, addrs, a, broken=None, on=()):
     """fw/core/s_cmd.c compiled for these clients and linked at a: s_cmd_entry first (the site's target), then the call shim and the dispatcher."""
     import cbuild
     asm_cl = [f for _, _, f in cl if not f.startswith("C:")]
     c_cl = [f[2:] for _, _, f in cl if f.startswith("C:")]
     srcs = [os.path.join(ROOT, "fw", "core", "s_cmd.c")] + [os.path.join(ROOT, "fw", src) for f in c_cl for src in [C_CLIENT_SRC[f]]]
-    key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines()) if c_cl else ())
+    key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines(on)) if c_cl else ())
     if key not in _scmd_cache:
         defines = (["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for f in asm_cl), "S_CMD_C_CLIENTS=" + " ".join(f"Y({f})" for f in c_cl),
                     f"S_CMD_ASM={int(bool(asm_cl))}"]
-                   + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines() if c_cl else []))
+                   + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines(on) if c_cl else []))
         objs = cbuild.compile_c(srcs, defines, [os.path.join(ROOT, "fw", "include")])
         secs = {}
         for ob in objs:
@@ -3451,7 +3492,7 @@ class SCmd(Module):
         cl = scmd_clients(ctx.on, ctx.opts)
         asm_clients = [f for _, _, f in cl if not f.startswith("C:")]
         return ([("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"])] if asm_clients else []) + [   # (the "not mine" exit of readers in assembly only)
-            ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br))]
+            ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br, ctx.on))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old
@@ -3561,7 +3602,8 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)],
+        "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
+                      + ([(CK_STATS_OFF, CK_STATS_OFF + 6)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "anti-slam": [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],
