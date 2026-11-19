@@ -844,7 +844,16 @@ class EagerWake(Module):
     mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick",
                  "noskip", "noskipclr", "nolock")
 
+    @staticmethod
+    def impl(ctx):
+        v = ctx.opts.get("eager-wake.impl", "asm")
+        if v not in ("asm", "c"):
+            raise ValueError("eager-wake.impl: asm | c")
+        return "c" if v == "c" and ew_mode(ctx) != "direct" and "motion-edge" not in ctx.on else "asm"   # (direct and motion-edge: assembly only)
+
     def functions(self, ctx, addrs):
+        if self.impl(ctx) == "c":
+            return ew_c_functions(ctx, addrs)
         br = ctx.broken
         clr = [] if br == "noclr" else ["movs r3, #1", "lsls r3, r1", f"str.w r3, [r2, #{EW_INTENCLR:#x}]"]
         guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
@@ -957,6 +966,37 @@ class EagerWake(Module):
 
     def check(self, ctx, img, F):
         return ew_check(ctx, img, F)
+
+
+def ew_c_functions(ctx, addrs):
+    """eager-wake from fw/features/eager_wake.c: the same entries, RAM, hooks and checks as the assembly version."""
+    br, mode, rq41 = ctx.broken, ew_mode(ctx), ew_rq41(ctx)
+    _ew_ram(ctx.on)
+    kind, v = _ew_idle(ctx)
+    plk = mode == "request" and "plock" in ctx.on
+    skip = mode == "request" and not rq41 and "live-delta" not in ctx.on
+    t, cap_task, cap_cc = (rl.T021, 0x54, 0x554) if rq41 else (sp.REPORT_TIMER, 0x4C, 0x54C)
+    cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
+    d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_SAVED=EW_SAVED, EW_SKIP_OFF=EW_SKIP, EW_NEDGE=EW_NEDGE, EW_NREAD=EW_NREAD,
+             EW_STAT=int("crashlog" in ctx.on), EW_SAMPLE=sp.LAT_SAMPLE + 2, EW_TPMS=sp.AACB_TPMS, EW_IDLE_READS=v if kind == "reads" else 0,
+             EW_IDLE_MS=v if kind != "reads" else 0, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET, EW_INTENCLR=EW_INTENCLR, EW_EVT=EW_EVT,
+             EW_CFG=EW_CFG, EW_CONFIG=cfg, EW_INST=EW_INST, EW_API=EW_API, EW_RT=sp.REPORT_TIMER, EW_MODE_RETIME=int(mode == "retime"),
+             EW_LAYOUT_CC01=int(plk), EW_RQ41=int(rq41), EW_T=t, EW_CAP_TASK=cap_task, EW_CAP_CC=cap_cc, EW_SPACE=EW_SPACE, EW_GUARD=EW_GUARD,
+             EW_LEAD=EW_LEAD, EW_ISPR=EW_ISPR41 if rq41 else EW_ISPR418, EW_ISPR_BIT=EW_BIT41 if rq41 else EW_BIT418, EW_RL_ST=rl.ST, EW_DIV=EW_DIV,
+             EW_SKIP=int(skip))
+    defines = [f"{k}={v:#x}" if isinstance(v, int) and v > 9 else f"{k}={v}" for k, v in d.items()]
+    if br and br not in ("rising", "nowert"):                # (rising: the CONFIG value; nowert: the hook)
+        defines.append(f"MUT_{br.upper()}")
+    names = {"WEWV": ".text.ew_wewv", "WEWA": ".text.ew_wewa", "WEWI": ".text.ew_wewi"}
+    if rq41:
+        names["WERQ"] = ".text.ew_werq"
+    elif ew_retime(ctx):
+        names["WERT"] = ".text.ew_wert"
+    syms = {"ew_next": ext_next(ctx.on, addrs, "gpiote105", "WEWV") | 1, "stock_gpiote_alloc": EW_ALLOC | 1, "stock_isr418": EW_ISR418 | 1,
+            "stock_isr_pm": EW_PM | 1, "stock_isr_exit": EW_INTEXIT | 1, "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1}
+    if not rq41:
+        syms.pop("rlock_wriq")
+    return c_functions(os.path.join("features", "eager_wake.c"), defines, names, syms, addrs)
 
 
 def ew_mode(ctx):
@@ -2898,6 +2938,37 @@ def _scmd_blob(cl, addrs, a, broken=None):
     return links[lk]
 
 
+# ------------------------------------------------------------------------------------------------ C modules (plan/21 section 10)
+_c_cache = {}
+
+
+def c_functions(src, defines, names, symbols, addrs):
+    """A module's C file as placer entries: names = {placer name: section}; each entry is a callable that links the file with its own section at
+    the address the placer offers and every other section at its current address (a placeholder in the first pass: sizes do not depend on where
+    code sits, only branch targets do). symbols = {linker symbol: absolute address} (stock code, other modules' entries)."""
+    import cbuild
+    key = (src, tuple(defines))
+    if key not in _c_cache:
+        objs = cbuild.compile_c([os.path.join(ROOT, "fw", src)], list(defines), [os.path.join(ROOT, "fw", "include")])
+        secs = {k: v for k, v in cbuild.sections(objs[0]).items() if k.startswith(".text.")}
+        missing = set(names.values()) - set(secs)
+        if missing or set(secs) - set(names.values()):
+            raise ValueError(f"{src}: sections {sorted(secs)} do not match the entries {sorted(names.values())}")
+        _c_cache[key] = (objs, {}, secs)
+    objs, links, secs = _c_cache[key]
+    sym = tuple(sorted(symbols.items()))
+
+    def entry(name):
+        def link_at(a):
+            place = {sec: (a if n == name else addrs.get(n, 0x0E0A0000 + 0x400 * i)) for i, (n, sec) in enumerate(sorted(names.items()))}
+            lk = (name, tuple(sorted(place.items())), sym)
+            if lk not in links:
+                links[lk] = cbuild.link(objs, place, dict(symbols))[names[name]]
+            return links[lk]
+        return link_at
+    return [(n, entry(n)) for n in names]
+
+
 class SCmd(Module):
     """Not selectable: the composer adds it when two or more GET 0x96 readers are selected."""
     name, cave = "s-cmd", True
@@ -3074,7 +3145,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

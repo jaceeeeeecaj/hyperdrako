@@ -26,6 +26,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   unchanged). Checked against the legacy chain build on every request length 0..20 with codes and pages (reply, r3..r7, RAM, writes, return);
   the readers' own checks run through it; mutations caught. **Hardware (2026-11-19): manifest, crash record, eagerstat pages and the contact log
   answered through it; the stock reply for the rest.** `ko1 fw flash --fast` measured: 11.6 s against 15.0 s for erase + program + verify.
+- Mouse: eager-wake in C (`fw/features/eager_wake.c`, option `eager-wake.impl=c`; default still the assembly): retime, request on the stock,
+  plock and rlock timer layouts, crashlog's counters; every mutation a `MUT_*` switch. Same checks as the assembly (5 selections: all pass,
+  every mutation caught or n/a). Smaller code (edge 156 vs 180 bytes, read ISR 64 vs 72, per read 72 vs 76) and the same instruction counts on
+  every measured path but the per-read one (+2). The build has a generic C module path (`c_functions`): one placer entry per function.
+- Notes: rlock alone fails on hardware too (user, 2026-11-19): a regression in rlock itself since 2026-11-13; parked.
 - Mouse: plock + eager-wake request + live-delta + crashlog in one build, the locked read without rlock's second timer (plan/21 section 7).
   plock's reader is an S-CMD client; next to plock, eager-wake's counters move to STATS + 140 and the hang catcher's block packs into
   148..175 (both were inside plock's 176..190). **Fix found by the hardware smoke test:** request mode's spacing test assumed the stock timer

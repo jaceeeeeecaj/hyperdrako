@@ -5,6 +5,9 @@
 > clicks, until a power cycle; on the cable it still answers. `rlockstat` afterwards: not locked, 1 hand-over, 0 faults (so it locked once
 > and let go through the stop / restart path, not a fault). Its 2026-11-13 hardware runs were continuous circles only. Cause not found yet:
 > next step is a receiver with `linkstat` to see what the link does at the stall.
+> **2026-11-19 (user): rlock alone also fails** (`--fix-a --fix-b --lod --sds --debounce-fixed --fps-fixed 20k --ce-static --xtal --path --rlock`,
+> irq-level 4, clock 128), so it is rlock itself, a regression from the version that locked on hardware on 2026-11-13. Changed since: the
+> period-tagged corrections (2026-11-14, emulated only, never flashed) and the default lead 92 (2026-11-18). Parked (plan/21 section 7).
 
 **What it is.** The stock mouse reads the sensor from TIMER130, which counts the open-loop FLL16M clock, so the read drifts against the radio slot grid.
 `rlock` moves the read to TIMER021. That timer sits beside the slot timer (TIMER020) and counts the same crystal, so the two cannot drift and no control
