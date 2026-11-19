@@ -596,7 +596,8 @@
       "click-core.right": "fast | safe | stock (default safe)",
       "click-core.relfb": "0..20 ms (default 0 = off; safe buttons only): release a reported press whose two contacts have both been open that long (the top contact did not register on the way back). 4..5 ms is above the slowest measured travel (3 ms)",
       "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons only): the same for a fast press, but only one that reached the bottom contact (a shallow hold between the contacts is a real hold in fast mode); after it, no fast press until a contact closes again",
-      "click-core.fastguard": "on | off (default off; fast buttons only): an interrupt releases a fast press only if the press reached the bottom contact; a slow or shallow press is released by the read-tick filter instead, so a brief touch of the top contact while holding no longer releases it at once"
+      "click-core.fastguard": "on | off (default off; fast buttons only): an interrupt releases a fast press only if the press reached the bottom contact; a slow or shallow press is released by the read-tick filter instead, so a brief touch of the top contact while holding no longer releases it at once",
+      "click-core.deliver": "on (default) | off: re-send a left / right press or release the radio did not take (wireless; C build)"
      },
      "settings": [],
      "commands": [],

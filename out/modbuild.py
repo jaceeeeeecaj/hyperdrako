@@ -1964,7 +1964,8 @@ class ClickCore(Module):
     options = {"click-core.left": "fast | safe | stock (default safe)", "click-core.right": "fast | safe | stock (default safe)",
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
-               "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
+               "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it",
+               "click-core.deliver": "on (default) | off: the button report delivery (C): every regular tick, a left / right state the radio did not get is sent again (wireless)"}
     mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry", "ownmask")
 
     def modes(self, ctx):
@@ -2600,6 +2601,14 @@ def ck_queue_check(ctx, img, F):
     return n
 
 
+def ck_deliver(ctx):
+    """click-core.deliver: on (default) = the button report delivery (click_glue.c report_retry); off = stock's sends only."""
+    v = ctx.opts.get("click-core.deliver", "on")
+    if v not in ("on", "off"):
+        raise ValueError("click-core.deliver: on | off")
+    return v == "on"
+
+
 def ck_want_model(sent, table, prof, states, own_btns):
     """The button mask the host should have (click_glue.c report_retry): the last mask sent, with the bits of the buttons click-core owns taken
     from click-core's state (entry kind 1 = a mouse button, function 1..8 = bit function - 1; state 1 = pressed); no other bit is touched."""
@@ -2622,7 +2631,7 @@ def ck_retry_check(ctx, img, F):
     import random
     import unicorn.arm_const as C
     from unicorn import UC_HOOK_CODE
-    if _impl(ctx, "click-core") != "c" or "WCLK" not in ctx.addrs:
+    if _impl(ctx, "click-core") != "c" or "WCLK" not in ctx.addrs or not ck_deliver(ctx):
         return 0
     stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
     CS = sp.STATS + CK_STATS_OFF
@@ -2698,7 +2707,7 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX,
              CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF,
              CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0,
-             CK_RETRY=1, CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
+             CK_RETRY=int(ck_deliver(ctx)), CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
     wrap = ck_wrapped(ctx)
     absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
     d.update(CK_WRAP=wrap, CK_MARK=(sp.STATS + EW_EAGER) if "eager-wake" in ctx.on else 0, CK_RSY="btn-resync" in ctx.on, CK_CLG="clicklog" in ctx.on,
@@ -3767,7 +3776,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
