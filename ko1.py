@@ -8,6 +8,8 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
   ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
   ko1 install [mouse|dongle|all]    guided update: fetch stock, build + check, back up, flash (the main builds; --dry-run, --yes)
+  ko1 clickwatch                    background click logger (Linux, sudo): every press / release / wheel step as the host sees it, against the
+                                    mouse's own counters (stuck / missed clicks), rolling window, local page http://127.0.0.1:8777, CSV / JSON export
   ko1 restore mouse|dongle [BACKUP] flash a backup back (backups/, default the newest; --list); official firmware: ko1 install --build stock
   ko1 features [build mouse|dongle]  switch ANY patch on/off (--mouse-features=-click,-track, --dongle-features=..., --features-file F): list, resolve, build; install takes the same options
   ko1 e2e    smoke|compare ...      fast host-only end-to-end check of mouse + dongle + PC (about 10 s), and run-to-run comparison
@@ -450,6 +452,11 @@ def cmd_diag(argv):
     if not seen:
         print("no CRDRAKO device (373E:006A / 006B / B06A) found")
     return 0
+
+
+def cmd_clickwatch(argv):
+    import ko1_clickwatch
+    return ko1_clickwatch.main(argv)
 
 
 def cmd_build_exe(argv):
@@ -1538,7 +1545,7 @@ def main(argv=None):
     if cmd == "screen":
         import ko1_screen
         return ko1_screen.main(rest) or 0
-    table = {"patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
+    table = {"clickwatch": cmd_clickwatch, "patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
              "fetch": cmd_fetch, "install": cmd_install, "restore": cmd_restore, "features": cmd_features, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
     if cmd in table:
         return table[cmd](rest)

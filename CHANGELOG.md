@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Tool: `ko1 clickwatch` (Linux, sudo): a background click logger. Every press / release (all buttons), wheel step and the motion around
+  them as the host sees them (evdev), in a rolling window (default 60 min) and a JSON-lines log, compared with the mouse's own counters
+  (eager-wake.stats=on + click-core): STUCK (the host holds a button the mouse says is released), MISSED (presses the mouse reported that
+  never reached the host), RESENT (the mouse re-sent button reports). Local page http://127.0.0.1:8777 (timeline, anomalies, recent clicks,
+  CSV / JSON export); Ctrl-C writes a final export.
 - Mouse (fix, wireless, C click core): stuck buttons and missed clicks during fast flicks. Stock sends the button report (send type 7) from the
   click report function for a press and from button_main for a release and ignores the result; with the radio's transmit queue full of motion
   frames the send fails (returns 6) and the report is gone (a lost release = the button stays down on the host; 2026-11-19: left stuck with

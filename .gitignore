@@ -33,3 +33,4 @@ e2e_results/*
 .pytest_mem.log
 /radio_runs/*/
 /.tools/
+clickwatch_logs/
