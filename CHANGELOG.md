@@ -16,6 +16,10 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   daily selection + live-delta, works with lifts, so eager-wake request + live-delta (no skip) is the build to use.
 - Mouse: `crashlog` with `rlock` (fault catcher only, `crashlog.hang=0`): rlock's GET 0x96 handler passes every request it does not answer to
   crashlog's reader, so `ko1 cfg crash` works on an rlock build. For finding the rlock crash.
+- Composer (plan/21 M0): modules declare their STATS RAM and the hardware they own (timers, IRQ vectors, DPPI channels); compose() derives
+  conflicts from the declarations and refuses two modules editing the same bytes. Images unchanged. `modbuild.py resources` prints the map;
+  `tests/test_resources.py` requires every refused pair to be explained by a declared resource or an edit overlap (all 48 are).
+- Notes: `plan/21-integration-architecture.md` (services, extension points, lifecycle harness, rlock retired, new code in C).
 - Flasher: `ko1 fw flash --fast` (experimental): 0.3 ms per packet instead of 1 ms and shorter bootloader waits; every packet is still
   acknowledged and the whole image verified. Prints the time of erase + program + verify.
 

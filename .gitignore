@@ -32,3 +32,4 @@ e2e_results/*
 .pytest_full.log
 .pytest_mem.log
 /radio_runs/*/
+/.tools/

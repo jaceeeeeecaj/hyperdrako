@@ -274,3 +274,45 @@ work. D1 is independent of the mouse milestones and can run in parallel.
 | Which DPPIC130 channels are free on this core (stock enables 0 and 2, M) and does the allocator hand them out? | M5 | static + the stock allocator's mask |
 | Can the dongle arm the endpoint from interrupt context without the dwc2 thread? | D1 stage 2 | static read of the dwc2 arm path |
 | Where exactly rlock's hand-back broke the link | nothing (rlock retired) | only if its capture route is revived |
+
+---
+
+## 10. Code representation: new code in C, patches as data (decision, 2026-11-19)
+
+**Problem.** Module code today is ARM assembly written as Python string lists (`["ldrb r1, [r0, #138]", "cbz r1, ewqw", ...]`), with
+mutations as `if br == "noevt"` branches inside them. It works and is checked, but a 60-line handler takes an hour to read, register
+allocation is manual, every reuse is copy-paste, and the services of section 4 (dispatchers, schedulers, a phase loop) would be thousands
+of such lines.
+
+**Decision.** New services and features are written in **C**, compiled for the Cortex-M33, and linked against the stock image's
+addresses; assembly stays only for hook trampolines and for a path where the compiled code measurably misses its budget.
+
+* **Precedent (P):** NexMon patches closed Broadcom Wi-Fi firmware this way: patches in C, every function and variable in its own section,
+  a generated linker script that places sections at fixed firmware addresses and gives stock functions as symbols, placement metadata kept in
+  the C source. ([NexMon](https://www.seemoo.tu-darmstadt.de/nexmon/), [cookbook paper](https://ar5iv.labs.arxiv.org/html/1601.07077))
+* **Toolchain:** clang + lld from the `ziglang` PyPI package (0.13.0, pinned), installed into `.tools/` (gitignored): one download, no system
+  toolchain, the same wheel on Linux / Windows / macOS for `ko1`. Flags: `-target thumb-freestanding-eabi -mcpu=cortex_m33 -Os
+  -ffunction-sections -fdata-sections -ffreestanding -fno-builtin -Wall -Werror`. The compiler version goes into the build manifest; the same
+  source must give the same bytes (checked in CI).
+* **Layout:**
+
+```
+fw/
+  stock/         generated: stock.h (functions, RAM variables, constants from out/analysis), periph.h (registers from the
+                 nRF54H20 radio-core SVD), stock.ld (PROVIDE(stock_tick_op = 0x0E07CC84); ...)
+  core/          ext.h (the extension-point ABI: section 4.3), hook.h (HOOK_BL / HOOK_VECTOR / HOOK_WORD macros: each emits a
+                 record into a .hooks section: site, kind, expected old bytes, target symbol)
+  services/      s_read.c, s_edge.c, s_time.c, s_cmd.c ... (one file per service, one header per extension point)
+  features/      eager_wake.c, frame_phase.c ... (clients: only ext points and service APIs, never stock sites directly)
+```
+
+* **Build:** compile each file -> objects -> the composer reads sections and `.hooks` records, places code with the existing placer (caves,
+  tail, the extension region), allocates `.bss` from S-RAM, links with lld and a generated script, then applies hooks exactly as today
+  (old bytes verified). No compiler plugin is needed: hook records are plain data in the object.
+* **Verification does not change:** the Unicorn checks, models, ledger and lifecycle harness run on the linked bytes, as now. Mutations
+  become compile-time switches (`-DMUT_NOEVT`) instead of string edits, and each one builds a real variant.
+* **Migration:** existing assembly modules stay as they are (hardware-proven); a module is rewritten in C only when a milestone touches
+  it (M1 S-CMD, M2 S-EDGE, M3 S-TIME, M4 S-READ are the first). Hot paths are compared instruction for instruction against the assembly
+  version in the ledger before the switch.
+* **Blocked on:** running the compiler in the agent's container needs a permission rule for `.tools/ziglang/ziglang/zig` (the user's
+  call); nothing else.

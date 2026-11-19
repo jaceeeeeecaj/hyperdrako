@@ -2788,6 +2788,80 @@ MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (se
 
 
 # ------------------------------------------------------------------------------------------------ composition
+# ------------------------------------------------------------------------------------------------ resources (plan/21 M0)
+# Every module declares the RAM it keeps (STATS offsets, [lo, hi)) and the hardware it owns. compose() derives conflicts from these and from
+# overlapping edits, instead of a rule per pair. The hand-written refusals stay for semantic rules (needs, behaviour); `resources` prints the map.
+def _ram_decl(ctx):
+    on, crash_hang = ctx.on, ("crashlog" in ctx.on and CrashLog().hang(ctx))
+    o_ = 40 if "rlock" in on else 148                      # (crashlog's hang block: crash_log_patch.set_ram)
+    ew = [(136, 140)] + ([(EW_NEDGE, EW_NREAD + 2)] if "crashlog" in on else [])    # idle / channel, request flag + skip; counters (crashlog's page 6)
+    return {
+        "plock": [(pp.D_H1, pp.D_LEN), (pp.P_EXP, pp.P_SKIP + 1), (pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8), (pp.P_OFF, pp.P_END)],
+        "motion-edge": [(rl.ME_DM, rl.ME_PHI + 2)],
+        "clicklog": [(0, 82)],
+        "click-irq": [(86, 91)],
+        "click-core": [(93, 95), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)],
+        "anti-slam": [(104, 112)],
+        "eager-wake": ew,
+        "probe": [(140, 144)],
+        "live-delta": [(ldp.BASE_OFF, ldp.BASE_OFF + 4)],
+        "rlock": [(rl.BASE, rl.END)],
+        "crashlog": [(o_, o_ + 26), (o_ + 32, o_ + 34)] if crash_hang else [],     # HG..HGC (flags, reason, counts, bins, combo) and HGL; o_ + 28..31 free
+        "pin-poll": [(138, 140)],
+        "eager-busy": [(138, 139)],
+    }
+
+
+def _hw_decl(ctx):
+    on = ctx.on
+    hw = {"rlock": {"TIMER021", "IRQ41", "DPPIC020.ch10"}, "probe": {"TIMER021", "IRQ41"}, "pin-poll": {"TIMER021", "IRQ41"}, "clicklog": {"TIMER021"},
+          "motion-edge": {"TIMER021.CC5"}}
+    if "click-irq" in on:
+        hw["click-irq"] = {"TIMER022", "IRQ42"} if T021_USERS & set(on) else {"TIMER021", "IRQ41"}
+    if "crashlog" in on and CrashLog().hang(ctx):
+        hw["crashlog"] = {"TIMER022", "IRQ42"}
+    if "eager-wake" in on and "rlock" in on and ctx.opts.get("eager-wake.mode") == "request":
+        hw["eager-wake"] = {"TIMER021.CC5"}                # (WEWV's spacing capture; IRQ 41 itself is rlock's, WERQ is chained in front of WRIQ)
+    return hw
+
+
+def resources(stock, on, opts=None):
+    """-> {"ram": [(lo, hi, module)], "hw": {token: [modules]}} for a selection (no build)."""
+    on = [m for m in ORDER if m in set(on)]
+    ctx = Ctx(stock, on, opts)
+    ram = sorted((lo, hi, m) for m, rs in _ram_decl(ctx).items() if m in on for lo, hi in rs)
+    hw = {}
+    for m, toks in _hw_decl(ctx).items():
+        if m in on:
+            for t in toks:
+                hw.setdefault(t, []).append(m)
+    return {"ram": ram, "hw": hw}
+
+
+def derived_conflicts(stock, on, opts=None):
+    """The conflicts that follow from the declarations: [message]. A token owned twice, or two modules' RAM ranges overlapping."""
+    r, out = resources(stock, on, opts), []
+    for t, ms in sorted(r["hw"].items()):
+        if len(ms) > 1:
+            out.append(f"{t} is owned by {' and '.join(ms)}")
+    ram = r["ram"]
+    for i in range(len(ram)):
+        for j in range(i + 1, len(ram)):
+            (a0, a1, ma), (b0, b1, mb) = ram[i], ram[j]
+            if ma != mb and a0 < b1 and b0 < a1:
+                out.append(f"STATS + {max(a0, b0)}..{min(a1, b1) - 1} is RAM of both {ma} and {mb}")
+    return out
+
+
+def edit_overlaps(raw):
+    """Two modules' edits touching the same bytes: [message] (raw = [(address, old, new, module)])."""
+    ev, out = sorted((a, a + len(n), m) for a, _, n, m in raw), []
+    for (a0, a1, ma), (b0, b1, mb) in zip(ev, ev[1:]):
+        if ma != mb and b0 < a1:
+            out.append(f"{ma} and {mb} both edit {b0:#010x}..{min(a1, b1) - 1:#010x}")
+    return out
+
+
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
@@ -2836,6 +2910,9 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("eager-wake's re-time keeps the saved read period in pin-poll's RAM bytes (STATS + 138): select one")
     if "eager-wake" in on and "path" not in on:
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
+    dc = derived_conflicts(stock, on, opts)
+    if dc:
+        raise ValueError("resource conflict: " + "; ".join(dc))
     ctx = Ctx(stock, on, opts)
     cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)]
     def funcs(addrs):
@@ -2862,6 +2939,9 @@ def compose(stock, on, opts=None, broken=None):
         for a, old, new, fn, why, data in E:
             spec_edits += pp.split_edit(cs, "MOD", fn, why, a, old, new, data)
             raw.append((a, old, new, m.name))
+    eo = edit_overlaps(raw)
+    if eo:
+        raise ValueError("edit conflict: " + "; ".join(eo[:4]))
     appended = []
     for m in (MODULES[x] for x in on):
         c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
@@ -3198,7 +3278,7 @@ def parse_opts(s):
 def main(argv=None):
     import ko1_flash
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("show", "spec", "build", "check"))
+    ap.add_argument("cmd", choices=("show", "spec", "build", "check", "resources"))
     ap.add_argument("stock", nargs="?")
     ap.add_argument("patched", nargs="?")
     ap.add_argument("--features", default="")
@@ -3214,6 +3294,17 @@ def main(argv=None):
         return 0
     stock = sp.load_image(a.stock)
     on, opts = [x.strip() for x in a.features.split(",") if x.strip()], parse_opts(a.options)
+    if a.cmd == "resources":                               # plan/21 M0: who owns which RAM and hardware in this selection
+        r = resources(stock, on, opts)
+        print("STATS RAM (offsets):")
+        for lo, hi, m in r["ram"]:
+            print(f"  {lo:3d}..{hi - 1:3d}  {m}")
+        print("hardware:")
+        for t, ms in sorted(r["hw"].items()):
+            print(f"  {t:14s} {', '.join(ms)}")
+        dc = derived_conflicts(stock, on, opts)
+        print("conflicts: " + ("; ".join(dc) if dc else "none"))
+        return 1 if dc else 0
     if a.cmd == "check":
         if a.spec:
             md = json.load(open(a.spec))["modular"]
