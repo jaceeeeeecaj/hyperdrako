@@ -307,7 +307,7 @@ class Plock(Module):
     def functions(self, ctx, addrs):
         b, ld = ctx.broken, self.lead(ctx)
         return [("WRAD", pp.wrad(b)), ("WPER", pp.wper(b, addrs.get("WAPL"))), ("WAPL", pp.wapl_body(b, ld)), ("WGET", pp.wget(addrs.get("WAPL", pp.CAVE), addrs.get("WXTL"), ld,
-                                                                                                                                   addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else None)), ("WXCO", pp.wxco(b)),
+                                                                                                                                   addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on, ctx.opts) else None)), ("WXCO", pp.wxco(b)),
                 ("WXTL", pp.wxtl(addrs.get("WXCO", pp.TAIL_DEFAULT)))]
 
     def hooks(self, ctx, addrs):
@@ -315,7 +315,7 @@ class Plock(Module):
         return [(pp.RADIO_LIT, o(pp.RADIO_LIT, 4), struct.pack("<I", addrs["WRAD"] | 1), "PLOCK:radio_isr_lit", "radio timer interrupt -> WRAD", True),
                 (pp.START_SITE, o(pp.START_SITE, pp.START_END - pp.START_SITE), pp.start_bytes(ctx.broken), "PLOCK:timer_start", "read timer: period on CC1 (SHORTS = COMPARE1_CLEAR), CC0 = CC1 = 1000", False),
                 (pp.SETPER_SITE, o(pp.SETPER_SITE, 4), sp.assemble([f"b.w #{addrs['WPER']:#x}"], pp.SETPER_SITE), "PLOCK:set_period", "set-period body -> WPER", False),
-                ] + ([] if "probe" in ctx.on or scmd_clients(ctx.on) else     # (S-CMD, or the probe module's handler, owns the site)
+                ] + ([] if "probe" in ctx.on or scmd_clients(ctx.on, ctx.opts) else     # (S-CMD, or the probe module's handler, owns the site)
                      [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WGET']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "PLOCK:get96", "GET 0x96 -> WGET (lock commands)", False)])
 
     def check(self, ctx, img, F):
@@ -484,6 +484,9 @@ def _ew_ram(on):
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
 EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
 EW_MARK_GATE = {"read timer interrupt": 4}              # the eager-read mark test in click-core's poll hook, every read (movw, movt, ldrb, cbz)
+EW_STATS_GATE = {"SPI end interrupt": 6, "sample to queue (thread hop)": 6}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
+                                                         # ldrh, adds, strh + the branch); every other row +0 (the eager read's counters are off the ledger's paths)
+EW_SC = 64                                               # eager-wake.stats=on: the per-stage counters at STATS + 64..76 (fw/features/eager_wake.c SC_*; reader ew_stats.c)
 EW_EAGER = 91                                            # STATS offset: 1 while an eager read runs (request: around its tick-op call; retime: the moved read, until
                                                          # click-core's poll hook takes it): click-core's filters count regular reads only (plan/22 section 2.1)
 
@@ -860,9 +863,11 @@ class EagerWake(Module):
                "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own "
                                   "interrupt, which does one extra read (no grid move; with rlock: rlock's own read interrupt, IRQ 41, and live-delta is required) | direct: the old tick-op call from the GPIO interrupt (hangs the mouse; "
-                                  "diagnosis only, needs --irq-level 4)"}
+                                  "diagnosis only, needs --irq-level 4)",
+               "eager-wake.stats": "on: per-stage counters (MOTION edges, requests, eager reads run, bursts started, eager decodes and those with motion, "
+                                   "regular decodes, merged requests), read by `ko1 cfg eagerstat` without crashlog; C only (eager-wake.impl=c); off (default)"}
     mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick",
-                 "noskip", "noskipclr", "nolock", "nomark")
+                 "noskip", "noskipclr", "nolock", "nomark", "nosc", "noflight")
 
     @staticmethod
     def impl(ctx):
@@ -872,6 +877,8 @@ class EagerWake(Module):
         return "c" if v == "c" and ew_mode(ctx) != "direct" and "motion-edge" not in ctx.on else "asm"   # (direct and motion-edge: assembly only)
 
     def functions(self, ctx, addrs):
+        if ew_stats_on(ctx.opts) and self.impl(ctx) != "c":
+            raise ValueError("eager-wake.stats=on is C only: add eager-wake.impl=c (--impl c), mode retime or request")
         if self.impl(ctx) == "c":
             return ew_c_functions(ctx, addrs)
         br = ctx.broken
@@ -991,7 +998,155 @@ class EagerWake(Module):
         return v418 + [(e105, ctx.old(e105, 4), struct.pack("<I", addrs["WEWV"] | 1), "EAGER:swisr105", "software ISR entry 105 (GPIOTE130): the MOTION edge wrapper, then the stock shim", True)]
 
     def check(self, ctx, img, F):
-        return ew_check(ctx, img, F)
+        n = ew_check(ctx, img, F)
+        if ew_stats_on(ctx.opts):
+            n = (n or 0) + ew_stats_check(ctx, img, F)
+        return n
+
+
+def ew_stats_model_reader(ram, inten, page):
+    """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own)."""
+    if page not in (0, 1):
+        return None
+    if page == 0:
+        d = bytes([ram[EW_IDLE], ram[EW_CH]]) + ram[EW_NEDGE:EW_NEDGE + 4] + ram[EW_SC:EW_SC + 6]
+    else:
+        ch = (ram[EW_CH] - 1) & 0xFFFFFFFF
+        d = ram[EW_SC + 6:EW_SC + 13] + bytes([(inten >> ch) & 1 if ch < 8 else 0]) + ram[EW_SAVED:EW_SAVED + 2] + bytes([ram[EW_EAGER], 0])
+    return 16, bytes([0x45, page]) + d
+
+
+def ew_stats_check(ctx, img, F):
+    """eager-wake.stats=on on the real code: the decode counters in WEWI (in flight -> an eager decode, with or without motion, the flag cleared; else a
+    regular one), the eager read's counters in WERT (request: run, burst started = click-core's poll took the mark inside the tick op, merged;
+    retime: the moved read), and the reader through S-CMD against ew_stats_model_reader."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    rng = random.Random(0x5C)
+    n = 0
+    SC = sp.STATS + EW_SC
+
+    def cnt(e):
+        return list(struct.unpack("<6H", e.uc.mem_read(SC, 12))) + [e.uc.mem_read(SC + 12, 1)[0]]
+
+    def setc(e, c):
+        e.uc.mem_write(SC, struct.pack("<6H", *c[:6]) + bytes([c[6]]))
+    for trial in range(60):                                # WEWI
+        e = pp.Emu(img)
+        c0 = [rng.choice((0, 1, 0xFFFF, rng.getrandbits(16))) for _ in range(6)] + [rng.choice((0, 1))]
+        word = rng.choice((0, 0, 1, 0x10000, rng.getrandbits(32)))
+        setc(e, c0)
+        e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+        e.uc.mem_write(sp.STATS + EW_IDLE, bytes([0xFF, 0xFF]))       # (no arming: this check is the counters only)
+        e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+        e.run(ctx.addrs["WEWI"], {})
+        w = list(c0)
+        if c0[6]:
+            w[2] = (w[2] + 1) & 0xFFFF
+            w[3] = (w[3] + (1 if word else 0)) & 0xFFFF
+            w[6] = 0
+        else:
+            w[4] = (w[4] + 1) & 0xFFFF
+        n += 1
+        if cnt(e) != w or e.faults:
+            F(f"eager-wake.stats WEWI in flight {c0[6]} motion {bool(word)}: counters {cnt(e)} want {w} {e.faults[:1]}")
+            return n
+    mode = ew_mode(ctx)
+    if mode == "request" and not ew_rq41(ctx):
+        TICK = 0x23021101
+        for trial in range(60):
+            evt, burst = rng.choice((0, 1)), rng.choice((0, 1))
+            e = pp.Emu(img)
+            c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
+            setc(e, c0)
+            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
+            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
+            e.uc.mem_write(sp.STATS + EW_SAVED, bytes([1, 0]))
+            e.uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
+            e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
+            e.uc.mem_write(EW_DIV, b"\x02")
+            e.uc.mem_write(TICK - 1, b"\x70\x47")
+            e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
+            e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200))
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.mem_write(sp.STATS + EW_EAGER, b"\x00") if burst else None, begin=TICK - 1, end=TICK - 1)
+            for a_ in (EW_PM, EW_INTEXIT):
+                e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=EW_ISR418, end=EW_ISR418)
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=0x2303F000, end=0x2303F000)
+            try:
+                e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
+                e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
+                e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
+            except Exception as x:  # noqa: BLE001
+                F(f"eager-wake.stats WERT: fault {x}")
+                return n
+            w = list(c0)
+            if evt:
+                w[5] = (w[5] + 1) & 0xFFFF
+            else:
+                w[0] = (w[0] + 1) & 0xFFFF
+                if not ew_mark(ctx) or burst:
+                    w[6] = 1
+                    if ew_mark(ctx):
+                        w[1] = (w[1] + 1) & 0xFFFF
+            n += 1
+            if cnt(e) != w:
+                F(f"eager-wake.stats WERT request event {evt} burst {burst}: counters {cnt(e)} want {w}")
+                return n
+    elif ew_retime(ctx):
+        for saved in (0, 115, 0, 900):
+            e = pp.Emu(img)
+            c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
+            setc(e, c0)
+            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
+            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
+            e.uc.mem_write(sp.STATS + EW_SAVED, struct.pack("<H", saved))
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=EW_ISR418, end=EW_ISR418)
+            e.uc.reg_write(C.UC_ARM_REG_LR, 0xFFFFFFF9)
+            e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
+            e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=200)
+            w = list(c0)
+            if saved:
+                w[0] = (w[0] + 1) & 0xFFFF
+                w[6] = 1
+            n += 1
+            if cnt(e) != w:
+                F(f"eager-wake.stats WERT retime saved {saved}: counters {cnt(e)} want {w}")
+                return n
+    PKT = 0x23020000                                       # the reader, through the GET 0x96 site (S-CMD)
+    for trial in range(40):
+        page = rng.choice((0, 1, 1, 2, 0xFF))
+        ln = rng.choice((14, 14, 14, 13, 15))
+        e = pp.Emu(img)
+        ram = bytearray(rng.getrandbits(8) for _ in range(192))
+        ram[EW_CH] = rng.choice((0, 1, 4, 8, 9, 0xFF))
+        inten = rng.getrandbits(8)
+        e.uc.mem_write(sp.STATS, bytes(ram))
+        e.uc.mem_write(EW_GPIOTE + EW_INTENSET, struct.pack("<I", inten))
+        e.uc.mem_write(PKT, bytes([0, 0, 0, ln, 1, 0x96, 0, page]) + bytes(56))
+        squal = []
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (squal.append(1), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))),
+                      begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
+        e.run(pp.GET_SITE, {"r4": PKT}, limit=20000)
+        want = ew_stats_model_reader(bytes(ram), inten, page) if ln == 14 else None
+        r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
+        got = bytes(e.uc.mem_read(PKT + 6, 14))
+        n += 1
+        if want is None:
+            if not squal and ln == 14:
+                F(f"eager-wake.stats reader: length {ln} page {page}: answered (r3 {r3}), want the stock reply")
+                return n
+        elif r3 != want[0] or got != want[1] or squal or e.faults or e.stray:
+            F(f"eager-wake.stats reader page {page}: r3 {r3} {got.hex()} want {want[0]} {want[1].hex()} {e.faults[:1]} {e.stray[:1]}")
+            return n
+    return n
+
+
+def asm_opts_of(opts):
+    """The same selection in assembly (the C cost reference): no `.impl`, no C-only diagnostics."""
+    return {k: v for k, v in (opts or {}).items() if not k.endswith(".impl") and k != "eager-wake.stats"}
 
 
 def _impl(ctx, mod):
@@ -1018,7 +1173,7 @@ def ew_c_functions(ctx, addrs):
     t, cap_task, cap_cc = (rl.T021, 0x54, 0x554) if rq41 else (sp.REPORT_TIMER, 0x4C, 0x54C)
     cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
     d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_SAVED=EW_SAVED, EW_SKIP_OFF=EW_SKIP, EW_NEDGE=EW_NEDGE, EW_NREAD=EW_NREAD,
-             EW_STAT=int("crashlog" in ctx.on), EW_SAMPLE=sp.LAT_SAMPLE + 2, EW_TPMS=sp.AACB_TPMS, EW_IDLE_READS=v if kind == "reads" else 0,
+             EW_STAT=int("crashlog" in ctx.on or ew_stats_on(ctx.opts)), EW_SC=EW_SC if ew_stats_on(ctx.opts) else 0, EW_SAMPLE=sp.LAT_SAMPLE + 2, EW_TPMS=sp.AACB_TPMS, EW_IDLE_READS=v if kind == "reads" else 0,
              EW_IDLE_MS=v if kind != "reads" else 0, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET, EW_INTENCLR=EW_INTENCLR, EW_EVT=EW_EVT,
              EW_CFG=EW_CFG, EW_CONFIG=cfg, EW_INST=EW_INST, EW_API=EW_API, EW_RT=sp.REPORT_TIMER, EW_MODE_RETIME=int(mode == "retime"),
              EW_LAYOUT_CC01=int(plk), EW_RQ41=int(rq41), EW_T=t, EW_CAP_TASK=cap_task, EW_CAP_CC=cap_cc, EW_SPACE=EW_SPACE, EW_GUARD=EW_GUARD,
@@ -1169,7 +1324,7 @@ def ew_check(ctx, img, F):
                                           begin=rl.T021 + 0x54, end=rl.T021 + 0x57)
                         caps = [count, count2]
                         e.count = lambda caps=caps: caps.pop(0) if len(caps) > 1 else caps[0]
-                        stat = "crashlog" in ctx.on
+                        stat = "crashlog" in ctx.on or ew_stats_on(ctx.opts)
                         if stat:
                             e.allowed.append((sp.STATS + EW_NEDGE, sp.STATS + EW_NREAD + 2))
                         c_in = (rng.getrandbits(16), rng.getrandbits(16))
@@ -1630,13 +1785,13 @@ class Rlock(Module):
 
     def functions(self, ctx, addrs):
         me = (EW_CH, EW_GPIOTE, EW_INTENCLR, _me_mut(ctx), EW_IDLE, ME_P0IN, EW_INTENSET) if "motion-edge" in ctx.on else None
-        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else
+        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on, ctx.opts) else
                addrs.get("WCRR", sp.EXT) if "crashlog" in ctx.on else None)    # (S-CMD dispatch; legacy: crashlog's reader behind WRGT's stock path)
         return rl.functions(addrs, ctx.broken, self.lead(ctx), self.diag(ctx), me, nxt)
 
     def hooks(self, ctx, addrs):
         H = rl.hooks(ctx.old, addrs)
-        if scmd_clients(ctx.on):                           # (S-CMD owns the GET 0x96 site)
+        if scmd_clients(ctx.on, ctx.opts):                           # (S-CMD owns the GET 0x96 site)
             H = [h for h in H if h[3] != "RLOCK:get96"]
         if "eager-wake" in ctx.on and ew_rq41(ctx) and ctx.peer != ("eager-wake", "nowert"):
             H = [(a, o, struct.pack("<I", addrs["WERQ"] | 1), f, "vector 41 (TIMER021) -> WERQ (eager-wake's extra read), then WRIQ: the locked read", d)
@@ -2652,7 +2807,7 @@ class AntiSlam(Module):
         # and the C core must cost no more than that on every tick (plan/22: compiled code gets absolute budgets; it can be cheaper than the
         # assembly without anti-slam, which makes a relative +0 meaningless)
         c_core = _impl(ctx, "click-core") == "c"
-        cost_img = compose(ctx.stock, sorted(ctx.on), {k: v for k, v in ctx.opts.items() if not k.endswith(".impl")})[0] if c_core else None
+        cost_img = compose(ctx.stock, sorted(ctx.on), asm_opts_of(ctx.opts))[0] if c_core else None
         n = 0
 
         def pins_of(rng, ticks, solo):
@@ -2969,12 +3124,12 @@ class ClickLog(Module):
     mutations = clg.BROKEN
 
     def functions(self, ctx, addrs):
-        nxt = addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else None
+        nxt = addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on, ctx.opts) else None
         return [("WCLG", clg.wclg(ctx.broken)), ("WCLR", clg.wclr(ctx.broken, nxt))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old
-        if "crashlog" in ctx.on or scmd_clients(ctx.on):   # (S-CMD, or legacy: crashlog's reader owns the site and hands every other length on to WCLR)
+        if "crashlog" in ctx.on or scmd_clients(ctx.on, ctx.opts):   # (S-CMD, or legacy: crashlog's reader owns the site and hands every other length on to WCLR)
             return []
         stock = sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE)
         if o(pp.GET_SITE, 4) != stock:
@@ -3012,7 +3167,7 @@ class CrashLog(Module):
 
     def functions(self, ctx, addrs):
         self.ram(ctx)
-        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on) else
+        nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on, ctx.opts) else
                addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None)
         F = [("WFLT", crl.wflt(ctx.broken)), ("WCRR", crl.wcrr(nxt, ctx.broken, ew="eager-wake" in ctx.on))]
         if self.hang(ctx):
@@ -3024,7 +3179,7 @@ class CrashLog(Module):
         o = ctx.old
         if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
             sys.exit("crashlog: the GET 0x96 site is not stock")
-        get = [] if ("rlock" in ctx.on or scmd_clients(ctx.on)) else [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
+        get = [] if ("rlock" in ctx.on or scmd_clients(ctx.on, ctx.opts)) else [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['WCRR']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE),
                                                "CRASHLOG:get96", "GET 0x96 -> WCRR (length 12: the crash record; else clicklog's reader or the stock reply)", False)]
         return crl.hooks(o, addrs) + get \
             + (crl.hang_hooks(o, addrs) if self.hang(ctx) else [])
@@ -3049,31 +3204,64 @@ def _via_scmd(ctx, reader):
     """A GET 0x96 reader's addresses for its own check: with S-CMD owning the site, the reader is checked through the dispatcher (its requests answered
     as before, every other one the stock reply), so the check is the same as for the reader alone."""
     a = dict(ctx.addrs)
-    if scmd_clients(ctx.on):
+    if scmd_clients(ctx.on, ctx.opts):
         a[reader + "_CODE"], a[reader] = a[reader], a["SCMD"]
     return a
 
 
-def scmd_clients(on):
+def scmd_clients(on, opts=None):
     """-> [(priority, module, reader)] when S-CMD owns the site in this selection, else []."""
     cl = sorted((p, m, f) for m, f, p in SCMD_CLIENTS if m in set(on))
-    return cl if SCMD_DISPATCH and len(cl) >= 2 else []
+    cc = scmd_c_clients(on, opts)
+    return cl + [(p, m, "C:" + f) for p, m, f, _ in cc] if SCMD_DISPATCH and (len(cl) >= 2 or cc) else []
+
+
+C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c"}
+
+
+def ew_stats_defines():
+    """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's)."""
+    return _cdef(dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
+                      EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER))
+
+
+def scmd_c_clients(on, opts):
+    """C clients (fw/features/*.c, `int f(uint8_t *pkt)`: reply length or -1), linked into S-CMD's blob: [(priority, module, function, source)].
+    A C client has no legacy chain: S-CMD always owns the site when one is selected."""
+    out = []
+    if "eager-wake" in set(on) and ew_stats_on(opts):
+        out.append((40, "eager-wake", "ew_stats_get", "features/ew_stats.c"))
+    return out
+
+
+def ew_stats_on(opts):
+    v = (opts or {}).get("eager-wake.stats", "off")
+    if v not in ("on", "off"):
+        raise ValueError("eager-wake.stats: on | off")
+    return v == "on"
 
 
 def _scmd_blob(cl, addrs, a, broken=None):
     """fw/core/s_cmd.c compiled for these clients and linked at a: s_cmd_entry first (the site's target), then the call shim and the dispatcher."""
     import cbuild
-    key = (tuple(f for _, _, f in cl), broken)
+    asm_cl = [f for _, _, f in cl if not f.startswith("C:")]
+    c_cl = [f[2:] for _, _, f in cl if f.startswith("C:")]
+    srcs = [os.path.join(ROOT, "fw", "core", "s_cmd.c")] + [os.path.join(ROOT, "fw", src) for f in c_cl for src in [C_CLIENT_SRC[f]]]
+    key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines()) if c_cl else ())
     if key not in _scmd_cache:
-        defines = ["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for _, _, f in cl)] + ([f"MUT_{broken.upper()}"] if broken else [])
-        objs = cbuild.compile_c([os.path.join(ROOT, "fw", "core", "s_cmd.c")], defines, [os.path.join(ROOT, "fw", "include")])
-        secs = cbuild.sections(objs[0])
-        order = [x for x in (".text.s_cmd_entry", ".text.s_cmd_call", ".text.s_cmd_get96") if x in secs]
+        defines = (["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for f in asm_cl), "S_CMD_C_CLIENTS=" + " ".join(f"Y({f})" for f in c_cl)]
+                   + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines() if c_cl else []))
+        objs = cbuild.compile_c(srcs, defines, [os.path.join(ROOT, "fw", "include")])
+        secs = {}
+        for ob in objs:
+            secs.update(cbuild.sections(ob))
+        order = [x for x in (".text.s_cmd_entry", ".text.s_cmd_call", ".text.s_cmd_get96") + tuple(f".text.{f}" for f in c_cl) + tuple(
+            sorted(k for k in secs if k.startswith((".text.", ".rodata.")) and k[6:] not in ("s_cmd_entry", "s_cmd_call", "s_cmd_get96") and k[6:] not in c_cl)) if x in secs]
         if set(secs) - set(order):
             raise ValueError(f"s_cmd.c: unexpected sections {sorted(set(secs) - set(order))}")
         _scmd_cache[key] = (objs, secs, order, {})
     objs, secs, order, links = _scmd_cache[key]
-    syms = {f"client_{f}": addrs.get(f, sp.EXT) | 1 for _, _, f in cl}
+    syms = {f"client_{f}": addrs.get(f, sp.EXT) | 1 for f in asm_cl}
     syms.update(stock_squal_post=sp.SQUAL_POST | 1, stock_squal_byte=sp.SQUAL_BYTE)
     lk = (a, tuple(sorted(syms.items())))
     if lk not in links:
@@ -3133,7 +3321,7 @@ class SCmd(Module):
     mutations = SCMD_MUTATIONS
 
     def functions(self, ctx, addrs):
-        cl = scmd_clients(ctx.on)
+        cl = scmd_clients(ctx.on, ctx.opts)
         return [("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"]), ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br))]
 
     def hooks(self, ctx, addrs):
@@ -3157,15 +3345,15 @@ def scmd_check(ctx, img, F):
     import random
     import unicorn.arm_const as C
     from unicorn import UC_HOOK_CODE
-    clients = scmd_clients(ctx.on)
+    clients = scmd_clients(ctx.on, ctx.opts)
     old = SCMD_DISPATCH
     SCMD_DISPATCH = False
     try:
         refs = [compose(ctx.stock, sorted(ctx.on), ctx.opts)[0]]          # the legacy chain, where one existed (crashlog + clicklog, rlock + crashlog)
     except ValueError:                                                    # none (plock + crashlog): each reader built alone; the first that answers
-        readers = [m for _, m, _ in clients]                              # a request alone is the reference for it, else the stock reply
+        readers = [m for _, m, f in clients if not f.startswith("C:")]    # a request alone is the reference for it, else the stock reply
         refs = []
-        for _, m, _ in clients:
+        for m in readers:
             keep = [x for x in ctx.on if x == m or x not in readers]
             refs.append(compose(ctx.stock, keep, {k: v for k, v in ctx.opts.items() if k.split(".")[0] in keep})[0])
     finally:
@@ -3203,7 +3391,10 @@ def scmd_check(ctx, img, F):
                 calls, bool(stop), e.faults[:1], e.uc.reg_read(C.UC_ARM_REG_SP))
     n = 0
     cases = [(ln, code, page) for ln in range(0, 21) for code, page in ((0, 0), (1, 0), (0xFA, 0), (0xDE, 0), (0x94, 0), (0xFF, 0), (6, 2), (7, 3), (5, 5))]
+    c_lens = {14} if scmd_c_clients(ctx.on, ctx.opts) else set()        # (a C client's own requests: its module's check; no legacy chain had them)
     for ln, code, page in cases:
+        if ln in c_lens:
+            continue
         a = run(img, ln, code, page)
         rs = [run(r_, ln, code, page) for r_ in refs]
         b = next((r_ for r_ in rs if r_[4] != ["squal"]), rs[0])     # (the first reference that answers without the stock reply)
@@ -3229,7 +3420,7 @@ def _ram_decl(ctx):
     on, crash_hang = ctx.on, ("crashlog" in ctx.on and CrashLog().hang(ctx))
     o_ = 40 if "rlock" in on else 148                      # (crashlog's hang block: crash_log_patch.set_ram)
     c_ = _ew_ram(on)
-    ew = [(136, 140)] + ([(c_, c_ + 4)] if "crashlog" in on else []) + ([(EW_EAGER, EW_EAGER + 1)] if "click-core" in on else [])    # + the eager-read mark
+    ew = [(136, 140)] + ([(c_, c_ + 4)] if "crashlog" in on or ew_stats_on(ctx.opts) else []) + ([(EW_SC, EW_SC + 13)] if ew_stats_on(ctx.opts) else []) + ([(EW_EAGER, EW_EAGER + 1)] if "click-core" in on else [])    # + the eager-read mark
     return {
         "plock": [(pp.D_H1, pp.D_LEN), (pp.P_EXP, pp.P_SKIP + 1), (pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8), (pp.P_OFF, pp.P_END)],
         "motion-edge": [(rl.ME_DM, rl.ME_PHI + 2)],
@@ -3302,7 +3493,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -3353,7 +3544,7 @@ def compose(stock, on, opts=None, broken=None):
     if dc:
         raise ValueError("resource conflict: " + "; ".join(dc))
     ctx = Ctx(stock, on, opts)
-    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)] + ([SCMD] if scmd_clients(on) else [])
+    cave_mods = [MODULES[m] for m in on if MODULES[m].cave_for(on)] + ([SCMD] if scmd_clients(on, opts) else [])
     def funcs(addrs):
         out = []
         for m in cave_mods:
@@ -3365,7 +3556,7 @@ def compose(stock, on, opts=None, broken=None):
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     spec_edits, raw = [], []
-    for m in [MODULES[x] for x in on] + ([SCMD] if scmd_clients(on) else []):
+    for m in [MODULES[x] for x in on] + ([SCMD] if scmd_clients(on, opts) else []):
         c = Ctx(stock, on, opts, broken[1] if broken and broken[0] == m.name else None, broken)
         c.addrs = addrs
         se = m.spec_edits(c)
@@ -3484,9 +3675,25 @@ def ledger_gate(stock, on, opts, img, F):
     import hotpath_ledger as hl
     import tempfile
     import ko1_flash
+    if "eager-wake" in on and ew_stats_on(opts):           # the diagnostic counters: their own gate against stats off; every other gate on that build
+        o2 = dict(opts, **{"eager-wake.stats": "off"})
+        noimg = compose(stock, on, o2)[0]
+        with tempfile.TemporaryDirectory() as t:
+            p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
+            ko1_flash.write_hex(p, IMAGE_BASE, img)
+            ko1_flash.write_hex(q, IMAGE_BASE, noimg)
+            rows, nos = hl.mouse_rows(p), hl.mouse_rows(q)
+        for k in rows:
+            d, dp = rows[k]["total"] - nos[k]["total"], rows[k].get("periph", 0) - nos[k].get("periph", 0)
+            if rows[k].get("missing") or rows[k].get("fault") or rows[k].get("hit_limit"):
+                F(f"ledger row {k!r}: {rows[k].get('missing')} {rows[k].get('fault')}")
+            if d > EW_STATS_GATE.get(k, 0) or dp != 0:
+                F(f"eager-wake.stats: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against stats off (gate {EW_STATS_GATE.get(k, 0)})")
+        _, st = ledger_gate(stock, on, o2, noimg, F)
+        return rows, st
     c_mods = sorted(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
     if c_mods:                                             # (plan/22) C: no costlier than the same selection in assembly on every row, the same peripheral
-        asm_opts = {k: v for k, v in opts.items() if not k.endswith(".impl")}      # accesses; the relative gates describe the design budget and run on that
+        asm_opts = asm_opts_of(opts)      # accesses; the relative gates describe the design budget and run on that
         asm_img = compose(stock, on, asm_opts)[0]                                   # assembly build
         with tempfile.TemporaryDirectory() as t:
             p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
@@ -3655,7 +3862,7 @@ def check(stock, img, on, opts, F, addrs=None, verbose=True, broken=None):
             F("image differs from the composer's build of this selection")
             return
     n = {}
-    for m in [MODULES[x] for x in ORDER if x in set(on)] + ([SCMD] if scmd_clients(on) else []):
+    for m in [MODULES[x] for x in ORDER if x in set(on)] + ([SCMD] if scmd_clients(on, opts) else []):
         c = Ctx(stock, on, opts)
         c.addrs = addrs
         n[m.name] = m.check(c, img, F)
@@ -3688,7 +3895,7 @@ def mutation_caught(stock, on, opts, mname, mut, clean=None):
         first.append(msg)
         raise _Caught()
     try:
-        for m in [mname] + [x for x in ORDER if x in set(on) and x != mname] + (["s-cmd"] if scmd_clients(on) and mname != "s-cmd" else []):
+        for m in [mname] + [x for x in ORDER if x in set(on) and x != mname] + (["s-cmd"] if scmd_clients(on, opts) and mname != "s-cmd" else []):
             c = Ctx(stock, on, opts)
             c.addrs = ma
             (SCMD if m == "s-cmd" else MODULES[m]).check(c, mi, F)
@@ -3714,7 +3921,7 @@ def run_mutations(stock, on, opts, jobs=0, modules=None):
     in ORDER."""
     clean = compose(stock, on, opts)[0]
     todo = [(stock, list(on), dict(opts or {}), m, mut, clean) for m in ORDER if m in set(on) and (modules is None or m in modules) for mut in MODULES[m].mutations]
-    if scmd_clients(on) and (modules is None or "s-cmd" in modules):
+    if scmd_clients(on, opts) and (modules is None or "s-cmd" in modules):
         todo += [(stock, list(on), dict(opts or {}), "s-cmd", mut, clean) for mut in SCMD.mutations]
     jobs = jobs or min(8, os.cpu_count() or 1)             # (8 at most by default: each worker holds a check's emulators; 16 put the suite at ~38 GB)
     if jobs <= 1 or len(todo) <= 1:

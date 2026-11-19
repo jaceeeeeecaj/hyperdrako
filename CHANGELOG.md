@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (diagnostic): `eager-wake.stats=on` (C only, `--impl c`): per-stage counters for eager reads (MOTION edges handled, requests, eager
+  reads run, SPI bursts they started, their decodes and those with motion, regular decodes, requests merged into a regular read), read by
+  `ko1 cfg eagerstat` without crashlog, which names the first stage that loses reads. The reader is the first C client of S-CMD
+  (fw/features/ew_stats.c, GET 0x96 length 14, reply 'E'): S-CMD now owns the site whenever a C client is selected. Cost: +6 instructions per
+  decode (its own ledger gate against stats off), every other row +0. New mutations `nosc`, `noflight`; S-CMD's mutations cover the C client.
+  plan/22 section 6 step 1: to find why request mode does nothing on wireless.
 - Mouse (fix): eager-wake with click-core: the click filters count read ticks, and an eager read (request) or a moved read (retime) is not a
   regular tick, so it shortened the fast press / release filters and the release fallback ("retime with C seems to skip filtering"). The
   eager read now sets a mark (STATS+91) around the tick op (retime: on the moved read) and click-core's poll skips that read. asm and C;

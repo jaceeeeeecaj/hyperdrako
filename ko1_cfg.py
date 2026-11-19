@@ -79,6 +79,66 @@ def open_device(via, node=None):
 
 
 # -------------------------------------------------------------------- protocol
+EW_STATS_KEYS = ("edges", "requests", "run", "bursts", "decodes", "motion", "regular", "merged")
+
+
+def eagerstat_stats(m):
+    """eager-wake.stats=on (GET 0x96 length 14, reply 'E'): the counters, or None when the build has no such reader."""
+    pages = []
+    for page in (0, 1):
+        m._xtag = 0
+        for _ in range(4):
+            n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, page))
+            if n[3] == 16 and n[6] == 0x45 and n[7] == page:
+                pages.append(bytes(n[8:20]))
+                break
+            if n[3] == 1:
+                return None
+        else:
+            return None
+    return eagerstat_decode(pages[0], pages[1])
+
+
+def eagerstat_decode(p0, p1):
+    u = lambda b, i: b[i] | b[i + 1] << 8
+    d = {"idle": p0[0], "ch": p0[1], "edges": u(p0, 2), "requests": u(p0, 4), "run": u(p0, 6), "bursts": u(p0, 8), "decodes": u(p0, 10),
+         "motion": u(p1, 0), "regular": u(p1, 2), "merged": u(p1, 4), "flight": p1[6], "armed": p1[7], "saved": u(p1, 8), "mark": p1[10]}
+    return d
+
+
+def eagerstat_text(d, d0=None, secs=None):
+    """Lines for `ko1 cfg eagerstat` on a stats build: the state, then the counters (since power-up, or the change since d0 over secs)."""
+    ch = d["ch"]
+    out = []
+    if d0 is None:
+        arm = ("no channel yet (not armed since power-up)" if ch == 0 else "no free GPIOTE channel (eager-wake disabled itself)" if ch == 0xFF
+               else f"channel {ch - 1}, {'ARMED (waiting for the MOTION edge)' if d['armed'] else 'disarmed (moving, or it fired)'}")
+        out.append(f"  {arm}; empty reads in a row: {d['idle']}; in flight {d['flight']}, mark {d['mark']}, saved/request {d['saved']}")
+        c = d
+        out.append("  since power-up (u16, wrapping):")
+    else:
+        c = {k: (d[k] - d0[k]) & 0xFFFF for k in EW_STATS_KEYS}
+        out.append(f"  over {secs:g} s:")
+    out.append(f"    MOTION edges handled {c['edges']} -> requests {c['requests']} -> eager reads run {c['run']} -> bursts started {c['bursts']} "
+               f"-> eager decodes {c['decodes']} (with motion {c['motion']}); merged into a regular read {c['merged']}; regular decodes {c['regular']}")
+    if d0 is not None:
+        stages = [("edges", "requests", "the edge came too close to a read (spacing / guard) or a request was pending"),
+                  ("requests", None, ""), ("run", "bursts", "the tick op ran but started no SPI burst (the driver's state machine was busy / not idle)"),
+                  ("bursts", "decodes", "a burst started but its decode never reached the direct path (WEWI)"),
+                  ("decodes", "motion", "eager decodes carried no motion (read before the sensor had the frame)")]
+        if c["edges"] == 0:
+            out.append("    -> no MOTION edge handled: was the mouse still long enough (idle-ms) and then moved? (or the edge never arms)")
+        elif (c["run"] + c["merged"]) < c["requests"]:
+            out.append(f"    -> {c['requests'] - c['run'] - c['merged']} requests neither ran nor merged: the pended read interrupt did not reach the request")
+        else:
+            if c["bursts"] == 0 and c["decodes"] > 0:      # (retime, or no click-core: bursts are not counted)
+                stages = [x for x in stages if "bursts" not in (x[0], x[1])] + [("run", "decodes", "an eager read's decode never reached the direct path")]
+            for a_, b_, why in stages:
+                if b_ and c[b_] < c[a_]:
+                    out.append(f"    -> loss {a_} -> {b_} ({c[a_] - c[b_]}): {why}")
+    return out
+
+
 def pkt(target, length, group, cmd, *payload):
     p = bytearray(64)
     p[2], p[3], p[4], p[5] = target, length, group, cmd
@@ -3610,8 +3670,9 @@ def build_parser():
     mph.add_argument("--fps", required=True, help="the sensor's frame rate in this build: the fps-fixed preset (16k, 8k, 13.3k, 13.3k-b, ...) or frames per second")
     mph.add_argument("--raw", help="save the run (snapshots and rlock status) as JSON for work/motion_phase.py")
     mph.add_argument("--edges", action="store_true", help="the edge-interrupt mode (needs IRQ 308, which this core does not take: kept for other hardware); default: strobe")
-    ewp = sub.add_parser("eagerstat", help="eager-wake on the mouse (build with eager-wake + crashlog): armed or not, MOTION edges handled, eager reads started; "
-                                           "--seconds N: what changed over N seconds (hold still, then move, a few times)")
+    ewp = sub.add_parser("eagerstat", help="eager-wake on the mouse (build with eager-wake.stats=on, or eager-wake + crashlog): armed or not, MOTION edges "
+                                           "handled, eager reads requested / run / bursts / decodes (stats build); --seconds N: what changed over N seconds "
+                                           "(hold still, then move, a few times)")
     ewp.add_argument("--seconds", type=float, default=0)
     crp = sub.add_parser("crash", help="the last crash record (mouse build with `crashlog`): reason, faulting PC / LR, fault registers, crash count; --clear erases it")
     crp.add_argument("--clear", action="store_true")
@@ -4058,6 +4119,15 @@ def main(argv=None):
             if a.raw:
                 save_json(a.raw, run)
                 print(f"saved {a.raw}")
+        elif a.cmd == "eagerstat" and eagerstat_stats(m) is not None:
+            d0 = eagerstat_stats(m)
+            for line in eagerstat_text(d0):
+                print(line)
+            if a.seconds > 0:
+                print(f"watching {a.seconds:g} s: hold the mouse still a moment, then move it; repeat a few times")
+                time.sleep(a.seconds)
+                for line in eagerstat_text(eagerstat_stats(m), d0, a.seconds):
+                    print(line)
         elif a.cmd == "eagerstat":
             def ew_page():
                 m._xtag = 0

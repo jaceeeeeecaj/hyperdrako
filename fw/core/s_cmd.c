@@ -4,7 +4,7 @@
    Clients are the readers of the selected modules (crash record, contact log, lock commands, ...), written to the same convention: entered by
    `bl` with r4 = the packet, reply length in r3; a request that is not theirs ends in their `nxt`, which here is SCMD_NOTMINE (r3 = -1).
    The composer lists the clients in S_CMD_CLIENTS, in priority order (an X-macro of linker symbols); the first one that answers wins, nobody
-   answering gives the stock reply. Command path only (the protocol thread): no hot-path cost. */
+   answering gives the stock reply. C clients (S_CMD_C_CLIENTS) are plain C functions, tried after those. Command path only (the protocol thread): no hot-path cost. */
 #include <stdint.h>
 #include "stock.h"
 
@@ -12,9 +12,17 @@
 #error "S_CMD_CLIENTS (the client list) comes from the composer"
 #endif
 
+#ifndef S_CMD_C_CLIENTS
+#define S_CMD_C_CLIENTS
+#endif
+
 #define X(c) extern char c[];
 S_CMD_CLIENTS
 #undef X
+/* C clients (S_CMD_C_CLIENTS, Y(f)): plain C functions, int f(uint8_t *pkt) -> the reply length, -1 = not mine; tried after the others */
+#define Y(f) int f(uint8_t *pkt);
+S_CMD_C_CLIENTS
+#undef Y
 
 int s_cmd_get96(uint8_t *pkt);
 
@@ -45,6 +53,9 @@ __attribute__((used)) int s_cmd_get96(uint8_t *pkt)
 #define X(c) if ((n = s_cmd_call((void *)c, pkt)) >= 0) return n;
     S_CMD_CLIENTS
 #undef X
+#define Y(f) if ((n = f(pkt)) >= 0) return n;
+    S_CMD_C_CLIENTS
+#undef Y
 #else
     (void)n;
 #endif

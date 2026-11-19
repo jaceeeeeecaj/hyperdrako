@@ -110,7 +110,9 @@ MOUSE = {
                                 "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read "
                                                    "timer's own interrupt, which does one extra read without moving the grid (with rlock: rlock's read interrupt; "
                                                    "needs live-delta) | direct: the old tick-op call "
-                                                   "from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)"},
+                                                   "from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)",
+                                "eager-wake.stats": "on: per-stage counters (edges, requests, eager reads run, bursts, eager decodes, regular decodes, merged), "
+                                                    "read by `ko1 cfg eagerstat`; C only (--impl c); +6 instructions per decode | off (default)"},
                        notes=["Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
                               "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
                               "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."]),

@@ -143,7 +143,7 @@ click-core / click-irq / anti-slam (one button service with time-based filters),
 owner), and sensor-paced reads (the owner reads per sensor frame when it wants to).
 
 **Steps** (each a flash, each with the checks, the differential test where an old path exists, and a hardware run before the next):
-1. S-READ counters on top of the stock driver: edges, requests, eager reads run, eager bursts, eager decodes, eager decodes with motion,
+1. (built 2026-11-19, waiting on a hardware run) S-READ counters on top of the stock driver: edges, requests, eager reads run, eager bursts, eager decodes, eager decodes with motion,
    regular reads (`eager-wake.stats=on`, `ko1 cfg eagercount`). Finds why request mode fails wireless.
 2. S-READ owns the read schedule (regular + eager) and is the only caller of the driver's tick op; eager-wake and the click poll become
    its clients (`read_done(kind)`).

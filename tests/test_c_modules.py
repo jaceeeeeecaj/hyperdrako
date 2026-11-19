@@ -82,3 +82,28 @@ def test_c_functions_equal_the_assembly(mb, stock, var):
         diffs += dt.run(imgs["asm"][0], imgs["asm"][1], imgs["c"][0], imgs["c"][1], n, inp, trials=200, ram=[(S, 256)],
                         call_rets=(0, 0x0BAD0000, 0x0BAD0001, 1, 0xFFFFFFF5), caps=caps, regs=regs)
     assert diffs == []
+
+
+@pytest.mark.parametrize("mode", ["request", "retime"])
+def test_eager_stats_build_passes_the_checks(mb, stock, mode):
+    """eager-wake.stats=on (plan/22 section 6 step 1): the counters' checks, the reader through S-CMD, the stats gate, every other gate."""
+    o = dict(OPTS, **{"eager-wake.mode": mode, "eager-wake.stats": "on"}, **{f"{m}.impl": "c" for m in C_MODS})
+    img, _, a = mb.compose(stock, ON, o)
+    assert "SCMD" in a                                     # (the C reader: S-CMD owns the GET 0x96 site with it alone)
+    fails = []
+    mb.check(stock, img, ON, o, fails.append, addrs=a, verbose=False)
+    assert fails == []
+
+
+def test_eager_stats_is_c_only(mb, stock):
+    with pytest.raises(ValueError, match="C only"):
+        mb.compose(stock, ON, dict(OPTS, **{"eager-wake.stats": "on"}))
+
+
+def test_eager_stats_host_decode():
+    import ko1_cfg as k
+    d0 = k.eagerstat_decode(bytes([3, 2, 10, 0, 8, 0, 6, 0, 5, 0, 5, 0]), bytes([2, 0, 100, 0, 1, 0, 0, 1, 0, 0, 0, 0]))
+    d1 = k.eagerstat_decode(bytes([3, 2, 20, 0, 18, 0, 15, 0, 9, 0, 9, 0]), bytes([4, 0, 200, 0, 3, 0, 0, 1, 0, 0, 0, 0]))
+    assert (d1["run"], d1["bursts"], d1["merged"]) == (15, 9, 3)
+    text = "\n".join(k.eagerstat_text(d1, d0, 5))
+    assert "loss run -> bursts (5)" in text

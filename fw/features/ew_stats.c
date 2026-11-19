@@ -1,0 +1,44 @@
+/* ew_stats.c -- eager-wake.stats=on: the per-stage counters' reader, a C client of S-CMD (plan/22 section 6, step 1).
+
+   GET 0x96 with request length 14, [7] = page: reply length 16, [6] = 'E', [7] = the page, [8..19] = 12 bytes:
+     page 0: idle count, channel + 1 (0 none yet, 0xFF none free), MOTION edges handled (u16), eager reads requested (u16), eager reads run (u16),
+             bursts started by them (u16), their decodes (u16)
+     page 1: those decodes with motion (u16), regular decodes (u16), requests merged into a regular read (u16), in-flight flag, armed (our
+             INTEN bit), the saved period / request flag (u16), the eager mark, 0
+   Anything else: -1 (not ours). Command path only. */
+#include <stdint.h>
+
+#define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
+#define R8(a)  (*(volatile uint8_t *)(uintptr_t)(a))
+#define S8(o)  R8(EW_STATS + (o))
+
+static void put(uint8_t *d, uint32_t o, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        d[i] = S8(o + i);
+}
+
+__attribute__((used)) int ew_stats_get(uint8_t *pkt)
+{
+    if (pkt[3] != 14)
+        return -1;
+    uint32_t page = pkt[7];
+    uint8_t *d = pkt + 8;
+    if (page == 0) {
+        d[0] = S8(EW_IDLE);
+        d[1] = S8(EW_CH);
+        put(d + 2, EW_NEDGE, 4);
+        put(d + 6, EW_SC, 6);
+    } else if (page == 1) {
+        put(d, EW_SC + 6, 7);
+        uint32_t ch = (uint32_t)S8(EW_CH) - 1;
+        d[7] = ch < 8 ? (uint8_t)((R32(EW_GPIOTE + EW_INTENSET) >> ch) & 1) : 0;
+        put(d + 8, EW_SAVED, 2);
+        d[10] = S8(EW_EAGER_OFF);
+        d[11] = 0;
+    } else {
+        return -1;
+    }
+    pkt[6] = 'E';
+    return 16;
+}

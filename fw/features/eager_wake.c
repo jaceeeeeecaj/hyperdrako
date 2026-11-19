@@ -56,6 +56,30 @@ static inline void count(uint32_t off)
 #endif
 }
 
+/* eager-wake.stats=on (EW_SC = the STATS offset of the per-stage counters, u16, wrapping; read by ew_stats.c): */
+#define SC_TICK 0      /* eager reads run: request, the tick op called; retime, a moved read put back by the read ISR */
+#define SC_BURST 2     /* request with click-core: the tick op started an SPI burst (click-core's poll hook took the mark inside it) */
+#define SC_EDEC 4      /* decodes that were an eager read's (WEWI with the in-flight flag set) */
+#define SC_EMOT 6      /*   of those, with motion */
+#define SC_REG 8       /* every other decode (regular reads) */
+#define SC_MERGE 10    /* request: the read interrupt found a regular read due as well (the request merged into it) */
+#define SC_FLIGHT 12   /* u8: 1 from an eager read's start to its decode */
+static inline __attribute__((unused)) void sc(uint32_t off)
+{
+#if EW_SC && !defined(MUT_NOSC)
+    S16(EW_SC + off) = (uint16_t)(S16(EW_SC + off) + 1);
+#else
+    (void)off;
+#endif
+}
+
+static inline __attribute__((unused)) void sc_flight(void)
+{
+#if EW_SC
+    S8(EW_SC + SC_FLIGHT) = 1;
+#endif
+}
+
 /* the sensor driver's tick op ([ops] + 0x40), when the driver is up */
 static inline __attribute__((unused)) fn_t tick_op(void)
 {
@@ -69,6 +93,18 @@ __attribute__((used)) void ew_wewi(void)
     uintptr_t st = EW_STATS;                /* one base register for both (the empty asm keeps the compiler from loading two 32-bit constants:
                                                the per-read path is held to the assembly's cost) */
     __asm__("" : "+r"(st));
+#if EW_SC
+    if (S8(EW_SC + SC_FLIGHT)) {
+#ifndef MUT_NOFLIGHT
+        S8(EW_SC + SC_FLIGHT) = 0;
+#endif
+        sc(SC_EDEC);
+        if (*(volatile uint32_t *)(st - (EW_STATS - EW_SAMPLE)) != 0)
+            sc(SC_EMOT);
+    } else {
+        sc(SC_REG);
+    }
+#endif
     if (*(volatile uint32_t *)(st - (EW_STATS - EW_SAMPLE)) != 0) {     /* this read had motion */
 #ifndef MUT_NOZERO
         *(volatile uint8_t *)(st + EW_IDLE) = 0;
@@ -212,6 +248,8 @@ __attribute__((used)) void ew_wert(void)
         R32(EW_RT + 0x540) = s;
 #endif
         S16(EW_SAVED) = 0;
+        sc(SC_TICK);
+        sc_flight();
 #if EW_MARK
         S8(EW_EAGER_OFF) = 1;                       /* the moved read: click-core's poll skips it and takes the mark */
 #endif
@@ -224,8 +262,10 @@ __attribute__((used)) void ew_wert(void)
     if (S8(EW_SAVED)) {
         S8(EW_SAVED) = 0;
 #ifndef MUT_NOEVT
-        if (R32(EW_RT + 0x140))             /* a regular read is due anyway: the stock ISR does it */
+        if (R32(EW_RT + 0x140)) {           /* a regular read is due anyway: the stock ISR does it */
+            sc(SC_MERGE);
             goto stock;
+        }
 #endif
         fn_t t = tick_op();
         if (t) {
@@ -235,8 +275,17 @@ __attribute__((used)) void ew_wert(void)
 #ifndef MUT_NOTICK
             t();
 #endif
+            sc(SC_TICK);
 #if EW_MARK
+#if EW_SC
+            if (S8(EW_EAGER_OFF) == 0) {    /* the poll hook took the mark: a burst started */
+                sc(SC_BURST);
+                sc_flight();
+            }
+#endif
             S8(EW_EAGER_OFF) = 0;
+#else
+            sc_flight();
 #endif
 #if EW_SKIP && !defined(MUT_NOSKIP)
             if (R8(EW_DIV) == 1)            /* without live-delta: the next regular read once skipped (no backlog in the radio queue) */
