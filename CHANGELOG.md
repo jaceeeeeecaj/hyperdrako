@@ -12,6 +12,32 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse: no assembly left in a `--impl c` build of the daily selection. click-core's glue into the stock button engine and the read tick
+  (WCLK, WEDG, WDSP, WTSK) is C (fw/features/click_glue.c); where a hook displaced a stock function's first instructions, the C code goes on
+  through a generated entry thunk (out/thunk.py: stock's own instructions, literals and calls re-encoded, then a jump behind them; anything else
+  that depends on where it sits is refused). S-CMD's site is `mov r0, r4; b.w s_cmd_site` and the C dispatcher ends in the stock reply code
+  itself (its shim is gone); interrupt masking is one intrinsic header (fw/include/irq.h, as CMSIS). The register-saving wrappers (WCKR / WPIN, the asm-reader call) are
+  compiled only for selections with callers in assembly (click-irq.impl=asm, clicklog, btn-resync, crashlog / plock / rlock readers).
+- Composer: C sections are linked against the others' last positions with a scratch address for any in the way, and the placer repeats until
+  no address moves (fastguard on + fast-us 400 failed to link: two sections in one slot).
+- Mouse (fix, click-core): stuck buttons and missed clicks under heavy motion. Every click report goes into the button queue (k_msgq, 7
+  entries, read by the button_main thread); stock puts with no wait and, when the queue is full, PURGES it and puts again, so every pending
+  press / release was thrown away (a lost release = the button stays down on the host). Now (a) our reports check the queue with interrupts
+  masked and wait a tick while it is full (never lost, at most a tick late; counted, shown by `ko1 cfg eagerstat`), and (b) both stock
+  producers drop their own new event instead of purging (worst case one lost scroll step). C click core only (`--impl c`); the purge fix in
+  both. New mutations `noqfull`, `purge`.
+- Mouse: **S-READ** (plan/22 section 6 step 2, fw/core/s_read.c): vector 418, the read timer's interrupt, is ours, in C. It does what the stock
+  handler did (read 2026-11-19: the event, the tick divider and the driver's tick op, the scroll wheel's dividers and decoder, PM, reschedule) and
+  owns the read: eager-wake's extra read, the skip and retime's restore are branches in it; a skip no longer leaves the handler (the wheel keeps
+  running). Checked: the stock handler and a model agree; S-READ equals the model on random regular ticks; its eager parts against the model.
+- Mouse (fix, request mode): (1) a request only while the read timer runs (its count moves): a read pended while the mouse sleeps touched the SPI
+  with its domain possibly off, the suspected cause of request-mode freezes that stopped the whole core (no hang or dump record could be
+  written); (2) the skip after an eager read is decided at its decode: only one with motion skips the next read (15% of eager reads were empty).
+  New mutations `norun`, `skipmot`.
+- Mouse: eager-wake's assembly is retired: C (fw/features/eager_wake.c) is the only implementation (`eager-wake.impl=asm` builds C).
+  Retired with it, as they existed only in assembly and needed rlock: `eager-wake.mode=direct` (hung the mouse) and the `motion-edge`
+  diagnostic (`modbuild.RETIRED`). With rlock, eager-wake needs mode request and live-delta.
+- Correction: the stock read ISR's second call is the scroll wheel's decoder, not a report call (the skip cost a wheel sample, not a report).
 - Mouse (diagnostic): `eager-wake.stats=on` (C only, `--impl c`): per-stage counters for eager reads (MOTION edges handled, requests, eager
   reads run, SPI bursts they started, their decodes and those with motion, regular decodes, requests merged into a regular read), read by
   `ko1 cfg eagerstat` without crashlog, which names the first stage that loses reads. The reader is the first C client of S-CMD

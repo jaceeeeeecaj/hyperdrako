@@ -95,9 +95,12 @@ def test_eager_stats_build_passes_the_checks(mb, stock, mode):
     assert fails == []
 
 
-def test_eager_stats_is_c_only(mb, stock):
-    with pytest.raises(ValueError, match="C only"):
-        mb.compose(stock, ON, dict(OPTS, **{"eager-wake.stats": "on"}))
+def test_eager_wake_is_c_only(mb, stock):
+    """eager-wake's assembly is retired (2026-11-19): without .impl it builds C (stats included), and its retired modes are refused."""
+    _, _, a = mb.compose(stock, ON, dict(OPTS, **{"eager-wake.stats": "on"}))
+    assert "WERT" in a and "SCMD" in a
+    with pytest.raises(ValueError, match="retired"):
+        mb.compose(stock, ON, dict(OPTS, **{"eager-wake.mode": "direct"}))
 
 
 def test_eager_stats_host_decode():

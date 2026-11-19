@@ -281,13 +281,15 @@ static void core(void)
     *busy = 0;
 }
 
-/* ck_wckr keeps every register but ip (its callers rely on r0..r3: click-irq's timer ISR reloads its base from r0 afterwards) */
+#if CK_WRAP
+/* ck_wckr keeps every register but ip: only for callers in assembly (click-irq.impl=asm, clicklog, btn-resync), which rely on r0..r3 */
 __attribute__((naked, used)) void ck_wckr(void)
 {
     __asm__ volatile("push {r0, r1, r2, r3, r4, lr}\n\t"
                      "bl ck_core\n\t"
                      "pop {r0, r1, r2, r3, r4, pc}\n");
 }
+#endif
 
 __attribute__((used, noinline)) void ck_core(void)
 {
@@ -296,12 +298,14 @@ __attribute__((used, noinline)) void ck_core(void)
 
 #if CK_OWN_PINS
 /* the contacts' inputs stay connected, whatever Speed Click did: one PIN_CNF per tick, round robin (input buffer connected, pull-up) */
+#if CK_WRAP
 __attribute__((naked, used)) void ck_wpin(void)
 {
     __asm__ volatile("push {r0, r1, r2, r3, ip, lr}\n\t"
                      "bl ck_pin\n\t"
                      "pop {r0, r1, r2, r3, ip, pc}\n");
 }
+#endif
 
 static const uint32_t pincnf[] = {CK_PINCNF_LIST};
 

@@ -322,11 +322,12 @@ class Plock(Module):
         import random
         rng = random.Random(1)
         a = _via_scmd(ctx, "WGET")
-        n = pp.check_wrad(img, a, F, rng, 800)
-        n += pp.check_period(img, a, F, ctx.stock, self.lead(ctx))
-        n += pp.check_loop(img, a, F, rng, True)[0]
-        n += pp.check_get(img, a, F, self.lead(ctx))
-        n += pp.check_xtal(img, a, F)                       # the clock commands (plockclk)
+        with _scmd_ret(ctx):
+            n = pp.check_wrad(img, a, F, rng, 800)
+            n += pp.check_period(img, a, F, ctx.stock, self.lead(ctx))
+            n += pp.check_loop(img, a, F, rng, True)[0]
+            n += pp.check_get(img, a, F, self.lead(ctx))
+            n += pp.check_xtal(img, a, F)                   # the clock commands (plockclk)
         return n
 
 
@@ -484,8 +485,13 @@ def _ew_ram(on):
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
 EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
 EW_MARK_GATE = {"read timer interrupt": 4}              # the eager-read mark test in click-core's poll hook, every read (movw, movt, ldrb, cbz)
-EW_STATS_GATE = {"SPI end interrupt": 6, "sample to queue (thread hop)": 6}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
+EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
                                                          # ldrh, adds, strh + the branch); every other row +0 (the eager read's counters are off the ledger's paths)
+# S-READ (fw/core/s_read.c): the stock read-timer ISR's pieces (0x0E06C0A8, read 2026-11-19)
+SR_TICK_DISPATCH, SR_WHEEL = 0x0E0709B4, 0x0E06A9C4      # the tick dispatcher (divider + tick op / no-driver path), the scroll wheel's decoder
+SREAD = dict(SR_TCNT=0x2300AE8B, SR_TDIV=0x2300AE8A,      # the tick divider's count and limit (EW_DIV: 1 = a read every tick)
+             SR_WCNT=0x2300AACC, SR_WLIM=0x2300AACB, SR_WCNT2=0x2300AAC9, SR_PROF=0x230064F0)   # the wheel's dividers; the profile table (0xD6 each, [4] = the active one)
+EW_RUN_TRIES = 48                                        # request: captures of the read timer until its count moves (running), at most; ~0.1 us each, so > 1 us
 EW_SC = 64                                               # eager-wake.stats=on: the per-stage counters at STATS + 64..76 (fw/features/eager_wake.c SC_*; reader ew_stats.c)
 EW_EAGER = 91                                            # STATS offset: 1 while an eager read runs (request: around its tick-op call; retime: the moved read, until
                                                          # click-core's poll hook takes it): click-core's filters count regular reads only (plan/22 section 2.1)
@@ -862,124 +868,22 @@ class EagerWake(Module):
                                      "rate at every read; at most 254 reads: 63 ms at 4 kHz, 31 ms at 8 kHz)",
                "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
                "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own "
-                                  "interrupt, which does one extra read (no grid move; with rlock: rlock's own read interrupt, IRQ 41, and live-delta is required) | direct: the old tick-op call from the GPIO interrupt (hangs the mouse; "
-                                  "diagnosis only, needs --irq-level 4)",
+                                  "interrupt, whose owner (S-READ) does one extra read, only while the read timer runs (no grid move; with rlock: rlock's own "
+                                  "read interrupt, IRQ 41, and live-delta is required)",
                "eager-wake.stats": "on: per-stage counters (MOTION edges, requests, eager reads run, bursts started, eager decodes and those with motion, "
-                                   "regular decodes, merged requests), read by `ko1 cfg eagerstat` without crashlog; C only (eager-wake.impl=c); off (default)"}
-    mutations = ("noguard", "noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick",
-                 "noskip", "noskipclr", "nolock", "nomark", "nosc", "noflight")
+                                   "regular decodes, merged requests; click reports that waited for the button queue), read by `ko1 cfg eagerstat` without crashlog; off (default)"}
+    mutations = ("noclr", "nozero", "rising", "noalloc", "nocnt", "nort", "norestore", "nowert", "noverify", "idlems", "nopend", "noevt", "notick",
+                 "noskip", "noskipclr", "skipmot", "norun", "nolock", "nomark", "nosc", "noflight")
 
     @staticmethod
     def impl(ctx):
-        v = ctx.opts.get("eager-wake.impl", "asm")
+        v = ctx.opts.get("eager-wake.impl", "c")
         if v not in ("asm", "c"):
             raise ValueError("eager-wake.impl: asm | c")
-        return "c" if v == "c" and ew_mode(ctx) != "direct" and "motion-edge" not in ctx.on else "asm"   # (direct and motion-edge: assembly only)
+        return "c"                                         # (2026-11-19: the assembly is retired, C checked out; `asm` is accepted and builds C)
 
     def functions(self, ctx, addrs):
-        if ew_stats_on(ctx.opts) and self.impl(ctx) != "c":
-            raise ValueError("eager-wake.stats=on is C only: add eager-wake.impl=c (--impl c), mode retime or request")
-        if self.impl(ctx) == "c":
-            return ew_c_functions(ctx, addrs)
-        br = ctx.broken
-        clr = [] if br == "noclr" else ["movs r3, #1", "lsls r3, r1", f"str.w r3, [r2, #{EW_INTENCLR:#x}]"]
-        guard = [] if br == "noguard" else [f"subw r2, r0, #{sp.STATS - EW_SPI_BUSY:#x}", "ldrb r2, [r2]", "cbnz r2, ewvb"]
-        stat = "crashlog" in ctx.on                        # (the counters are read through crashlog's reader, page 6)
-        cnt = lambda off: ([f"ldrh.w ip, [r0, #{off}]", "add.w ip, ip, #1", f"strh.w ip, [r0, #{off}]"] if stat and br != "nocnt" else [])
-        _ew_ram(ctx.on)
-        ew_nxt = ext_next(ctx.on, addrs, "gpiote105", "WEWV")   # (the next GPIOTE client, else the stock shim)
-        retime = ew_retime(ctx)                            # (with rlock the read is not on TIMER130: the old direct call, kept for motion-edge's measurements)
-        mode = ew_mode(ctx)
-        rq41 = ew_rq41(ctx)
-        if rq41:                                           # with rlock: TIMER021 runs the read (CC0 = the read, CC1 = the period); its count is captured into CC5
-            re = [MRS_IP_, "cpsid i", f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + ([] if br == "nolock" else [   # (motion-edge's register: excluded)
-                  f"ldrb.w r1, [r0, #{rl.ST}]", "cbz r1, ewrd"]) + _a("r2", rl.T021) + [
-                  "movs r1, #1", "str r1, [r2, #0x54]", "ldr.w r1, [r2, #0x554]", "ldr.w r3, [r2, #0x540]", "subs r1, r1, r3", "bge.w ewr1",
-                  "negs r3, r1", f"cmp r3, #{EW_GUARD}", "bls.w ewrd", "ldr.w r3, [r2, #0x544]", "adds r1, r1, r3", f"cmp r1, #{EW_SPACE}", "blt.w ewrd", "b.w ewok",
-                  "ewr1:", f"cmp r1, #{EW_SPACE}", "blt.w ewrd", "ldr.w r3, [r2, #0x544]", "subs r3, r3, r1", f"cmp r3, #{EW_GUARD}", "ble.w ewrd",
-                  "ewok:", "movs r1, #1", f"strb r1, [r0, #{EW_SAVED}]"] + ([] if br == "nopend" else _a("r2", EW_ISPR41) + [
-                  f"mov.w r1, #{EW_BIT41:#x}", "str r1, [r2]"]) + (
-                  [f"ldrh r1, [r0, #{EW_NREAD}]", "adds r1, #1", f"strh r1, [r0, #{EW_NREAD}]"] if stat and br != "nocnt" else []) + ["ewrd:", MSR_IP_]
-        elif mode == "request" and "plock" in ctx.on:      # plock's layout: CC0 = the read inside the period, CC1 = the period (its start function):
-            re = [MRS_IP_, "cpsid i", f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + _a("r2", sp.REPORT_TIMER) + [   # spacing as for rlock's timer
-                  "movs r1, #1", "str r1, [r2, #0x4c]", "ldr.w r1, [r2, #0x54c]", "ldr.w r3, [r2, #0x540]", "subs r1, r1, r3", "bge.w ewr1",
-                  "negs r3, r1", f"cmp r3, #{EW_GUARD}", "bls.w ewrd", "ldr.w r3, [r2, #0x544]", "adds r1, r1, r3", f"cmp r1, #{EW_SPACE}", "blt.w ewrd", "b.w ewok",
-                  "ewr1:", f"cmp r1, #{EW_SPACE}", "blt.w ewrd", "ldr.w r3, [r2, #0x544]", "subs r3, r3, r1", f"cmp r3, #{EW_GUARD}", "ble.w ewrd",
-                  "ewok:", "movs r1, #1", f"strb r1, [r0, #{EW_SAVED}]"] + ([] if br == "nopend" else _a("r2", EW_ISPR418) + [
-                  f"mov.w r1, #{EW_BIT418:#x}", "str r1, [r2]"]) + (
-                  [f"ldrh r1, [r0, #{EW_NREAD}]", "adds r1, #1", f"strh r1, [r0, #{EW_NREAD}]"] if stat and br != "nocnt" else []) + ["ewrd:", MSR_IP_]
-        elif mode == "request":                            # the MOTION edge asks the read's owner for one extra read: a request flag + IRQ 418 pended in software;
-            re = [MRS_IP_, "cpsid i", f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + _a("r2", sp.REPORT_TIMER) + [   # TIMER130 is only read
-                  "movs r1, #1", "str r1, [r2, #0x4c]", "ldr.w r1, [r2, #0x54c]", "ldr.w r3, [r2, #0x540]",
-                  f"cmp r1, #{EW_SPACE}", "blo.w ewrd", f"add.w r1, r1, #{EW_GUARD}", "cmp r1, r3", "bhs.w ewrd",   # spacing: the last read >= 50 us ago,
-                  "movs r1, #1", f"strb r1, [r0, #{EW_SAVED}]"] + ([] if br == "nopend" else _a("r2", EW_ISPR418) + [   # the next one not within 20 us
-                  f"mov.w r1, #{EW_BIT418:#x}", "str r1, [r2]"]) + (
-                  [f"ldrh r1, [r0, #{EW_NREAD}]", "adds r1, #1", f"strh r1, [r0, #{EW_NREAD}]"] if stat and br != "nocnt" else []) + ["ewrd:", MSR_IP_]
-        elif retime:                                       # the MOTION edge moves the read timer's next compare to now: the read runs in its own interrupt,
-            rt_ = sp.REPORT_TIMER                          # through the stock dispatcher and every driver gate (2026-11-18: calling the tick op from IRQ 105 hung the mouse)
-            re = [MRS_IP_, "cpsid i", f"ldrh r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrd"] + _a("r2", rt_) + ["movs r1, #1", "str r1, [r2, #0x4c]",
-                  "ldr.w r1, [r2, #0x54c]", "ldr.w r3, [r2, #0x540]", f"cmp r1, #{EW_GUARD}", "blo.w ewrd", f"add.w r1, r1, #{EW_GUARD}", "cmp r1, r3",
-                  "bhs.w ewrd", f"sub.w r1, r1, #{EW_GUARD - EW_LEAD}"] + ([] if br == "nort" else ["str.w r1, [r2, #0x540]"]) + (
-                  [] if br == "noverify" else [                      # verify: capture again (after the CC0 write has landed); at or past the new compare = missed:
-                  "mov r0, r1", "movs r1, #1", "str r1, [r2, #0x4c]", "ldr.w r1, [r2, #0x54c]", "cmp r1, r0",   # the period goes back at once (the counter is still
-                  "blo.w ewok", "str.w r3, [r2, #0x540]"] + _a("r0", sp.STATS) + ["b.w ewrd", "ewok:"] + _a("r0", sp.STATS)) + [   # > 20 us before it), no re-time
-                  f"strh r3, [r0, #{EW_SAVED}]"] + ([f"ldrh r1, [r0, #{EW_NREAD}]", "adds r1, #1", f"strh r1, [r0, #{EW_NREAD}]"] if stat and br != "nocnt" else []) + [
-                  "ewrd:", MSR_IP_]
-        wewv = (_a("r0", sp.STATS) + (["ldrh r1, [r0, #%d]" % rl.ME_NV, "adds r1, #1", "strh r1, [r0, #%d]" % rl.ME_NV] if "motion-edge" in ctx.on else [])
-                + [f"ldrb r1, [r0, #{EW_CH}]", "subs r1, #1", "cmp r1, #8", "bhs.w ewvs"] + _a("r2", EW_GPIOTE) + [
-                f"ldr.w r3, [r2, #{EW_INTENSET:#x}]", "lsrs r3, r1", "lsls r3, r3, #31", "beq.w ewvs",
-                "add.w r3, r2, r1, lsl #2", f"ldr.w ip, [r3, #{EW_EVT:#x}]", "cmp.w ip, #0", "beq.w ewvs",
-                "mov.w ip, #0", f"str.w ip, [r3, #{EW_EVT:#x}]", f"ldr.w ip, [r3, #{EW_EVT:#x}]"] + clr + _me_vec(ctx, addrs) + cnt(EW_NEDGE) + [
-                "movs r3, #0", f"strb r3, [r0, #{EW_IDLE}]"] + (re + ["ewvs:", f"b.w #{ew_nxt:#x}"] if retime or rq41 else guard + [
-                "push {r4, lr}", f"sub.w r3, r0, #{sp.STATS - EW_API:#x}", "ldr r3, [r3]", "cbz r3, ewvn", "ldr r3, [r3, #0x40]", "cbz r3, ewvn"] + cnt(EW_NREAD) + ["blx r3",
-                "ewvn:", "pop {r4, lr}",
-                "ewvb:", "ewvs:", f"b.w #{ew_nxt:#x}"]))
-        cfg = EW_CONFIG if br != "rising" else (EW_CONFIG & ~0x30000) | 0x10000
-        alloc = (["sub sp, #8"] + _a("r0", EW_INST) + ["mov r1, sp", f"bl #{EW_ALLOC:#x}", "ldrb r1, [sp]", "add sp, #8", "lsls r0, r0, #16", "beq ewaok"]   # (nrfx: 0x0BAD0000 = success, 0x0BAD0001.. errors)
-                 if br != "noalloc" else ["movs r1, #0", "b ewaok"])
-        wewa = (["push {r4, r5, r6, lr}"] + _a("r4", sp.STATS) + _a("r5", EW_GPIOTE) + [f"ldrb r0, [r4, #{EW_CH}]", "cmp r0, #0xff", "beq ewar", "cbnz r0, ewah"] + alloc + [
-                "movs r0, #0xff", f"strb r0, [r4, #{EW_CH}]", "b ewar",
-                "ewaok:", "adds r0, r1, #1", f"strb r0, [r4, #{EW_CH}]", "add.w r3, r5, r1, lsl #2"] + _a("r0", cfg) + [
-                f"str.w r0, [r3, #{EW_CFG:#x}]", "b ewaa",
-                "ewah:", "subs r1, r0, #1",
-                "ewaa:", "add.w r3, r5, r1, lsl #2", "movs r0, #0", f"str.w r0, [r3, #{EW_EVT:#x}]", f"ldr.w r0, [r3, #{EW_EVT:#x}]",
-                "movs r0, #1", "lsls r0, r1", f"str.w r0, [r5, #{EW_INTENSET:#x}]",
-                "ewar:", "pop {r4, r5, r6, pc}"])
-        F = [("WEWV", wewv), ("WEWA", wewa), ("WEWI", _ew_wewi(ctx, addrs))]
-        if rq41:                                           # WERQ, vector 41 in front of rlock's WRIQ: a request and no compare event = the extra read here (the
-            F.append(("WERQ", _a("r0", sp.STATS) + [       # driver's tick op, then the stock exit steps); TIMER021 is not touched, so the lock is not either.
-                      f"ldrb r1, [r0, #{EW_SAVED}]", "cbz r1, ewqw", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"] + _a("r2", rl.T021) + [
-                      "ldr.w r1, [r2, #0x140]"] + ([] if br == "noevt" else ["cbnz r1, ewqw"]) + [   # a read is due anyway: WRIQ does it
-                      f"ldrb.w r1, [r0, #{rl.ST}]", "push {r4, lr}"] + ([] if br == "nolock" else ["cbz r1, ewqx"]) + _a("r3", EW_API) + [
-                      "ldr r3, [r3]", "cbz r3, ewqx", "ldr r3, [r3, #0x40]", "cbz r3, ewqx"]
-                      + (["mov r4, r0", "movs r1, #1", f"strb r1, [r0, #{EW_EAGER}]"] if ew_mark(ctx) and br != "nomark" else [])
-                      + ([] if br == "notick" else ["blx r3"])
-                      + (["movs r1, #0", f"strb r1, [r4, #{EW_EAGER}]"] if ew_mark(ctx) and br != "nomark" else []) + [
-                      "ewqx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
-                      "ewqw:", f"b.w #{addrs.get('WRIQ', sp.TAIL):#x}"]))
-        if retime:                                         # WERT, vector 418 (the read timer's direct ISR): put a re-timed period back, then the stock ISR
-            if mode == "request":                          # a pending request and no compare event: the extra read here, in the read's own interrupt; then
-                skip = "live-delta" not in ctx.on          # (with live-delta the frames carry sums - BASE, not queue entries: an extra read leaves no backlog,
-                F.append(("WERT", _a("r0", sp.STATS) + [   # so nothing is skipped; out/analysis/eager_wake.md section 16b) the next regular read is skipped once
-                          f"ldrb r1, [r0, #{EW_SAVED}]", "cbnz r1, ewrq"] + ([   # (stock queues one radio entry per read with motion and the frame takes one
-                          f"ldrb r1, [r0, #{EW_SKIP}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + [   # per frame: an extra read would leave the queue one entry
-                          "ldr.w r1, [r2, #0x140]", "cbz r1, ewrt", "movs r1, #0", f"strb r1, [r0, #{EW_SKIP}]"] + (   # ahead, every frame one read old,
-                          [] if br == "noskipclr" else ["str.w r1, [r2, #0x140]", "ldr.w r1, [r2, #0x140]"]) + [   # until the next pause)
-                          "push {r4, lr}", "b.w ewrx"] if skip else ["b.w ewrt"]) + [
-                          "ewrq:", "movs r1, #0", f"strb r1, [r0, #{EW_SAVED}]"]
-                          + _a("r2", sp.REPORT_TIMER) + ["ldr.w r1, [r2, #0x140]"] + ([] if br == "noevt" else ["cbnz r1, ewrt"]) + [
-                          "push {r4, lr}"] + _a("r3", EW_API) + ["ldr r3, [r3]", "cbz r3, ewrx", "ldr r3, [r3, #0x40]", "cbz r3, ewrx"]
-                          + ((["mov r4, r0", "movs r1, #1", f"strb r1, [r0, #{EW_EAGER}]"] if ew_mark(ctx) and br != "nomark" else [])
-                             + ([] if br == "notick" else ["blx r3"])
-                             + (["movs r1, #0", f"strb r1, [r4, #{EW_EAGER}]"] if ew_mark(ctx) and br != "nomark" else [])) + ([] if br == "noskip" or not skip else _a("r0", EW_DIV) + ["ldrb r1, [r0]", "cmp r1, #1", "bne.w ewrx"]
-                          + _a("r0", sp.STATS) + ["movs r1, #1", f"strb r1, [r0, #{EW_SKIP}]"]) + [
-                          "ewrx:", f"bl #{EW_PM:#x}", f"bl #{EW_INTEXIT:#x}", "pop {r4, pc}",
-                          "ewrt:", f"b.w #{EW_ISR418:#x}"]))
-            else:
-                F.append(("WERT", _a("r0", sp.STATS) + [f"ldrh r1, [r0, #{EW_SAVED}]", "cbz r1, ewrt"] + _a("r2", sp.REPORT_TIMER) + (
-                    [] if br == "norestore" else ["str.w r1, [r2, #0x540]"]) + ["movs r1, #0", f"strh r1, [r0, #{EW_SAVED}]"]
-                    + (["movs r1, #1", f"strb r1, [r0, #{EW_EAGER}]"] if ew_mark(ctx) and br != "nomark" else []) + ["ewrt:", f"b.w #{EW_ISR418:#x}"]))
-        return F
+        return ew_c_functions(ctx, addrs)                  # fw/features/eager_wake.c (the assembly version is in git history before 2026-11-19)
 
     def hooks(self, ctx, addrs):
         # GPIOTE130's live line on this core is IRQ 105 (out/analysis/eager_wake.md section 14; 308 is dead): WEWV goes in front of the stock shim in
@@ -999,9 +903,194 @@ class EagerWake(Module):
 
     def check(self, ctx, img, F):
         n = ew_check(ctx, img, F)
+        n = (n or 0) + ew_skip_check(ctx, img, F)
         if ew_stats_on(ctx.opts):
             n = (n or 0) + ew_stats_check(ctx, img, F)
         return n
+
+
+SR_STUBS = {SR_WHEEL: "wheel", 0x0E0709E6: "nodrv", EW_PM: "pm", EW_INTEXIT: "exit"}   # stock pieces S-READ calls, stubbed (0x0E0709E6: the dispatcher's
+SR_TICK = 0x23021101                                     # no-driver path); the fake tick op (its ops table at 0x23021200)
+
+
+def sread_model(st):
+    """The stock read-timer ISR (0x0E06C0A8) on a state dict (evt, tcnt, tdiv, ops, wcnt, wlim, wcnt2, p17) -> (events, state after)."""
+    st, ev = dict(st), []
+    if st["evt"] == 1:
+        st["evt"] = 0
+        st["tcnt"] = (st["tcnt"] + 1) & 0xFF
+        if st["tcnt"] >= st["tdiv"] and st["tdiv"]:
+            st["tcnt"] = 0
+            ev.append("tick" if st["ops"] else "nodrv")
+        sread_wheel(st, ev)
+    return ev + ["pm", "exit"], st
+
+
+def sread_wheel(st, ev):
+    st["wcnt"] = (st["wcnt"] + 1) & 0xFF
+    if st["wlim"] > st["wcnt"]:
+        if st["p17"] == 0:
+            ev.append("wheel")
+        return
+    st["wcnt"] = 0
+    if st["p17"]:
+        e_ = (st["wcnt2"] + 1) & 0xFF
+        if e_ < st["p17"]:
+            st["wcnt2"] = e_
+            return
+        st["wcnt2"] = 0
+    ev.append("wheel")
+
+
+def sread_run(image, entry, st, ram=None, mark_burst=False):
+    """One read-timer interrupt on `image` from `entry` with the stock pieces stubbed: -> (events, state after, emulator, fault)."""
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    e = pp.Emu(image)
+    S = SREAD
+    e.allowed += [(0x2300AAC0, 0x2300AAD0), (0x2300AE80, 0x2300AE90), (sp.STATS, sp.STATS + 192)]
+    if ram:
+        for a_, v in ram.items():
+            e.uc.mem_write(a_, v)
+    e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", st["evt"]))
+    for k in ("tcnt", "tdiv", "wcnt", "wlim", "wcnt2"):
+        e.uc.mem_write(S["SR_" + k.upper()], bytes([st[k]]))
+    prof = st.get("prof", 0)
+    e.uc.mem_write(S["SR_PROF"] + 4, bytes([prof]))
+    e.uc.mem_write(S["SR_PROF"] + 0xD6 * prof + 0x17, bytes([st["p17"]]))
+    e.uc.mem_write(SR_TICK - 1, b"\x70\x47")
+    e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", SR_TICK))
+    e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if st["ops"] else 0))
+    ev, at_tick = [], []
+    e.at_tick = at_tick
+
+    def stub(uc, a_, s_, _):
+        nm = SR_STUBS[a_]
+        ev.append(nm if nm != "wheel" else ("wheel" if uc.reg_read(C.UC_ARM_REG_R0) == 0 else "wheel?"))
+        uc.reg_write(C.UC_ARM_REG_PC, (0x0E070A58 if nm == "nodrv" else uc.reg_read(C.UC_ARM_REG_LR)) | 1)   # (nodrv: inside the dispatcher, to its epilogue)
+    for a_ in SR_STUBS:
+        e.uc.hook_add(UC_HOOK_CODE, stub, begin=a_, end=a_)
+
+    def tick(uc, a_, s_, _):
+        ev.append("tick")
+        at_tick.append(uc.mem_read(sp.STATS + EW_EAGER, 1)[0])
+        if mark_burst:
+            uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
+    e.uc.hook_add(UC_HOOK_CODE, tick, begin=SR_TICK - 1, end=SR_TICK - 1)
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (ev.append("ret"), uc.emu_stop()), begin=0x2303F000, end=0x2303F000)
+    fault = None
+    try:
+        e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
+        e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
+        e.uc.emu_start(entry | 1, 0, count=2000)
+    except Exception as x:  # noqa: BLE001
+        fault = f"{x} at {e.uc.reg_read(C.UC_ARM_REG_PC):#x}"
+    if e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000:
+        fault = (fault or "") + f" sp {e.uc.reg_read(C.UC_ARM_REG_SP):#x}"
+    out = {"evt": struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x140, 4))[0]}
+    for k in ("tcnt", "tdiv", "wcnt", "wlim", "wcnt2"):
+        out[k] = e.uc.mem_read(S["SR_" + k.upper()], 1)[0]
+    out.update(ops=st["ops"], p17=st["p17"], prof=prof)
+    return ev, out, e, fault
+
+
+def sread_check(ctx, img, F):
+    """S-READ (vector 418 in C, fw/core/s_read.c): (1) the stock handler and the model agree on random states (the model is the stock code);
+    (2) with no eager state, S-READ = the model: the same calls in order (tick op / no-driver path, wheel, pm, reschedule check), the same divider
+    and wheel RAM, the event cleared, nothing else written; (3) its eager parts: retime's restore (CC0, the flag, the mark, then the regular read),
+    request's extra read (the tick op alone, no divider / wheel step; the skip flag 2 at divider 1 without live-delta; a regular read due = that
+    one, the request merged), the skip (flag 1 + compare: no tick, the wheel still runs; flag 2 + compare: cleared, a normal read)."""
+    import random
+    rng = random.Random(418)
+    n = 0
+    v418 = struct.unpack("<I", bytes(img)[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]
+    if v418 != ctx.addrs["WERT"] | 1:
+        F(f"S-READ: vector 418 is {v418:#x}, not S-READ")
+        return 1
+    mode, live, mark = ew_mode(ctx), "live-delta" in ctx.on, ew_mark(ctx)
+    skip_on = mode == "request" and not live
+
+    def rnd():
+        return dict(evt=rng.choice((0, 1, 1, 1, 2)), tcnt=rng.choice((0, 0, 1, 2, 3, 0xFF, rng.getrandbits(8))), tdiv=rng.choice((0, 1, 1, 2, 3, 4, 8)),
+                    ops=rng.choice((0, 1, 1, 1)), wcnt=rng.choice((0, 1, 2, 7, 0xFF, rng.getrandbits(8))), wlim=rng.choice((0, 1, 2, 4, 8, 0xFF)),
+                    wcnt2=rng.choice((0, 1, 2, 5, rng.getrandbits(8))), p17=rng.choice((0, 0, 1, 2, 3, 6)), prof=rng.choice((0, 1, 2, 4)))
+    for t in range(200):                                   # (1) + (2)
+        st = rnd()
+        w_ev, w_st = sread_model(st)
+        w_ev = w_ev + ["ret"]
+        if t < 60:
+            ev, out, e, fault = sread_run(bytes(ctx.stock), EW_ISR418, st)
+            if (ev, out) != (w_ev, w_st) or fault:
+                F(f"S-READ model vs stock handler {st}: stock {ev} {out} {fault}, model {w_ev} {w_st}")
+                return n
+        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st)
+        bad = [(hex(a_), v) for a_, v in e.periph if a_ != sp.REPORT_TIMER + 0x140]
+        n += 1
+        if (ev, out) != (w_ev, w_st) or fault or bad or e.stray:
+            F(f"S-READ regular tick {st}: {ev} {out} want {w_ev} {w_st}; writes {bad[:3]} stray {e.stray[:2]} {fault}")
+            return n
+    for t in range(200):                                   # (3)
+        st = rnd()
+        if mode == "retime":
+            saved = rng.choice((0, 115, 250, 1000))
+            ram = {sp.STATS + EW_SAVED: struct.pack("<H", saved), sp.STATS + EW_EAGER: b"\x00", sp.REPORT_TIMER + 0x540: struct.pack("<I", 7)}
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram)
+            w_ev, w_st = sread_model(st)
+            cc0 = struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x540, 4))[0]
+            got = (struct.unpack("<H", e.uc.mem_read(sp.STATS + EW_SAVED, 2))[0], e.uc.mem_read(sp.STATS + EW_EAGER, 1)[0], cc0)
+            want = (0, int(bool(saved) and mark), saved or 7)
+            n += 1
+            if (ev, out) != (w_ev + ["ret"], w_st) or got != want or fault:
+                F(f"S-READ retime saved {saved} {st}: {ev} {out} (saved, mark, CC0) {got} want {w_ev} {w_st} {want} {fault}")
+                return n
+            continue
+        req, skip, burst = rng.choice((0, 1, 1)), (rng.choice((0, 1, 2)) if skip_on else 0), rng.choice((0, 1))
+        ram = {sp.STATS + EW_SAVED: bytes([req, skip]), sp.STATS + EW_EAGER: b"\x00"}
+        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram, mark_burst=burst)
+        w_skip = skip
+        if req and st["evt"] != 1:                         # the extra read
+            w_ev, w_st = (["tick"] if st["ops"] else []) + ["pm", "exit"], dict(st)
+            if st["ops"] and skip_on and st["tdiv"] == 1:
+                w_skip = 2
+        elif st["evt"] == 1 and skip == 1:                 # skipped: no tick, the wheel
+            w_st, w_ev = dict(st, evt=0), []
+            sread_wheel(w_st, w_ev)
+            w_ev, w_skip = w_ev + ["pm", "exit"], 0
+        else:
+            w_ev, w_st = sread_model(st)
+            if st["evt"] == 1:
+                w_skip = 0
+        got = tuple(e.uc.mem_read(sp.STATS + EW_SAVED, 2))
+        eager = req and st["evt"] != 1 and st["ops"]
+        mark_bad = mark and (e.uc.mem_read(sp.STATS + EW_EAGER, 1)[0] != 0 or (eager and e.at_tick[:1] != [1]))   # (1 during the eager tick op, 0 after)
+        n += 1
+        if (ev, out) != (w_ev + ["ret"], w_st) or got != (0, w_skip) or fault or mark_bad:
+            F(f"S-READ request {req} skip {skip} {st}: {ev} {out} flags {got} want {w_ev} {w_st} (0, {w_skip}) {fault}")
+            return n
+    return n
+
+
+def ew_skip_check(ctx, img, F):
+    """request mode without live-delta: the skip flag after an eager read is 2 (undecided); the next decode (WEWI) makes it 1 (skip the next regular
+    read) only if it carried motion, else 0; a flag of 0 or 1 is left alone by a decode."""
+    if not (ew_mode(ctx) == "request" and not ew_rq41(ctx) and "live-delta" not in ctx.on):
+        return 0
+    n = 0
+    for k in (0, 1, 2):
+        for word in (0, 1, 0x10000, 0xFFFFFFFF):
+            e = pp.Emu(img)
+            e.allowed.append((sp.STATS + EW_IDLE, sp.STATS + EW_CH + 1))
+            e.allowed.append((sp.STATS + EW_SKIP, sp.STATS + EW_SKIP + 1))
+            e.uc.mem_write(sp.STATS + EW_IDLE, bytes([0xFF, 0xFF]))
+            e.uc.mem_write(sp.STATS + EW_SKIP, bytes([k]))
+            e.uc.mem_write(sp.LAT_SAMPLE + 2, struct.pack("<I", word))
+            e.run(ctx.addrs["WEWI"], {})
+            got, want = e.uc.mem_read(sp.STATS + EW_SKIP, 1)[0], (int(word != 0) if k == 2 else k)
+            n += 1
+            if got != want or e.faults or e.stray:
+                F(f"eager-wake skip flag {k} at a decode with sample {word:#x}: {got} want {want} {e.faults[:1]} {e.stray[:1]}")
+                return n
+    return n
 
 
 def ew_stats_model_reader(ram, inten, page):
@@ -1012,7 +1101,7 @@ def ew_stats_model_reader(ram, inten, page):
         d = bytes([ram[EW_IDLE], ram[EW_CH]]) + ram[EW_NEDGE:EW_NEDGE + 4] + ram[EW_SC:EW_SC + 6]
     else:
         ch = (ram[EW_CH] - 1) & 0xFFFFFFFF
-        d = ram[EW_SC + 6:EW_SC + 13] + bytes([(inten >> ch) & 1 if ch < 8 else 0]) + ram[EW_SAVED:EW_SAVED + 2] + bytes([ram[EW_EAGER], 0])
+        d = ram[EW_SC + 6:EW_SC + 13] + bytes([(inten >> ch) & 1 if ch < 8 else 0]) + ram[EW_SAVED:EW_SAVED + 2] + bytes([ram[EW_EAGER], ram[CK_QFULL_OFF]])
     return 16, bytes([0x45, page]) + d
 
 
@@ -1053,33 +1142,15 @@ def ew_stats_check(ctx, img, F):
             F(f"eager-wake.stats WEWI in flight {c0[6]} motion {bool(word)}: counters {cnt(e)} want {w} {e.faults[:1]}")
             return n
     mode = ew_mode(ctx)
+    st0 = dict(tcnt=0, tdiv=2, ops=1, wcnt=0, wlim=2, wcnt2=0, p17=0, prof=0)
     if mode == "request" and not ew_rq41(ctx):
-        TICK = 0x23021101
         for trial in range(60):
             evt, burst = rng.choice((0, 1)), rng.choice((0, 1))
-            e = pp.Emu(img)
             c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
-            setc(e, c0)
-            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
-            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
-            e.uc.mem_write(sp.STATS + EW_SAVED, bytes([1, 0]))
-            e.uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
-            e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
-            e.uc.mem_write(EW_DIV, b"\x02")
-            e.uc.mem_write(TICK - 1, b"\x70\x47")
-            e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
-            e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200))
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.mem_write(sp.STATS + EW_EAGER, b"\x00") if burst else None, begin=TICK - 1, end=TICK - 1)
-            for a_ in (EW_PM, EW_INTEXIT):
-                e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=EW_ISR418, end=EW_ISR418)
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=0x2303F000, end=0x2303F000)
-            try:
-                e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
-                e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
-                e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
-            except Exception as x:  # noqa: BLE001
-                F(f"eager-wake.stats WERT: fault {x}")
+            ram = {SC: struct.pack("<6H", *c0[:6]) + b"\x00", sp.STATS + EW_SAVED: b"\x01\x00", sp.STATS + EW_EAGER: b"\x00"}
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=evt), ram, mark_burst=burst)
+            if fault:
+                F(f"eager-wake.stats WERT: fault {fault}")
                 return n
             w = list(c0)
             if evt:
@@ -1096,23 +1167,16 @@ def ew_stats_check(ctx, img, F):
                 return n
     elif ew_retime(ctx):
         for saved in (0, 115, 0, 900):
-            e = pp.Emu(img)
             c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
-            setc(e, c0)
-            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
-            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
-            e.uc.mem_write(sp.STATS + EW_SAVED, struct.pack("<H", saved))
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.emu_stop(), begin=EW_ISR418, end=EW_ISR418)
-            e.uc.reg_write(C.UC_ARM_REG_LR, 0xFFFFFFF9)
-            e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
-            e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=200)
+            ram = {SC: struct.pack("<6H", *c0[:6]) + b"\x00", sp.STATS + EW_SAVED: struct.pack("<H", saved)}
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=1), ram)
             w = list(c0)
             if saved:
                 w[0] = (w[0] + 1) & 0xFFFF
                 w[6] = 1
             n += 1
-            if cnt(e) != w:
-                F(f"eager-wake.stats WERT retime saved {saved}: counters {cnt(e)} want {w}")
+            if cnt(e) != w or fault:
+                F(f"eager-wake.stats WERT retime saved {saved}: counters {cnt(e)} want {w} {fault}")
                 return n
     PKT = 0x23020000                                       # the reader, through the GET 0x96 site (S-CMD)
     for trial in range(40):
@@ -1178,20 +1242,24 @@ def ew_c_functions(ctx, addrs):
              EW_CFG=EW_CFG, EW_CONFIG=cfg, EW_INST=EW_INST, EW_API=EW_API, EW_RT=sp.REPORT_TIMER, EW_MODE_RETIME=int(mode == "retime"),
              EW_LAYOUT_CC01=int(plk), EW_RQ41=int(rq41), EW_T=t, EW_CAP_TASK=cap_task, EW_CAP_CC=cap_cc, EW_SPACE=EW_SPACE, EW_GUARD=EW_GUARD,
              EW_LEAD=EW_LEAD, EW_ISPR=EW_ISPR41 if rq41 else EW_ISPR418, EW_ISPR_BIT=EW_BIT41 if rq41 else EW_BIT418, EW_RL_ST=rl.ST, EW_DIV=EW_DIV,
-             EW_SKIP=int(skip), EW_MARK=int(ew_mark(ctx) and br != "nomark"), EW_EAGER_OFF=EW_EAGER)
+             EW_RUN_TRIES=EW_RUN_TRIES, EW_SKIP=int(skip), EW_MARK=int(ew_mark(ctx) and br != "nomark"), EW_EAGER_OFF=EW_EAGER)
     defines = [f"{k}={v:#x}" if isinstance(v, int) and v > 9 else f"{k}={v}" for k, v in d.items()]
     if br and br not in ("rising", "nowert"):                # (rising: the CONFIG value; nowert: the hook)
         defines.append(f"MUT_{br.upper()}")
     names = {"WEWV": ".text.ew_wewv", "WEWA": ".text.ew_wewa", "WEWI": ".text.ew_wewi"}
+    srcs = [os.path.join("features", "eager_wake.c")]
     if rq41:
         names["WERQ"] = ".text.ew_werq"
     elif ew_retime(ctx):
-        names["WERT"] = ".text.ew_wert"
+        names["WERT"] = ".text.s_read_isr"             # vector 418: S-READ (fw/core/s_read.c), the read's owner
+        srcs.append(os.path.join("core", "s_read.c"))
+        defines += _cdef(SREAD)
     syms = {"ew_next": ext_next(ctx.on, addrs, "gpiote105", "WEWV") | 1, "stock_gpiote_alloc": EW_ALLOC | 1, "stock_isr418": EW_ISR418 | 1,
-            "stock_isr_pm": EW_PM | 1, "stock_isr_exit": EW_INTEXIT | 1, "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1}
+            "stock_isr_pm": EW_PM | 1, "stock_isr_exit": EW_INTEXIT | 1, "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1,
+            "stock_tick_dispatch": SR_TICK_DISPATCH | 1, "stock_wheel": SR_WHEEL | 1}
     if not rq41:
         syms.pop("rlock_wriq")
-    return c_functions(os.path.join("features", "eager_wake.c"), defines, names, syms, addrs)
+    return c_functions(srcs, defines, names, syms, addrs)
 
 
 def ew_mode(ctx):
@@ -1199,10 +1267,12 @@ def ew_mode(ctx):
     runs one extra read itself: no grid move; out/analysis/eager_wake.md section 16) or direct (the old call of the tick op from IRQ 105: hangs the
     mouse, kept only to reproduce that for a diagnosis); with rlock request (its read on TIMER021: the request pends IRQ 41) or direct."""
     mode = ctx.opts.get("eager-wake.mode", "retime")
-    if mode not in ("retime", "request", "direct"):
-        raise ValueError("eager-wake.mode: retime | request | direct")
-    if "rlock" in ctx.on:
-        return "request" if mode == "request" else "direct"
+    if mode == "direct":
+        raise ValueError("eager-wake.mode direct is retired (it hung the mouse; assembly only, removed 2026-11-19 with eager-wake's assembly)")
+    if mode not in ("retime", "request"):
+        raise ValueError("eager-wake.mode: retime | request")
+    if "rlock" in ctx.on and mode != "request":
+        raise ValueError("eager-wake with rlock: eager-wake.mode request (and live-delta)")
     return mode
 
 
@@ -1216,10 +1286,10 @@ def ew_rq41(ctx):
     return ew_mode(ctx) == "request" and "rlock" in ctx.on
 
 
-def ew_model_request41(handled, req, locked, count, cc0, cc1):
+def ew_model_request41(handled, req, locked, count, cc0, cc1, running=True):
     """request mode with rlock on a handled MOTION edge: -> (IRQ 41 pended, request flag after). Not while one is pending, not while rlock is not
     locked (the read is then on the stock timer), not within EW_SPACE after the last read's compare (CC0), not within EW_GUARD before the next."""
-    if not handled or req or not locked:
+    if not handled or req or not locked or not running:
         return False, req
     d = count - cc0
     since, until = (d, cc1 - d) if d >= 0 else (d + cc1, -d)
@@ -1228,10 +1298,10 @@ def ew_model_request41(handled, req, locked, count, cc0, cc1):
     return True, 1
 
 
-def ew_model_request(handled, req, count, period):
+def ew_model_request(handled, req, count, period, running=True):
     """request mode on a handled MOTION edge: -> (IRQ 418 pended, request flag after). Not while one is pending, not within EW_SPACE of the last
-    read's start, not within EW_GUARD of the next."""
-    if not handled or req or count < EW_SPACE or count + EW_GUARD >= period:
+    read's start, not within EW_GUARD of the next, not while the read timer is stopped (its count does not move: asleep)."""
+    if not handled or req or count < EW_SPACE or count + EW_GUARD >= period or not running:
         return False, req
     return True, 1
 
@@ -1322,6 +1392,10 @@ def ew_check(ctx, img, F):
                             e.uc.mem_write(rl.T021 + 0x554, struct.pack("<I", 0xDEAD))
                             e.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a_, sz, v_, _, c_=count: uc.mem_write(rl.T021 + 0x554, struct.pack("<I", c_)) if v_ else None,
                                           begin=rl.T021 + 0x54, end=rl.T021 + 0x57)
+                        run = 1
+                        if request:                                # the read timer running (the next capture moves) or stopped (asleep: it never moves)
+                            run = rng.choice((0, 1, 1, 1))
+                            count2 = count + (rng.choice((1, 3)) if run else 0)
                         caps = [count, count2]
                         e.count = lambda caps=caps: caps.pop(0) if len(caps) > 1 else caps[0]
                         stat = "crashlog" in ctx.on or ew_stats_on(ctx.opts)
@@ -1351,8 +1425,8 @@ def ew_check(ctx, img, F):
                             if saved0 > 255:                       # (the request flag is one byte)
                                 saved0 &= 0xFF
                                 e.uc.mem_write(sp.STATS + EW_SAVED, bytes([saved0]))
-                            w_pend, w_req = (ew_model_request41(w_clr is not None, saved0, locked, count, cc0, cc1) if (rq41 or plk)
-                                             else ew_model_request(w_clr is not None, saved0, count, period))
+                            w_pend, w_req = (ew_model_request41(w_clr is not None, saved0, locked, count, cc0, cc1, bool(run) or rq41) if (rq41 or plk)
+                                             else ew_model_request(w_clr is not None, saved0, count, period, bool(run)))
                             w_tick = w_pend
                         elif retime:                               # (no tick op call: the edge re-times the read timer instead)
                             w_cc0, w_saved = ew_model_retime(w_clr is not None, saved0, count, period, count2)
@@ -1432,73 +1506,8 @@ def ew_check(ctx, img, F):
                     "ret" in seen and e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000):
                 F(f"eager-wake WERQ request {req} event {evt} driver {api} locked {locked}: {seen} want {want}, flag {got} want 0, event {got_evt} want {evt}, "
                   f"writes {e.periph[:3]} stray {e.stray[:2]}")
-    if ew_mode(ctx) == "request" and not ew_rq41(ctx):    # WERT, request mode: a request without a compare event = the extra read here (tick op, skip flag at
-        import itertools                                   # divider 1, the stock exit steps, back); a pending skip with the compare event = that regular read skipped
-        for req, skip, evt, api, div in itertools.product((0, 1), (0, 1), (0, 1), (0, 1), (1, 2)):      # (event cleared, exit steps, back); else the stock ISR
-            live = "live-delta" in ctx.on
-            e = pp.Emu(img)
-            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
-            e.uc.mem_write(sp.STATS + EW_SAVED, bytes([req, skip]))
-            e.uc.mem_write(sp.REPORT_TIMER + 0x140, struct.pack("<I", evt))
-            e.uc.mem_write(EW_DIV, bytes([div]))
-            TICK = 0x23021101
-            e.uc.mem_write(TICK - 1, b"\x70\x47")
-            e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
-            e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api else 0))
-            seen, at_tick = [], []
-            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
-            for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")):
-                e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _, nm=nm: (seen.append(nm), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)))
-                              if nm != "tick" else (seen.append(nm), at_tick.append(uc.mem_read(sp.STATS + EW_EAGER, 1)[0])), begin=a_, end=a_)
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("isr"), uc.emu_stop()), begin=EW_ISR418, end=EW_ISR418)
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("ret"), uc.emu_stop()), begin=0x2303F000, end=0x2303F000)
-            try:
-                e.uc.reg_write(C.UC_ARM_REG_LR, 0x2303F001)
-                e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
-                e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=400)
-            except Exception as x:  # noqa: BLE001
-                seen.append(f"fault {x}")
-            if req and not evt:                            # the extra read (with live-delta no skip is ever set)
-                want, w_req, w_skip, w_evt = (["tick"] if api else []) + ["pm", "exit", "ret"], 0, (1 if (api and div == 1 and not live) else skip), evt
-            elif req:                                      # a regular read is due anyway: the stock ISR does it
-                want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
-            elif skip and evt and not live:                # the regular read after an extra one: skipped (live-delta: a stray flag is ignored)
-                want, w_req, w_skip, w_evt = ["pm", "exit", "ret"], 0, 0, 0
-            else:
-                want, w_req, w_skip, w_evt = ["isr"], 0, skip, evt
-            got = tuple(e.uc.mem_read(sp.STATS + EW_SAVED, 2))
-            got_evt = struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x140, 4))[0]
-            mark_bad = ew_mark(ctx) and (at_tick not in ([], [1]) or e.uc.mem_read(sp.STATS + EW_EAGER, 1)[0] != 0)   # (1 during the eager read, 0 after)
-            n_ok += 1
-            if mark_bad or seen != want or got != (w_req, w_skip) or got_evt != w_evt or e.stray or ("ret" in seen and e.uc.reg_read(C.UC_ARM_REG_SP) != 0x23030000):
-                F(f"eager-wake WERT request {req} skip {skip} event {evt} driver {api} divider {div}: {seen} want {want}, flags {got} want {(w_req, w_skip)}, "
-                  f"event {got_evt} want {w_evt}, stray {e.stray[:2]}")
-    elif ew_retime(ctx):                                   # WERT: a saved period goes back into CC0 and is cleared; then the stock ISR, registers as they were
-        img_b = bytes(img)
-        v = struct.unpack("<I", img_b[EW_V418 - sp.IMAGE_BASE:EW_V418 - sp.IMAGE_BASE + 4])[0]
-        if v != ctx.addrs["WERT"] | 1:
-            F(f"eager-wake: vector 418 is {v:#x}, not WERT")
-        for saved in (0, 115, 250, 1000):
-            e = pp.Emu(img)
-            e.allowed.append((sp.STATS + EW_SAVED, sp.STATS + EW_SAVED + 2))
-            e.allowed.append((sp.STATS + EW_EAGER, sp.STATS + EW_EAGER + 1))
-            e.uc.mem_write(sp.STATS + EW_SAVED, struct.pack("<H", saved))
-            e.uc.mem_write(sp.REPORT_TIMER + 0x540, struct.pack("<I", 7))
-            hit = []
-            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s_, _: (hit.append(uc.reg_read(C.UC_ARM_REG_LR)), uc.emu_stop()), begin=EW_ISR418, end=EW_ISR418)
-            e.periph = []
-            try:
-                e.uc.reg_write(C.UC_ARM_REG_LR, 0xFFFFFFF9)
-                e.uc.reg_write(C.UC_ARM_REG_SP, 0x23030000)
-                e.uc.emu_start(ctx.addrs["WERT"] | 1, 0, count=200)
-            except Exception as x:  # noqa: BLE001
-                hit.append(f"fault {x}")
-            cc0 = struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x540, 4))[0]
-            got = struct.unpack("<H", e.uc.mem_read(sp.STATS + EW_SAVED, 2))[0]
-            n_ok += 1
-            mark = e.uc.mem_read(sp.STATS + EW_EAGER, 1)[0]
-            if hit != [0xFFFFFFF9] or cc0 != (saved or 7) or got != 0 or e.stray or (ew_mark(ctx) and mark != (1 if saved else 0)):
-                F(f"eager-wake WERT saved {saved}: CC0 {cc0} want {saved or 7}, saved after {got}, end {hit} {e.stray[:2]}")
+    if ew_retime(ctx):                                     # vector 418: S-READ (fw/core/s_read.c) against the stock handler, and its eager parts
+        n_ok += sread_check(ctx, img, F)
     # the arming, through WPTH with a registered callback on the wireless path
     mode = _ew_idle(ctx)
     for trial in range(300):
@@ -1799,7 +1808,8 @@ class Rlock(Module):
         return H
 
     def check(self, ctx, img, F):
-        return rl.check(img, _via_scmd(ctx, "WRGT"), F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
+        with _scmd_ret(ctx):
+            return rl.check(img, _via_scmd(ctx, "WRGT"), F, quick=True, lead_default=self.lead(ctx), diag=self.diag(ctx))
 
 
 class Abs(Module):
@@ -1930,7 +1940,7 @@ class ClickCore(Module):
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
                "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
-    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark")
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge")
 
     def modes(self, ctx):
         m = []
@@ -2003,11 +2013,8 @@ class ClickCore(Module):
                  "wstock:", "push.w {r4, r5, r6, r7, r8, lr}", "cmp r1, #1", "mov r4, r3"] + _a("ip", (sp.DISPATCH + 8) | 1) + ["bx ip"])
         own = [k for k, m in enumerate(self.modes(ctx)) if m in (1, 2)]
         edge = own_edge_lines(own, addrs.get("WCKR", pp.CAVE), b)
-        if core is None:                                   # (C: WCKR and WPIN from fw/features/click_core.c; the glue into stock code stays assembly)
-            F = [x for x in cfn if x[0] != "WPIN"] + [("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
-            if own:
-                F += [("WTSK", own_tstart_lines(own, b))] + [x for x in cfn if x[0] == "WPIN"]
-            return F
+        if core is None:                                   # (C: everything from fw/features/click_core.c, click_change.c, click_glue.c; the stock functions a
+            return cfn                                     # hook displaced are reached through generated entry thunks, out/thunk.py)
         F = [("WCKR", core), ("WCLK", poll), ("WEDG", edge), ("WDSP", hook)]
         if own:
             F += [("WTSK", own_tstart_lines(own, b)), ("WPIN", own_pin_lines(own, b))]
@@ -2025,12 +2032,19 @@ class ClickCore(Module):
              (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WDSP"]), "CLICK:report_hook", "click report function -> WDSP (RAM code)", True)]
         if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
             sys.exit("click-core: edge handler site is not stock")
+        if ctx.broken != "purge":                          # the button queue full: drop the new event, never purge the pending ones (lost releases)
+            for site, ex in BTN_PURGE_SITES:
+                if o(site, 8)[:2] != b"\x20\x46":       # (mov r0, r4: the purge's argument, then bl purge, b retry)
+                    sys.exit(f"click-core: the button queue's purge at {site:#x} is not stock")
+                E.append((site, o(site, 2), sp.assemble([f"b #{ex:#x}"], site), "CLICK:no_purge",
+                          "button queue full: drop this event (stock purged every pending press / release, then put it)", site == BTN_PURGE_SITES[0][0]))
         for off in sp.SPEED_DEFAULT_OFFS:                    # Speed Click on in the factory settings image (a factory reset turns it on)
             E.append((sp.FACTORY_IMAGE + off, o(sp.FACTORY_IMAGE + off, 1), b"\x01", "CLICK:speed_click_default", "factory default: Speed Click on", True))
         return E
 
     def check(self, ctx, img, F):
         n = self._check_mark(ctx, img, F) if "eager-wake" in ctx.on else 0
+        n += ck_queue_check(ctx, img, F)
         return n + self._check(ctx, img, F)
 
     def _check_mark(self, ctx, img, F):
@@ -2074,14 +2088,14 @@ class ClickCore(Module):
         own = [k for k, m in enumerate(modes[0]) if m in (1, 2)]
         if not g:                               # (with fastguard a fast button's edge rule differs from that model: rf_check runs the edges against fast_model)
             n += sp.click_edge_cases(ctx.stock, img, F, CKB, modes, solo=solo, skip=tuple(2 + k for k in own))
-        n += own_check(img, ctx.addrs, F, own)
+        n += own_check(img, ctx.addrs, F, own, ck_wrapped(ctx))
         fac = img[sp.FACTORY_IMAGE - IMAGE_BASE:sp.FACTORY_IMAGE - IMAGE_BASE + 0x290]
         if any(fac[o] != 1 for o in sp.SPEED_DEFAULT_OFFS):
             F("click-core: Speed Click is not on in the factory settings image")
         return n
 
 
-def own_check(img, addrs, F, own):
+def own_check(img, addrs, F, own, wrapped=True):
     """click-core's ownership of its buttons on the real code: WEDG's bypass (re-arm from the pin, return r1 + 1, the core run once with the edge flag;
     a stale channel, a flagged set-B index or another button take the stock path), WTSK (no timer and the lockout cleared for an owned button, the
     exact displaced instructions and the stock resume point for every other), WPIN (bits 1..3 of the owned pins' PIN_CNF, only when wrong)."""
@@ -2195,7 +2209,8 @@ def own_check(img, addrs, F, own):
                 if got != want:
                     F(f"click-core own pins (full round): button {k} pin {pin} PIN_CNF {v:#x} -> {got:#x}, want {want:#x}")
                     return n
-        if {k_: e.uc.reg_read(getattr(C, f"UC_ARM_REG_{k_.upper()}")) for k_ in regs} != regs or e.end != 0x2303F000:
+        kept = regs if wrapped else {k_: v for k_, v in regs.items() if k_ in ("r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11")}   # (C: AAPCS)
+        if {k_: e.uc.reg_read(getattr(C, f"UC_ARM_REG_{k_.upper()}")) for k_ in kept} != kept or e.end != 0x2303F000:
             F("click-core own pins: registers not kept")
             break
     return n
@@ -2482,8 +2497,60 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
-CK_C_MUTS = ("filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal")
+CK_C_MUTS = ("filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
+             "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
+BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
+CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
+CK_QFULL_OFF = 95                                        # STATS offset (u8, saturating): click reports that waited for room in it (click-core C)
+BTN_PURGE_SITES = ((0x0E08762A, 0x0E0875BE), (0x0E06A6CA, 0x0E06A69E))   # the two stock producers' "queue full: purge, put again" -> their exit
 AS_C_MUTS = ("release", "lifted", "drop", "veto", "held", "vticks", "silent")
+
+
+def ck_queue_check(ctx, img, F):
+    """The button queue: (1) both stock "full: purge, put again" paths branch to their exit (drop the new event); (2) C: a change reported while the
+    queue is full is not taken (no report call, state unchanged, the wait counted, saturating at 255), with room it is reported and taken."""
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    n = 0
+    for site, ex in BTN_PURGE_SITES:
+        got = bytes(img[site - sp.IMAGE_BASE:site - sp.IMAGE_BASE + 2])
+        n += 1
+        if got != sp.assemble([f"b #{ex:#x}"], site):
+            F(f"click-core: the button queue's purge at {site:#x} is {got.hex()}, not a branch to {ex:#x}")
+            return n
+    if _impl(ctx, "click-core") != "c" or "WCKH" not in ctx.addrs:
+        return n
+    b = next((x for x, m in enumerate(ClickCore().modes(ctx)) if m in (1, 2)), None)
+    if b is None:
+        return n
+    for used in (0, 3, 6, 7, 8, 7):
+        for qf in (0, 5, 0xFF):
+            e = pp.Emu(img)
+            e.allowed += [(BTN_MSGQ, BTN_MSGQ + 0x28), (sp.STATS, sp.STATS + 192)]
+            e.uc.mem_write(BTN_MSGQ + 0xC, struct.pack("<I", 7))
+            e.uc.mem_write(BTN_MSGQ + 0x20, struct.pack("<I", used))
+            e.uc.mem_write(sp.STATS + CK_QFULL_OFF, bytes([qf]))
+            e.uc.mem_write(CKB + 1 + b, b"\x00")
+            e.uc.mem_write(CKB + 8, b"\x00")
+            calls = []
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (calls.append(uc.reg_read(C.UC_ARM_REG_R1)), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))),
+                          begin=sp.DISPATCH, end=sp.DISPATCH)
+            e.run(ctx.addrs["WCKH"], {"r0": b, "r1": 1, "r2": 0, "r3": 0})
+            full = used >= 7
+            w = ([], 0, min(qf + 1, 0xFF)) if full else ([1], 1, qf)
+            got = (calls, e.uc.mem_read(CKB + 1 + b, 1)[0], e.uc.mem_read(sp.STATS + CK_QFULL_OFF, 1)[0])
+            n += 1
+            if got != w or e.faults:
+                F(f"click-core button queue used {used}/7, waits {qf}: report calls {got[0]}, state {got[1]}, waits {got[2]}; want {w} {e.faults[:1]}")
+                return n
+    return n
+
+
+def ck_wrapped(ctx):
+    """click-core's WCKR / WPIN keep every register (the naked wrappers) only for callers in assembly; else they are the C functions themselves."""
+    if _impl(ctx, "click-core") != "c":
+        return True
+    return ("click-irq" in ctx.on and _impl(ctx, "click-irq") != "c") or bool({"clicklog", "btn-resync"} & set(ctx.on))
 
 
 def ck_c_functions(mod, ctx, addrs, flags, own):
@@ -2498,18 +2565,43 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              AS_LIFTED_ON=bool(ao and ao["lifted"]), AS_LIFTED=AS_LIFTED, CK_CTIMER="click-irq" in ctx.on and 1 in mod.modes(ctx),
              CK_RELFB=mod.relfb(ctx), CK_RELFBF=mod.relfbf(ctx), CK_FGUARD=mod.fguard(ctx), CK_FUS0=fb[0], CK_FUS1=fb[1], CK_FUS_ANY=fus is not None,
              CK_PORT0=sp.CK_PINS[0][0], CK_NC0=sp.CK_PINS[0][1], CK_NO0=sp.CK_PINS[0][2], CK_PORT1=sp.CK_PINS[1][0], CK_NC1=sp.CK_PINS[1][1],
-             CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX)
+             CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX,
+             CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF)
+    wrap = ck_wrapped(ctx)
+    absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
+    d.update(CK_WRAP=wrap, CK_MARK=(sp.STATS + EW_EAGER) if "eager-wake" in ctx.on else 0, CK_RSY="btn-resync" in ctx.on, CK_CLG="clicklog" in ctx.on,
+             CK_BREC=BREC, CK_GPIOTE=cip.GPIOTE, CK_G_CFG=cip.G_CFG, CK_G_INTENSET5=cip.G_INTENSET5, CK_REC0=OWN_REC[0], CK_REC1=OWN_REC[1],
+             CK_ABS0=absn[0], CK_ABS1=absn[1], CK_OWN0=0 in own, CK_OWN1=1 in own, CK_EDGE_OFF=sp.CK_EDGE, CK_INJ_OFF=sp.CK_INJ, CK_BSTATE=BSTATE)
     defs = _cdef(d, ctx.broken, CK_C_MUTS)
     if pins:
         defs.append("CK_PINCNF_LIST=" + ",".join(f"{port + PIN_CNF_OFF + 4 * pin:#x}" for port, pin in pins))
     if ao and ao.get("mut") in AS_C_MUTS:
         defs.append(f"MUT_AS_{ao['mut'].upper()}")
-    names = {"WCKR": ".text.ck_wckr", "WCKC": ".text.ck_core"}
-    if pins:
-        names.update(WPIN=".text.ck_wpin", WPIC=".text.ck_pin")
+    if wrap:
+        names = {"WCKR": ".text.ck_wckr", "WCKC": ".text.ck_core"}
+        if pins:
+            names.update(WPIN=".text.ck_wpin", WPIC=".text.ck_pin")
+    else:                                                  # (all callers in C: WCKR / WPIN name the C functions themselves)
+        names = {"WCKR": ".text.ck_core"}
+        if pins:
+            names["WPIN"] = ".text.ck_pin"
     names["WCKH"] = ".text.unlikely.ck_change"
-    return c_functions([os.path.join("features", "click_core.c"), os.path.join("features", "click_change.c")], defs, names,
-                       {"stock_click_report": sp.DISPATCH | 1}, addrs)
+    names.update(WCLK=".text.ck_poll", WEDG=".text.ck_edge", WDSP=".text.ck_dispatch")
+    if own:
+        names["WTSK"] = ".text.ck_tstart"
+    syms = {"stock_click_report": sp.DISPATCH | 1, "stock_burst": sp.BURST | 1, "stock_edge_t": addrs.get("TEDG", sp.EXT) | 1,
+            "stock_dispatch_t": addrs.get("TDSP", sp.EXT) | 1, "stock_tstart_t": addrs.get("TTSK", sp.EXT) | 1,
+            "ck_rsy": addrs.get("WRSY", sp.EXT) | 1, "ck_clg": addrs.get("WCLG", sp.EXT) | 1}
+    fns = c_functions([os.path.join("features", "click_core.c"), os.path.join("features", "click_change.c"), os.path.join("features", "click_glue.c")],
+                      defs, names, syms, addrs)
+    import thunk
+    rc = (sp.RAMCODE_SRC, sp.RAMCODE_SRC + sp.RAMCODE_LEN, sp.RAMCODE_RUN)
+    img = ctx.stock
+    fns += [("TEDG", lambda a: thunk.entry_thunk(img, sp.EDGE_SITE, 8, sp.EDGE_RESUME, a, rc)),
+            ("TDSP", lambda a: thunk.entry_thunk(img, sp.DISPATCH_FLASH, 8, sp.DISPATCH + 8, a, rc))]
+    if own:
+        fns.append(("TTSK", lambda a: thunk.entry_thunk(img, TSTART_FLASH, 10, TSTART_RESUME, a, rc)))
+    return fns
 
 
 def ci_c_functions(ctx, addrs, act, fast, T, nxt, log):
@@ -2523,7 +2615,7 @@ def ci_c_functions(ctx, addrs, act, fast, T, nxt, log):
     names = {"WCIQ": ".text.ci_wciq", "WCIA": ".text.ci_wcia"}
     if fast:
         names["WCTQ"] = ".text.ci_wctq"
-    syms = {"ck_wckr": addrs.get("WCKR", pp.CAVE) | 1, "ci_next": nxt | 1, "stock_gpiote_alloc": cip.ALLOC | 1}
+    syms = {"ck_wckr": addrs.get("WCKC", addrs.get("WCKR", pp.CAVE)) | 1, "ci_next": nxt | 1, "stock_gpiote_alloc": cip.ALLOC | 1}   # (C: the core itself)
     if log:
         syms["ci_log"] = addrs.get("WCLG", sp.EXT) | 1
     return c_functions(os.path.join("features", "click_irq.c"), _cdef(d, ctx.broken, ("noclr", "nochain", "noedge", "nopend", "nocap", "nosave", "nocancel", "noown")),
@@ -2874,10 +2966,10 @@ class AntiSlam(Module):
                 extra = plain[t][2] - refr[t][2]
                 kinds = [w_ for _, w_, *_ in plain[t][0]]
                 allowed = sum(as_core_gate(V, lifted_on)[k] for k in kinds)
-                if c_core:                                 # (C: no more than the same tick in the assembly build)
-                    extra, allowed = plain[t][2] - costr[t][2], 0
+                if c_core:                                 # (C: no more than the same tick in the assembly build, + the button queue's check per report)
+                    extra, allowed = plain[t][2] - costr[t][2], CK_QGUARD * len(kinds)
                 n += 1
-                if (extra > 0) if c_core else not 0 <= extra <= allowed:
+                if (extra > allowed) if c_core else not 0 <= extra <= allowed:
                     F(f"anti-slam: tpms {tpms} tick {t}: {extra:+d} executed instructions against the selection without it (gate {allowed:+d} for the reports {kinds or 'none'})")
                     break
             # 2. both buttons, window and lifted flag at random: the reference model
@@ -3015,6 +3107,7 @@ class AntiSlam(Module):
         return n
 
 
+RETIRED = {"motion-edge": "2026-11-19, with eager-wake's assembly (its only implementation); it needed rlock, retired in plan/21"}   # still listed, refused
 T021_USERS = {"rlock", "probe", "pin-poll", "motion-edge"}     # modules that own TIMER021 (and its vector / software ISR entry 41): click-irq moves to TIMER022
 
 
@@ -3138,7 +3231,8 @@ class ClickLog(Module):
                  "GET 0x96 -> WCLR (length 10: the contact log; else the stock reply)", False)]
 
     def check(self, ctx, img, F):
-        return clg.check(img, _via_scmd(ctx, "WCLR"), F)
+        with _scmd_ret(ctx):
+            return clg.check(img, _via_scmd(ctx, "WCLR"), F)
 
 
 class CrashLog(Module):
@@ -3186,7 +3280,8 @@ class CrashLog(Module):
 
     def check(self, ctx, img, F):
         self.ram(ctx)
-        n = crl.check(img, _via_scmd(ctx, "WCRR"), F, ew="eager-wake" in ctx.on)
+        with _scmd_ret(ctx):
+            n = crl.check(img, _via_scmd(ctx, "WCRR"), F, ew="eager-wake" in ctx.on)
         if self.hang(ctx):
             n += crl.check_hang(img, ctx.addrs, F, self.limit(ctx))
         return n
@@ -3200,12 +3295,39 @@ SCMD_MUTATIONS = ("noclients", "nostock")
 _scmd_cache = {}
 
 
+class _ScmdReturns:
+    """While a GET 0x96 reader's own check runs through S-CMD: the dispatcher ends in the stock reply code (0x0E06F070) instead of returning; every
+    emulator started meanwhile treats that address as the return to its caller (r3 = the reply length, as the reader convention has it)."""
+    def __enter__(self):
+        import unicorn
+        self.orig = orig = unicorn.Uc.emu_start
+
+        def start(uc, begin, until, timeout=0, count=0):
+            if not getattr(uc, "_scmd_ret", False):
+                from unicorn import UC_HOOK_CODE
+                import unicorn.arm_const as C
+                uc.hook_add(UC_HOOK_CODE, lambda u, a_, s_, _: u.reg_write(C.UC_ARM_REG_PC, u.reg_read(C.UC_ARM_REG_LR)), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
+                uc._scmd_ret = True
+            return orig(uc, begin, until, timeout, count)
+        unicorn.Uc.emu_start = start
+        return self
+
+    def __exit__(self, *a):
+        import unicorn
+        unicorn.Uc.emu_start = self.orig
+
+
+def _scmd_ret(ctx):
+    import contextlib
+    return _ScmdReturns() if scmd_clients(ctx.on, ctx.opts) else contextlib.nullcontext()
+
+
 def _via_scmd(ctx, reader):
     """A GET 0x96 reader's addresses for its own check: with S-CMD owning the site, the reader is checked through the dispatcher (its requests answered
     as before, every other one the stock reply), so the check is the same as for the reader alone."""
     a = dict(ctx.addrs)
     if scmd_clients(ctx.on, ctx.opts):
-        a[reader + "_CODE"], a[reader] = a[reader], a["SCMD"]
+        a[reader + "_CODE"], a[reader] = a[reader], pp.GET_SITE   # (entered at the site: mov r0, r4; b.w S-CMD, which ends in the reply code)
     return a
 
 
@@ -3222,7 +3344,7 @@ C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c"}
 def ew_stats_defines():
     """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's)."""
     return _cdef(dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
-                      EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER))
+                      EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF))
 
 
 def scmd_c_clients(on, opts):
@@ -3249,20 +3371,21 @@ def _scmd_blob(cl, addrs, a, broken=None):
     srcs = [os.path.join(ROOT, "fw", "core", "s_cmd.c")] + [os.path.join(ROOT, "fw", src) for f in c_cl for src in [C_CLIENT_SRC[f]]]
     key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines()) if c_cl else ())
     if key not in _scmd_cache:
-        defines = (["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for f in asm_cl), "S_CMD_C_CLIENTS=" + " ".join(f"Y({f})" for f in c_cl)]
+        defines = (["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for f in asm_cl), "S_CMD_C_CLIENTS=" + " ".join(f"Y({f})" for f in c_cl),
+                    f"S_CMD_ASM={int(bool(asm_cl))}"]
                    + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines() if c_cl else []))
         objs = cbuild.compile_c(srcs, defines, [os.path.join(ROOT, "fw", "include")])
         secs = {}
         for ob in objs:
             secs.update(cbuild.sections(ob))
-        order = [x for x in (".text.s_cmd_entry", ".text.s_cmd_call", ".text.s_cmd_get96") + tuple(f".text.{f}" for f in c_cl) + tuple(
-            sorted(k for k in secs if k.startswith((".text.", ".rodata.")) and k[6:] not in ("s_cmd_entry", "s_cmd_call", "s_cmd_get96") and k[6:] not in c_cl)) if x in secs]
+        order = [x for x in (".text.s_cmd_site", ".text.s_cmd_call", ".text.s_cmd_get96") + tuple(f".text.{f}" for f in c_cl) + tuple(
+            sorted(k for k in secs if k.startswith((".text.", ".rodata.")) and k[6:] not in ("s_cmd_site", "s_cmd_call", "s_cmd_get96") and k[6:] not in c_cl)) if x in secs]
         if set(secs) - set(order):
             raise ValueError(f"s_cmd.c: unexpected sections {sorted(set(secs) - set(order))}")
         _scmd_cache[key] = (objs, secs, order, {})
     objs, secs, order, links = _scmd_cache[key]
     syms = {f"client_{f}": addrs.get(f, sp.EXT) | 1 for f in asm_cl}
-    syms.update(stock_squal_post=sp.SQUAL_POST | 1, stock_squal_byte=sp.SQUAL_BYTE)
+    syms.update(stock_squal_post=sp.SQUAL_POST | 1, stock_squal_byte=sp.SQUAL_BYTE, stock_reply_done=pp.REPLY_DONE | 1)
     lk = (a, tuple(sorted(syms.items())))
     if lk not in links:
         place, off = {}, a
@@ -3305,6 +3428,10 @@ def c_functions(src, defines, names, symbols, addrs):
     def entry(name):
         def link_at(a):
             place = {sec: (a if n == name else addrs.get(n, 0x0E0A0000 + 0x400 * i)) for i, (n, sec) in enumerate(sorted(names.items()))}
+            lo, hi = a, a + secs[names[name]]              # (another section's last-pass slot over the one offered now: a scratch address for this
+            for i, (n, sec) in enumerate(sorted(names.items())):   # link only; the placer repeats until nothing moves, so the final pass is exact)
+                if n != name and place[sec] < hi and lo < place[sec] + secs[sec]:
+                    place[sec] = 0x0E0C0000 + 0x400 * i
             lk = (name, tuple(sorted(place.items())), sym)
             if lk not in links:
                 links[lk] = cbuild.link(objs, place, dict(symbols))[names[name]]
@@ -3322,13 +3449,15 @@ class SCmd(Module):
 
     def functions(self, ctx, addrs):
         cl = scmd_clients(ctx.on, ctx.opts)
-        return [("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"]), ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br))]
+        asm_clients = [f for _, _, f in cl if not f.startswith("C:")]
+        return ([("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"])] if asm_clients else []) + [   # (the "not mine" exit of readers in assembly only)
+            ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old
         if o(pp.GET_SITE, 4) != sp.assemble([f"bl #{sp.SQUAL_POST:#x}"], pp.GET_SITE):
             sys.exit("s-cmd: the GET 0x96 site is not stock")
-        return [(pp.GET_SITE, o(pp.GET_SITE, 6), sp.assemble([f"bl #{addrs['SCMD']:#x}", f"b #{pp.REPLY_DONE:#x}"], pp.GET_SITE), "SCMD:get96",
+        return [(pp.GET_SITE, o(pp.GET_SITE, 6), scmd_site_bytes(addrs), "SCMD:get96",
                  "GET 0x96 -> S-CMD (the selected readers in priority order, else the stock reply)", False)]
 
     def check(self, ctx, img, F):
@@ -3336,6 +3465,11 @@ class SCmd(Module):
 
 
 SCMD = SCmd()
+
+
+def scmd_site_bytes(addrs):
+    """The GET 0x96 site: mov r0, r4 (the packet); b.w s_cmd_site, which ends in the stock reply code itself (6 bytes, as the stock bl + mov + b)."""
+    return sp.assemble(["mov r0, r4", f"b.w #{addrs['SCMD']:#x}"], pp.GET_SITE)
 
 
 def scmd_check(ctx, img, F):
@@ -3359,9 +3493,9 @@ def scmd_check(ctx, img, F):
     finally:
         SCMD_DISPATCH = old
     site = struct.unpack("<I", bytes(img[pp.GET_SITE - sp.IMAGE_BASE:pp.GET_SITE - sp.IMAGE_BASE + 4]))
-    want_site = sp.assemble([f"bl #{ctx.addrs['SCMD']:#x}"], pp.GET_SITE)
-    if bytes(img[pp.GET_SITE - sp.IMAGE_BASE:pp.GET_SITE - sp.IMAGE_BASE + 4]) != want_site:
-        F(f"s-cmd: the GET 0x96 site is {site[0]:#x}, not bl S-CMD")
+    want_site = scmd_site_bytes(ctx.addrs)
+    if bytes(img[pp.GET_SITE - sp.IMAGE_BASE:pp.GET_SITE - sp.IMAGE_BASE + 6]) != want_site:
+        F(f"s-cmd: the GET 0x96 site is {site[0]:#x}, not mov r0, r4; b.w S-CMD")
     rng = random.Random(96)
     PKT, REC = 0x23020000, 0x0E1A0000
     rec = bytes(rng.getrandbits(8) for _ in range(0x10000))
@@ -3427,7 +3561,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "click-core": [(93, 95), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)],
+        "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)],
         "anti-slam": [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],
@@ -3528,12 +3662,11 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("crashlog.hang hooks the driver's tick word, which pin-poll owns: select one, or crashlog.hang=0")
     if "click-irq" in on and "click-core" not in on:
         raise ValueError("click-irq needs click-core (it runs click-core's core from the GPIOTE and TIMER021 interrupts)")
-    if "eager-wake" in on and "rlock" in on and "motion-edge" not in on and (opts or {}).get("eager-wake.mode") not in ("direct", "request"):
-        raise ValueError("eager-wake with rlock: give eager-wake.mode=request (the extra read through rlock's own interrupt; needs live-delta) or "
-                         "eager-wake.mode=direct (diagnosis only: hangs the mouse)")
-    if "eager-wake" in on and "rlock" in on and (opts or {}).get("eager-wake.mode") == "request" and ("live-delta" not in on or "motion-edge" in on):
-        raise ValueError("eager-wake.mode=request with rlock needs live-delta (an extra read must not queue a radio entry: no skip on TIMER021) and "
-                         "excludes motion-edge (both capture into TIMER021 CC5)")
+    if "motion-edge" in on:
+        raise ValueError(f"motion-edge is retired ({RETIRED['motion-edge']})")
+    if "eager-wake" in on and "rlock" in on and ((opts or {}).get("eager-wake.mode") != "request" or "live-delta" not in on):
+        raise ValueError("eager-wake with rlock: give eager-wake.mode=request (the extra read through rlock's own interrupt) and live-delta (an extra read "
+                         "must not queue a radio entry: no skip on TIMER021)")
     if "eager-wake" in on and "pin-poll" in on and "rlock" not in on:
         raise ValueError("eager-wake's re-time keeps the saved read period in pin-poll's RAM bytes (STATS + 138): select one")
     if "eager-wake" in on and "plock" in on and (opts or {}).get("eager-wake.mode", "retime") == "retime":
@@ -3744,8 +3877,9 @@ def ledger_gate(stock, on, opts, img, F):
     def sub(keep):
         keep = [m for m in keep if m != "clicklog" or {"click-core", "click-irq"} <= set(keep)]     # (a sub-selection without its needs drops the log too)
         o_ = {k: v for k, v in (opts or {}).items() if k.split(".")[0] in keep}
-        if {"rlock", "eager-wake"} <= set(keep) and o_.get("eager-wake.mode") == "request" and "live-delta" not in keep:
-            o_["eager-wake.mode"] = "direct"               # (request on rlock needs live-delta; the per-read rows are the same in both modes)
+        if {"rlock", "eager-wake"} <= set(keep) and "live-delta" not in keep:
+            keep = [m for m in keep if m != "eager-wake"]  # (eager-wake on rlock needs live-delta)
+            o_ = {k: v for k, v in o_.items() if not k.startswith("eager-wake.")}
         return compose(stock, keep, o_)[0] if keep else stock
     fixed_on = [m for m in on if m not in COSTED]
     nolock_on = [m for m in on if m not in ("plock", "rlock", "path", "eager-wake", "eager-busy", "pin-poll")]
@@ -3813,6 +3947,8 @@ def ledger_gate(stock, on, opts, img, F):
                 F(f"abs: {k!r} {d:+d} against the same selection without abs (gate: no row grows, {', '.join(ABS_LESS)} shrinks)")
     if "live-delta" in on:                                 # against the same selection without it (and without eager-busy, which needs it: eager-busy has its own gate)
         keep = [m for m in on if m not in ("eager-busy", "pin-poll")]
+        if {"rlock", "eager-wake"} <= set(keep):           # (eager-wake on rlock needs live-delta: the reference cannot have it, so neither side does)
+            keep = [m for m in keep if m != "eager-wake"]
         with tempfile.TemporaryDirectory() as t:
             q, w = os.path.join(t, "q.hex"), os.path.join(t, "w.hex")
             ko1_flash.write_hex(q, IMAGE_BASE, sub([m for m in keep if m != "live-delta"]))

@@ -41,6 +41,9 @@ def _trial(img, entry, inputs_vals, regs, call_ret, caps=(), limit=4000):
     uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, acc, a, size, v, _: writes.append((a, size, v & ((1 << (8 * size)) - 1))) if a >= 0x50000000 else None)
 
     def code(u, a, size, _):
+        if out.get("exit"):                                # (emu_stop takes effect at the end of the block: what runs after the exit is not the code's)
+            u.emu_stop()
+            return
         if _ours(a) or a == RET:
             if a == RET:
                 out["exit"] = ("return", a)

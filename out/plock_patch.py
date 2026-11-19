@@ -303,12 +303,13 @@ REGION = {"WGET": 1, "WPTH": 1, "WCKR": 1, "WCLK": 1, "WEDG": 2, "WDSP": 2, "WLN
 
 
 def place_functions(funcs, spill=False):
-    """funcs(addrs) -> [(name, asm lines)]. Two passes (calls between functions). -> ({cave start: code}, {name: address}).
+    """funcs(addrs) -> [(name, asm lines)]. Passes until no address moves (at least two: calls between functions). -> ({cave start: code}, {name: address}).
     Each function goes to its preferred region, else the other script body, else the extension (sp.EXT). spill is kept for the callers' signature:
     since the extension exists, mutation builds (larger than the code they break) need nothing extra."""
     caves = CAVES
     addrs = {}
-    for _ in range(2):
+    for it in range(6):                                    # until no address moves (calls between functions; C sections linked against the others)
+        before = dict(addrs)
         cur, blobs = {lo: lo for lo, _ in caves}, {lo: b"" for lo, _ in caves}
         for name, lines in funcs(addrs):
             pref = REGION.get(name, 0)
@@ -322,6 +323,10 @@ def place_functions(funcs, spill=False):
             addrs[name] = a
             blobs[lo] += code
             cur[lo] = a + len(code)
+        if it >= 1 and addrs == before:
+            break
+    else:
+        raise ValueError("place_functions: the addresses do not settle")
     for lo, hi in caves:
         if lo + len(blobs[lo]) > hi:
             raise ValueError(f"cave overflow at {lo:#x}: {len(blobs[lo])} bytes, room {hi - lo}")

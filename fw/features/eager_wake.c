@@ -12,10 +12,11 @@
      ew_wewi  per read, from the direct path after the motion callback (wireless): plain call, scratch registers only
      ew_wewa  arms the channel; tail-called from ew_wewi
      ew_wewv  software ISR entry 105 (GPIOTE130): our edge's work, then always the next GPIOTE client (ew_next), registers and lr as entered
-     ew_wert  vector 418 (the read timer's direct ISR) in retime / request: our part, else the stock ISR (stock_isr418), lr as entered
+     (vector 418, the read timer's interrupt: S-READ, fw/core/s_read.c, which runs the eager read, the skip and the re-time's restore)
      ew_werq  vector 41 with rlock: the extra read, else rlock's handler (rlock_wriq) */
 #include <stdint.h>
 #include "stock.h"
+#include "irq.h"
 
 #define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define R16(a) (*(volatile uint16_t *)(uintptr_t)(a))
@@ -34,18 +35,6 @@ extern void rlock_wriq(void);
 #endif
 
 void ew_wewa(void);
-
-static inline uint32_t irq_save(void)
-{
-    uint32_t p;
-    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(p) : : "memory");
-    return p;
-}
-
-static inline void irq_restore(uint32_t p)
-{
-    __asm__ volatile("msr primask, %0" : : "r"(p) : "memory");
-}
 
 static inline void count(uint32_t off)
 {
@@ -93,6 +82,10 @@ __attribute__((used)) void ew_wewi(void)
     uintptr_t st = EW_STATS;                /* one base register for both (the empty asm keeps the compiler from loading two 32-bit constants:
                                                the per-read path is held to the assembly's cost) */
     __asm__("" : "+r"(st));
+#if EW_SKIP
+    if (*(volatile uint8_t *)(st + EW_SKIP_OFF) == 2)   /* the eager read's decode: skip the next regular read only if it brought motion */
+        *(volatile uint8_t *)(st + EW_SKIP_OFF) = *(volatile uint32_t *)(st - (EW_STATS - EW_SAMPLE)) != 0;
+#endif
 #if EW_SC
     if (S8(EW_SC + SC_FLIGHT)) {
 #ifndef MUT_NOFLIGHT
@@ -159,6 +152,25 @@ __attribute__((used)) void ew_wewa(void)
     R32(EW_GPIOTE + EW_INTENSET) = 1u << ch;
 }
 
+/* request mode: the read timer is running = a second capture differs from the first. A stopped timer (the mouse asleep: stock stops it and
+   powers the read path down) keeps its count, and a read pended then touches the SPI while its domain may be off: the bus stalls, the whole core
+   stops (2026-11-19: request-mode freezes that no catcher could record; retime only moves a compare, which a stopped timer never reaches). The
+   count ticks at 1 MHz: EW_RUN_TRIES captures span more than a microsecond. */
+static inline __attribute__((unused)) int timer_running(uint32_t base, uint32_t task, uint32_t cc, uint32_t c0)
+{
+#ifdef MUT_NORUN
+    (void)base; (void)task; (void)cc; (void)c0;
+    return 1;
+#else
+    for (int i = 0; i < EW_RUN_TRIES; i++) {
+        R32(base + task) = 1;
+        if (R32(base + cc) != c0)
+            return 1;
+    }
+    return 0;
+#endif
+}
+
 /* ------------------------------------------------------------------ the edge: ask the read's owner */
 static inline void edge_action(void)
 {
@@ -195,6 +207,10 @@ static inline void edge_action(void)
         int32_t d = (int32_t)(R32(EW_T + EW_CAP_CC) - R32(EW_T + 0x540));
         int32_t per = (int32_t)R32(EW_T + 0x544);
         int ok = d >= 0 ? (d >= EW_SPACE && per - d > EW_GUARD) : ((uint32_t)(-d) > EW_GUARD && d + per >= EW_SPACE);
+#if !EW_RQ41
+        if (ok)
+            ok = timer_running(EW_T, EW_CAP_TASK, EW_CAP_CC, R32(EW_T + EW_CAP_CC));
+#endif
         if (ok) {
             S8(EW_SAVED) = 1;
 #ifndef MUT_NOPEND
@@ -207,7 +223,7 @@ static inline void edge_action(void)
     if (S8(EW_SAVED) == 0) {
         R32(EW_RT + 0x4C) = 1;
         uint32_t cnt = R32(EW_RT + 0x54C), per = R32(EW_RT + 0x540);
-        if (cnt >= EW_SPACE && cnt + EW_GUARD < per) {
+        if (cnt >= EW_SPACE && cnt + EW_GUARD < per && timer_running(EW_RT, 0x4C, 0x54C, cnt)) {
             S8(EW_SAVED) = 1;
 #ifndef MUT_NOPEND
             R32(EW_ISPR) = EW_ISPR_BIT;
@@ -238,80 +254,7 @@ __attribute__((used)) void ew_wewv(void)
     [[clang::musttail]] return ew_next();
 }
 
-/* ------------------------------------------------------------------ vector 418, the read timer's direct ISR */
-#if EW_MODE_RETIME
-__attribute__((used)) void ew_wert(void)
-{
-    uint16_t s = S16(EW_SAVED);
-    if (s) {                                /* a re-timed period: back to normal before the stock ISR */
-#ifndef MUT_NORESTORE
-        R32(EW_RT + 0x540) = s;
-#endif
-        S16(EW_SAVED) = 0;
-        sc(SC_TICK);
-        sc_flight();
-#if EW_MARK
-        S8(EW_EAGER_OFF) = 1;                       /* the moved read: click-core's poll skips it and takes the mark */
-#endif
-    }
-    [[clang::musttail]] return stock_isr418();
-}
-#elif !EW_RQ41
-__attribute__((used)) void ew_wert(void)
-{
-    if (S8(EW_SAVED)) {
-        S8(EW_SAVED) = 0;
-#ifndef MUT_NOEVT
-        if (R32(EW_RT + 0x140)) {           /* a regular read is due anyway: the stock ISR does it */
-            sc(SC_MERGE);
-            goto stock;
-        }
-#endif
-        fn_t t = tick_op();
-        if (t) {
-#if EW_MARK
-            S8(EW_EAGER_OFF) = 1;                   /* an eager read: click-core's poll skips it (its filters count regular reads) */
-#endif
-#ifndef MUT_NOTICK
-            t();
-#endif
-            sc(SC_TICK);
-#if EW_MARK
-#if EW_SC
-            if (S8(EW_EAGER_OFF) == 0) {    /* the poll hook took the mark: a burst started */
-                sc(SC_BURST);
-                sc_flight();
-            }
-#endif
-            S8(EW_EAGER_OFF) = 0;
-#else
-            sc_flight();
-#endif
-#if EW_SKIP && !defined(MUT_NOSKIP)
-            if (R8(EW_DIV) == 1)            /* without live-delta: the next regular read once skipped (no backlog in the radio queue) */
-                S8(EW_SKIP_OFF) = 1;
-#endif
-        }
-        stock_isr_pm();
-        stock_isr_exit();
-        return;
-    }
-#if EW_SKIP
-    if (S8(EW_SKIP_OFF) && R32(EW_RT + 0x140)) {
-        S8(EW_SKIP_OFF) = 0;
-#ifndef MUT_NOSKIPCLR
-        R32(EW_RT + 0x140) = 0;
-        (void)R32(EW_RT + 0x140);
-#endif
-        stock_isr_pm();
-        stock_isr_exit();
-        return;
-    }
-#endif
-stock: __attribute__((unused));
-    [[clang::musttail]] return stock_isr418();
-}
-#endif
+/* vector 418 (the read timer's interrupt) is S-READ's: fw/core/s_read.c, compiled with these -D (the eager read, the skip, the re-time's restore) */
 
 /* ------------------------------------------------------------------ vector 41 with rlock */
 #if EW_RQ41

@@ -31,6 +31,7 @@ def test_layout_is_one_definition():
     assert rl.ME_ENT + 2 * rl.ME_NMAX <= rl.ME_END <= 80                       # inside plock's diagnostic block (rlock excludes plock)
 
 
+@pytest.mark.skip(reason="motion-edge is retired (modbuild.RETIRED)")
 def test_module_check_and_every_mutation(mb, stock):
     img, _, addrs = mb.compose(stock, SEL)
     assert addrs["WMEV"] >= mb.sp.EXT                                            # diagnostic code goes to the extension, not the caves
@@ -47,12 +48,14 @@ def test_module_check_and_every_mutation(mb, stock):
         assert fails, f"mutation {mut} not caught"
 
 
+@pytest.mark.skip(reason="motion-edge is retired (modbuild.RETIRED)")
 def test_needs(mb, stock):
     for on in (("rlock", "path", "motion-edge"), ("path", "eager-wake", "motion-edge")):
         with pytest.raises(ValueError, match="motion-edge needs"):
             mb.compose(stock, on)
 
 
+@pytest.mark.skip(reason="motion-edge is retired (modbuild.RETIRED)")
 def test_off_build_is_unchanged(mb, stock):
     """Without the module, eager-wake's and rlock's code carry none of it (the module adds nothing to a production build)."""
     c = mb.Ctx(stock, ("rlock", "path", "eager-wake"), {"eager-wake.mode": "direct"})
@@ -199,6 +202,7 @@ def test_diag_text_reads_the_registers():
     assert "no detector diagnostics" in ko1_cfg.motion_diag_text(None, None)[0]
 
 
+@pytest.mark.skip(reason="motion-edge is retired (modbuild.RETIRED)")
 def test_device_diag_reply_matches_the_host_decoder(mb, stock):
     """0xD5 / 0xD7 from the real code, decoded by Mouse.motion_diag's layout."""
     import unicorn.arm_const as C

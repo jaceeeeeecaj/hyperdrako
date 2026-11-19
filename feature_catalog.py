@@ -108,11 +108,10 @@ MOUSE = {
                        options={"eager-wake.idle-ms": "ms without motion before the edge is armed, 1..60 (default 50; a time at any polling rate, at most 254 reads)",
                                 "eager-wake.idle": "the same as a fixed count of empty reads, 1..200 (instead of idle-ms)",
                                 "eager-wake.mode": "retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read "
-                                                   "timer's own interrupt, which does one extra read without moving the grid (with rlock: rlock's read interrupt; "
-                                                   "needs live-delta) | direct: the old tick-op call "
-                                                   "from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)",
+                                                   "timer's own interrupt, whose owner (S-READ, in C) does one extra read without moving the grid, only "
+                                                   "while the read timer runs (with rlock: rlock's read interrupt; needs live-delta)",
                                 "eager-wake.stats": "on: per-stage counters (edges, requests, eager reads run, bursts, eager decodes, regular decodes, merged), "
-                                                    "read by `ko1 cfg eagerstat`; C only (--impl c); +6 instructions per decode | off (default)"},
+                                                    "read by `ko1 cfg eagerstat` (also click reports that waited for the button queue); +8 instructions per decode | off (default)"},
                        notes=["Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).",
                               "Its code is in the tail behind the image, including the GPIOTE wrapper that runs at start-up (as xtal and the irq-level stub do).",
                               "Does not fit together with xtal + plock + click-core + anti-slam (tail space)."]),

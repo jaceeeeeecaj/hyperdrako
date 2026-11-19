@@ -4,7 +4,7 @@
      page 0: idle count, channel + 1 (0 none yet, 0xFF none free), MOTION edges handled (u16), eager reads requested (u16), eager reads run (u16),
              bursts started by them (u16), their decodes (u16)
      page 1: those decodes with motion (u16), regular decodes (u16), requests merged into a regular read (u16), in-flight flag, armed (our
-             INTEN bit), the saved period / request flag (u16), the eager mark, 0
+             INTEN bit), the saved period / request flag (u16), the eager mark, click reports that waited for the button queue (click-core)
    Anything else: -1 (not ours). Command path only. */
 #include <stdint.h>
 
@@ -35,7 +35,11 @@ __attribute__((used)) int ew_stats_get(uint8_t *pkt)
         d[7] = ch < 8 ? (uint8_t)((R32(EW_GPIOTE + EW_INTENSET) >> ch) & 1) : 0;
         put(d + 8, EW_SAVED, 2);
         d[10] = S8(EW_EAGER_OFF);
+#ifdef EW_QFULL
+        d[11] = S8(EW_QFULL);                   /* click-core: click reports that waited for room in the button queue (u8, saturating) */
+#else
         d[11] = 0;
+#endif
     } else {
         return -1;
     }

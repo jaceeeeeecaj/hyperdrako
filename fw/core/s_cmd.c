@@ -1,6 +1,6 @@
 /* s_cmd.c -- S-CMD, the one owner of the GET 0x96 reply site (plan/21 section 4.1).
 
-   The site 0x0E06F66C becomes `bl s_cmd_entry; b REPLY_DONE`: entered with r4 = the request packet, it must leave the reply length in r3.
+   The site 0x0E06F66C becomes `mov r0, r4; b.w s_cmd_site` (r4 = the request packet); the reply length goes on to the stock reply code in r3.
    Clients are the readers of the selected modules (crash record, contact log, lock commands, ...), written to the same convention: entered by
    `bl` with r4 = the packet, reply length in r3; a request that is not theirs ends in their `nxt`, which here is SCMD_NOTMINE (r3 = -1).
    The composer lists the clients in S_CMD_CLIENTS, in priority order (an X-macro of linker symbols); the first one that answers wins, nobody
@@ -25,18 +25,20 @@ S_CMD_C_CLIENTS
 #undef Y
 
 int s_cmd_get96(uint8_t *pkt);
+extern void stock_reply_done(uint8_t *pkt, uint32_t b, uint32_t c, uint32_t len);
 
-/* The site's entry: r4 = packet -> r0, the C dispatcher, its result -> r3. */
-__attribute__((naked, used)) void s_cmd_entry(void)
+/* The site: `mov r0, r4; b.w s_cmd_site` (r4 = the packet, kept by everything here as AAPCS requires). The reply length goes to the stock reply
+   code in r3, which is all it reads besides r4 (0x0E06F070: strb r3, [r4, #3]; stock reaches it with r0..r2 left over from a call): the tail
+   call's fourth argument. */
+__attribute__((used)) void s_cmd_site(uint8_t *pkt, uint32_t b, uint32_t c, uint32_t d)
 {
-    __asm__ volatile("push {r4, lr}\n\t"
-                     "mov r0, r4\n\t"
-                     "bl s_cmd_get96\n\t"
-                     "mov r3, r0\n\t"
-                     "pop {r4, pc}\n");
+    (void)d;
+    uint32_t n = (uint32_t)s_cmd_get96(pkt);
+    [[clang::musttail]] return stock_reply_done(pkt, b, c, n);
 }
 
-/* A client in its own convention: r4 = packet, result in r3 (r4..r11 kept by the client). */
+#if S_CMD_ASM
+/* A client in assembly, in its own convention: r4 = packet, result in r3 (r4..r11 kept by the client) */
 __attribute__((naked, noinline, used)) int s_cmd_call(void *client, uint8_t *pkt)
 {
     __asm__ volatile("push {r4, lr}\n\t"
@@ -45,6 +47,7 @@ __attribute__((naked, noinline, used)) int s_cmd_call(void *client, uint8_t *pkt
                      "mov r0, r3\n\t"
                      "pop {r4, pc}\n");
 }
+#endif
 
 __attribute__((used)) int s_cmd_get96(uint8_t *pkt)
 {

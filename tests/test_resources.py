@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "out"), ROOT]
 STOCK = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
 NEED = {"eager-wake": ["path"], "click-irq": ["click-core"], "anti-slam": ["click-core"], "clicklog": ["click-core", "click-irq"],
-        "motion-edge": ["rlock", "eager-wake", "path"], "eager-busy": ["path", "live-delta"], "pin-poll": ["path", "live-delta"],
+        "eager-busy": ["path", "live-delta"], "pin-poll": ["path", "live-delta"],
         "btn-resync": ["click-core"], "spaceprobe": ["probe"]}
 SEMANTIC = {("rlock", "eager-wake"), ("plock", "eager-wake")}     # refused only until a mode is given (request): a choice, not a clash
 
@@ -31,8 +31,8 @@ def stock(mb):
 def _sel(*mods):
     on = sorted({x for m in mods for x in NEED.get(m, []) + [m]})
     o = {}
-    if "motion-edge" in on:
-        o["eager-wake.mode"] = "direct"
+    if "rlock" in on and "eager-wake" in on:
+        o["eager-wake.mode"] = "request"
     if "crashlog" in on:
         o["crashlog.hang"] = "3000"
     return on, o
@@ -60,7 +60,7 @@ def test_every_refused_pair_is_explained(mb, stock):
         return alone[m]
 
     unexplained = []
-    for a, b in itertools.combinations(mb.ORDER, 2):
+    for a, b in itertools.combinations([m for m in mb.ORDER if m not in mb.RETIRED], 2):
         on, o = _sel(a, b)
         try:
             mb.compose(stock, on, o)

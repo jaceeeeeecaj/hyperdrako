@@ -157,9 +157,9 @@ Needs: path. Conflicts: lock, db, track, click, rx, abslite.
 
 * option `eager-wake.idle`: the same as a fixed count of empty reads, 1..200 (instead of idle-ms)
 
-* option `eager-wake.mode`: retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own interrupt, which does one extra read without moving the grid (with rlock: rlock's read interrupt; needs live-delta) | direct: the old tick-op call from the GPIO interrupt, which hangs the mouse (diagnosis only, needs --irq-level 4)
+* option `eager-wake.mode`: retime (default): the MOTION edge moves the read timer's next compare to now | request: it pends the read timer's own interrupt, whose owner (S-READ, in C) does one extra read without moving the grid, only while the read timer runs (with rlock: rlock's read interrupt; needs live-delta)
 
-* option `eager-wake.stats`: on: per-stage counters (edges, requests, eager reads run, bursts, eager decodes, regular decodes, merged), read by `ko1 cfg eagerstat`; C only (--impl c); +6 instructions per decode | off (default)
+* option `eager-wake.stats`: on: per-stage counters (edges, requests, eager reads run, bursts, eager decodes, regular decodes, merged), read by `ko1 cfg eagerstat` (also click reports that waited for the button queue); +8 instructions per decode | off (default)
 
 * Needs path (the arming runs in the direct path, and the thread path could overwrite a sample).
 

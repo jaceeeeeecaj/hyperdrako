@@ -102,7 +102,7 @@ def eagerstat_stats(m):
 def eagerstat_decode(p0, p1):
     u = lambda b, i: b[i] | b[i + 1] << 8
     d = {"idle": p0[0], "ch": p0[1], "edges": u(p0, 2), "requests": u(p0, 4), "run": u(p0, 6), "bursts": u(p0, 8), "decodes": u(p0, 10),
-         "motion": u(p1, 0), "regular": u(p1, 2), "merged": u(p1, 4), "flight": p1[6], "armed": p1[7], "saved": u(p1, 8), "mark": p1[10]}
+         "motion": u(p1, 0), "regular": u(p1, 2), "merged": u(p1, 4), "flight": p1[6], "armed": p1[7], "saved": u(p1, 8), "mark": p1[10], "qwait": p1[11]}
     return d
 
 
@@ -114,6 +114,8 @@ def eagerstat_text(d, d0=None, secs=None):
         arm = ("no channel yet (not armed since power-up)" if ch == 0 else "no free GPIOTE channel (eager-wake disabled itself)" if ch == 0xFF
                else f"channel {ch - 1}, {'ARMED (waiting for the MOTION edge)' if d['armed'] else 'disarmed (moving, or it fired)'}")
         out.append(f"  {arm}; empty reads in a row: {d['idle']}; in flight {d['flight']}, mark {d['mark']}, saved/request {d['saved']}")
+        out.append(f"  click reports that waited for room in the button queue (it was full) since power-up: {d['qwait']}"
+                   + ("" if d["qwait"] < 255 else "+") + ("  <- button_main fell behind: before this build those were lost presses / releases" if d["qwait"] else ""))
         c = d
         out.append("  since power-up (u16, wrapping):")
     else:

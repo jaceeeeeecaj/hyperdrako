@@ -11,6 +11,7 @@
    CKB + 8 hold, CKB + 10 + b the veto countdown. */
 #include <stdint.h>
 #include "stock.h"
+#include "irq.h"
 
 #define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define R8(a)  (*(volatile uint8_t *)(uintptr_t)(a))
@@ -102,13 +103,33 @@ rel: __attribute__((unused));
 #endif /* AS_PAIR */
 pass: __attribute__((unused));
 #endif /* ASLAM */
-    CK(CK_S + b) = (uint8_t)v;
-    CK(CK_INJ) = 1;
     {
+#if CK_MSGQ
+        /* The report goes into the button queue (k_msgq, CK_MSGQ: 7 entries, read by the button_main thread). Stock puts with no wait and, when the
+           queue is full, PURGES it and puts again: every pending press / release is lost (a release lost = the button stays down on the host;
+           2026-11-19: stuck buttons and missed clicks under heavy motion). So: check and report with interrupts masked; full = the change is not
+           taken now (state unchanged: the next tick sees it again), counted. max_msgs 0 = not initialised yet: as stock. */
+        uint32_t pm = irq_save();
+        uint32_t mx = R32(CK_MSGQ + 0xC);
+        (void)mx;
+#ifndef MUT_NOQFULL
+        if (mx && R32(CK_MSGQ + 0x20) >= mx) {
+            if (R8(CK_QFULL) != 0xFF)
+                R8(CK_QFULL) = (uint8_t)(R8(CK_QFULL) + 1);   /* (u8, saturating: how often a report had to wait) */
+            irq_restore(pm);
+            return;
+        }
+#endif
+#endif
+        CK(CK_S + b) = (uint8_t)v;
+        CK(CK_INJ) = 1;
         uint32_t prof = R8(CK_PROFILE);
         uintptr_t e = CK_PROFTAB + 7 * prof + 16 * (b + 2);
         stock_click_report(R8(e + 2), v, b + 2, e + 4);
+        CK(CK_INJ) = 0;
+#if CK_MSGQ
+        irq_restore(pm);
+#endif
     }
-    CK(CK_INJ) = 0;
 }
 
