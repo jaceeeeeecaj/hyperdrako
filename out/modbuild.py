@@ -2522,7 +2522,7 @@ CK_C_MUTS = ("noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr"
              "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
 CK_RETRY_COST = 6                                        # C: the button report's delivery check per regular tick (transport, both masks, the last sent, compare)
-CK_CNTCOST = 4                                           # eager-wake.stats=on: the click counter per report (address, ldrb, adds, strb)
+CK_CNTCOST = 6                                           # eager-wake.stats=on: the click counter per report (address, ldrb, adds, strb)
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
