@@ -4159,6 +4159,15 @@ def _mut_job(args):
         gc.collect()                                       # (a check stopped by an exception leaves emulators in reference cycles: tens of GB until collected)
 
 
+def default_jobs():
+    """Worker processes for the mutation runs: $HYPERDRAKO_JOBS, else a quarter of the CPUs, 1..4 (each worker holds a check's emulators: 16 put
+    the suite at ~38 GB; 8 at a time flooded the machine it shares with the user)."""
+    v = os.environ.get("HYPERDRAKO_JOBS")
+    if v and v.isdigit() and int(v) > 0:
+        return int(v)
+    return max(1, min(4, (os.cpu_count() or 1) // 4))
+
+
 def run_mutations(stock, on, opts, jobs=0, modules=None):
     """Every mutation of every selected module (or of `modules`), in parallel processes (jobs = 0: one per CPU). -> [((module, mutation), (status, msg))]
     in ORDER."""
@@ -4166,7 +4175,7 @@ def run_mutations(stock, on, opts, jobs=0, modules=None):
     todo = [(stock, list(on), dict(opts or {}), m, mut, clean) for m in ORDER if m in set(on) and (modules is None or m in modules) for mut in MODULES[m].mutations]
     if scmd_clients(on, opts) and (modules is None or "s-cmd" in modules):
         todo += [(stock, list(on), dict(opts or {}), "s-cmd", mut, clean) for mut in SCMD.mutations]
-    jobs = jobs or min(8, os.cpu_count() or 1)             # (8 at most by default: each worker holds a check's emulators; 16 put the suite at ~38 GB)
+    jobs = jobs or default_jobs()
     if jobs <= 1 or len(todo) <= 1:
         return [_mut_job(t) for t in todo]
     import gc
