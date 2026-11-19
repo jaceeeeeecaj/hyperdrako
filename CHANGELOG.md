@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (fix, wireless, C click core): fast clicks merged into one long press (2026-11-19 clickwatch export: 5 clicks in 0.75 s reached the
+  host as one 746 ms press, 4 presses missed). Stock clears a released button's bit in its pressed mask only when the button_main thread
+  runs; starved during fast flicks, the release waits there and every press after it finds the bit still set, so nothing is sent. The
+  delivery check now takes the bits of the buttons click-core owns from click-core's own state (stock's bit: 1 << (function - 1) for a
+  mouse-button profile entry), so a release goes out within a tick whatever button_main does. New mutation `ownmask`. clickwatch: a MISSED
+  lists the long presses just before it.
 - Tool: `ko1 clickwatch` (Linux, sudo): a background click logger. Every press / release (all buttons), wheel step and the motion around
   them as the host sees them (evdev), in a rolling window (default 60 min) and a JSON-lines log, compared with the mouse's own counters
   (eager-wake.stats=on + click-core): STUCK (the host holds a button the mouse says is released), MISSED (presses the mouse reported that

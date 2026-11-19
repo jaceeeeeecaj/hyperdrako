@@ -1204,7 +1204,12 @@ def ew_stats_check(ctx, img, F):
         e.uc.mem_write(BTN_MASK_B, struct.pack("<I", mb_))
         for a_, v in ((BTN_SENT, sent), (BTN_TRANSPORT, tr), (BTN_LINK, l0), (BTN_LINK + 1, l1)):
             e.uc.mem_write(a_, bytes([v & 0xFF]))
-        masks = ((ma | mb_) & 0xFF, sent & 0xFF, tr & 0xFF, l0 & 0xFF, l1 & 0xFF)
+        ramnow = bytes(e.uc.mem_read(0x2300AA21, 0x80))
+        prof_ = e.uc.mem_read(0x2300AE77, 1)[0]
+        st_ = list(e.uc.mem_read(CKB + 1, 2))
+        own_ = [k for k, m_ in enumerate(ClickCore().modes(ctx)) if m_ in (1, 2)] if "click-core" in ctx.on else []
+        masks = (ck_want_model(ma | mb_, ramnow if prof_ < 4 else bytes(0x80), prof_ if prof_ < 4 else 0, st_, own_) if prof_ < 4 else None,
+                 sent & 0xFF, tr & 0xFF, l0 & 0xFF, l1 & 0xFF)
         pins = (rng.getrandbits(32), rng.getrandbits(32))
         e.uc.mem_write(sp.CK_PINS[0][0] + 0xC, struct.pack("<I", pins[0]))
         e.uc.mem_write(sp.CK_PINS[1][0] + 0xC, struct.pack("<I", pins[1]))
@@ -1960,7 +1965,7 @@ class ClickCore(Module):
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
                "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it"}
-    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry")
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry", "ownmask")
 
     def modes(self, ctx):
         m = []
@@ -2518,7 +2523,7 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
-CK_C_MUTS = ("noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
+CK_C_MUTS = ("ownmask", "noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
              "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
 CK_RETRY_COST = 6                                        # C: the button report's delivery check per regular tick (transport, both masks, the last sent, compare)
@@ -2595,6 +2600,21 @@ def ck_queue_check(ctx, img, F):
     return n
 
 
+def ck_want_model(stock_mask, table, prof, states, own_btns):
+    """The button mask the host should have (click_glue.c report_retry): stock's pressed masks, with the bits of the buttons click-core owns taken
+    from click-core's state (entry kind 1 = a mouse button, function 1..8 = bit function - 1; state 1 = pressed)."""
+    own = mine = 0
+    for b in own_btns:
+        e = 7 * prof + 16 * (b + 2)
+        fn = table[e + 4]
+        if table[e + 2] != 1 or not 1 <= fn <= 8:
+            continue
+        own |= 1 << (fn - 1)
+        if states[b] == 1:
+            mine |= 1 << (fn - 1)
+    return ((stock_mask & ~own) | mine) & 0xFF
+
+
 def ck_retry_check(ctx, img, F):
     """C click-core, the button report's delivery (every regular read tick, after the core): wireless and the mask the host should have (pressed
     masks A | B) differs from the last mask sent -> the send (type 7, msg[2] = that mask), counted (tried; still failing = the send returned 6);
@@ -2608,10 +2628,18 @@ def ck_retry_check(ctx, img, F):
     CS = sp.STATS + CK_STATS_OFF
     rng = random.Random(7)
     n = 0
-    for t in range(80):
+    own_btns = [k for k, m_ in enumerate(ClickCore().modes(ctx)) if m_ in (1, 2)]
+    for t in range(160):
         tr = rng.choice((0, 1, 1, 1, 2))
         ma, mb_ = rng.choice((0, 1, 2, 3, 0x10, rng.getrandbits(32))), rng.choice((0, 0, 0, 4, rng.getrandbits(32)))
-        want = (ma | mb_) & 0xFF
+        prof = rng.randrange(4)
+        table = bytearray(rng.getrandbits(8) for _ in range(0x80))
+        states = [rng.choice((0, 1, 2)), rng.choice((0, 1, 2))]
+        for b_ in (0, 1):                                  # the buttons' profile entries: mostly mouse buttons 1 / 2 (kind 1)
+            e_ = 7 * prof + 16 * (b_ + 2)
+            if rng.random() < 0.8:
+                table[e_ + 2], table[e_ + 4] = 1, rng.choice((1, 2, b_ + 1, 3, 8))
+        want = ck_want_model(ma | mb_, table, prof, states, own_btns)
         sent = rng.choice((want, want, want ^ 1, want ^ 2, rng.getrandbits(8)))
         ret = rng.choice((1, 6, 3))
         e = pp.Emu(img)
@@ -2621,6 +2649,9 @@ def ck_retry_check(ctx, img, F):
         e.uc.mem_write(BTN_MASK_B, struct.pack("<I", mb_))
         e.uc.mem_write(BTN_SENT, bytes([sent]))
         e.uc.mem_write(CS + 6, bytes([0xFF, 7]))
+        e.uc.mem_write(0x2300AA21, bytes(table))
+        e.uc.mem_write(0x2300AE77, bytes([prof]))
+        e.uc.mem_write(CKB + 1, bytes(states))
         e.uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
         sends = []
 
@@ -3442,12 +3473,13 @@ def scmd_clients(on, opts=None):
 C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c"}
 
 
-def ew_stats_defines(on=()):
+def ew_stats_defines(on=(), ck_own=()):
     """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's; with click-core its counters, states and contacts: page 2)."""
     d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
              EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF)
     if "click-core" in set(on):
-        d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK)
+        d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK,
+                 EW_PROFILE=0x2300AE77, EW_PROFTAB=0x2300AA21, EW_OWN=sum(1 << k for k in ck_own))
         d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     return _cdef(d)
@@ -3469,17 +3501,17 @@ def ew_stats_on(opts):
     return v == "on"
 
 
-def _scmd_blob(cl, addrs, a, broken=None, on=()):
+def _scmd_blob(cl, addrs, a, broken=None, on=(), ck_own=()):
     """fw/core/s_cmd.c compiled for these clients and linked at a: s_cmd_entry first (the site's target), then the call shim and the dispatcher."""
     import cbuild
     asm_cl = [f for _, _, f in cl if not f.startswith("C:")]
     c_cl = [f[2:] for _, _, f in cl if f.startswith("C:")]
     srcs = [os.path.join(ROOT, "fw", "core", "s_cmd.c")] + [os.path.join(ROOT, "fw", src) for f in c_cl for src in [C_CLIENT_SRC[f]]]
-    key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines(on)) if c_cl else ())
+    key = (tuple(f for _, _, f in cl), broken, tuple(ew_stats_defines(on, ck_own)) if c_cl else ())
     if key not in _scmd_cache:
         defines = (["S_CMD_CLIENTS=" + " ".join(f"X(client_{f})" for f in asm_cl), "S_CMD_C_CLIENTS=" + " ".join(f"Y({f})" for f in c_cl),
                     f"S_CMD_ASM={int(bool(asm_cl))}"]
-                   + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines(on) if c_cl else []))
+                   + ([f"MUT_{broken.upper()}"] if broken else []) + (ew_stats_defines(on, ck_own) if c_cl else []))
         objs = cbuild.compile_c(srcs, defines, [os.path.join(ROOT, "fw", "include")])
         secs = {}
         for ob in objs:
@@ -3557,7 +3589,8 @@ class SCmd(Module):
         cl = scmd_clients(ctx.on, ctx.opts)
         asm_clients = [f for _, _, f in cl if not f.startswith("C:")]
         return ([("SCMD_NOTMINE", ["mov.w r3, #-1", "bx lr"])] if asm_clients else []) + [   # (the "not mine" exit of readers in assembly only)
-            ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br, ctx.on))]
+            ("SCMD", lambda a, cl=cl, br=ctx.broken: _scmd_blob(cl, addrs, a, br, ctx.on,
+                                                                tuple(k for k, m_ in enumerate(ClickCore().modes(ctx)) if m_ in (1, 2)) if "click-core" in ctx.on else ()))]
 
     def hooks(self, ctx, addrs):
         o = ctx.old

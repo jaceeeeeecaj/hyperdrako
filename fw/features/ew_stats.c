@@ -23,6 +23,26 @@ static void put(uint8_t *d, uint32_t o, uint32_t n)
         d[i] = S8(o + i);
 }
 
+#ifdef EW_CK
+/* the mask the host should have, as click_glue.c report_retry works it out (stock's masks, the owned buttons' bits from click-core's state) */
+static uint8_t want_mask(void)
+{
+    uint32_t own = 0, mine = 0, prof = R8(EW_PROFILE);
+    for (uint32_t b = 0; b < 2; b++) {
+        if (!((EW_OWN >> b) & 1))
+            continue;
+        uintptr_t e = EW_PROFTAB + 7 * prof + 16 * (b + 2);
+        uint32_t fn = R8(e + 4);
+        if (R8(e + 2) != 1 || fn == 0 || fn > 8)
+            continue;
+        own |= 1u << (fn - 1);
+        if (R8(EW_CKS + b) == 1)
+            mine |= 1u << (fn - 1);
+    }
+    return (uint8_t)(((R32(EW_MASK_A) | R32(EW_MASK_B)) & ~own) | mine);
+}
+#endif
+
 __attribute__((used)) int ew_stats_get(uint8_t *pkt)
 {
     if (pkt[3] != 14)
@@ -59,7 +79,7 @@ __attribute__((used)) int ew_stats_get(uint8_t *pkt)
                                                    the transport (1 wireless), the link's two ready flags */
         d[0] = R8(EW_CK + 6);
         d[1] = R8(EW_CK + 7);
-        d[2] = (uint8_t)(R32(EW_MASK_A) | R32(EW_MASK_B));
+        d[2] = want_mask();
         d[3] = R8(EW_SENT);
         d[4] = R8(EW_TRANSPORT);
         d[5] = R8(EW_LINK);

@@ -211,7 +211,11 @@ class Watch:
         prev = cur
         cur = max(0, cur + dm - dh)
         if cur > rep_ and prev > rep_ and cur >= prev:
-            self.add(now, "MISSED", button=b, count=min(cur, prev) - rep_, note="the mouse reported presses the host never received")
+            ev, _ = self.snapshot()                        # holds over 300 ms just before: missed presses inside one = clicks merged into a long press
+            long_ = [round(e["held_ms"]) for e in ev if e["kind"] == "up" and e.get("button") == b and (e.get("held_ms") or 0) > 300
+                     and now - 3 * self.a.poll_s <= e["t"] <= now]
+            self.add(now, "MISSED", button=b, count=min(cur, prev) - rep_, long_holds_ms=long_,
+                     note="the mouse reported presses the host never received" + ("; merged into the long press(es)" if long_ else ""))
             rep_ = min(cur, prev)
         self.deficit[b] = [cur, min(rep_, cur)]
 

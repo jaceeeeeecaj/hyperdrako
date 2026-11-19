@@ -40,11 +40,39 @@ extern void ck_clg(void);              /* clicklog's per-tick sample */
 #if CK_RETRY
 extern uint32_t stock_send(uint32_t type, uint8_t *msg);
 
+static inline __attribute__((always_inline, unused)) void own_bit(uint32_t b, uint32_t prof, uint32_t *own, uint32_t *mine)
+{
+    uintptr_t e = CK_PROFTAB + 7 * prof + 16 * (b + 2);
+    uint32_t fn = R8(e + 4);
+    if (R8(e + 2) != 1 || fn == 0 || fn > 8)   /* not a mouse button (a key, DPI, ...): its reports are stock's */
+        return;
+    uint32_t bit = 1u << (fn - 1);
+    *own |= bit;
+#ifndef MUT_OWNMASK
+    if (R8(CKB + 1 + b) == 1)                  /* pressed (2 = vetoed by anti-slam: not reported) */
+        *mine |= bit;
+#else
+    *mine |= R32(CK_MASK_A) & bit;
+#endif
+}
+
 static inline __attribute__((always_inline)) void report_retry(void)
 {
     if (R8(CK_TRANSPORT) != 1)                 /* wireless only (wired: the USB path) */
         return;
-    uint8_t want = (uint8_t)(R32(CK_MASK_A) | R32(CK_MASK_B));   /* the pressed buttons, as the press path composes them */
+    /* The mask the host should have. Stock's pressed mask (A) gets a release only when button_main runs; starved during fast flicks (2026-11-19:
+       746 ms), a release waits there and every press after it finds its bit still set, so nothing is sent: five clicks reach the host as one
+       long press. For the buttons click-core owns the bit comes from click-core's own state instead (the bit stock uses: 1 << (function - 1)
+       for a profile entry of kind 1, a mouse button); every other button as stock has it. */
+    uint32_t mine = 0, own = 0;
+    uint32_t prof = R8(CK_PROFILE);
+#if CK_OWN0
+    own_bit(0, prof, &own, &mine);
+#endif
+#if CK_OWN1
+    own_bit(1, prof, &own, &mine);
+#endif
+    uint8_t want = (uint8_t)(((R32(CK_MASK_A) | R32(CK_MASK_B)) & ~own) | mine);
     if (want == R8(CK_SENT))
         return;
 #ifndef MUT_NORETRY
