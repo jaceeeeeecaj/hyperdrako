@@ -318,14 +318,17 @@ MOUSE = {
                            "both plungers at once, a real click almost never does. The veto adds no wait to any other press; a vetoed press is looked at again after anti-slam.pair ms, "
                            "so a real one is delayed, not lost. (3) Optionally (anti-slam.lifted) holds a press while the mouse is lifted. Only a lift that lasted anti-slam.minlift "
                            "arms the window, so lift-flag flutter on the pad does not delay clicks by a whole window; a bounce inside a window re-arms it. Releases of reported presses "
-                           "are never held. The landing event is the vendor's own (the lifted flag going from 1 to 0).",
+                           "are never held. The landing event is the vendor's own (the lifted flag going from 1 to 0). "
+                           "With buttons (plan/23 section 5): one slam window from the sensor's lift state, the same for safe and fast buttons: open from a real lift (one that "
+                           "lasted anti-slam.minlift) through the landing to anti-slam.window ms after it; a press is not committed while it is open and is reported when it ends "
+                           "if the button is still down by its own mode's rule; releases are never held. anti-slam.pair and anti-slam.lifted are click-core's and refused with buttons.",
                       cost={"window option": "+0 on every path (one immediate)", "with click-core: press change": "+13 instructions in the core (+16 with lifted, +5 without the veto)", "release": "+4 (+2 without the veto)", "unchanged tick": "+0",
                             "lift / landing": "once per lift and per landing in the lift-off thread (off every deadline path): it waits out minlift / the window on its own semaphore",
                             "elsewhere": "+0"},
                       options={"anti-slam.window": "1..255 ms (default 28, the vendor's own landing lockout)",
-                               "anti-slam.minlift": "0..255 ms (default 5; with click-core): a shorter lift is flutter and arms no window; 0 = every lift does",
-                               "anti-slam.pair": "0..31 ms (default 5; with click-core, both buttons fast / safe): veto a press made while the other button is in the middle of a throw, look at it again after this long; 0 = no veto",
-                               "anti-slam.lifted": "on | off (default off; with click-core): also hold a press while the mouse is lifted (clicks in the air wait for the landing)"},
+                               "anti-slam.minlift": "0..255 ms (default 5; with click-core or buttons): a shorter lift is flutter and arms no window; 0 = every lift does",
+                               "anti-slam.pair": "0..31 ms (default 5; with click-core, both buttons fast / safe): veto a press made while the other button is in the middle of a throw, look at it again after this long; 0 = no veto (not with buttons)",
+                               "anti-slam.lifted": "on | off (default off; with click-core): also hold a press while the mouse is lifted (clicks in the air wait for the landing); with buttons a real lift always holds"},
                       replaces=[],
                       notes=["Alone it only sets the window of the stock lockout (the default 28 ms changes nothing); the new behaviour needs click-core.",
                              "Needs the lifted flag: profile +0x19 (the vendor's lifted press delay, 20 ms by default, not exposed by the panel as far as is known) must not be 0, or the firmware never sees a lift or a landing.",

@@ -74,9 +74,22 @@ whatever its own checks say.
 4. Retire click-core, anti-slam, click-irq, the queue guard, the purge fix, own-bits, the delivery patch; their options map onto the
    service's (mode, t_break, shock window, worn-NC fallback, refresh).
 
-## 5. Fast / safe per button (done 2026-11-20)
+## 5. Fast / safe per button, and the slam window (2026-11-20)
 
-`buttons.left` / `buttons.right` = safe (latch, default) | fast; `buttons.fast-us` (100..3000, default 400). Fast: a press once NC has
-stayed open fast-us (a timer compare armed at the NC break: TIMER021/022 CC1/CC2 -> its own interrupt -> sample), or at the NO make,
-whichever is first; an NC re-make before that cancels it (bounce, shock). Release is the same as safe. The anti-slam landing window and
-pair veto apply to the fast decision too. A press starts up to ~(0.84 ms - fast-us) earlier than safe; below ~300 us shock bounce leaks in.
+References: Endgame Gear's GX Safe Mode is the latch (top open and bottom closed), GX Speed Mode presses when the top contact opens, and
+the slam-click filter is a separate setting from the switch mode
+([TechPowerUp, OP1 8K software](https://www.techpowerup.com/review/endgame-gear-op1-8k/7.html)); Finalmouse: "Slam Click Protection is
+activated when the firmware detects surface liftoff", with the motion sensor, 0 ms press debounce
+([ULX](https://finalmouse.com/products/ulx-prophecy-clix)); a sensor patent opens a click filtering window at landing from the lift state.
+A slam filter from contact timing alone is a press debounce (Razer's, which its users ask to remove).
+
+* Mode = only when a press commits. `buttons.left` / `.right`: safe (default) = the latch; fast = once NC has stayed open
+  `buttons.fast-us` (100..3000, default 400): a timer compare armed at the NC break (TIMER021/022 CC1/CC2, its own interrupt at the GPIOTE
+  level) marks the button qualified if NC is still open, then samples; an NC re-make clears it. NO's make presses in both modes. Release
+  is the latch's in both.
+* Slam window = the sensor's evidence, mode-free: from a real lift (lasted anti-slam.minlift) through the landing to anti-slam.window
+  after it. A press is not committed inside it; the first sample after it reports the button if it is still down by its mode's rule.
+  Releases are never held. (Landing can be reported at or after touch-down, so the lifted time must be inside the window.)
+* Not used: the pair veto (both NC breaks close together). It can only see what happened before a press commits, so its reach is the
+  mode's commit time (200 us at fast-us 200, ~0.9 ms in safe): it depends on the mode by construction. No reference uses it.
+* Gap: a hit with no lift-off. No lift signal covers it; the right input would be a sensor shock signal into the same window.

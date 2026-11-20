@@ -2540,8 +2540,6 @@ CK_CNTCOST = 6                                           # eager-wake.stats=on: 
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
-BT3_OFF = 106                                            # buttons + anti-slam: the pair veto's stamps (u16 x 3, STATS + 106..111: anti-slam's bytes it does not use with buttons)
-BT_PAIR_WIN = 1000                                       # us: both NC breaks this close = one slam (the pin log: 34 of 40 slams within 500 us)
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
 BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
 BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
@@ -2992,12 +2990,18 @@ class AntiSlam(Module):
         self._needs_core(ctx, "anti-slam.minlift")
         return self._ms(ctx, "anti-slam.minlift", AS_MINLIFT, 0)
 
+    def _not_buttons(self, ctx, key):
+        if key in ctx.opts and "buttons" in ctx.on:
+            raise ValueError(f"{key} is click-core's; with buttons the slam window runs from a real lift through the landing to anti-slam.window "
+                             "after it, for every button mode")
+
     def pair(self, ctx):
-        """The veto's look-again time in ms, 0 when there is no veto in this build (off, or a button in stock mode)."""
+        """The veto's look-again time in ms, 0 when there is no veto in this build (off, buttons, or a button in stock mode)."""
         self._needs_core(ctx, "anti-slam.pair")
+        self._not_buttons(ctx, "anti-slam.pair")
         n = self._ms(ctx, "anti-slam.pair", AS_PAIR, 0, 31)
         if "buttons" in ctx.on:
-            return n
+            return 0
         if "click-core" not in ctx.on:
             return 0
         both = 0 not in ClickCore().modes(ctx)
@@ -3007,6 +3011,7 @@ class AntiSlam(Module):
 
     def lifted(self, ctx):
         self._needs_core(ctx, "anti-slam.lifted")
+        self._not_buttons(ctx, "anti-slam.lifted")
         v = str(ctx.opts.get("anti-slam.lifted", "off"))
         if v not in ("on", "off"):
             raise ValueError(f"anti-slam.lifted: {v!r} is not on or off")
@@ -3820,7 +3825,7 @@ def _bl_target(img, site):
     return int(ins[0][2].split("#")[-1], 16) if ins and ins[0][2].startswith("bl ") else None
 
 
-def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=(), radio_down=()):
+def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=(), radio_down=(), real=()):
     """The button path end to end on the real image: entered only through the linked sites (the read tick's burst call -> its target, the
     software ISR entry 105 -> its target, as the interrupt would). events = [(t_us, contact, level)] with contact 0 L NC, 1 L NO, 2 R NC,
     3 R NO (level 1 = open, 0 = closed); a change raises its own channel's GPIOTE event (edges=False: no events: lost edges). Every tick_us a
@@ -3933,6 +3938,8 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
         e.uc.mem_write(BTN_MSGQ + 0x20, struct.pack("<I", 7 if full else 0))
         if hold:                                           # anti-slam's landing window (its flag; the lift-off thread raises it)
             e.uc.mem_write(AS_HOLD, bytes([int(any(a <= t < b for a, b in hold))]))
+        if real:                                           # a real lift (the lift hook sets it, the landing hook clears it when the window ends)
+            e.uc.mem_write(AS_REAL, bytes([int(any(a <= t < b for a, b in real))]))
         if t == t_cmp and t < t_ev and t < next_tick:      # a compare fires: its event, then the timer's interrupt
             for tg, (T_, n_) in [d for d in due if d[0] == t]:
                 e.uc.mem_write(T_ + 0x140 + 4 * n_, struct.pack("<I", 1))
@@ -4060,39 +4067,30 @@ def bt_check(ctx, img, F):
             "a release inside the window is not held": ([(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (31000, 0, 0)], 50000,
                                                         [(pt(0, 1000, 1900), 0, 1), (31000, 0, 0)], [(30500, 45000)]),
         }
-        P_ = AntiSlam().pair(ctx) * 1000
-        if P_:
-            land.update({
-                "slam: both plungers thrown within 300 us, back in 4 ms: nothing": (
-                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (3000, 1, 1), (3300, 3, 1), (4000, 0, 0), (4300, 2, 0)], 20000,
-                    [] if pt(0, 1000, 1900) >= 1300 else                # (a fast press decided before the other NC breaks is out of the
-                    [(pt(0, 1000, 1900), 0, 1), (pt(1, 1300, 2200), 1, 1), (4000, 0, 0), (4300, 1, 0)], ()),   # pair veto's reach: the landing window is fast's guard)
-                "slam with fingers holding both down: reported after the veto": (
-                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (40000, 1, 1), (40300, 3, 1), (41000, 0, 0), (41300, 2, 0)], 50000,
-                    "after", ()),
-                "a click while the other button rests: at once": ([(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (31000, 0, 0)], 40000,
-                                                                  [(pt(0, 1000, 1900), 0, 1), (31000, 0, 0)], ()),
-                "a chord (right held, then left): at once": ([(1000, 2, 1), (1900, 3, 0), (20000, 0, 1), (20900, 1, 0), (60000, 1, 1), (61000, 0, 0),
-                                                             (70000, 3, 1), (71000, 2, 0)], 80000,
-                                                            [(pt(1, 1000, 1900), 1, 1), (pt(0, 20000, 20900), 0, 1), (61000, 0, 0), (71000, 1, 0)], ()),
-                "two clicks 3 ms apart: the second at once": ([(1000, 0, 1), (1900, 1, 0), (4000, 2, 1), (4900, 3, 0), (30000, 1, 1), (31000, 0, 0),
-                                                              (32000, 3, 1), (33000, 2, 0)], 40000,
-                                                             [(pt(0, 1000, 1900), 0, 1), (pt(1, 4000, 4900), 1, 1), (31000, 0, 0), (33000, 1, 0)], ()),
-            })
+        both = lambda t0, t1, back: [(t0, 0, 1), (t0 + 300, 2, 1), (t1, 1, 0), (t1 + 300, 3, 0), (back - 1000, 1, 1), (back - 700, 3, 1),
+                                     (back, 0, 0), (back + 300, 2, 0)]
+        lift_ = {                                          # (real lift, landing window): the slam window, the same in safe and fast
+            "slam at touch-down, still lifted: both plungers thrown, NO made, back in 4 ms: nothing": (both(9000, 9900, 13000), 60000, [],
+                                                                                                    [(2000, 10500)], [(10500, 50500)]),
+            "slam after the landing: nothing": (both(12000, 12900, 16000), 60000, [], [(2000, 10500)], [(10500, 50500)]),
+            "a click made while lifted, held through the landing: reported when the window ends": (
+                [(3000, 0, 1), (3900, 1, 0), (80000, 1, 1), (81000, 0, 0)], 90000, [(50500, 0, 1), (81000, 0, 0)], [(2000, 10500)], [(10500, 50500)]),
+            "a click while lifted, let go in the air: nothing": ([(3000, 2, 1), (3900, 3, 0), (7000, 3, 1), (8000, 2, 0)], 60000, [],
+                                                                 [(2000, 10500)], [(10500, 50500)]),
+            "a click after the window: at once": ([(52000, 0, 1), (52900, 1, 0), (70000, 1, 1), (71000, 0, 0)], 80000,
+                                                  [(pt(0, 52000, 52900), 0, 1), (71000, 0, 0)], [(2000, 10500)], [(10500, 50500)]),
+        }
+        if "fast" in md:                                   # (fast: the top contact alone, NO never made)
+            lift_["fast: a slam that only lifts the top contacts (5 ms) after the landing: nothing"] = (
+                [(12000, 0, 1), (12100, 2, 1), (17000, 0, 0), (17100, 2, 0)], 60000, [], [(2000, 10500)], [(10500, 50500)])
+        for name, (events, t_end, want, real_, hold) in lift_.items():
+            reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold, real=real_)
+            n += 1
+            if not (reports == want or (want and [(b_, v) for _, b_, v in reports] == [(b_, v) for _, b_, v in want]
+                                        and all(abs(a[0] - w_[0]) <= 300 for a, w_ in zip(reports, want)))) or e.faults:
+                F(f"buttons + anti-slam, {name}: reports {reports} want {want} {e.faults[:1]}")
+                return n
         for name, (events, t_end, want, hold) in land.items():
-            if want == "after":                            # both reported once the veto ran out (at the first tick after it), released as they go
-                reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold)
-                n += 1
-                presses = [(t_, b_) for t_, b_, v in reports if v == 1]
-                t0_ = min(pt(0, 1000, 1900), pt(1, 1300, 2200))   # (the veto begins at the first press decision)
-                if pt(0, 1000, 1900) < 1300:                      # (fast decided before the other NC broke: outside the veto, pressed as decided)
-                    ok_ = sorted(presses) == [(pt(0, 1000, 1900), 0), (pt(1, 1300, 2200), 1)]
-                else:
-                    ok_ = sorted(b_ for _, b_ in presses) == [0, 1] and all(t0_ + P_ - 300 <= t_ <= t0_ + P_ + 600 for t_, _ in presses)
-                if not ok_ or len(reports) != 4:
-                    F(f"buttons + anti-slam, {name}: reports {reports}, want both presses about {t0_ + P_} us and both releases")
-                    return n
-                continue
             reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold)
             n += 1
             if reports != want or e.faults:
@@ -4133,7 +4131,7 @@ class Buttons(Module):
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "nopair", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []
@@ -4154,7 +4152,7 @@ class Buttons(Module):
         return 42 if T021_USERS & set(ctx.on) else 41
 
     def clock(self, ctx):
-        return "fast" in self.modes(ctx) or ("anti-slam" in ctx.on and AntiSlam().pair(ctx) > 0)
+        return "fast" in self.modes(ctx)
 
     def defines(self, ctx):
         stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
@@ -4170,11 +4168,9 @@ class Buttons(Module):
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
                  BT_TPMS=sp.AACB_TPMS, BT_BSTATE=BSTATE,
-                 BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT3=sp.STATS + BT3_OFF,
-                 BT_PAIR_US=AntiSlam().pair(ctx) * 1000 if "anti-slam" in ctx.on else 0, BT_PAIR_WIN=BT_PAIR_WIN,
+                 BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
-                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US=self.fast_us(ctx),
-                 BT_LIFTED=AS_LIFTED if ("anti-slam" in ctx.on and AntiSlam().lifted(ctx)) else 0)
+                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US=self.fast_us(ctx))
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs
@@ -4250,7 +4246,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT3_OFF, BT3_OFF + 6)] if ("anti-slam" in on or "fast" in Buttons().modes(ctx)) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
