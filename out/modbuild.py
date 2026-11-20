@@ -3820,7 +3820,7 @@ def _bl_target(img, site):
     return int(ins[0][2].split("#")[-1], 16) if ins and ins[0][2].startswith("bl ") else None
 
 
-def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=()):
+def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=(), radio_down=()):
     """The button path end to end on the real image: entered only through the linked sites (the read tick's burst call -> its target, the
     software ISR entry 105 -> its target, as the interrupt would). events = [(t_us, contact, level)] with contact 0 L NC, 1 L NO, 2 R NC,
     3 R NO (level 1 = open, 0 = closed); a change raises its own channel's GPIOTE event (edges=False: no events: lost edges). Every tick_us a
@@ -3866,18 +3866,37 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
                       begin=T_ + 0x40, end=T_ + 0x43)
     reports, sends = [], []
 
-    def disp(uc, a_, s_, _):
-        reports.append((now[0], uc.reg_read(C.UC_ARM_REG_R2) - 2, uc.reg_read(C.UC_ARM_REG_R1)))
+    radio_ok = lambda: not any(a <= now[0] < b for a, b in radio_down)
+
+    def stock_mask(uc):
+        return (struct.unpack("<I", uc.mem_read(BTN_MASK_A, 4))[0] | struct.unpack("<I", uc.mem_read(BTN_MASK_B, 4))[0]) & 0xFF
+
+    def disp(uc, a_, s_, _):                               # the stock report function, as far as the radio sees it: a press sets its bit and is
+        b_, v = uc.reg_read(C.UC_ARM_REG_R2), uc.reg_read(C.UC_ARM_REG_R1)   # sent at once (failing while the radio is down); a release
+        reports.append((now[0], b_ - 2, v))                                  # clears it and button_main sends it (here at once, its result
+        ent = uc.reg_read(C.UC_ARM_REG_R3)                                   # seen by WBSV in a separate check)
+        fn = uc.mem_read(ent, 1)[0]
+        if uc.reg_read(C.UC_ARM_REG_R0) == 1 and 1 <= fn <= 8:
+            a = struct.unpack("<I", uc.mem_read(BTN_MASK_A, 4))[0]
+            a = a | (1 << (fn - 1)) if v else a & ~(1 << (fn - 1))
+            uc.mem_write(BTN_MASK_A, struct.pack("<I", a))
+            m = stock_mask(uc)
+            if transport == 1 and m != uc.mem_read(BTN_SENT, 1)[0]:
+                sends.append((now[0], m, "stock" if radio_ok() else "stock-failed"))
+                if radio_ok():
+                    uc.mem_write(BTN_SENT, bytes([m]))
         uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
     e.uc.hook_add(UC_HOOK_CODE, disp, begin=sp.DISPATCH, end=sp.DISPATCH)
 
-    def snd(uc, a_, s_, _):
+    def snd(uc, a_, s_, _):                                # the send itself (RAM code): ours only (stock's are modelled above)
         m = uc.mem_read(uc.reg_read(C.UC_ARM_REG_R1) + 2, 1)[0]
-        sends.append((now[0], m))
-        uc.mem_write(BTN_SENT, bytes([m]))
-        uc.reg_write(C.UC_ARM_REG_R0, 1)
+        ok = radio_ok()
+        sends.append((now[0], m, "ours" if ok else "ours-failed"))
+        if ok:
+            uc.mem_write(BTN_SENT, bytes([m]))
+        uc.reg_write(C.UC_ARM_REG_R0, 1 if ok else 6)
         uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
-    e.uc.hook_add(UC_HOOK_CODE, snd, begin=BTN_SEND, end=BTN_SEND)
+    e.uc.hook_add(UC_HOOK_CODE, snd, begin=SEND_RAM, end=SEND_RAM)
     for a_ in (sp.BURST, cip.SHIM):
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
     tick_fn = _bl_target(img, 0x0E07CCF2)
@@ -4041,20 +4060,11 @@ def bt_check(ctx, img, F):
         if bool(hit) == drop:
             F(f"buttons: the report function for button {button} (ours {inj}): {'reached' if hit else 'dropped'}, want {'dropped' if drop else 'reached'}")
             return n
-    # the receiver kept true: a missing press is sent again at the next tick; the unchanged state every refresh
-    R = Buttons().refresh(ctx)
-    events = [(1000, 0, 1), (2000, 1, 0)]
-    reports, sends, e = bt_sim(ctx, img, events, 2000 + R * 1000 + 600)
+    # the radio gets stock's button messages only: nothing of the service's own
+    reports, sends, e = bt_sim(ctx, img, [(1000, 0, 1), (2000, 1, 0), (40000, 1, 1), (41000, 0, 0)], 50000, radio_down=[(1500, 3100)])
     n += 1
-    if not Buttons().deliver(ctx):
-        if sends:
-            F(f"buttons.deliver=off: the service sent {sends[:3]}")
-        return n
-    if not sends or sends[0][1] & 1 != 1:
-        F(f"buttons: a press the radio has not got is not sent again at the next tick: sends {sends[:4]}")
-        return n
-    if R and not any(t <= R * 1000 + 500 and m & 1 for t, m in sends[1:]):       # (the refresh counts from power-up: its first one by R ms)
-        F(f"buttons: no refresh of the held state within {R} ms: sends {sends[:6]}")
+    if [x for x in sends if not x[2].startswith("stock")]:
+        F(f"buttons: button messages of its own: {sends}")
         return n
     return n
 
@@ -4065,27 +4075,10 @@ class Buttons(Module):
     name, cave = "buttons", True
     what = ("button service: left and right read as the SPDT latch (bottom contact closed = down, top contact closed = up, between = no change, "
             "both closed = a bad read, ignored): zero added latency on either contact, immune to bounce and slams; edges from its own interrupt "
-            "channels on all four contacts plus a sample every read tick; wireless, a press / release the radio did not take is sent again and the "
-            "button state is refreshed every buttons.refresh ms")
+            "channels on all four contacts plus a sample every read tick; the radio gets exactly stock's button messages, nothing of its own")
     cost = "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
-    options = {"buttons.refresh": "ms, 0 = off, 20..1000 (default 100): the unchanged button state is sent again this often (wireless), so a "
-                                  "lost or phantom button state on the receiver lasts at most this long",
-               "buttons.deliver": "on (default) | off: no button message of the service's own at all (no re-send, no refresh): stock's sends only"}
-    mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "nopair", "norefresh", "nodeliver", "noedge", "drop", "purge")
-
-    def deliver(self, ctx):
-        v = str(ctx.opts.get("buttons.deliver", "on"))
-        if v not in ("on", "off"):
-            raise ValueError("buttons.deliver: on | off")
-        return v == "on"
-
-    def refresh(self, ctx):
-        if not self.deliver(ctx):
-            return 0
-        v = str(ctx.opts.get("buttons.refresh", "100"))
-        if not v.isdigit() or not (int(v) == 0 or 20 <= int(v) <= 1000):
-            raise ValueError("buttons.refresh: 0 (off) or 20..1000 ms")
-        return int(v)
+    options = {}
+    mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "nopair", "noedge", "drop", "purge")
 
     def defines(self, ctx):
         stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
@@ -4100,7 +4093,7 @@ class Buttons(Module):
                  BT_PORT0=P[0][0], BT_NC0=P[0][1], BT_NO0=P[0][2], BT_PORT1=P[1][0], BT_NC1=P[1][1], BT_NO1=P[1][2],
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
-                 BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE, BT_DELIVER=self.deliver(ctx),
+                 BT_TPMS=sp.AACB_TPMS, BT_BSTATE=BSTATE,
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT3=sp.STATS + BT3_OFF,
                  BT_PAIR_US=AntiSlam().pair(ctx) * 1000 if "anti-slam" in ctx.on else 0, BT_PAIR_WIN=BT_PAIR_WIN,
                  BT_T=cip.TIMERS[42 if T021_USERS & set(ctx.on) else 41],
@@ -4114,7 +4107,7 @@ class Buttons(Module):
         names = {"WBTI": ".text.bt_isr", "WBTK": ".text.bt_tick", "WBDS": ".text.bt_dispatch", "WBTS": ".text.bt_tstart"}
         syms = {"bt_next": ext_next(ctx.on, addrs, "gpiote105", "WBTI") | 1, "stock_gpiote_alloc": cip.ALLOC | 1,
                 "stock_click_report": sp.DISPATCH | 1, "stock_burst": sp.BURST | 1, "stock_dispatch_t": addrs.get("TBDS", sp.EXT) | 1,
-                "stock_tstart_t": addrs.get("TBTS", sp.EXT) | 1, "stock_send": BTN_SEND | 1}
+                "stock_tstart_t": addrs.get("TBTS", sp.EXT) | 1}
         fns = c_functions([os.path.join("core", "s_btn.c")], self.defines(ctx), names, syms, addrs)
         rc = (sp.RAMCODE_SRC, sp.RAMCODE_SRC + sp.RAMCODE_LEN, sp.RAMCODE_RUN)
         img = ctx.stock
@@ -4242,7 +4235,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.refresh", "buttons.deliver", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

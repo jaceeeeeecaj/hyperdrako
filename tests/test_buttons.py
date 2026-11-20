@@ -28,7 +28,6 @@ MATRIX = [
     (BASE + ["eager-wake", "live-delta", "buttons"], dict(C, **{"eager-wake.mode": "request"})),
     (BASE + ["eager-wake", "buttons", "crashlog"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "crashlog.hang": "1000"})),
     (["fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "buttons"], {"eager-wake.mode": "request"}),
-    (BASE + ["buttons"], {"buttons.refresh": "0"}),
     (BASE + ["eager-wake", "buttons", "anti-slam"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "anti-slam.window": "20",
                                                               "anti-slam.impl": "c"})),
     (BASE + ["buttons", "anti-slam"], {"anti-slam.lifted": "on", "anti-slam.minlift": "3", "anti-slam.impl": "c"}),

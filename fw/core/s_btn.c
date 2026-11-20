@@ -18,14 +18,13 @@
    lost to a channel stock took back. Both run bt_sample under a try-lock.
    Report: a change goes through the stock report function (the profile's mapping: a mouse button, a key, a macro; wired and wireless) with
    our mark set (bt_dispatch passes ours and drops the stock engine's reports for these two buttons; bt_tstart keeps the stock engine's
-   timers off them). The button queue full: the change waits a sample (stock would purge every pending event). Wireless, the bits of these
-   buttons are kept true on the receiver: a mask the radio did not take is sent again at the next tick, and the unchanged mask every
-   BT_REFRESH ms (the receiver keeps the last button message; the mouse otherwise sends only on a change).
+   timers off them). The button queue full: the change waits a sample (stock would purge every pending event). The radio gets exactly the
+   button messages stock sends for those reports: nothing of the service's own (2026-11-20: extra button messages made the receiver put
+   out phantom button reports).
 
    RAM (BT = its STATS address): +0/+1 state (0 up, 1 down), +2 lock, +3 flags (bit 0 armed), +4..+7 channel + 1 per contact (L NC, L NO,
-   R NC, R NO; 0xFF none), +8 pin heal index, +9..+10 the refresh count (u16); flags: bit 0 armed, bit 1 our report running;
-   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +5 re-sends, +6 re-sends that failed, +7 reports
-   that waited for the button queue (u8).
+   R NC, R NO; 0xFF none), +8 pin heal index; flags: bit 0 armed, bit 1 our report running;
+   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +7 reports that waited for the button queue (u8).
    BT2 (single-contact buttons, indices 4..6): +0..+2 state, +3..+5 the count of ticks the other level has held.
    Everything else from the composer (-D). */
 #include <stdint.h>
@@ -41,7 +40,6 @@
 #define FLAGS 3
 #define CH 4
 #define PIDX 8
-#define RCNT 9                          /* u16, +9..+10 */
 #define F_ARMED 1
 #define F_INJ 2                         /* our report is running (bt_dispatch lets it through) */
 #define F_NC0 4                         /* left / right NC open at the last sample (its break was stamped) */
@@ -55,7 +53,6 @@ extern void stock_click_report(uint32_t code, uint32_t state, uint32_t button, u
 extern uint32_t stock_burst(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 extern void stock_dispatch_t(uint32_t code, uint32_t state, uint32_t button, uint32_t entry);
 extern uint32_t stock_tstart_t(uint32_t idx, uint32_t ms);
-extern uint32_t stock_send(uint32_t type, uint8_t *msg);
 
 static inline void cnt(uint32_t o)
 {
@@ -249,55 +246,6 @@ static __attribute__((noinline)) void sample(uint32_t tick)
     *lk = 0;
 }
 
-/* ------------------------------------------------------------------ the receiver kept true (wireless) */
-static inline void own_bit(uint32_t idx, uint32_t *own, uint32_t *mine)
-{
-    uintptr_t e = entry(idx);
-    uint32_t fn = R8(e + 4);
-    if (R8(e + 2) != 1 || fn == 0 || fn > 8)    /* not a mouse button: a key or a macro, stock's to report */
-        return;
-    *own |= 1u << (fn - 1);
-    if (*state(idx) == 1)
-        *mine |= 1u << (fn - 1);
-}
-
-static inline void deliver(void)
-{
-#if !BT_DELIVER
-    return;                             /* (buttons.deliver=off: no send of ours at all; stock's sends only) */
-#endif
-    if (R8(BT_TRANSPORT) != 1)
-        return;
-    uint32_t own = 0, mine = 0;
-    for (uint32_t idx = 2; idx <= 6; idx++)
-        own_bit(idx, &own, &mine);
-    uint8_t sent = R8(BT_SENT);
-    uint8_t want = (uint8_t)((sent & ~own) | mine);     /* only our bits; every other bit as stock last sent it */
-#if BT_REFRESH
-    uint32_t n = (uint32_t)R16(BT + RCNT) + 1;
-    if (n >= (uint32_t)R8(BT_TPMS) * BT_REFRESH) {
-        n = 0;
-#ifndef MUT_NOREFRESH
-        if (want == sent)
-            R8(BT_SENT) = (uint8_t)~sent;               /* the send skips "unchanged": forget it, so the refresh goes out */
-        sent = R8(BT_SENT);
-#endif
-    }
-    R16(BT + RCNT) = (uint16_t)n;
-#endif
-    if (want == sent)
-        return;
-#ifndef MUT_NODELIVER
-    uint8_t m[4] = {0, 0, want, 0};
-    uint32_t r = stock_send(7, m);
-    cnt(5);
-    if (r == 6)
-        cnt(6);
-#else
-    (void)want;
-#endif
-}
-
 /* ------------------------------------------------------------------ the contacts' pins stay inputs with their pull-ups */
 static const uint32_t pincnf[] = {BT_PINCNF_LIST};
 
@@ -386,7 +334,6 @@ __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint3
     if (!(B(FLAGS) & F_ARMED))
         arm();
     sample(1);
-    deliver();
     heal();
     [[clang::musttail]] return stock_burst(a, b, c, d);
 }

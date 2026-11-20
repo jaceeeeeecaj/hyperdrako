@@ -165,12 +165,11 @@ MOUSE = {
                          "That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce "
                          "and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts "
                          "plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as "
-                         "before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed "
-                         "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
-                    cost={"read tick": "~274 instructions (all five buttons sampled, the delivery check, one pin's config healed)",
+                         "before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. The radio gets exactly stock's button messages, "
+                         "nothing of the service's own. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
+                    cost={"read tick": "all five buttons sampled, one pin's config healed",
                           "contact edge": "~126", "elsewhere": "+0"},
-                    options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)",
-                             "buttons.deliver": "on (default) | off: none of the service's own button messages (no re-send, no refresh): stock's sends only"},
+                    options={},
                     notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "
                            "clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",

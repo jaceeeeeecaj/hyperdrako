@@ -574,7 +574,7 @@
      "status": "experimental",
      "family": "module",
      "kind": "fixed",
-     "what": "Left and right are read the way an SPDT switch is meant to be read: the bottom contact closing is the press, the top contact closing is the release, both open changes nothing and both closed (impossible on these switches) is ignored as a bad read. That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
+     "what": "Left and right are read the way an SPDT switch is meant to be read: the bottom contact closing is the press, the top contact closing is the release, both open changes nothing and both closed (impossible on these switches) is ignored as a bad read. That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. The radio gets exactly stock's button messages, nothing of the service's own. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
      "selectable": true,
      "in_main_build": false,
      "needs": [],
@@ -591,14 +591,11 @@
       "clicklog"
      ],
      "cost": {
-      "read tick": "~274 instructions (all five buttons sampled, the delivery check, one pin's config healed)",
+      "read tick": "all five buttons sampled, one pin's config healed",
       "contact edge": "~126",
       "elsewhere": "+0"
      },
-     "options": {
-      "buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)",
-      "buttons.deliver": "on (default) | off: none of the service's own button messages (no re-send, no refresh): stock's sends only"
-     },
+     "options": {},
      "settings": [],
      "commands": [],
      "replaces": [],
