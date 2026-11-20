@@ -7,6 +7,7 @@ eager-wake.stats=on + click-core) and compares the two, so a click lost on the w
   * STUCK   the host has had a button down for --stuck-ms while the mouse says that button is released (its contacts and click-core)
   * MISSED  over a poll interval the mouse reported more presses of a button than the host received
   * RESENT  the mouse re-sent button reports (its delivery counter moved)
+  * PHANTOM? a press shorter than 2 ms (no finger does that: a report that came and went)
   * MARK    you said "weirdness happened" (the page's button, M on the page, or Enter in the terminal): the --mark-s seconds before it are saved
             on their own (mark-*.csv / .json) with the mouse's counters read at that moment
 Everything goes to a JSON-lines log as it happens (--log-dir), and a small local page (http://127.0.0.1:PORT) shows a live timeline, the
@@ -96,7 +97,7 @@ class Watch:
             while self.bins and self.bins[0][0] < cut:
                 self.bins.popleft()
         self.log.write(json.dumps({"seq": ev[0], "t": round(t, 6), "kind": kind, **data}) + "\n")
-        if kind in ("STUCK", "MISSED", "RESENT", "mouse", "MARK"):
+        if kind in ("STUCK", "MISSED", "RESENT", "mouse", "MARK", "PHANTOM?"):
             print(f"{time.strftime('%H:%M:%S', time.localtime(t))} {kind} {data}", flush=True)
 
     def motion(self, t, d):
@@ -161,6 +162,8 @@ class Watch:
                         else:
                             t_down = self.held.pop(b, (None, False))[0]
                             self.add(t, "up", button=b, held_ms=round((t - t_down) * 1000, 2) if t_down else None)
+                            if t_down and t - t_down < 0.002:  # (no finger presses for under 2 ms: a report that came and went)
+                                self.add(t, "PHANTOM?", button=b, held_ms=round((t - t_down) * 1000, 2))
                     elif typ == EV_REL and code in (REL_X, REL_Y):
                         acc[fd] = acc.get(fd, 0) + abs(val)
                     elif typ == EV_REL and code in (REL_WHEEL, REL_HWHEEL):

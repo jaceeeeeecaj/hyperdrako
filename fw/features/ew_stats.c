@@ -85,7 +85,15 @@ __attribute__((used)) int ew_stats_get(uint8_t *pkt)
         d[4] = R8(EW_TRANSPORT);
         d[5] = R8(EW_LINK);
         d[6] = R8(EW_LINK + 1);
+#ifdef EW_SPY
+        d[7] = R8(EW_SPY);                      /* the send spy: OR of every button mask sent through the veneer, OR of the macro mask, */
+        d[8] = R8(EW_SPY + 1);                  /* button sends with bits beyond left / right, button sends seen (u8, saturating) */
+        d[9] = R8(EW_SPY + 2);
+        d[10] = R8(EW_SPY + 3);
+        d[11] = 0;
+#else
         d[7] = d[8] = d[9] = d[10] = d[11] = 0;
+#endif
 #endif
     } else {
         return -1;

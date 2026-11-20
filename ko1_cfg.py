@@ -111,7 +111,8 @@ def eagerstat_stats(m):
             n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 3))
             if n[3] == 16 and n[6] == 0x45 and n[7] == 3:
                 b = bytes(n[8:20])
-                d["click"]["delivery"] = {"resent": b[0], "still_full": b[1], "want": b[2], "sent": b[3], "transport": b[4], "link": (b[5], b[6])}
+                d["click"]["delivery"] = {"resent": b[0], "still_full": b[1], "want": b[2], "sent": b[3], "transport": b[4], "link": (b[5], b[6]),
+                                          "spy_or": b[7], "macro_or": b[8], "odd_sends": b[9], "button_sends": b[10]}
                 break
             if n[3] == 1:
                 break
@@ -140,6 +141,11 @@ def clickstat_text(c):
         out.append(f"  button report delivery: re-sent {dl['resent']} times (u8), {dl['still_full']} of those the radio queue still full; "
                    f"mask wanted {dl['want']:#04x}, last sent {dl['sent']:#04x}; {'wireless' if dl['transport'] == 1 else 'wired'}, link {dl['link']}"
                    + ("" if dl["want"] == dl["sent"] or dl["transport"] != 1 else "  <- not delivered yet"))
+        if dl.get("button_sends"):
+            out.append(f"  button masks the mouse sent since power-up: OR {dl['spy_or']:#04x} over {dl['button_sends']}{'+' if dl['button_sends'] == 255 else ''} sends "
+                       f"(through the send stub), {dl['odd_sends']} with bits beyond left / right; macro mask ever {dl['macro_or']:#04x}"
+                       + ("  -> the mouse never sent middle / side / extra: a phantom of those was made after the mouse (radio / receiver)"
+                          if not dl["spy_or"] & 0x1C else "  -> the mouse did send middle / side / extra bits"))
     for i, name in enumerate(("left", "right")):
         pressed = c["state"][i] == "pressed"
         if pressed and c["contacts"][i].startswith("released"):

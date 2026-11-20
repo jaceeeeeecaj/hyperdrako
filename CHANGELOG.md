@@ -12,6 +12,10 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (diagnostic, eager-wake.stats=on + C click core): a send spy on stock's send veneer records the OR of every button mask the mouse
+  sends (button_main, macro engine, delivery), how many had bits beyond left / right, and what the macro mask ever held; `ko1 cfg eagerstat`
+  says whether the mouse ever sent middle / side / extra (2026-11-20: phantom left + middle + side + extra bundles of 0.13 ms during motion).
+  clickwatch flags presses under 2 ms as PHANTOM?.
 - Tool (clickwatch): re-scans for KO-ONE input devices every 2 s and listens to new ones (a switch to the cable makes the mouse another
   device: a session went blind after it), notes devices that go away, and starts the comparison again when the mouse's counters restart
   or it switches wired / wireless (instead of reporting hundreds of false MISSED presses).

@@ -93,6 +93,29 @@ static inline __attribute__((always_inline)) void report_retry(void)
 }
 #endif
 
+/* ------------------------------------------------------------------ the send spy (eager-wake.stats=on: diagnostic) */
+/* Every report that goes through stock's send veneer (0x0E084EA0: button_main's releases, the macro engine, the motion send, our delivery;
+   the press path calls the send directly with its own mask): for a button report (type 7) the OR of every mask sent and the count of masks
+   with bits beyond left / right; the OR of everything the macro mask held at those moments. A phantom press on the host (2026-11-20:
+   left + middle + side + extra for 0.13 ms, during motion) whose bits never appear here was not sent by the mouse. */
+#if CK_SPY
+extern uint32_t stock_send_ram(uint32_t type, uint8_t *msg, uint32_t c, uint32_t d);
+
+__attribute__((used)) uint32_t ck_send_spy(uint32_t type, uint8_t *msg, uint32_t c, uint32_t d)
+{
+    if (type == 7) {
+        uint8_t m = msg[2];
+        R8(CK_SPY) = (uint8_t)(R8(CK_SPY) | m);
+        if ((m & ~3u) && R8(CK_SPY + 2) != 0xFF)
+            R8(CK_SPY + 2) = (uint8_t)(R8(CK_SPY + 2) + 1);
+        if (R8(CK_SPY + 3) != 0xFF)
+            R8(CK_SPY + 3) = (uint8_t)(R8(CK_SPY + 3) + 1);
+    }
+    R8(CK_SPY + 1) = (uint8_t)(R8(CK_SPY + 1) | (uint8_t)R32(CK_MASK_B));
+    [[clang::musttail]] return stock_send_ram(type, msg, c, d);
+}
+#endif
+
 /* ------------------------------------------------------------------ the read tick */
 __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint32_t d)   /* (the burst takes two; r2, r3 passed on too) */
 {

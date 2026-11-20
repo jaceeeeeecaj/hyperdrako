@@ -1097,7 +1097,8 @@ def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0), masks=(0, 0, 
     """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own).
     ck: click-core is in (page 2: its counters, states, the contacts from pins = (P0 IN, P2 IN), the fallback bytes, edge | lock << 4)."""
     if page == 3 and ck:
-        return 16, bytes([0x45, 3]) + bytes([ram[CK_STATS_OFF + 6], ram[CK_STATS_OFF + 7], masks[0], masks[1], masks[2], masks[3], masks[4]]) + bytes(5)
+        return 16, bytes([0x45, 3]) + bytes([ram[CK_STATS_OFF + 6], ram[CK_STATS_OFF + 7], masks[0], masks[1], masks[2], masks[3], masks[4]]) + \
+            bytes(ram[CK_SPY_OFF:CK_SPY_OFF + 4]) + bytes(1)
     if page == 2 and ck:
         c = CKB - sp.STATS
         p0, p2 = pins
@@ -2058,6 +2059,11 @@ class ClickCore(Module):
              (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WDSP"]), "CLICK:report_hook", "click report function -> WDSP (RAM code)", True)]
         if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
             sys.exit("click-core: edge handler site is not stock")
+        if ck_spy(ctx):                                    # the send spy: the send veneer's target word -> WSPY (which goes on to the send)
+            if o(SEND_VENEER_LIT - 4, 8) != bytes.fromhex("5ff800f0") + struct.pack("<I", SEND_RAM | 1):
+                sys.exit("click-core: the send veneer is not stock")
+            E.append((SEND_VENEER_LIT, o(SEND_VENEER_LIT, 4), struct.pack("<I", addrs["WSPY"] | 1), "CLICK:send_spy",
+                      "send veneer -> WSPY (diagnostic: the button masks sent), then the send", False))
         if ctx.broken != "purge":                          # the button queue full: drop the new event, never purge the pending ones (lost releases)
             for site, ex in BTN_PURGE_SITES:
                 if o(site, 8)[:2] != b"\x20\x46":       # (mov r0, r4: the purge's argument, then bl purge, b retry)
@@ -2072,6 +2078,7 @@ class ClickCore(Module):
         n = self._check_mark(ctx, img, F) if "eager-wake" in ctx.on else 0
         n += ck_queue_check(ctx, img, F)
         n += ck_retry_check(ctx, img, F)
+        n += ck_spy_check(ctx, img, F)
         return n + self._check(ctx, img, F)
 
     def _check_mark(self, ctx, img, F):
@@ -2532,6 +2539,8 @@ CK_CNTCOST = 6                                           # eager-wake.stats=on: 
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
+CK_SPY_OFF = 77                                          # eager-wake.stats=on with click-core: the send spy's 4 bytes (STATS + 77..80; clicklog's: excluded)
+SEND_VENEER_LIT, SEND_RAM = 0x0E084EA4, 0x230028BC        # the send veneer's target word (ldr.w pc, [pc, #-0]; .word 0x230028BD) and the send (RAM code)
 CK_STATS_OFF = 184                                       # eager-wake.stats=on with click-core: click counters at STATS + 184..189 (ew_stats.c page 2)
 CK_QFULL_OFF = 95                                        # STATS offset (u8, saturating): click reports that waited for room in it (click-core C)
 BTN_PURGE_SITES = ((0x0E08762A, 0x0E0875BE), (0x0E06A6CA, 0x0E06A69E))   # the two stock producers' "queue full: purge, put again" -> their exit
@@ -2601,6 +2610,11 @@ def ck_queue_check(ctx, img, F):
     return n
 
 
+def ck_spy(ctx):
+    """The send spy (click_glue.c ck_send_spy): with eager-wake.stats=on and click-core in C."""
+    return "eager-wake" in ctx.on and ew_stats_on(ctx.opts) and _impl(ctx, "click-core") == "c"
+
+
 def ck_deliver(ctx):
     """click-core.deliver: on (default) = the button report delivery (click_glue.c report_retry); off = stock's sends only."""
     v = ctx.opts.get("click-core.deliver", "on")
@@ -2622,6 +2636,51 @@ def ck_want_model(sent, table, prof, states, own_btns):
         if states[b] == 1:
             mine |= 1 << (fn - 1)
     return ((sent & ~own) | mine) & 0xFF
+
+
+def ck_spy_check(ctx, img, F):
+    """The send spy: the veneer's word points to WSPY; a send through the veneer reaches the send (RAM code) with r0..r3 as given, and for a
+    button report (type 7) the OR of masks, the count of masks with bits beyond left / right (saturating) and the sends seen are kept; the
+    macro mask's bits are ORed in for every send."""
+    import random
+    import unicorn.arm_const as C
+    from unicorn import UC_HOOK_CODE
+    if not ck_spy(ctx):
+        return 0
+    w = struct.unpack("<I", bytes(img[SEND_VENEER_LIT - sp.IMAGE_BASE:SEND_VENEER_LIT - sp.IMAGE_BASE + 4]))[0]
+    if w != ctx.addrs["WSPY"] | 1:
+        F(f"click-core send spy: the veneer word is {w:#x}, not WSPY")
+        return 1
+    rng = random.Random(9)
+    S = sp.STATS + CK_SPY_OFF
+    n = 0
+    for t in range(40):
+        typ = rng.choice((7, 7, 9, 8, 5))
+        m = rng.choice((0, 1, 2, 3, 0x1C, 0x1D, rng.getrandbits(8)))
+        b = rng.choice((0, 0, 0x1C, rng.getrandbits(32)))
+        s0 = bytes([rng.getrandbits(8), rng.getrandbits(8), rng.choice((0, 5, 0xFF)), rng.choice((0, 9, 0xFF))])
+        e = pp.Emu(img)
+        e.allowed += [(sp.STATS, sp.STATS + 192), (0x23021000, 0x23021010)]
+        e.uc.mem_write(S, s0)
+        e.uc.mem_write(BTN_MASK_B, struct.pack("<I", b))
+        e.uc.mem_write(0x23021000, bytes([0, 0, m, 0x55]))
+        got = []
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (got.append(tuple(uc.reg_read(getattr(C, f"UC_ARM_REG_R{k}")) for k in range(4))),
+                                                          uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))), begin=SEND_RAM, end=SEND_RAM)
+        e.run(0x0E084EA0, {"r0": typ, "r1": 0x23021000, "r2": 0x1234, "r3": 0x5678})
+        w_ = bytearray(s0)
+        if typ == 7:
+            w_[0] |= m
+            if m & ~3 and w_[2] != 0xFF:
+                w_[2] += 1
+            if w_[3] != 0xFF:
+                w_[3] += 1
+        w_[1] |= b & 0xFF
+        n += 1
+        if got != [(typ, 0x23021000, 0x1234, 0x5678)] or bytes(e.uc.mem_read(S, 4)) != bytes(w_) or e.faults:
+            F(f"click-core send spy: type {typ} mask {m:#x} macro {b:#x}: send {got}, spy {bytes(e.uc.mem_read(S, 4)).hex()} want {bytes(w_).hex()} {e.faults[:1]}")
+            return n
+    return n
 
 
 def ck_retry_check(ctx, img, F):
@@ -2707,6 +2766,7 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              CK_NO1=sp.CK_PINS[1][2], CK_PROFILE=0x2300AE77, CK_PROFTAB=0x2300AA21, CK_OWN_PINS=bool(pins), CK_PIN_IDX=WPIN_IDX,
              CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF,
              CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0,
+             CK_SPY=(sp.STATS + CK_SPY_OFF) if ck_spy(ctx) else 0,
              CK_RETRY=int(ck_deliver(ctx)), CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
     wrap = ck_wrapped(ctx)
     absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
@@ -2728,11 +2788,14 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
             names["WPIN"] = ".text.ck_pin"
     names["WCKH"] = ".text.unlikely.ck_change"
     names.update(WCLK=".text.ck_poll", WEDG=".text.ck_edge", WDSP=".text.ck_dispatch")
+    if ck_spy(ctx):
+        names["WSPY"] = ".text.ck_send_spy"
     if own:
         names["WTSK"] = ".text.ck_tstart"
     syms = {"stock_click_report": sp.DISPATCH | 1, "stock_burst": sp.BURST | 1, "stock_edge_t": addrs.get("TEDG", sp.EXT) | 1,
             "stock_dispatch_t": addrs.get("TDSP", sp.EXT) | 1, "stock_tstart_t": addrs.get("TTSK", sp.EXT) | 1,
-            "ck_rsy": addrs.get("WRSY", sp.EXT) | 1, "ck_clg": addrs.get("WCLG", sp.EXT) | 1, "stock_send": BTN_SEND | 1}
+            "ck_rsy": addrs.get("WRSY", sp.EXT) | 1, "ck_clg": addrs.get("WCLG", sp.EXT) | 1, "stock_send": BTN_SEND | 1,
+            "stock_send_ram": SEND_RAM | 1}
     fns = c_functions([os.path.join("features", "click_core.c"), os.path.join("features", "click_change.c"), os.path.join("features", "click_glue.c")],
                       defs, names, syms, addrs)
     import thunk
@@ -3488,7 +3551,7 @@ def ew_stats_defines(on=(), ck_own=()):
              EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF)
     if "click-core" in set(on):
         d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK,
-                 EW_PROFILE=0x2300AE77, EW_PROFTAB=0x2300AA21, EW_OWN=sum(1 << k for k in ck_own))
+                 EW_PROFILE=0x2300AE77, EW_PROFTAB=0x2300AA21, EW_OWN=sum(1 << k for k in ck_own), EW_SPY=sp.STATS + CK_SPY_OFF)
         d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     return _cdef(d)
@@ -3710,7 +3773,7 @@ def _ram_decl(ctx):
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
-                      + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+                      + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "anti-slam": [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],
