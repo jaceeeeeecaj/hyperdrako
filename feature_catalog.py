@@ -159,7 +159,7 @@ MOUSE = {
                        "The replacement for eager-busy (rejected: froze the report stream). The same reads, started from an interrupt rather than the idle thread, plus the collision guard; plan/18.",
                        "Checked on the real code (the poll interrupt poll after poll, the start, the guard; 13 mutations; the ledger gate).",
                        "Not yet run on the mouse. Test with `ko1 e2e trace --seconds 20` while flicking and clicking, against live-delta alone."]),
-    "buttons": dict(title="Button service (SPDT latch, reliable report)", group="Buttons", status="experimental", family="module", kind="fixed",
+    "buttons": dict(title="Button service (SPDT safe / fast, anti-slam ready)", group="Buttons", status="experimental", family="module", kind="fixed",
                     what="Left and right are read the way an SPDT switch is meant to be read: the bottom contact closing is the press, the top contact "
                          "closing is the release, both open changes nothing and both closed (impossible on these switches) is ignored as a bad read. "
                          "That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce "
@@ -169,7 +169,11 @@ MOUSE = {
                          "nothing of the service's own. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
                     cost={"read tick": "all five buttons sampled, one pin's config healed",
                           "contact edge": "~126", "elsewhere": "+0"},
-                    options={},
+                    options={"buttons.left": "safe (default) | fast: safe presses when the bottom contact closes; fast once the top contact has been open "
+                                             "buttons.fast-us (earlier by up to the throw, ~0.8 ms; a resting finger or a hard slam that opens it that "
+                                             "long clicks); the release is the same in both",
+                             "buttons.right": "safe (default) | fast: as buttons.left",
+                             "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"},
                     notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "
                            "clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",

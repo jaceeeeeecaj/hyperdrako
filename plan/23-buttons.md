@@ -73,3 +73,10 @@ whatever its own checks say.
 3. Middle / side / extra in the service (their pins and contact type from the input records), stock's engine off for them.
 4. Retire click-core, anti-slam, click-irq, the queue guard, the purge fix, own-bits, the delivery patch; their options map onto the
    service's (mode, t_break, shock window, worn-NC fallback, refresh).
+
+## 5. Fast / safe per button (done 2026-11-20)
+
+`buttons.left` / `buttons.right` = safe (latch, default) | fast; `buttons.fast-us` (100..3000, default 400). Fast: a press once NC has
+stayed open fast-us (a timer compare armed at the NC break: TIMER021/022 CC1/CC2 -> its own interrupt -> sample), or at the NO make,
+whichever is first; an NC re-make before that cancels it (bounce, shock). Release is the same as safe. The anti-slam landing window and
+pair veto apply to the fast decision too. A press starts up to ~(0.84 ms - fast-us) earlier than safe; below ~300 us shock bounce leaks in.

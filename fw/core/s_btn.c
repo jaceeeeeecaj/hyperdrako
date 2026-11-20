@@ -121,13 +121,18 @@ static inline int held(void)
    broke, so by then the other button's NC is known: both broke within BT_PAIR_WIN us of each other and the other was not already down ->
    no press on either for BT_PAIR_US; one still down after that is reported then. A real click (the other button untouched) or a chord
    (the other already held) commits at once. */
-#if BT_PAIR_US
+#define FASTB(b) ((b) ? BT_FAST1 : BT_FAST0)
+
+#if BT_CLOCK
 static inline uint32_t now_us(void)
 {
     R32(BT_T + 0x40) = 1;               /* capture the free-running 1 MHz count into CC0 */
     return R32(BT_T + 0x540);
 }
 
+#endif
+
+#if BT_PAIR_US
 static inline int vetoed(uint32_t b)
 {
     uint32_t f = B(FLAGS), o = b ^ 1;
@@ -150,14 +155,31 @@ static inline int vetoed(uint32_t b)
 #endif
     return 0;
 }
+#endif
 
+/* fast (buttons.left / .right = fast): the press once NC has been open BT_FAST_US (a TIMER compare at the break + BT_FAST_US runs a sample
+   then: bt_timer); NO making presses at once in either mode; the release is the latch's (NC closes). An NC open for less than that (bounce,
+   a slam pulse) presses nothing: its next break is stamped afresh. */
+#if BT_CLOCK
 static inline void stamp(uint32_t b, uint32_t nc)
 {
     uint32_t f = B(FLAGS), bit = F_NC0 << b;
     if (nc && !(f & bit)) {             /* NC just broke */
-        TB(b) = (uint16_t)now_us();
+        uint32_t t = now_us();
+        TB(b) = (uint16_t)t;
         B(FLAGS) = (uint8_t)(f | bit);
+#if BT_FAST0 || BT_FAST1
+        if (FASTB(b)) {
+            R32(BT_T + 0x544 + 4 * b) = t + BT_FAST_US;     /* CC[1 + b] */
+            R32(BT_T + 0x144 + 4 * b) = 0;                  /* EVENTS_COMPARE[1 + b] */
+            R32(BT_T + 0x304) = 1u << (17 + b);             /* INTENSET */
+        }
+#endif
     } else if (!nc && (f & bit)) {      /* NC made again */
+#if BT_FAST0 || BT_FAST1
+        if (FASTB(b))
+            R32(BT_T + 0x308) = 1u << (17 + b);             /* INTENCLR: the press it was timing is off */
+#endif
         f &= ~bit;
         if (!(f & (F_NC0 << (b ^ 1))))  /* both at rest: a slam is over (no stale veto into a later press) */
             f &= ~F_VETO;
@@ -169,7 +191,7 @@ static inline void stamp(uint32_t b, uint32_t nc)
 static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 {
     uint32_t s = B(ST + b), v, bi = b;
-#if BT_PAIR_US
+#if BT_CLOCK
     stamp(b, nc);
 #endif
     b += 2;                             /* (the button index) */
@@ -178,13 +200,24 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
     else if (!no && nc)                 /* PRESSED */
         v = 1;
     else {                              /* FLIGHT, INVALID */
-        if (!nc && !no)
+        if (!nc && !no) {
             cnt(4);
+            return;
+        }
 #ifdef MUT_PRESSONBREAK
-        if (nc && s == 0)               /* (mutation: a press at the NC break, the old fast mode) */
+        if (nc && s == 0)               /* (mutation: a press at the NC break, unfiltered) */
             report(b, 1);
 #endif
-        return;
+#if BT_FAST0 || BT_FAST1
+#ifndef MUT_FASTEARLY
+        if (FASTB(bi) && s == 0 && (uint16_t)(now_us() - TB(bi)) >= BT_FAST_US)
+#else
+        if (FASTB(bi) && s == 0)
+#endif
+            v = 1;                      /* fast: NC open long enough */
+        else
+#endif
+            return;
     }
     if (v == s)
         return;
@@ -269,12 +302,17 @@ static __attribute__((noinline)) void arm(void)
     uint32_t pm = irq_save();
     B(FLAGS) = (uint8_t)(B(FLAGS) | F_ARMED);
     irq_restore(pm);
-#if BT_PAIR_US
-    R32(BT_T + 4) = 1;                  /* the veto's clock: stop, clear, timer mode, 32 bit, 1 MHz, start (free-running) */
+#if BT_CLOCK
+    R32(BT_T + 4) = 1;                  /* the clock: stop, clear, timer mode, 32 bit, 1 MHz, start (free-running) */
     R32(BT_T + 0xC) = 1;
     R32(BT_T + 0x504) = 0;
     R32(BT_T + 0x508) = 3;
     R32(BT_T + 0x510) = 5;
+#if BT_FAST0 || BT_FAST1
+    R32(BT_T + 0x308) = 0xFFFFFFFF;     /* no compare interrupt until a fast button's NC breaks */
+    R8(0xE000E400 + BT_IRQ) = R8(0xE000E400 + 105);     /* the timer's interrupt at the GPIOTE interrupt's level */
+    R32(0xE000E104) = 1u << (BT_IRQ - 32);
+#endif
     R32(BT_T) = 1;
 #endif
     for (uint32_t k = 0; k < 4; k++) {
@@ -326,6 +364,26 @@ __attribute__((used)) void bt_isr(void)
 #endif
     [[clang::musttail]] return bt_next();
 }
+
+#if BT_FAST0 || BT_FAST1
+/* the clock's interrupt (software ISR entry BT_IRQ, r0 = the timer): a fast button's NC has been open BT_FAST_US -> a sample */
+__attribute__((used)) void bt_timer(void *arg)
+{
+    (void)arg;
+    uint32_t any = 0;
+    for (uint32_t b = 0; b < 2; b++) {
+        volatile uint32_t *ev = (volatile uint32_t *)(uintptr_t)(BT_T + 0x144 + 4 * b);
+        if (FASTB(b) && *ev) {
+            *ev = 0;
+            (void)*ev;
+            R32(BT_T + 0x308) = 1u << (17 + b);
+            any = 1;
+        }
+    }
+    if (any)
+        sample(0);
+}
+#endif
 
 /* the read tick's sensor burst call: a sample (every read, eager ones too: the latch counts nothing), the receiver kept true, one pin
    healed; then the burst with its arguments */

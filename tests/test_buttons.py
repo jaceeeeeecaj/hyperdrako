@@ -31,6 +31,9 @@ MATRIX = [
     (BASE + ["eager-wake", "buttons", "anti-slam"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "anti-slam.window": "20",
                                                               "anti-slam.impl": "c"})),
     (BASE + ["buttons", "anti-slam"], {"anti-slam.lifted": "on", "anti-slam.minlift": "3", "anti-slam.impl": "c"}),
+    (BASE + ["buttons", "anti-slam"], {"buttons.left": "fast", "buttons.right": "fast", "anti-slam.window": "40", "anti-slam.pair": "10",
+                                       "anti-slam.impl": "c"}),
+    (BASE + ["eager-wake", "buttons"], dict(C, **{"eager-wake.mode": "retime", "buttons.left": "fast", "buttons.fast-us": "700"})),
 ]
 
 
@@ -62,6 +65,6 @@ def test_the_old_click_modules_are_refused_next_to_it(mb, stock):
 
 
 def test_every_mutation_is_caught_in_the_daily_selection(mb, stock):
-    on, o = MATRIX[8]
+    on, o = MATRIX[-2]
     for (m, mut), (st, msg) in mb.run_mutations(stock, on, o, modules=["buttons", "anti-slam"]):
         assert st in ("caught", "n/a"), (mut, st, msg)
