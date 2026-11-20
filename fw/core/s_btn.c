@@ -24,7 +24,8 @@
 
    RAM (BT = its STATS address): +0/+1 state (0 up, 1 down), +2 lock, +3 flags (bit 0 armed), +4..+7 channel + 1 per contact (L NC, L NO,
    R NC, R NO; 0xFF none), +8 pin heal index, +9/+10 fast qualified L / R; flags: bit 0 armed, bit 1 our report running;
-   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +7 reports that waited for the button queue (u8).
+   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +5 presses the slam window deferred, +6 slam windows
+   opened (anti_slam.c), +7 reports that waited for the button queue (u8).
    BT2 (single-contact buttons, indices 4..6): +0..+2 state, +3..+5 the count of ticks the other level has held.
    Everything else from the composer (-D). */
 #include <stdint.h>
@@ -43,6 +44,7 @@
 #define F_ARMED 1
 #define F_INJ 2                         /* our report is running (bt_dispatch lets it through) */
 #define F_NC0 4                         /* left / right NC open at the last sample (its break was seen) */
+#define F_DEF 0x10                      /* left / right (<< b): a press is being deferred by the slam window (counted once) */
 #define FQ 9                            /* +9 / +10: fast left / right qualified (NC open BT_FAST_US since its break; the clock's interrupt sets it) */
 
 extern void bt_next(void);
@@ -180,10 +182,18 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 #endif
             return;
     }
-    if (v == s)
+    if (v == s) {
+        B(FLAGS) = (uint8_t)(B(FLAGS) & ~(F_DEF << bi));
         return;
-    if (v && held())
+    }
+    if (v && held()) {
+        if (!(B(FLAGS) & (F_DEF << bi))) {             /* (stats: presses the slam window deferred, once each) */
+            B(FLAGS) = (uint8_t)(B(FLAGS) | (F_DEF << bi));
+            cnt(5);
+        }
         return;
+    }
+    B(FLAGS) = (uint8_t)(B(FLAGS) & ~(F_DEF << bi));
     report(b, v);
 }
 

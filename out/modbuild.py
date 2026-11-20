@@ -1093,9 +1093,15 @@ def ew_skip_check(ctx, img, F):
     return n
 
 
-def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0), masks=(0, 0, 0, 0, 0)):
+def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0), masks=(0, 0, 0, 0, 0), bt=False):
     """ew_stats.c's reply to GET 0x96 length 14 page `page` on STATS RAM `ram` (bytes from STATS) and INTENSET: (r3, [6..19]) or None (not its own).
     ck: click-core is in (page 2: its counters, states, the contacts from pins = (P0 IN, P2 IN), the fallback bytes, edge | lock << 4)."""
+    if page == 4 and bt:
+        p0, p2 = pins
+        P = sp.CK_PINS
+        con = ((p0 >> P[0][1]) & 1) | ((p0 >> P[0][2]) & 1) << 1 | ((p2 >> P[1][1]) & 1) << 2 | ((p2 >> P[1][2]) & 1) << 3
+        a, r = AS_HOLD - sp.STATS, AS_REAL - sp.STATS
+        return 16, bytes([0x45, 4]) + bytes(ram[CK_STATS_OFF:CK_STATS_OFF + 8]) + bytes([ram[BT_OFF], ram[BT_OFF + 1], (ram[a] | ram[r] << 1) & 0xFF, con])
     if page == 3 and ck:
         return 16, bytes([0x45, 3]) + bytes([ram[CK_STATS_OFF + 6], ram[CK_STATS_OFF + 7], masks[0], masks[1], masks[2], masks[3], masks[4]]) + \
             bytes(ram[CK_SPY_OFF:CK_SPY_OFF + 4]) + bytes(1)
@@ -1191,7 +1197,7 @@ def ew_stats_check(ctx, img, F):
                 return n
     PKT = 0x23020000                                       # the reader, through the GET 0x96 site (S-CMD)
     for trial in range(40):
-        page = rng.choice((0, 1, 1, 2, 2, 3, 0xFF))
+        page = rng.choice((0, 1, 1, 2, 2, 3, 4, 4, 0xFF))
         ln = rng.choice((14, 14, 14, 13, 15))
         e = pp.Emu(img)
         ram = bytearray(rng.getrandbits(8) for _ in range(192))
@@ -1220,7 +1226,7 @@ def ew_stats_check(ctx, img, F):
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
         e.run(pp.GET_SITE, {"r4": PKT}, limit=20000)
         ram = bytearray(e.uc.mem_read(sp.STATS, 192))
-        want = ew_stats_model_reader(bytes(ram), inten, page, "click-core" in ctx.on, pins, masks) if ln == 14 else None
+        want = ew_stats_model_reader(bytes(ram), inten, page, "click-core" in ctx.on, pins, masks, "buttons" in ctx.on) if ln == 14 else None
         r3 = e.uc.reg_read(C.UC_ARM_REG_R3)
         got = bytes(e.uc.mem_read(PKT + 6, 14))
         n += 1
@@ -3040,6 +3046,8 @@ class AntiSlam(Module):
         ticks = _as_ticks(w) + (1 if b == "ticks" else 0)
         if _impl(ctx, "anti-slam") == "c":
             d = dict(AS_REAL=AS_REAL, AS_HOLD=AS_HOLD, AS_SEM=AS_SEM, AS_TICKS=ticks, AS_MTICKS=_as_ticks(m) + (1 if b == "minticks" else 0), AS_MINLIFT=m)
+            if "buttons" in ctx.on and "eager-wake" in ctx.on and ew_stats_on(ctx.opts):
+                d["AS_WCNT"] = sp.STATS + CK_STATS_OFF + 6     # (stats: slam windows opened)
             return c_functions(os.path.join("features", "anti_slam.c"), _cdef(d, b, ("real", "regive", "clear", "flutter")),
                                {"WLND": ".text.as_wlnd", "WLFT": ".text.as_wlft"},
                                {"stock_sem_take": AS_TAKE | 1, "stock_sem_give2": AS_GIVE | 1, "stock_loader": AS_LOADER | 1, "stock_setter": AS_SETTER | 1}, addrs)
@@ -3619,6 +3627,10 @@ def ew_stats_defines(on=(), ck_own=()):
         d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK,
                  EW_PROFILE=0x2300AE77, EW_PROFTAB=0x2300AA21, EW_OWN=sum(1 << k for k in ck_own), EW_SPY=sp.STATS + CK_SPY_OFF)
         d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
+                 EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
+    if "buttons" in set(on):
+        d.update(EW_BT=sp.STATS + BT_OFF, EW_BTS=sp.STATS + CK_STATS_OFF, EW_ASH=AS_HOLD, EW_ASR=AS_REAL,
+                 EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     return _cdef(d)
 

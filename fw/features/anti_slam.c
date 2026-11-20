@@ -18,6 +18,10 @@ __attribute__((used)) void as_wlnd(void)
         goto load;
 #endif
     R8(AS_HOLD) = 1;
+#ifdef AS_WCNT
+    if (R8(AS_WCNT) != 0xFF)                            /* (stats, with buttons: windows opened) */
+        R8(AS_WCNT) = (uint8_t)(R8(AS_WCNT) + 1);
+#endif
     if (stock_sem_take(AS_SEM, AS_TICKS) == 0) {        /* a new lift during the window: the token back for the thread's loop */
         R8(AS_HOLD) = 0;
 #ifndef MUT_REGIVE

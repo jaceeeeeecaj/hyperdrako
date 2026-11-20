@@ -105,6 +105,14 @@ def eagerstat_stats(m):
             break
         if n[3] == 1:
             break
+    m._xtag = 0
+    for _ in range(4):                                     # page 4: the button service's counters and state (builds with buttons)
+        n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 4))
+        if n[3] == 16 and n[6] == 0x45 and n[7] == 4:
+            d["buttons"] = btnstat_decode(bytes(n[8:20]))
+            break
+        if n[3] == 1:
+            break
     if d.get("click"):
         m._xtag = 0
         for _ in range(4):                                 # page 3: the button report's delivery
@@ -117,6 +125,29 @@ def eagerstat_stats(m):
             if n[3] == 1:
                 break
     return d
+
+
+def btnstat_decode(b):
+    """eager-wake.stats page 4 (buttons): counters (u8, saturating), state, the slam window, the contacts now."""
+    con = b[11]
+    side = lambda nc, no: ("PRESSED (NC open, NO closed)" if nc and not no else "released (NC closed, NO open)" if not nc and no
+                           else "mid-travel (both open)" if nc and no else "both closed (?)")
+    return {"press": (b[0], b[2]), "release": (b[1], b[3]), "invalid": b[4], "deferred": b[5], "windows": b[6], "qwait": b[7],
+            "state": (b[8], b[9]), "hold": b[10] & 1, "real_lift": b[10] >> 1 & 1,
+            "contacts": (side(con & 1, con >> 1 & 1), side(con >> 2 & 1, con >> 3 & 1))}
+
+
+def btnstat_text(c):
+    out = []
+    for i, name in enumerate(("left", "right")):
+        diff = (c["press"][i] - c["release"][i]) & 0xFF
+        out.append(f"  {name}: {c['press'][i]} presses / {c['release'][i]} releases (u8){'' if diff in (0, 1) else '  <- not one apart'}; "
+                   f"state {'down' if c['state'][i] else 'up'}; contacts now {c['contacts'][i]}")
+    out.append(f"  anti-slam: {c['windows']} windows opened (real lifts that landed), {c['deferred']} presses deferred by a window; "
+               f"now: window {'OPEN' if c['hold'] else 'closed'}, real lift {'YES' if c['real_lift'] else 'no'}"
+               + ("  <- a window open with the mouse on the pad would hold every press" if c["hold"] or c["real_lift"] else ""))
+    out.append(f"  bad reads (both contacts closed) {c['invalid']}, reports that waited for the button queue {c['qwait']} (u8, saturating)")
+    return out
 
 
 def clickstat_decode(b):
@@ -173,6 +204,8 @@ def eagerstat_text(d, d0=None, secs=None):
         out.append(f"  {arm}; empty reads in a row: {d['idle']}; in flight {d['flight']}, mark {d['mark']}, saved/request {d['saved']}")
         if d.get("click"):
             out += clickstat_text(d["click"])
+        if d.get("buttons"):
+            out += btnstat_text(d["buttons"])
         out.append(f"  click reports that waited for room in the button queue (it was full) since power-up: {d['qwait']}"
                    + ("" if d["qwait"] < 255 else "+") + ("  <- button_main fell behind: before this build those were lost presses / releases" if d["qwait"] else ""))
         c = d
