@@ -4173,6 +4173,27 @@ def bt_check(ctx, img, F):
         if e.bt_allocs != want_alloc:
             F(f"buttons, edge channels ({kind}): {e.bt_allocs} channels from the allocator, want {want_alloc}")
             return n
+    # stock's own edge paths stay shut: its port SENSE handler (RAM 0x23001208) and channel handlers write the radio's one-shot button byte
+    # (0x2300B20B) on a press edge unless the engine's lockout for that button is set; SENSE on the service's pins must be off
+    P_ = sp.CK_PINS
+    pins7 = [(P_[k][0], P_[k][1]) for k in (0, 1)] + [(P_[k][0], P_[k][2]) for k in (0, 1)] + list(BT_SINGLE)
+    reports, sends, e = bt_sim(ctx, img, [], 3000)        # (armed: a few read ticks)
+    for port, pin in pins7:                                # stock's wake path arms SENSE again and clears the engine's lockouts: the
+        a_ = port + PIN_CNF_OFF + 4 * pin                  # read ticks switch SENSE off and hold the lockouts again within 7
+        e.uc.mem_write(a_, struct.pack("<I", struct.unpack("<I", e.uc.mem_read(a_, 4))[0] | 0x30000))
+    for k in range(2, 7):
+        e.uc.mem_write(BSTATE + 0xA + 12 * k, b"\x00")
+    for _ in range(9):
+        e.run(_bl_target(img, 0x0E07CCF2), {"r0": 0x16, "r1": 6})
+    n += 1
+    left_on = [hex(port + PIN_CNF_OFF + 4 * pin) for port, pin in pins7 if struct.unpack("<I", e.uc.mem_read(port + PIN_CNF_OFF + 4 * pin, 4))[0] & 0x30000]
+    if left_on:
+        F(f"buttons: SENSE still on at PIN_CNF {left_on} 9 read ticks after stock re-armed it (stock's SENSE handler would fire on them)")
+        return n
+    lk = [e.uc.mem_read(BSTATE + 0xA + 12 * k, 1)[0] for k in range(2, 7)]
+    if lk != [1] * 5:                                      # (its SENSE handler writes the one-shot 0x2300B20B only when the lockout is 0)
+        F(f"buttons: stock engine lockouts for buttons 2..6 after the stock wake path cleared them and 9 read ticks: {lk}, want all 1")
+        return n
     return n
 
 
@@ -4189,7 +4210,7 @@ class Buttons(Module):
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []

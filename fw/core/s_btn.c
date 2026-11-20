@@ -268,7 +268,27 @@ static __attribute__((noinline)) void sample(uint32_t tick)
     *lk = 0;
 }
 
-/* ------------------------------------------------------------------ the contacts' pins stay inputs with their pull-ups */
+/* ------------------------------------------------------------------ stock's edge paths stay shut, the pins stay inputs with pull-ups */
+/* Stock's own edge handlers on the button pins (the port SENSE handler for middle / side, the channel handlers for left / right) do not
+   go through the report function: on a press edge the SENSE handler writes the radio's one-shot button byte (0x2300B20B, ORed into the
+   next frame) itself. Their only gate is the engine's per-button lockout byte, so it is held at 1 for every button the service owns, and
+   the service's pins have SENSE off (it samples them itself). 2026-11-20: with the lockout cleared, every SENSE detection (bounce, an
+   all-low port read at a power transition) sent a one-frame press of that button: phantom side clicks and storms over all buttons. */
+#ifndef MUT_NOSENSEOFF
+#define PIN_MASK 0x3000Eu
+#else
+#define PIN_MASK 0xEu
+#endif
+
+static inline void lockout(uint32_t k)                  /* k = button index 2..6 */
+{
+#ifndef MUT_NOLOCK
+    R8(BT_BSTATE + 0xA + 12 * k) = 1;
+#else
+    (void)k;
+#endif
+}
+
 static const uint32_t pincnf[] = {BT_PINCNF_LIST};
 
 static inline void heal(void)
@@ -279,8 +299,9 @@ static inline void heal(void)
         i = 0;
     B(PIDX) = (uint8_t)((x & ~7u) | (i + 1 < n ? i + 1 : 0));
     uint32_t v = R32(pincnf[i]);
-    if ((v & 0xE) != 0xC)                               /* input buffer connected, pull-up (bits 1..3 only) */
-        R32(pincnf[i]) = (v & ~0xEu) | 0xC;
+    if ((v & PIN_MASK) != 0xC)                          /* input buffer connected, pull-up, SENSE off (bits 1..3, 16..17) */
+        R32(pincnf[i]) = (v & ~PIN_MASK) | 0xC;
+    lockout(2 + (i < 5 ? i : i - 5));                   /* (stock's sleep / wake path rewrites the lockouts: held again within 5 ticks) */
 }
 
 /* ------------------------------------------------------------------ the edge channels: stock's own on our contacts, both edges */
@@ -374,6 +395,10 @@ static __attribute__((noinline)) void arm(void)
     R32(BT_T) = 1;
 #endif
     pm = irq_save();
+    for (uint32_t k = 2; k <= 6; k++)
+        lockout(k);
+    for (uint32_t i = 0; i < sizeof pincnf / sizeof pincnf[0]; i++)
+        R32(pincnf[i]) = (R32(pincnf[i]) & ~PIN_MASK) | 0xC;
     for (uint32_t k = 0; k < 4; k++)
         B(CH + k) = 0xFF;
     link(1);
@@ -458,12 +483,12 @@ __attribute__((used)) void bt_dispatch(uint32_t code, uint32_t state, uint32_t b
     [[clang::musttail]] return stock_dispatch_t(code, state, button, entry_);
 }
 
-/* the stock engine's timer start: none for our buttons (their lockout flag cleared) */
+/* the stock engine's timer start: none for our buttons (their lockout held) */
 __attribute__((used)) uint32_t bt_tstart(uint32_t idx, uint32_t ms)
 {
     uint32_t k = idx & 0x7F;
     if (k >= 2 && k <= 6) {
-        R8(BT_BSTATE + 0xA + 12 * k) = 0;
+        lockout(k);                     /* (and its lockout stays held: stock's edge paths shut) */
         return idx;
     }
     [[clang::musttail]] return stock_tstart_t(idx, ms);
