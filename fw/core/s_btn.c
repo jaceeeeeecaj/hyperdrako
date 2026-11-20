@@ -54,7 +54,7 @@
 extern void bt_next(void);
 extern uint32_t stock_gpiote_alloc(const void *inst, uint8_t *ch);
 extern void stock_click_report(uint32_t code, uint32_t state, uint32_t button, uint32_t entry);
-extern uint32_t stock_burst(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+extern void stock_isr_pm(void);         /* 0x0E073844: the read interrupt's exit step (ISR_DIRECT_PM) */
 extern void stock_dispatch_t(uint32_t code, uint32_t state, uint32_t button, uint32_t entry);
 extern uint32_t stock_tstart_t(uint32_t idx, uint32_t ms);
 
@@ -460,16 +460,18 @@ __attribute__((used)) void bt_timer(void *arg)
 }
 #endif
 
-/* the read tick's sensor burst call: a sample (every read, eager ones too: the latch counts nothing), the receiver kept true, one pin
-   healed; then the burst with its arguments */
-__attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+/* the read interrupt's exit (its call of ISR_DIRECT_PM: the stock handler 0x0E06C10C, which rlock and pin-poll also leave through, and
+   S-READ's own call): a sample, one pin healed, one channel checked, after the read is done and its motion queued. The sensor read and the
+   motion's way to the radio are not delayed by it (2026-11-20: at the burst call it put +188 instructions and 6 slow peripheral accesses
+   in front of every sensor read; reads near the frame build left in the other slot: 3.6 % of reports off the 4 kHz grid). */
+__attribute__((used)) void bt_tick(void)
 {
     if (!(B(FLAGS) & F_ARMED))
         arm();
     sample(1);
     heal();
     watch();
-    [[clang::musttail]] return stock_burst(a, b, c, d);
+    [[clang::musttail]] return stock_isr_pm();
 }
 
 /* the stock report function's entry: the stock engine's reports for our buttons are dropped (ours carry the mark) */

@@ -942,8 +942,9 @@ def sread_wheel(st, ev):
     ev.append("wheel")
 
 
-def sread_run(image, entry, st, ram=None, mark_burst=False):
-    """One read-timer interrupt on `image` from `entry` with the stock pieces stubbed: -> (events, state after, emulator, fault)."""
+def sread_run(image, entry, st, ram=None, mark_burst=False, pm_alias=None):
+    """One read-timer interrupt on `image` from `entry` with the stock pieces stubbed: -> (events, state after, emulator, fault).
+    pm_alias: the button service's tick (the exit S-READ leaves through with buttons), taken as the exit step itself (it has its own checks)."""
     import unicorn.arm_const as C
     from unicorn import UC_HOOK_CODE
     e = pp.Emu(image)
@@ -970,6 +971,9 @@ def sread_run(image, entry, st, ram=None, mark_burst=False):
         uc.reg_write(C.UC_ARM_REG_PC, (0x0E070A58 if nm == "nodrv" else uc.reg_read(C.UC_ARM_REG_LR)) | 1)   # (nodrv: inside the dispatcher, to its epilogue)
     for a_ in SR_STUBS:
         e.uc.hook_add(UC_HOOK_CODE, stub, begin=a_, end=a_)
+    if pm_alias:
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (ev.append("pm"), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR) | 1)),
+                      begin=pm_alias, end=pm_alias)
 
     def tick(uc, a_, s_, _):
         ev.append("tick")
@@ -1023,7 +1027,7 @@ def sread_check(ctx, img, F):
             if (ev, out) != (w_ev, w_st) or fault:
                 F(f"S-READ model vs stock handler {st}: stock {ev} {out} {fault}, model {w_ev} {w_st}")
                 return n
-        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st)
+        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, pm_alias=ctx.addrs.get("WBTK"))
         bad = [(hex(a_), v) for a_, v in e.periph if a_ != sp.REPORT_TIMER + 0x140]
         n += 1
         if (ev, out) != (w_ev, w_st) or fault or bad or e.stray:
@@ -1034,7 +1038,7 @@ def sread_check(ctx, img, F):
         if mode == "retime":
             saved = rng.choice((0, 115, 250, 1000))
             ram = {sp.STATS + EW_SAVED: struct.pack("<H", saved), sp.STATS + EW_EAGER: b"\x00", sp.REPORT_TIMER + 0x540: struct.pack("<I", 7)}
-            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram)
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram, pm_alias=ctx.addrs.get("WBTK"))
             w_ev, w_st = sread_model(st)
             cc0 = struct.unpack("<I", e.uc.mem_read(sp.REPORT_TIMER + 0x540, 4))[0]
             got = (struct.unpack("<H", e.uc.mem_read(sp.STATS + EW_SAVED, 2))[0], e.uc.mem_read(sp.STATS + EW_EAGER, 1)[0], cc0)
@@ -1046,7 +1050,7 @@ def sread_check(ctx, img, F):
             continue
         req, skip, burst = rng.choice((0, 1, 1)), (rng.choice((0, 1, 2)) if skip_on else 0), rng.choice((0, 1))
         ram = {sp.STATS + EW_SAVED: bytes([req, skip]), sp.STATS + EW_EAGER: b"\x00"}
-        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram, mark_burst=burst)
+        ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], st, ram, mark_burst=burst, pm_alias=ctx.addrs.get("WBTK"))
         w_skip = skip
         if req and st["evt"] != 1:                         # the extra read
             w_ev, w_st = (["tick"] if st["ops"] else []) + ["pm", "exit"], dict(st)
@@ -1166,7 +1170,7 @@ def ew_stats_check(ctx, img, F):
             evt, burst = rng.choice((0, 1)), rng.choice((0, 1))
             c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
             ram = {SC: struct.pack("<6H", *c0[:6]) + b"\x00", sp.STATS + EW_SAVED: b"\x01\x00", sp.STATS + EW_EAGER: b"\x00"}
-            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=evt), ram, mark_burst=burst)
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=evt), ram, mark_burst=burst, pm_alias=ctx.addrs.get("WBTK"))
             if fault:
                 F(f"eager-wake.stats WERT: fault {fault}")
                 return n
@@ -1187,7 +1191,7 @@ def ew_stats_check(ctx, img, F):
         for saved in (0, 115, 0, 900):
             c0 = [rng.getrandbits(16) for _ in range(6)] + [0]
             ram = {SC: struct.pack("<6H", *c0[:6]) + b"\x00", sp.STATS + EW_SAVED: struct.pack("<H", saved)}
-            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=1), ram)
+            ev, out, e, fault = sread_run(img, ctx.addrs["WERT"], dict(st0, evt=1), ram, pm_alias=ctx.addrs.get("WBTK"))
             w = list(c0)
             if saved:
                 w[0] = (w[0] + 1) & 0xFFFF
@@ -1294,7 +1298,8 @@ def ew_c_functions(ctx, addrs):
         srcs.append(os.path.join("core", "s_read.c"))
         defines += _cdef(SREAD)
     syms = {"ew_next": ext_next(ctx.on, addrs, "gpiote105", "WEWV") | 1, "stock_gpiote_alloc": EW_ALLOC | 1, "stock_isr418": EW_ISR418 | 1,
-            "stock_isr_pm": EW_PM | 1, "stock_isr_exit": EW_INTEXIT | 1, "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1,
+            "stock_isr_pm": (addrs.get("WBTK", sp.EXT) if "buttons" in ctx.on else EW_PM) | 1, "stock_isr_exit": EW_INTEXIT | 1,
+            "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1,
             "stock_tick_dispatch": SR_TICK_DISPATCH | 1, "stock_wheel": SR_WHEEL | 1}
     if not rq41:
         syms.pop("rlock_wriq")
@@ -1523,7 +1528,7 @@ def ew_check(ctx, img, F):
             e.uc.mem_write(0x23021200 + 0x40, struct.pack("<I", TICK))
             e.uc.mem_write(EW_API, struct.pack("<I", 0x23021200 if api else 0))
             seen = []
-            for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")):
+            for a_, nm in ((TICK - 1, "tick"), (EW_PM, "pm"), (EW_INTEXIT, "exit")) + (((ctx.addrs["WBTK"], "pm"),) if "WBTK" in ctx.addrs else ()):
                 e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _, nm=nm: (seen.append(nm), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)))
                               if nm != "tick" else seen.append(nm), begin=a_, end=a_)
             e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: (seen.append("wriq"), uc.emu_stop()), begin=ctx.addrs["WRIQ"], end=ctx.addrs["WRIQ"])
@@ -2555,6 +2560,7 @@ BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70,
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
 BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
+BT_TICK_SITE = 0x0E06C10C                                # the stock read interrupt's exit: bl ISR_DIRECT_PM (rlock and pin-poll leave through it too)
 BT_SET_OFF = 106                                         # fast buttons: the settle after a release (u16 x 2 times, u8 x 2 flags: STATS + 106..111)
 BT_SETTLE_US = 5000                                      # after a release only NO presses a fast button until NC has stayed closed this long (bounce: 1.6 ms mean, 6.2 max)
 BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
@@ -3940,9 +3946,9 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
         uc.reg_write(C.UC_ARM_REG_R0, 1 if ok else 6)
         uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
     e.uc.hook_add(UC_HOOK_CODE, snd, begin=SEND_RAM, end=SEND_RAM)
-    for a_ in (sp.BURST, cip.SHIM):
+    for a_ in (sp.BURST, cip.SHIM, EW_PM):                 # (the read interrupt's exit step after the button tick: returns)
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
-    tick_fn = _bl_target(img, 0x0E07CCF2)
+    tick_fn = _bl_target(img, BT_TICK_SITE)                # (the read interrupt's exit: the button tick)
     e105 = cip.SWISR + 8 * cip.IRQ_G
     isr_fn = struct.unpack("<I", bytes(img[e105 - sp.IMAGE_BASE:e105 - sp.IMAGE_BASE + 4]))[0] & ~1
     write_pins()
@@ -4001,6 +4007,18 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     return reports, sends, e
 
 
+def _calls_to(img, fn, target, span=0x400):
+    """True if the code from fn (span bytes) has a bl / b.w to target."""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+    md.skipdata = True
+    o = (fn & ~1) - sp.IMAGE_BASE
+    for i in md.disasm(bytes(img[o:o + span]), fn & ~1):
+        if i.mnemonic in ("bl", "b.w", "b") and i.op_str == f"#{target & ~1:#x}":
+            return True
+    return False
+
+
 def bt_check(ctx, img, F):
     """buttons (plan/23): the links (the burst call site, the software ISR entry 105 when buttons heads it, the report function's and the timer
     start's RAM-code jumps), then the path end to end through those links on scripted contact waveforms (the latch: press at the first make of
@@ -4010,8 +4028,12 @@ def bt_check(ctx, img, F):
     from unicorn import UC_HOOK_CODE
     n = 0
     A = ctx.addrs
-    if _bl_target(img, 0x0E07CCF2) != A["WBTK"]:
-        F(f"buttons: the burst call site does not call WBTK ({_bl_target(img, 0x0E07CCF2)})")
+    if _bl_target(img, BT_TICK_SITE) != A["WBTK"]:
+        F(f"buttons: the read interrupt's exit does not call WBTK ({_bl_target(img, BT_TICK_SITE)})")
+    if _bl_target(img, 0x0E07CCF2) != sp.BURST:
+        F("buttons: the sensor burst call is not stock's (nothing of the service may sit in front of the sensor read)")
+    if "WERT" in A and not _calls_to(img, A["WERT"], A["WBTK"]):
+        F("buttons: S-READ's read interrupt does not leave through WBTK (its reads would not sample the buttons)")
         return 1
     if ext_head(ctx.on, "gpiote105") == "WBTI":
         e105 = cip.SWISR + 8 * cip.IRQ_G
@@ -4185,7 +4207,7 @@ def bt_check(ctx, img, F):
     for k in range(2, 7):
         e.uc.mem_write(BSTATE + 0xA + 12 * k, b"\x00")
     for _ in range(9):
-        e.run(_bl_target(img, 0x0E07CCF2), {"r0": 0x16, "r1": 6})
+        e.run(_bl_target(img, BT_TICK_SITE), {})
     n += 1
     left_on = [hex(port + PIN_CNF_OFF + 4 * pin) for port, pin in pins7 if struct.unpack("<I", e.uc.mem_read(port + PIN_CNF_OFF + 4 * pin, 4))[0] & 0x30000]
     if left_on:
@@ -4262,7 +4284,7 @@ class Buttons(Module):
         if "fast" in self.modes(ctx):
             names["WBTC"] = ".text.bt_timer"
         syms = {"bt_next": ext_next(ctx.on, addrs, "gpiote105", "WBTI") | 1, "stock_gpiote_alloc": cip.ALLOC | 1,
-                "stock_click_report": sp.DISPATCH | 1, "stock_burst": sp.BURST | 1, "stock_dispatch_t": addrs.get("TBDS", sp.EXT) | 1,
+                "stock_click_report": sp.DISPATCH | 1, "stock_isr_pm": EW_PM | 1, "stock_dispatch_t": addrs.get("TBDS", sp.EXT) | 1,
                 "stock_tstart_t": addrs.get("TBTS", sp.EXT) | 1}
         fns = c_functions([os.path.join("core", "s_btn.c")], self.defines(ctx), names, syms, addrs)
         rc = (sp.RAMCODE_SRC, sp.RAMCODE_SRC + sp.RAMCODE_LEN, sp.RAMCODE_RUN)
@@ -4277,8 +4299,10 @@ class Buttons(Module):
             sys.exit("buttons: the engine's timer start is not stock")
         if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
             sys.exit("buttons: the edge handler site is not stock")
-        E = [(0x0E07CCF2, o(0x0E07CCF2, 4), sp.assemble([f"bl #{addrs['WBTK']:#x}"], 0x0E07CCF2), "BUTTONS:burst_call",
-              "read tick: the button sample, the delivery, then the sensor burst", False),
+        if o(BT_TICK_SITE, 4) != sp.assemble([f"bl #{EW_PM:#x}"], BT_TICK_SITE):
+            sys.exit(f"buttons: the read interrupt's exit at {BT_TICK_SITE:#x} is not `bl` ISR_DIRECT_PM")
+        E = [(BT_TICK_SITE, o(BT_TICK_SITE, 4), sp.assemble([f"bl #{addrs['WBTK']:#x}"], BT_TICK_SITE), "BUTTONS:read_exit",
+              "read interrupt's exit: the button sample after the read (then ISR_DIRECT_PM)", False),
              (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WBDS"]), "BUTTONS:report_hook",
               "click report function -> WBDS: the stock engine's reports for left / right dropped (RAM code)", True),
              (TSTART_FLASH, o(TSTART_FLASH, 10), jump(addrs["WBTS"]) + b"\x00\xbf", "BUTTONS:tstart",
