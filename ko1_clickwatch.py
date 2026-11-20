@@ -153,17 +153,18 @@ class Watch:
                 for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
                     sec, usec, typ, code, val = EVENT.unpack_from(data, off)
                     t = sec + usec / 1e6
+                    dev = fds.get(fd, ("?", "?"))[1]           # (which device: the receiver or the mouse on its cable)
                     if typ == EV_KEY and code in BUTTONS and val in (0, 1):
                         b = BUTTONS[code]
                         if val:
                             self.held[b] = (t, False)
                             self.host_presses[b] += 1
-                            self.add(t, "down", button=b)
+                            self.add(t, "down", button=b, dev=dev)
                         else:
                             t_down = self.held.pop(b, (None, False))[0]
-                            self.add(t, "up", button=b, held_ms=round((t - t_down) * 1000, 2) if t_down else None)
+                            self.add(t, "up", button=b, held_ms=round((t - t_down) * 1000, 2) if t_down else None, dev=dev)
                             if t_down and t - t_down < 0.002:  # (no finger presses for under 2 ms: a report that came and went)
-                                self.add(t, "PHANTOM?", button=b, held_ms=round((t - t_down) * 1000, 2))
+                                self.add(t, "PHANTOM?", button=b, held_ms=round((t - t_down) * 1000, 2), dev=dev)
                     elif typ == EV_REL and code in (REL_X, REL_Y):
                         acc[fd] = acc.get(fd, 0) + abs(val)
                     elif typ == EV_REL and code in (REL_WHEEL, REL_HWHEEL):
