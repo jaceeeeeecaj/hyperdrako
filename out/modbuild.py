@@ -4032,7 +4032,7 @@ def bt_check(ctx, img, F):
                                                    (90000, 3, 1), (91000, 2, 0)], 100000,
                                                   [(min(2000, 1000 + fus), 1, 1), (31000, 1, 0), (min(62000, 61000 + fus), 1, 1), (91000, 1, 0)], {})
         scen["fast: a top-contact pulse shorter than fast-us presses nothing"] = (
-            [(5000, 2, 1), (5000 + fus - 100, 2, 0), (9000, 2, 1), (9000 + fus - 50, 2, 0)], 15000, [], {})
+            [(5000, 2, 1), (5000 + fus // 2, 2, 0), (9000, 2, 1), (9000 + fus - 30, 2, 0)], 15000, [], {})
     for name, (events, t_end, want, kw) in scen.items():
         reports, sends, e = bt_sim(ctx, img, events, t_end, **kw)
         n += 1
