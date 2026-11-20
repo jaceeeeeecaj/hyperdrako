@@ -1244,16 +1244,17 @@ def ew_stats_check(ctx, img, F):
 def asm_opts_of(opts, on=()):
     """The same selection in assembly (the C cost reference): no `.impl`, no C-only diagnostics."""
     o = {k: v for k, v in (opts or {}).items() if not k.endswith(".impl") and k != "eager-wake.stats"}
-    o.update({f"{m}.impl": "asm" for m in IMPL_C_DEFAULT if m in on})
+    o.update({f"{m}.impl": "asm" for m in IMPL_C_DEFAULT + IMPL_ASM_DEFAULT if m in on})
     return o
 
 
-IMPL_C_DEFAULT = ("path", "xtal", "anti-slam", "click-core", "click-irq")   # modules with both: C is the build, assembly the cost reference
+IMPL_C_DEFAULT = ("anti-slam", "click-core", "click-irq")   # modules with both: C is the build, assembly the cost reference
+IMPL_ASM_DEFAULT = ("path", "xtal")                       # 2026-11-20: their C made tracking worse on the mouse (same build with .impl asm: fine); asm until found
 
 
 def _impl(ctx, mod):
     """`<module>.impl`: c (default; fw/features/*.c, plan/21 section 10) or asm (the cost reference the checks compare C against)."""
-    v = ctx.opts.get(f"{mod}.impl", "c")
+    v = ctx.opts.get(f"{mod}.impl", "asm" if mod in IMPL_ASM_DEFAULT else "c")
     if v not in ("asm", "c"):
         raise ValueError(f"{mod}.impl: asm | c")
     return v
