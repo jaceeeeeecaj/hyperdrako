@@ -23,8 +23,9 @@
    BT_REFRESH ms (the receiver keeps the last button message; the mouse otherwise sends only on a change).
 
    RAM (BT = its STATS address): +0/+1 state (0 up, 1 down), +2 lock, +3 flags (bit 0 armed), +4..+7 channel + 1 per contact (L NC, L NO,
-   R NC, R NO; 0xFF none), +8 our report running, +9 report waits (u8), +10 pin heal index, +12 refresh count (u16);
-   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +5 re-sends, +6 re-sends that failed (u8).
+   R NC, R NO; 0xFF none), +8 pin heal index, +9..+10 the refresh count (u16); flags: bit 0 armed, bit 1 our report running;
+   with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +5 re-sends, +6 re-sends that failed, +7 reports
+   that waited for the button queue (u8).
    BT2 (single-contact buttons, indices 4..6): +0..+2 state, +3..+5 the count of ticks the other level has held.
    Everything else from the composer (-D). */
 #include <stdint.h>
@@ -39,10 +40,10 @@
 #define LOCK 2
 #define FLAGS 3
 #define CH 4
-#define INJ 8
-#define QWAIT 9
-#define PIDX 10
-#define RCNT 12
+#define PIDX 8
+#define RCNT 9                          /* u16, +9..+10 */
+#define F_ARMED 1
+#define F_INJ 2                         /* our report is running (bt_dispatch lets it through) */
 
 extern void bt_next(void);
 extern uint32_t stock_gpiote_alloc(const void *inst, uint8_t *ch);
@@ -80,8 +81,7 @@ static __attribute__((noinline)) void report(uint32_t idx, uint32_t v)
     (void)mx;
 #ifndef MUT_NOQWAIT
     if (mx && R32(BT_MSGQ + 0x20) >= mx) {
-        if (B(QWAIT) != 0xFF)
-            B(QWAIT) = (uint8_t)(B(QWAIT) + 1);
+        cnt(7);
         irq_restore(pm);
         return;
     }
@@ -89,14 +89,32 @@ static __attribute__((noinline)) void report(uint32_t idx, uint32_t v)
     *state(idx) = (uint8_t)v;
     if (idx < 4)
         cnt(2 * (idx - 2) + (v ? 0 : 1));
-    B(INJ) = 1;
+    B(FLAGS) = (uint8_t)(B(FLAGS) | F_INJ);
     uintptr_t e = entry(idx);
     stock_click_report(R8(e + 2), v, idx, e + 4);
-    B(INJ) = 0;
+    B(FLAGS) = (uint8_t)(B(FLAGS) & ~F_INJ);
     irq_restore(pm);
 }
 
 /* ------------------------------------------------------------------ the decision: the SPDT latch */
+/* the landing window (module anti-slam: its lift-off thread hooks raise BT_HOLD for anti-slam.window ms after a real landing; with
+   anti-slam.lifted also while lifted): a slam drives resting fingers into the buttons, and those are real presses, so no contact logic can
+   tell them from a click. A press is not taken while the window is open; the next sample after it sees the button again (and reports it
+   only if it is still down). Releases are never held. */
+static inline int held(void)
+{
+#if BT_HOLD
+#ifndef MUT_NOHOLD
+#if BT_LIFTED
+    return R8(BT_HOLD) || R32(BT_LIFTED);
+#else
+    return R8(BT_HOLD);
+#endif
+#endif
+#endif
+    return 0;
+}
+
 static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 {
     uint32_t s = B(ST + b), v;
@@ -114,7 +132,7 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 #endif
         return;
     }
-    if (v != s)
+    if (v != s && !(v && held()))
         report(b, v);
 }
 
@@ -132,6 +150,10 @@ static inline void single(uint32_t idx, uint32_t level)
     n = 0xFF;
 #endif
     if (n >= (uint32_t)R8(BT_TPMS) * BT_SPST_MS) {
+        if (v && held()) {              /* (the landing window: not now; the count stays at the threshold) */
+            *c = (uint8_t)(n > 255 ? 255 : n);
+            return;
+        }
         *c = 0;
         report(idx, v);
         return;
@@ -227,7 +249,9 @@ static const uint32_t cfg[4] = {BT_CFG_LIST};           /* event mode, the pin, 
 
 static __attribute__((noinline)) void arm(void)
 {
-    B(FLAGS) = (uint8_t)(B(FLAGS) | 1);
+    uint32_t pm = irq_save();
+    B(FLAGS) = (uint8_t)(B(FLAGS) | F_ARMED);
+    irq_restore(pm);
     for (uint32_t k = 0; k < 4; k++) {
         if (!cfg[k] || ((k < 2) ? !BT_OWN0 : !BT_OWN1)) {
             B(CH + k) = 0xFF;
@@ -251,7 +275,7 @@ static __attribute__((noinline)) void arm(void)
 /* software ISR entry 105 (GPIOTE130), first client: our channels' events -> a sample; then the next client, registers and lr as entered */
 __attribute__((used)) void bt_isr(void)
 {
-    if (!(B(FLAGS) & 1))
+    if (!(B(FLAGS) & F_ARMED))
         arm();
     uint32_t any = 0;
     for (uint32_t k = 0; k < 4; k++) {
@@ -282,7 +306,7 @@ __attribute__((used)) void bt_isr(void)
    healed; then the burst with its arguments */
 __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
-    if (!(B(FLAGS) & 1))
+    if (!(B(FLAGS) & F_ARMED))
         arm();
     sample(1);
     deliver();
@@ -293,7 +317,7 @@ __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint3
 /* the stock report function's entry: the stock engine's reports for our buttons are dropped (ours carry the mark) */
 __attribute__((used)) void bt_dispatch(uint32_t code, uint32_t state, uint32_t button, uint32_t entry_)
 {
-    if (button >= 2 && button <= 6 && B(INJ) == 0) {    /* the stock engine's report for any of our buttons */
+    if (button >= 2 && button <= 6 && !(B(FLAGS) & F_INJ)) {   /* the stock engine's report for any of our buttons */
 #ifndef MUT_DROP
         return;
 #endif

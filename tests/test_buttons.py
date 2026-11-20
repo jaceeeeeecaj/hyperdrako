@@ -29,6 +29,9 @@ MATRIX = [
     (BASE + ["eager-wake", "buttons", "crashlog"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "crashlog.hang": "1000"})),
     (["fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "buttons"], {"eager-wake.mode": "request"}),
     (BASE + ["buttons"], {"buttons.refresh": "0"}),
+    (BASE + ["eager-wake", "buttons", "anti-slam"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "anti-slam.window": "20",
+                                                              "anti-slam.impl": "c"})),
+    (BASE + ["buttons", "anti-slam"], {"anti-slam.lifted": "on", "anti-slam.minlift": "3", "anti-slam.impl": "c"}),
 ]
 
 
@@ -53,12 +56,14 @@ def test_composition_passes_every_check(mb, stock, i):
 
 
 def test_the_old_click_modules_are_refused_next_to_it(mb, stock):
-    for other in ("click-core", "anti-slam", "click-irq"):
+    for other in ("click-core", "click-irq"):
         with pytest.raises(ValueError, match="buttons replaces"):
-            mb.compose(stock, ["click-core", "buttons"] if other != "click-core" else ["buttons", "click-core"], {})
+            mb.compose(stock, ["buttons", other] + (["click-core"] if other == "click-irq" else []), {})
+    with pytest.raises(ValueError, match="anti-slam.pair"):
+        mb.compose(stock, ["buttons", "anti-slam"], {"anti-slam.pair": "5"})
 
 
 def test_every_mutation_is_caught_in_the_daily_selection(mb, stock):
-    on, o = MATRIX[3]
-    for (m, mut), (st, msg) in mb.run_mutations(stock, on, o, modules=["buttons"]):
+    on, o = MATRIX[8]
+    for (m, mut), (st, msg) in mb.run_mutations(stock, on, o, modules=["buttons", "anti-slam"]):
         assert st in ("caught", "n/a"), (mut, st, msg)

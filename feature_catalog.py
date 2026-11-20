@@ -166,7 +166,7 @@ MOUSE = {
                          "and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts "
                          "plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as "
                          "before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed "
-                         "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core, anti-slam and click-irq (plan/23).",
+                         "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
                     cost={"read tick": "~274 instructions (all five buttons sampled, the delivery check, one pin's config healed)",
                           "contact edge": "~126", "elsewhere": "+0"},
                     options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"},

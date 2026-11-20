@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (buttons + anti-slam): the landing window is back. A slam drives resting fingers into the buttons, and those are real presses (the
+  bottom contact closes), so the latch alone takes them; without stock's engine the stock landing lockout had gone too. anti-slam now goes
+  with buttons: its lift-off thread hooks raise the window flag after a real landing (anti-slam.window, .minlift, .lifted), and the service
+  takes no press while it is up (a press still held when it closes is reported then; releases are never held). anti-slam's lift / landing
+  hook checks run with buttons too. buttons' RAM packed into its own 11 bytes (the refresh count no longer touches plock's).
 - Mouse (buttons): every mouse button is the service's now, not only left and right: middle (P2.05) and the two side buttons (P1.07, P1.09)
   are single-contact switches, read at every read tick, a level counting once it has held 4 ms (bounce, slam chatter and bad reads all last
   far less); the stock debounce engine's reports and timers are dropped for all five, and the delivery / refresh keeps all five true on the

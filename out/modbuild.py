@@ -485,7 +485,7 @@ def _ew_ram(on):
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
 EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
 EW_MARK_GATE = {"read timer interrupt": 4}              # the eager-read mark test in click-core's poll hook, every read (movw, movt, ldrb, cbz)
-EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8, "read timer interrupt": 8}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
+EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8, "read timer interrupt": 12}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
                                                          # ldrh, adds, strh + the branch); every other row +0 (the eager read's counters are off the ledger's paths)
 # S-READ (fw/core/s_read.c): the stock read-timer ISR's pieces (0x0E06C0A8, read 2026-11-19)
 SR_TICK_DISPATCH, SR_WHEEL = 0x0E0709B4, 0x0E06A9C4      # the tick dispatcher (divider + tick op / no-driver path), the scroll wheel's decoder
@@ -2967,7 +2967,7 @@ class AntiSlam(Module):
     mutations = ("drop", "release", "lifted", "window", "ticks", "regive", "clear", "real", "flutter", "minticks", "veto", "held", "vticks", "silent")
 
     def cave_for(self, on):
-        return "click-core" in on
+        return "click-core" in on or "buttons" in on
 
     def _ms(self, ctx, key, default, lo, hi=255):
         v = ctx.opts.get(key, default)
@@ -2980,7 +2980,9 @@ class AntiSlam(Module):
         return n
 
     def _needs_core(self, ctx, key):
-        if key in ctx.opts and "click-core" not in ctx.on:
+        if key == "anti-slam.pair" and key in ctx.opts and "buttons" in ctx.on:
+            raise ValueError("anti-slam.pair is click-core's; with buttons, a slam's real presses are held by the landing window")
+        if key in ctx.opts and "click-core" not in ctx.on and "buttons" not in ctx.on:
             raise ValueError(f"{key} needs click-core (without it the stock lockout runs on every landing)")
 
     def window(self, ctx):
@@ -3063,9 +3065,10 @@ class AntiSlam(Module):
         if bytes(img[AS_SITE - IMAGE_BASE:AS_SITE - IMAGE_BASE + 2]) != bytes([w, 0x21]):
             F(f"anti-slam: the landing lockout is {img[AS_SITE - IMAGE_BASE]} ms, want {w}")
         n = 1
-        if "click-core" in ctx.on:
+        if "click-core" in ctx.on or "buttons" in ctx.on:     # (its lift-off thread hooks: the landing window's signal for either)
             n += self._landing(ctx, img, F, w)
             n += self._lift(ctx, img, F, self.minlift(ctx))
+        if "click-core" in ctx.on:
             n += self._core(ctx, img, F)
         return n
 
@@ -3815,7 +3818,7 @@ def _bl_target(img, site):
     return int(ins[0][2].split("#")[-1], 16) if ins and ins[0][2].startswith("bl ") else None
 
 
-def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1):
+def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=()):
     """The button path end to end on the real image: entered only through the linked sites (the read tick's burst call -> its target, the
     software ISR entry 105 -> its target, as the interrupt would). events = [(t_us, contact, level)] with contact 0 L NC, 1 L NO, 2 R NC,
     3 R NO (level 1 = open, 0 = closed); a change raises its own channel's GPIOTE event (edges=False: no events: lost edges). Every tick_us a
@@ -3886,6 +3889,8 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
         now[0] = t
         full = any(a <= t < b for a, b in queue_full)
         e.uc.mem_write(BTN_MSGQ + 0x20, struct.pack("<I", 7 if full else 0))
+        if hold:                                           # anti-slam's landing window (its flag; the lift-off thread raises it)
+            e.uc.mem_write(AS_HOLD, bytes([int(any(a <= t < b for a, b in hold))]))
         if t == t_ev:
             changed = set()
             while i < len(ev) and ev[i][0] == t:
@@ -3979,12 +3984,26 @@ def bt_check(ctx, img, F):
         if not ok or e.faults:
             F(f"buttons, {name}: reports {reports} want buttons {want_btns} at about {times} {e.faults[:1]}")
             return n
+    if "anti-slam" in ctx.on:                              # the landing window holds presses, never releases
+        land = {
+            "a press inside the landing window: reported when it ends": ([(1000, 0, 1), (1900, 1, 0), (60000, 1, 1), (61000, 0, 0)], 70000,
+                                                                         [(20000, 0, 1), (61000, 0, 0)], [(500, 20000)]),
+            "press and release inside the window: nothing": ([(1000, 2, 1), (1900, 3, 0), (8000, 3, 1), (9000, 2, 0)], 30000, [], [(500, 20000)]),
+            "a release inside the window is not held": ([(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (31000, 0, 0)], 50000,
+                                                        [(1900, 0, 1), (31000, 0, 0)], [(30500, 45000)]),
+        }
+        for name, (events, t_end, want, hold) in land.items():
+            reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold)
+            n += 1
+            if reports != want or e.faults:
+                F(f"buttons + anti-slam, {name}: reports {reports} want {want} {e.faults[:1]}")
+                return n
     # the stock engine's reports for left / right are dropped, ours pass; other buttons pass
     for button, inj, drop in ((2, 0, True), (3, 0, True), (4, 0, True), (5, 0, True), (6, 0, True), (2, 1, False), (5, 1, False), (1, 0, False),
                               (0, 0, False), (7, 0, False)):
         e = pp.Emu(img)
         e.allowed += [(sp.STATS, sp.STATS + 192)]
-        e.uc.mem_write(sp.STATS + BT_OFF + 8, bytes([inj]))
+        e.uc.mem_write(sp.STATS + BT_OFF + 3, bytes([1 | (2 if inj else 0)]))      # (flags: armed, our report running)
         hit = []
         e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (hit.append(1), uc.emu_stop()), begin=sp.DISPATCH + 8, end=sp.DISPATCH + 8)
         e.run(A["WBDS"], {"r0": 1, "r1": 1, "r2": button, "r3": 0x23021000}, limit=400)
@@ -4017,7 +4036,7 @@ class Buttons(Module):
     cost = "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
     options = {"buttons.refresh": "ms, 0 = off, 20..1000 (default 100): the unchanged button state is sent again this often (wireless), so a "
                                   "lost or phantom button state on the receiver lasts at most this long"}
-    mutations = ("noqwait", "pressonbreak", "spstnow", "norefresh", "nodeliver", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "norefresh", "nodeliver", "noedge", "drop", "purge")
 
     def refresh(self, ctx):
         v = str(ctx.opts.get("buttons.refresh", "100"))
@@ -4038,7 +4057,9 @@ class Buttons(Module):
                  BT_PORT0=P[0][0], BT_NC0=P[0][1], BT_NO0=P[0][2], BT_PORT1=P[1][0], BT_NC1=P[1][1], BT_NO1=P[1][2],
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
-                 BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE)
+                 BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE,
+                 BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0,
+                 BT_LIFTED=AS_LIFTED if ("anti-slam" in ctx.on and AntiSlam().lifted(ctx)) else 0)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs
@@ -4105,7 +4126,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 14), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 7)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
@@ -4207,8 +4228,9 @@ def compose(stock, on, opts=None, broken=None):
                          "counters sit in rlock's RAM)")
     if "crashlog" in on and CrashLog().hang(Ctx(stock, on, opts)) and "pin-poll" in on:
         raise ValueError("crashlog.hang hooks the driver's tick word, which pin-poll owns: select one, or crashlog.hang=0")
-    if "buttons" in on and {"click-core", "anti-slam", "click-irq", "btn-resync", "clicklog"} & set(on):
-        raise ValueError("buttons replaces click-core, anti-slam and click-irq (and btn-resync / clicklog, which ride on click-core): select one")
+    if "buttons" in on and {"click-core", "click-irq", "btn-resync", "clicklog"} & set(on):
+        raise ValueError("buttons replaces click-core and click-irq (and btn-resync / clicklog, which ride on click-core): select one "
+                         "(anti-slam goes with buttons: its landing window holds the service's presses)")
     if "click-irq" in on and "click-core" not in on:
         raise ValueError("click-irq needs click-core (it runs click-core's core from the GPIOTE and TIMER021 interrupts)")
     if "motion-edge" in on:
