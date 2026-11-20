@@ -15,6 +15,7 @@
 
 #define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define R8(a)  (*(volatile uint8_t *)(uintptr_t)(a))
+#define R16(a) (*(volatile uint16_t *)(uintptr_t)(a))
 
 extern void ck_core(void);
 extern uint32_t stock_burst(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
@@ -77,6 +78,24 @@ static inline __attribute__((always_inline)) void report_retry(void)
        release had dropped, phantom side / middle / extra presses, 2026-11-19.) */
     uint8_t sent = R8(CK_SENT);
     uint8_t want = (uint8_t)((sent & ~own) | mine);
+#if CK_REFRESH
+    /* The refresh: every CK_REFRESH ms the current mask goes out again even if nothing changed. The receiver keeps the last button message it
+       got, and the mouse only sends on a change: a phantom or a lost release stayed on the host until the next click (2026-11-20: left +
+       middle + side + extra held 16 s while the mouse's last mask sent was 0x00). The send skips a mask equal to the last one it took, so it
+       is made to forget it first. */
+    {
+        uint32_t n = (uint32_t)R16(CK_RCNT) + 1;
+        if (n >= (uint32_t)R8(CK_TPMS) * CK_REFRESH) {
+            n = 0;
+#ifndef MUT_NOREFRESH
+            if (want == sent)
+                R8(CK_SENT) = (uint8_t)~sent;  /* (forget: the send below goes out) */
+            sent = R8(CK_SENT);
+#endif
+        }
+        R16(CK_RCNT) = (uint16_t)n;
+    }
+#endif
     if (want == sent)
         return;
 #ifndef MUT_NORETRY

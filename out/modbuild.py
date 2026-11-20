@@ -1966,8 +1966,9 @@ class ClickCore(Module):
                "click-core.relfb": "0..20 ms (default 0 = off; safe buttons): release a press whose two contacts are both open that long",
                "click-core.relfbf": "0..7 ms (default 0 = off; fast buttons): the same, only for a press that reached NO; then no fast press until a contact closes",
                "click-core.fastguard": "on | off (default off; fast buttons): an interrupt releases a fast press only if it reached NO; a press that did not (slow or partial) is released by the tick filter, so a brief touch of NC does not release it",
-               "click-core.deliver": "on (default) | off: the button report delivery (C): every regular tick, a left / right state the radio did not get is sent again (wireless)"}
-    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry", "ownmask")
+               "click-core.deliver": "on (default) | off: the button report delivery (C): every regular tick, a left / right state the radio did not get is sent again (wireless)",
+               "click-core.refresh": "ms, 0 = off, 20..1000 (default 100; with the delivery): the unchanged button mask is sent again this often, so a lost or phantom button state on the receiver lasts at most this long"}
+    mutations = ("modes", "drop", "edge", "filter", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "noown", "pol", "notsk", "nolock", "noheal", "norr", "ffus", "nomark", "noqfull", "purge", "nockcnt", "noretry", "ownmask", "norefresh")
 
     def modes(self, ctx):
         m = []
@@ -2531,7 +2532,7 @@ def _click_core_lines(flags, ml=None, mr=None, aslam=None, ctimer=False, relfb=0
     return L
 
 
-CK_C_MUTS = ("ownmask", "noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
+CK_C_MUTS = ("norefresh", "ownmask", "noretry", "nockcnt", "filter", "ffus", "relthr", "relkeep", "fthr", "fseen", "fnohold", "fhold", "gedge", "gstale", "symrel", "norr", "noheal", "noqfull",
              "nomark", "edge", "noown", "pol", "drop", "notsk", "nolock")
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
 CK_RETRY_COST = 6                                        # C: the button report's delivery check per regular tick (transport, both masks, the last sent, compare)
@@ -2539,6 +2540,7 @@ CK_CNTCOST = 6                                           # eager-wake.stats=on: 
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
+CK_RCNT_OFF = 81                                         # click-core's delivery refresh: read ticks since the last refresh (u16, STATS + 81..82; clicklog's: excluded)
 CK_SPY_OFF = 77                                          # eager-wake.stats=on with click-core: the send spy's 4 bytes (STATS + 77..80; clicklog's: excluded)
 SEND_VENEER_LIT, SEND_RAM = 0x0E084EA4, 0x230028BC        # the send veneer's target word (ldr.w pc, [pc, #-0]; .word 0x230028BD) and the send (RAM code)
 CK_STATS_OFF = 184                                       # eager-wake.stats=on with click-core: click counters at STATS + 184..189 (ew_stats.c page 2)
@@ -2613,6 +2615,14 @@ def ck_queue_check(ctx, img, F):
 def ck_spy(ctx):
     """The send spy (click_glue.c ck_send_spy): with eager-wake.stats=on and click-core in C."""
     return "eager-wake" in ctx.on and ew_stats_on(ctx.opts) and _impl(ctx, "click-core") == "c"
+
+
+def ck_refresh(ctx):
+    """click-core.refresh: ms between re-sends of the unchanged button mask (wireless, with the delivery); 0 = off. Default 100."""
+    v = str(ctx.opts.get("click-core.refresh", "100"))
+    if not v.isdigit() or not (int(v) == 0 or 20 <= int(v) <= 1000):
+        raise ValueError("click-core.refresh: 0 (off) or 20..1000 ms")
+    return int(v)
 
 
 def ck_deliver(ctx):
@@ -2717,6 +2727,8 @@ def ck_retry_check(ctx, img, F):
         e.uc.mem_write(BTN_MASK_B, struct.pack("<I", mb_))
         e.uc.mem_write(BTN_SENT, bytes([sent]))
         e.uc.mem_write(CS + 6, bytes([0xFF, 7]))
+        e.uc.mem_write(sp.STATS + CK_RCNT_OFF, b"\x00\x00")
+        e.uc.mem_write(sp.AACB_TPMS, bytes([rng.choice((1, 2, 4, 8))]))
         e.uc.mem_write(0x2300AA21, bytes(table))
         e.uc.mem_write(0x2300AE77, bytes([prof]))
         e.uc.mem_write(CKB + 1, bytes(states))
@@ -2740,6 +2752,45 @@ def ck_retry_check(ctx, img, F):
         if sends != w or e.faults or (stats and bytes(e.uc.mem_read(CS + 6, 2)) != wc):
             F(f"click-core report delivery: transport {tr} want {want:#x} sent {sent:#x} (send returns {ret}): sends {sends} want {w}, "
               f"counters {bytes(e.uc.mem_read(CS + 6, 2)).hex()} want {wc.hex() if stats else '-'} {e.faults[:1]}")
+            return n
+    R = ck_refresh(ctx)
+    for t in range(60 if R else 0):                         # the refresh: at the TPMS x refresh-th tick the unchanged mask goes out again
+        tpms = rng.choice((1, 2, 4, 8))
+        cnt = rng.choice((0, tpms * R - 2, tpms * R - 1, tpms * R - 1, rng.randrange(tpms * R)))
+        tr = rng.choice((1, 1, 1, 0))
+        prof, table, states = 0, bytearray(0x80), [rng.choice((0, 1)), rng.choice((0, 1))]
+        for b_ in (0, 1):
+            table[16 * (b_ + 2) + 2], table[16 * (b_ + 2) + 4] = 1, b_ + 1
+        sent0 = ck_want_model(rng.choice((0, 1, 2, 3, 0x1C)), table, prof, states, own_btns)    # (already in sync)
+        e = pp.Emu(img)
+        e.allowed += [(sp.STATS, sp.STATS + 192), (0x2302E000, 0x23030000)]
+        e.uc.mem_write(BTN_TRANSPORT, bytes([tr]))
+        e.uc.mem_write(BTN_SENT, bytes([sent0]))
+        e.uc.mem_write(sp.STATS + CK_RCNT_OFF, struct.pack("<H", cnt))
+        e.uc.mem_write(sp.AACB_TPMS, bytes([tpms]))
+        e.uc.mem_write(0x2300AA21, bytes(table))
+        e.uc.mem_write(0x2300AE77, b"\x00")
+        e.uc.mem_write(CKB + 1, bytes(states))
+        e.uc.mem_write(sp.STATS + EW_EAGER, b"\x00")
+        sends = []
+
+        def snd(uc, a_, s_, _):
+            sends.append(uc.mem_read(uc.reg_read(C.UC_ARM_REG_R1) + 2, 1)[0])
+            uc.mem_write(BTN_SENT, bytes([sends[-1]]))         # (a send that goes: the last mask sent)
+            uc.reg_write(C.UC_ARM_REG_R0, 1)
+            uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
+        e.uc.hook_add(UC_HOOK_CODE, snd, begin=BTN_SEND, end=BTN_SEND)
+        for a_ in [ctx.addrs["WCKR"]] + [ctx.addrs[k] for k in ("WPIN", "WRSY", "WCLG") if k in ctx.addrs]:
+            e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=a_, end=a_)
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, x, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=sp.BURST, end=sp.BURST)
+        e.run(ctx.addrs["WCLK"], {"r0": 0x16, "r1": 6})
+        due = tr == 1 and cnt + 1 >= tpms * R
+        w_sends, w_cnt = ([sent0] if due else []), (0 if due else (cnt + 1 if tr == 1 else cnt))
+        got_cnt = struct.unpack("<H", e.uc.mem_read(sp.STATS + CK_RCNT_OFF, 2))[0]
+        n += 1
+        if sends != w_sends or got_cnt != w_cnt or e.uc.mem_read(BTN_SENT, 1)[0] != sent0 or e.faults:
+            F(f"click-core refresh {R} ms, tpms {tpms}, count {cnt}, transport {tr}, mask {sent0:#x}: sends {sends} want {w_sends}, "
+              f"count after {got_cnt} want {w_cnt}, last sent {e.uc.mem_read(BTN_SENT, 1)[0]:#x} {e.faults[:1]}")
             return n
     return n
 
@@ -2767,7 +2818,8 @@ def ck_c_functions(mod, ctx, addrs, flags, own):
              CK_MSGQ=BTN_MSGQ, CK_QFULL=sp.STATS + CK_QFULL_OFF,
              CK_STATS=(sp.STATS + CK_STATS_OFF) if ("eager-wake" in ctx.on and ew_stats_on(ctx.opts)) else 0,
              CK_SPY=(sp.STATS + CK_SPY_OFF) if ck_spy(ctx) else 0,
-             CK_RETRY=int(ck_deliver(ctx)), CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
+             CK_RETRY=int(ck_deliver(ctx)), CK_REFRESH=ck_refresh(ctx) if ck_deliver(ctx) else 0, CK_RCNT=sp.STATS + CK_RCNT_OFF,
+             CK_TRANSPORT=BTN_TRANSPORT, CK_MASK_A=BTN_MASK_A, CK_MASK_B=BTN_MASK_B, CK_SENT=BTN_SENT)
     wrap = ck_wrapped(ctx)
     absn = [(sp.CK_PINS[k][0] - 0x5F938000) // 0x200 * 32 + sp.CK_PINS[k][1] for k in (0, 1)]
     d.update(CK_WRAP=wrap, CK_MARK=(sp.STATS + EW_EAGER) if "eager-wake" in ctx.on else 0, CK_RSY="btn-resync" in ctx.on, CK_CLG="clicklog" in ctx.on,
@@ -3773,7 +3825,8 @@ def _ram_decl(ctx):
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
-                      + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+                      + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
+                      + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
         "anti-slam": [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],
@@ -3839,7 +3892,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

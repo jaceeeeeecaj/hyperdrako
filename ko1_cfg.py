@@ -87,7 +87,7 @@ def eagerstat_stats(m):
     pages = []
     for page in (0, 1):
         m._xtag = 0
-        for _ in range(4):
+        for _ in range(10):                                # (over the receiver a reply can be the previous request's: try more than the 4 of old)
             n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, page))
             if n[3] == 16 and n[6] == 0x45 and n[7] == page:
                 pages.append(bytes(n[8:20]))
@@ -4190,6 +4190,7 @@ def main(argv=None):
                 for line in eagerstat_text(eagerstat_stats(m), d0, a.seconds):
                     print(line)
         elif a.cmd == "eagerstat":
+            print("  (no reply from the stats reader: a build without eager-wake.stats=on, or the receiver did not answer this time; showing crashlog's pages)")
             def ew_page():
                 m._xtag = 0
                 for _ in range(4):

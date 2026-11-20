@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (fix, C click core, wireless): `click-core.refresh` (default 100 ms, 0 = off): the unchanged button mask is sent again this often.
+  The receiver keeps the last button message it got and the mouse only sends on a change, so a phantom or a lost release stayed on the
+  host until the next click (2026-11-20: left + middle + side + extra held 16 s while the mouse's last mask sent was 0x00); now at most
+  100 ms. 10 one-byte messages a second. New mutation `norefresh`.
+- `ko1 cfg eagerstat`: up to 10 tries for the stats reader over the receiver, and a note when it falls back to crashlog's pages.
 - Mouse (diagnostic, eager-wake.stats=on + C click core): a send spy on stock's send veneer records the OR of every button mask the mouse
   sends (button_main, macro engine, delivery), how many had bits beyond left / right, and what the macro mask ever held; `ko1 cfg eagerstat`
   says whether the mouse ever sent middle / side / extra (2026-11-20: phantom left + middle + side + extra bundles of 0.13 ms during motion).
