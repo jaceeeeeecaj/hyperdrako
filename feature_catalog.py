@@ -159,6 +159,19 @@ MOUSE = {
                        "The replacement for eager-busy (rejected: froze the report stream). The same reads, started from an interrupt rather than the idle thread, plus the collision guard; plan/18.",
                        "Checked on the real code (the poll interrupt poll after poll, the start, the guard; 13 mutations; the ledger gate).",
                        "Not yet run on the mouse. Test with `ko1 e2e trace --seconds 20` while flicking and clicking, against live-delta alone."]),
+    "buttons": dict(title="Button service (SPDT latch, reliable report)", group="Buttons", status="experimental", family="module", kind="fixed",
+                    what="Left and right are read the way an SPDT switch is meant to be read: the bottom contact closing is the press, the top contact "
+                         "closing is the release, both open changes nothing and both closed (impossible on these switches) is ignored as a bad read. "
+                         "That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce "
+                         "and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts "
+                         "plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as "
+                         "before. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed "
+                         "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core, anti-slam and click-irq (plan/23).",
+                    cost={"read tick": "~135 instructions (both buttons sampled, the delivery check, one pin's config healed)",
+                          "contact edge": "~126", "elsewhere": "+0"},
+                    options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"},
+                    notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "
+                           "clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",
                        what="The SPDT click logic of the legacy click build as a module, with each button's mode chosen when building. fast: the press follows the top "
                             "(NC) contact once it has held 300 us. safe: a latch, pressed when NC opens and NO closes, released on the reverse, so contact bounce adds "

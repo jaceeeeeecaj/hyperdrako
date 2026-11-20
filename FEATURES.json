@@ -568,6 +568,47 @@
      "module_cost_declared": "direct path +12 per read while moving (+40 on the first read after a rest: the timer start), +7 still; read tick +6; while moving one poll interrupt per pin-poll.period (46..50 instructions, 66 when it starts a read: ~5 % of the core at 16 us); slot end, radio, buttons +0"
     },
     {
+     "id": "buttons",
+     "title": "Button service (SPDT latch, reliable report)",
+     "group": "Buttons",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Left and right are read the way an SPDT switch is meant to be read: the bottom contact closing is the press, the top contact closing is the release, both open changes nothing and both closed (impossible on these switches) is ignored as a bad read. That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as before. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core, anti-slam and click-irq (plan/23).",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite",
+      "click-core",
+      "anti-slam",
+      "click-irq",
+      "btn-resync",
+      "clicklog"
+     ],
+     "cost": {
+      "read tick": "~135 instructions (both buttons sampled, the delivery check, one pin's config healed)",
+      "contact edge": "~126",
+      "elsewhere": "+0"
+     },
+     "options": {
+      "buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"
+     },
+     "settings": [],
+     "commands": [],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."
+     ],
+     "module_cost_declared": "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
+    },
+    {
      "id": "click-core",
      "title": "Two-contact click modes, fixed at flash time",
      "group": "Buttons",

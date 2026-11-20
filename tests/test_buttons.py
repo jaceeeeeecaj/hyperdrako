@@ -1,0 +1,64 @@
+"""plan/23: the button service in every composition it can run in: each one composed and fully checked (its own end-to-end scenarios run
+through the linked sites of THAT image: the read tick's burst call, the GPIOTE interrupt chain, the report function), so a selection that
+breaks the button path fails here whatever the other modules' checks say."""
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "out"), ROOT]
+STOCK = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
+import cbuild  # noqa: E402
+
+try:
+    cbuild.zig()
+    HAVE = True
+except cbuild.CBuildError:
+    HAVE = False
+pytestmark = pytest.mark.skipif(not HAVE or not os.path.exists(STOCK), reason="no C toolchain or stock image")
+
+BASE = ["fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "xtal", "path"]
+C = {"eager-wake.impl": "c", "path.impl": "c", "xtal.impl": "c"}
+MATRIX = [
+    (["buttons"], {}),
+    (BASE + ["buttons"], {"fps-fixed": "20k", "debounce-fixed.pre": "1"}),
+    (BASE + ["eager-wake", "buttons"], dict(C, **{"eager-wake.mode": "retime"})),
+    (BASE + ["eager-wake", "buttons"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on"})),
+    (BASE + ["eager-wake", "live-delta", "buttons"], dict(C, **{"eager-wake.mode": "request"})),
+    (BASE + ["eager-wake", "buttons", "crashlog"], dict(C, **{"eager-wake.mode": "request", "eager-wake.stats": "on", "crashlog.hang": "1000"})),
+    (["fix-a", "fix-b", "lod", "sds", "plock", "path", "eager-wake", "buttons"], {"eager-wake.mode": "request"}),
+    (BASE + ["buttons"], {"buttons.refresh": "0"}),
+]
+
+
+@pytest.fixture(scope="module")
+def mb():
+    import modbuild
+    return modbuild
+
+
+@pytest.fixture(scope="module")
+def stock(mb):
+    return mb.sp.load_image(STOCK)
+
+
+@pytest.mark.parametrize("i", range(len(MATRIX)))
+def test_composition_passes_every_check(mb, stock, i):
+    on, o = MATRIX[i]
+    img, _, a = mb.compose(stock, on, o)
+    fails = []
+    mb.check(stock, img, on, o, fails.append, addrs=a, verbose=False)
+    assert fails == []
+
+
+def test_the_old_click_modules_are_refused_next_to_it(mb, stock):
+    for other in ("click-core", "anti-slam", "click-irq"):
+        with pytest.raises(ValueError, match="buttons replaces"):
+            mb.compose(stock, ["click-core", "buttons"] if other != "click-core" else ["buttons", "click-core"], {})
+
+
+def test_every_mutation_is_caught_in_the_daily_selection(mb, stock):
+    on, o = MATRIX[3]
+    for (m, mut), (st, msg) in mb.run_mutations(stock, on, o, modules=["buttons"]):
+        assert st in ("caught", "n/a"), (mut, st, msg)

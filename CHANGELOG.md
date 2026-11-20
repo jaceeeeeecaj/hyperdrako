@@ -12,6 +12,14 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse: **`buttons`**, the button service (plan/23, fw/core/s_btn.c), replacing click-core, anti-slam and click-irq. Left and right are read as
+  the SPDT latch of the debounce references: bottom contact closed = down, top contact closed = up, both open = no change, both closed = a bad
+  read (ignored). No added latency on either contact, no timers, immune to bounce and slams. Its own GPIOTE channels on all four contacts
+  (both edges) plus a sample at every read tick; reports through the stock report function (profile mapping, wired and wireless); wireless,
+  a press / release the radio did not take is sent again at the next tick and the state is refreshed every `buttons.refresh` ms (default
+  100). Checked end to end through the linked sites of each composed image (the read tick's burst call, the GPIOTE interrupt chain, the
+  report function) on scripted contact waveforms: clean click with bounce on every contact, slam, all-closed bad read, partial press, double
+  click, lost edges, a full button queue; tests/test_buttons.py runs that over a matrix of compositions. Read tick ~135 instructions.
 - Mouse (fix, C click core, wireless): `click-core.refresh` (default 100 ms, 0 = off): the unchanged button mask is sent again this often.
   The receiver keeps the last button message it got and the mouse only sends on a change, so a phantom or a lost release stayed on the
   host until the next click (2026-11-20: left + middle + side + extra held 16 s while the mouse's last mask sent was 0x00); now at most
