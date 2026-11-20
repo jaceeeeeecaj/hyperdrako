@@ -229,6 +229,8 @@ class Watch:
                         self.add(now, "RESENT", count=(dl1["resent"] - dl0["resent"]) & 0xFF,
                                  still_full=(dl1["still_full"] - dl0["still_full"]) & 0xFF)
                     base_host = dict(self.host_presses)
+                if c.get("delivery") is None and self.last_click and self.last_click.get("delivery"):
+                    c = dict(c, delivery=self.last_click["delivery"])   # (keep the last good delivery page for the next comparison)
                 self.last_click = c
             self._stuck_scan(c)
             time.sleep(self.a.poll_s)
@@ -237,7 +239,8 @@ class Watch:
     def _reset(p0, c):
         """A restart (the counters went backwards: a jump of more than 128 mod 256 is not 5 s of clicking) or a transport change."""
         d0, d1 = p0.get("delivery") or {}, c.get("delivery") or {}
-        if d0.get("transport") != d1.get("transport"):
+        t0_, t1_ = d0.get("transport"), d1.get("transport")
+        if t0_ is not None and t1_ is not None and t0_ != t1_:   # (a page that did not answer this once is not a switch)
             return True
         jumps = [(c["press"][i] - p0["press"][i]) & 0xFF for i in (0, 1)] + [(c["release"][i] - p0["release"][i]) & 0xFF for i in (0, 1)]
         if d0 and d1:

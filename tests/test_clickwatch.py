@@ -142,3 +142,9 @@ def test_reader_picks_up_a_node_that_appears_later(tmp_path):
     time.sleep(0.5)
     assert ("down", "left") in [(e["kind"], e.get("button")) for e in w.snapshot()[0]]
     os.close(fd)
+
+
+def test_a_page_that_did_not_answer_is_not_a_switch():
+    p0 = {"press": (59, 9), "release": (59, 9), "delivery": {"resent": 3, "transport": 1}}
+    assert not cw.Watch._reset(p0, {"press": (59, 10), "release": (59, 10), "delivery": None})
+    assert not cw.Watch._reset({"press": (59, 9), "release": (59, 9), "delivery": None}, {"press": (59, 10), "release": (59, 10), "delivery": {"resent": 3, "transport": 1}})
