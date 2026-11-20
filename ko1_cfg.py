@@ -133,7 +133,7 @@ def btnstat_decode(b):
     side = lambda nc, no: ("PRESSED (NC open, NO closed)" if nc and not no else "released (NC closed, NO open)" if not nc and no
                            else "mid-travel (both open)" if nc and no else "both closed (?)")
     return {"press": (b[0], b[2]), "release": (b[1], b[3]), "invalid": b[4], "deferred": b[5], "windows": b[6], "qwait": b[7],
-            "state": (b[8], b[9]), "hold": b[10] & 1, "real_lift": b[10] >> 1 & 1,
+            "state": (b[8], b[9]), "hold": b[10] & 1, "real_lift": b[10] >> 1 & 1, "edges": b[10] >> 4 & 7,
             "contacts": (side(con & 1, con >> 1 & 1), side(con >> 2 & 1, con >> 3 & 1))}
 
 
@@ -146,6 +146,7 @@ def btnstat_text(c):
     out.append(f"  anti-slam: {c['windows']} windows opened (real lifts that landed), {c['deferred']} presses deferred by a window; "
                f"now: window {'OPEN' if c['hold'] else 'closed'}, real lift {'YES' if c['real_lift'] else 'no'}"
                + ("  <- a window open with the mouse on the pad would hold every press" if c["hold"] or c["real_lift"] else ""))
+    out.append(f"  contacts with an edge channel: {c['edges']} of 4" + ("" if c["edges"] == 4 else "  <- the others only at the read tick (stock took a channel; re-linked within 8 ms)"))
     out.append(f"  bad reads (both contacts closed) {c['invalid']}, reports that waited for the button queue {c['qwait']} (u8, saturating)")
     return out
 
