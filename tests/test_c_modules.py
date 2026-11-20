@@ -54,7 +54,7 @@ def test_c_functions_equal_the_assembly(mb, stock, var):
     base = dict(OPTS, **VARIANTS[var])
     imgs = {}
     for impl in ("asm", "c"):
-        o = dict(base, **({f"{m}.impl": "c" for m in C_MODS} if impl == "c" else {}))
+        o = dict(base, **{f"{m}.impl": impl for m in C_MODS})
         img, _, a = mb.compose(stock, ON, o)
         imgs[impl] = (img, {k: v for k, v in a.items() if isinstance(v, int)})
     S, G, T, RT = mb.sp.STATS, cip.GPIOTE, cip.T021, mb.sp.REPORT_TIMER

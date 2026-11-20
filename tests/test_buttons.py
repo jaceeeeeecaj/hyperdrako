@@ -33,7 +33,7 @@ MATRIX = [
     (BASE + ["buttons", "anti-slam"], {"anti-slam.minlift": "3", "anti-slam.impl": "c"}),
     (BASE + ["buttons", "anti-slam"], {"buttons.left": "fast", "buttons.right": "fast", "anti-slam.window": "40", "anti-slam.impl": "c"}),
     (BASE + ["eager-wake", "buttons", "anti-slam"], dict(C, **{"eager-wake.mode": "retime", "eager-wake.idle-ms": "4", "buttons.left": "fast",
-                                                              "buttons.right": "fast", "buttons.fast-us": "200", "anti-slam.window": "40",
+                                                              "buttons.right": "fast", "buttons.fast-us": "100", "anti-slam.window": "40",
                                                               "anti-slam.impl": "c"})),
     (BASE + ["eager-wake", "buttons"], dict(C, **{"eager-wake.mode": "retime", "buttons.left": "fast", "buttons.fast-us": "700"})),
 ]

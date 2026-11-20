@@ -1241,14 +1241,19 @@ def ew_stats_check(ctx, img, F):
     return n
 
 
-def asm_opts_of(opts):
+def asm_opts_of(opts, on=()):
     """The same selection in assembly (the C cost reference): no `.impl`, no C-only diagnostics."""
-    return {k: v for k, v in (opts or {}).items() if not k.endswith(".impl") and k != "eager-wake.stats"}
+    o = {k: v for k, v in (opts or {}).items() if not k.endswith(".impl") and k != "eager-wake.stats"}
+    o.update({f"{m}.impl": "asm" for m in IMPL_C_DEFAULT if m in on})
+    return o
+
+
+IMPL_C_DEFAULT = ("path", "xtal", "anti-slam", "click-core", "click-irq")   # modules with both: C is the build, assembly the cost reference
 
 
 def _impl(ctx, mod):
-    """`<module>.impl`: asm (default) or c (fw/features/*.c, plan/21 section 10)."""
-    v = ctx.opts.get(f"{mod}.impl", "asm")
+    """`<module>.impl`: c (default; fw/features/*.c, plan/21 section 10) or asm (the cost reference the checks compare C against)."""
+    v = ctx.opts.get(f"{mod}.impl", "c")
     if v not in ("asm", "c"):
         raise ValueError(f"{mod}.impl: asm | c")
     return v
@@ -2549,6 +2554,8 @@ BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70,
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
 BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
+BT_SET_OFF = 106                                         # fast buttons: the settle after a release (u16 x 2 times, u8 x 2 flags: STATS + 106..111)
+BT_SETTLE_US = 5000                                      # after a release only NO presses a fast button until NC has stayed closed this long (bounce: 1.6 ms mean, 6.2 max)
 BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
 BT_OFF = 93                                              # buttons: its RAM at STATS + 93..106 (click-core's / anti-slam's bytes: both excluded)
 CK_RCNT_OFF = 81                                         # click-core's delivery refresh: read ticks since the last refresh (u16, STATS + 81..82; clicklog's: excluded)
@@ -3178,7 +3185,7 @@ class AntiSlam(Module):
         # and the C core must cost no more than that on every tick (plan/22: compiled code gets absolute budgets; it can be cheaper than the
         # assembly without anti-slam, which makes a relative +0 meaningless)
         c_core = _impl(ctx, "click-core") == "c"
-        cost_img = compose(ctx.stock, sorted(ctx.on), asm_opts_of(ctx.opts))[0] if c_core else None
+        cost_img = compose(ctx.stock, sorted(ctx.on), asm_opts_of(ctx.opts, ctx.on))[0] if c_core else None
         n = 0
 
         def pins_of(rng, ticks, solo):
@@ -4060,6 +4067,14 @@ def bt_check(ctx, img, F):
                                                   [(min(2000, 1000 + fus), 1, 1), (31000, 1, 0), (min(62000, 61000 + fus), 1, 1), (91000, 1, 0)], {})
         scen["fast: a top-contact pulse shorter than fast-us presses nothing"] = (
             [(5000, 2, 1), (5000 + fus // 2, 2, 0), (9000, 2, 1), (9000 + fus - 30, 2, 0)], 15000, [], {})
+    if modes[0] == "fast":                                 # (left fast: its release bounce)
+        g_ = fus + 150                                     # (release bounce: NC open again for longer than fast-us, three times, within 2 ms)
+        scen["fast: the release's NC bounce presses nothing (settle)"] = (
+            [(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (30800, 0, 0), (31000, 0, 1), (31000 + g_, 0, 0), (31300 + g_, 0, 1), (31300 + 2 * g_, 0, 0),
+             (31600 + 2 * g_, 0, 1), (31600 + 3 * g_, 0, 0)], 60000, [(min(1900, 1000 + fus), 0, 1), (30800, 0, 0)], {})
+        scen["fast: a click 10 ms after a release is fast again"] = (
+            [(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (30800, 0, 0), (41000, 0, 1), (41900, 1, 0), (60000, 1, 1), (60800, 0, 0)], 70000,
+            [(min(1900, 1000 + fus), 0, 1), (30800, 0, 0), (min(41900, 41000 + fus), 0, 1), (60800, 0, 0)], {})
     for name, (events, t_end, want, kw) in scen.items():
         reports, sends, e = bt_sim(ctx, img, events, t_end, **kw)
         n += 1
@@ -4174,7 +4189,7 @@ class Buttons(Module):
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []
@@ -4213,7 +4228,8 @@ class Buttons(Module):
                  BT_TPMS=sp.AACB_TPMS, BT_BSTATE=BSTATE,
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
-                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US=self.fast_us(ctx))
+                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US=self.fast_us(ctx),
+                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs
@@ -4289,7 +4305,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
@@ -4566,9 +4582,10 @@ def ledger_gate(stock, on, opts, img, F):
                 F(f"eager-wake.stats: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against stats off (gate {EW_STATS_GATE.get(k, 0)})")
         _, st = ledger_gate(stock, on, o2, noimg, F)
         return rows, st
-    c_mods = sorted(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
+    c_mods = sorted(set(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
+                    | {m for m in IMPL_C_DEFAULT if m in on and (opts or {}).get(f"{m}.impl", "c") == "c"})
     if c_mods:                                             # (plan/22) C: no costlier than the same selection in assembly on every row, the same peripheral
-        asm_opts = asm_opts_of(opts)      # accesses; the relative gates describe the design budget and run on that
+        asm_opts = asm_opts_of(opts, on)  # accesses; the relative gates describe the design budget and run on that
         asm_img = compose(stock, on, asm_opts)[0]                                   # assembly build
         with tempfile.TemporaryDirectory() as t:
             p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")

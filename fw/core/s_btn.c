@@ -48,6 +48,8 @@
 #define F_LOST 0x40                     /* a contact has no edge channel (stock's sleep / wake took it back): the read tick re-links it */
 #define CFG_KEY 0x1FF3                  /* CONFIG: mode + pin select (the polarity is ours to set) */
 #define FQ 9                            /* +9 / +10: fast left / right qualified (NC open BT_FAST_US since its break; the clock's interrupt sets it) */
+#define TM(b) R16(BT_SET + 2 * (b))     /* fast: when NC last made (us, 16 bit) while settling after a release */
+#define SETL(b) R8(BT_SET + 4 + (b))    /* fast: 1 = settling after a release (only NO presses until NC has stayed closed BT_SETTLE_US) */
 
 extern void bt_next(void);
 extern uint32_t stock_gpiote_alloc(const void *inst, uint8_t *ch);
@@ -134,19 +136,33 @@ static inline uint32_t now_us(void)
    then: bt_timer); NO making presses at once in either mode; the release is the latch's (NC closes). An NC open for less than that (bounce,
    a slam pulse) presses nothing: its next break is stamped afresh. */
 #if BT_CLOCK
+/* After a release the blade lands on NC and bounces: NC opens again for up to a few ms (1.6 ms mean, 6.2 max). A fast press from such a gap
+   is a phantom click (release, press, release within a ms; seen 2026-11-20 at fast-us 100). So after a release a fast button settles: only
+   NO presses it until NC has stayed closed BT_SETTLE_US (each make restarts the wait); then the top contact times presses again. */
 static inline void stamp(uint32_t b, uint32_t nc)
 {
     uint32_t f = B(FLAGS), bit = F_NC0 << b;
-    if (nc && !(f & bit)) {             /* NC just broke: time the fast press from here */
+    if (nc && !(f & bit)) {             /* NC just broke: time the fast press from here (unless still settling) */
         B(FQ + b) = 0;
+        B(FLAGS) = (uint8_t)(f | bit);
+#ifndef MUT_NOSETTLE
+        if (SETL(b)) {
+            if ((uint16_t)(now_us() - TM(b)) < BT_SETTLE_US)
+                return;                 /* a release bounce: no fast press from it */
+            SETL(b) = 0;
+        }
+#endif
         R32(BT_T + 0x544 + 4 * b) = now_us() + BT_FAST_US;  /* CC[1 + b] */
         R32(BT_T + 0x144 + 4 * b) = 0;                      /* EVENTS_COMPARE[1 + b] */
         R32(BT_T + 0x304) = 1u << (17 + b);                 /* INTENSET */
-        B(FLAGS) = (uint8_t)(f | bit);
     } else if (!nc && (f & bit)) {      /* NC made again: the press it was timing is off */
         R32(BT_T + 0x308) = 1u << (17 + b);                 /* INTENCLR (first: no qualification after this) */
         B(FQ + b) = 0;
         B(FLAGS) = (uint8_t)(f & ~bit);
+        if (SETL(b))
+            TM(b) = (uint16_t)now_us();                     /* (settling: the wait starts again at each make) */
+    } else if (!nc && SETL(b) && (uint16_t)(now_us() - TM(b)) >= BT_SETTLE_US) {
+        SETL(b) = 0;                    /* settled at a sample (every read tick: the 16-bit time never wraps unseen) */
     }
 }
 #endif
@@ -196,6 +212,12 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
         return;
     }
     B(FLAGS) = (uint8_t)(B(FLAGS) & ~(F_DEF << bi));
+#if BT_CLOCK
+    if (FASTB(bi)) {                    /* a release (at NC's make): settle; a press: done settling */
+        SETL(bi) = (uint8_t)!v;
+        TM(bi) = (uint16_t)now_us();
+    }
+#endif
     report(b, v);
 }
 
@@ -339,6 +361,8 @@ static __attribute__((noinline)) void arm(void)
 #if BT_CLOCK
     B(FQ) = 0;
     B(FQ + 1) = 0;
+    SETL(0) = 0;
+    SETL(1) = 0;
     R32(BT_T + 4) = 1;                  /* the clock: stop, clear, timer mode, 32 bit, 1 MHz, start (free-running) */
     R32(BT_T + 0xC) = 1;
     R32(BT_T + 0x504) = 0;
