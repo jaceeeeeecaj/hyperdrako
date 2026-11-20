@@ -1101,7 +1101,8 @@ def ew_stats_model_reader(ram, inten, page, ck=False, pins=(0, 0), masks=(0, 0, 
         P = sp.CK_PINS
         con = ((p0 >> P[0][1]) & 1) | ((p0 >> P[0][2]) & 1) << 1 | ((p2 >> P[1][1]) & 1) << 2 | ((p2 >> P[1][2]) & 1) << 3
         a, r = AS_HOLD - sp.STATS, AS_REAL - sp.STATS
-        return 16, bytes([0x45, 4]) + bytes(ram[CK_STATS_OFF:CK_STATS_OFF + 8]) + bytes([ram[BT_OFF], ram[BT_OFF + 1], (ram[a] | ram[r] << 1) & 0xFF, con])
+        live = sum(1 for k in range(4) if (ram[BT_OFF + 4 + k] - 1) & 0xFF < 8)
+        return 16, bytes([0x45, 4]) + bytes(ram[CK_STATS_OFF:CK_STATS_OFF + 8]) + bytes([ram[BT_OFF], ram[BT_OFF + 1], (ram[a] | ram[r] << 1 | live << 4) & 0xFF, con])
     if page == 3 and ck:
         return 16, bytes([0x45, 3]) + bytes([ram[CK_STATS_OFF + 6], ram[CK_STATS_OFF + 7], masks[0], masks[1], masks[2], masks[3], masks[4]]) + \
             bytes(ram[CK_SPY_OFF:CK_SPY_OFF + 4]) + bytes(1)
@@ -2543,7 +2544,7 @@ CK_C_MUTS = ("norefresh", "ownmask", "noretry", "nockcnt", "filter", "ffus", "re
 BTN_MSGQ = 0x230083E4                                    # the button queue (k_msgq: +0xC max_msgs = 7, +0x20 used_msgs; read by button_main 0x23006CE0)
 CK_RETRY_COST = 6                                        # C: the button report's delivery check per regular tick (transport, both masks, the last sent, compare)
 CK_CNTCOST = 6                                           # eager-wake.stats=on: the click counter per report (address, ldrb, adds, strb)
-CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
+CK_QGUARD = 10                                           # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1; +1 since IT blocks are single-instruction, cbuild)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
@@ -3837,7 +3838,7 @@ def _bl_target(img, site):
     return int(ins[0][2].split("#")[-1], 16) if ins and ins[0][2].startswith("bl ") else None
 
 
-def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=(), radio_down=(), real=()):
+def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, profile=(1, 1, 2), transport=1, hold=(), radio_down=(), real=(), stock_ch=True, retake=()):
     """The button path end to end on the real image: entered only through the linked sites (the read tick's burst call -> its target, the
     software ISR entry 105 -> its target, as the interrupt would). events = [(t_us, contact, level)] with contact 0 L NC, 1 L NO, 2 R NC,
     3 R NO (level 1 = open, 0 = closed); a change raises its own channel's GPIOTE event (edges=False: no events: lost edges). Every tick_us a
@@ -3869,14 +3870,19 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     e.uc.mem_write(sp.AACB_TPMS, b"\x04")
     now = [0]
     chans = []                                             # the allocator's answers, in order: contact k gets chans[k]
+    e.bt_allocs = 0
 
     def alloc(uc, a_, s_, _):
         ch = len(chans)
         chans.append(ch)
+        e.bt_allocs = len(chans)
         uc.mem_write(uc.reg_read(C.UC_ARM_REG_R1), bytes([ch]))
         uc.reg_write(C.UC_ARM_REG_R0, EW_NRF_OK)
         uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
     e.uc.hook_add(UC_HOOK_CODE, alloc, begin=cip.ALLOC, end=cip.ALLOC)
+    if stock_ch:                                           # the stock init's channels (7..3 for its records with one: L NO, R NO, P2.03, L NC, R NC;
+        for ch_, pin_ in zip((7, 6, 5, 4, 3), (cip.PIN_NO[0], cip.PIN_NO[1], 64 + 3, cip.PIN_NC[0], cip.PIN_NC[1])):   # event mode, one edge)
+            e.uc.mem_write(cip.GPIOTE + cip.G_CFG + 4 * ch_, struct.pack("<I", cip.MODE_EVENT | (pin_ << 4) | (2 << 16)))
     from unicorn import UC_HOOK_MEM_WRITE
     cmp_ = {}                                              # the clock's compares armed: (timer, n) -> (target us, enabled)
     for T_ in cip.TIMERS.values():                         # the clock: a capture reads the simulated time in us; CC1 / CC2 and INTENSET / CLR tracked
@@ -3958,6 +3964,11 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
                 cmp_[(T_, n_)] = (tg, False)
             e.run(t_isr & ~1, {"r0": t_arg})
             continue
+        for t_rt, k_rt in retake:                          # stock's sleep / wake takes a channel back (its own CONFIG again)
+            if t_rt == t:
+                ch_ = e.uc.mem_read(sp.STATS + BT_OFF + 4 + k_rt, 1)[0] - 1
+                pin_ = (cip.PIN_NC, cip.PIN_NO)[k_rt & 1][k_rt >> 1]
+                e.uc.mem_write(cip.GPIOTE + cip.G_CFG + 4 * ch_, struct.pack("<I", cip.MODE_EVENT | (pin_ << 4) | (2 << 16)))
         if t == t_ev:
             changed = set()
             while i < len(ev) and ev[i][0] == t:
@@ -3968,9 +3979,13 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
                 i += 1
             write_pins()
             changed = {k for k in changed if k < 4}         # (the single-contact buttons have no channel: the read tick samples them)
-            if edges and changed and len(chans) >= 4:
-                for k in changed:
-                    e.uc.mem_write(cip.GPIOTE + cip.G_EVT + 4 * chans[k], struct.pack("<I", 1))
+            linked = list(e.uc.mem_read(sp.STATS + BT_OFF + 4, 4))          # (the channel each contact has, + 1; 0xFF none)
+            hit_ = [linked[k] - 1 for k in changed if 0 <= linked[k] - 1 < 8
+                    and struct.unpack("<I", e.uc.mem_read(cip.GPIOTE + cip.G_CFG + 4 * (linked[k] - 1), 4))[0] & 0x1FF3
+                    == (cip.MODE_EVENT | ((cip.PIN_NC, cip.PIN_NO)[k & 1][k >> 1] << 4))]
+            if edges and hit_:
+                for ch_ in hit_:
+                    e.uc.mem_write(cip.GPIOTE + cip.G_EVT + 4 * ch_, struct.pack("<I", 1))
                 e.run(isr_fn, {})
             continue
         e.run(tick_fn, {"r0": 0x16, "r1": 6})
@@ -4127,6 +4142,22 @@ def bt_check(ctx, img, F):
     if [x for x in sends if not x[2].startswith("stock")]:
         F(f"buttons: button messages of its own: {sends}")
         return n
+    # the edge channels: stock's own on the four contacts are adopted (none from the allocator: the free ones stay for eager-wake); without
+    # them, four from the allocator; a channel stock takes back (sleep / wake) is linked again and its edges arrive between ticks again
+    ev_ = [(1000, 0, 1), (1110, 1, 0), (20000, 1, 1), (20110, 0, 0), (60000, 0, 1), (60110, 1, 0), (80000, 1, 1), (80110, 0, 0)]
+    md0 = Buttons().modes(ctx)[0]
+    t_on = lambda brk, mk: min(mk, brk + Buttons().fast_us(ctx)) if md0 == "fast" else mk
+    for kind, kw, want_alloc in (("stock's channels adopted", {}, 0), ("no stock channels: from the allocator", {"stock_ch": False}, 4),
+                                 ("left NO taken back by stock at 30 ms: linked again", {"retake": [(30000, 1)]}, 0)):
+        reports, sends, e = bt_sim(ctx, img, ev_, 90000, **kw)
+        n += 1
+        want = [(t_on(1000, 1110), 0, 1), (20110, 0, 0), (t_on(60000, 60110), 0, 1), (80110, 0, 0)]
+        if reports != want or e.faults:
+            F(f"buttons, edge channels ({kind}): reports {reports} want {want} {e.faults[:1]}")
+            return n
+        if e.bt_allocs != want_alloc:
+            F(f"buttons, edge channels ({kind}): {e.bt_allocs} channels from the allocator, want {want_alloc}")
+            return n
     return n
 
 
@@ -4143,7 +4174,7 @@ class Buttons(Module):
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []
@@ -4501,8 +4532,10 @@ CIRQ_GUARD_EXTRA = {"button edge: left press": 8}     # with click-core.fastguar
 CIRQ_GATE = {"button edge: left press": 4, "read timer interrupt": 2}   # click-irq: the timed-edge test on a fast edge; +2 per read tick (the fast filter follows fast-us)
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 AS_BTN_GATE = {"read timer interrupt": 40}
-AS_BTN_PERIPH = {"read timer interrupt": 6}             # its peripheral accesses: the clock's one-time setup (stop, clear, mode, width, prescaler, start)              # anti-slam with buttons: the window test and the pair veto's NC stamps on the read tick
-BTN_GATE = {"read timer interrupt": 460}           # buttons (2026-11-20): the ledger's first tick arms 4 channels; a steady tick ~274 (three port reads, 5 buttons' delivery, one PIN_CNF); the button edge is cheaper than stock
+AS_BTN_PERIPH = {"read timer interrupt": 6}             # anti-slam with buttons: the window test (two RAM bytes) at a press only
+BTN_GATE = {"read timer interrupt": 200}           # steady (armed, channels linked): one sample of both buttons (three port reads), the single-contact
+                                                   # buttons, one PIN_CNF healed, one channel's CONFIG checked
+BTN_ARM_GATE = {"read timer interrupt": 900}       # the first tick (once per boot): arming adds one pass over the 8 CONFIGs and the channels taken
 CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
@@ -4617,11 +4650,20 @@ def ledger_gate(stock, on, opts, img, F):
             g = CLICK_GATE.get(k, 0) + sum(TICK_EXTRA[m].get(k, 0) for m in TICK_EXTRA if m in on)       # (btn-resync / clicklog run inside click-core's read-tick hook)
             if d > g:
                 F(f"click-core: {k!r} {d:+d} (gate {g:+d})")
-    if "buttons" in on:
+    if "buttons" in on:                                    # steady: armed, its four channels linked; cold: the first tick, which arms (once per boot)
+        P_ = sp.CK_PINS
+        cfgs = [cip.MODE_EVENT | (pin << 4) | (cip.POL_TOGGLE << 16) for k_ in (0, 1) for pin in (cip.PIN_NC[k_], cip.PIN_NO[k_])]
+        pre = [(sp.STATS + BT_OFF + 3, [1]), (sp.STATS + BT_OFF + 4, [1, 2, 3, 4])] + [
+            (cip.GPIOTE + cip.G_CFG + 4 * k_, struct.pack("<I", c_)) for k_, c_ in enumerate(cfgs)]
+        with tempfile.TemporaryDirectory() as t:
+            b2 = os.path.join(t, "b.hex")
+            ko1_flash.write_hex(b2, IMAGE_BASE, sub(nolock_on))
+            steady = hl.mouse_rows(b2, pre=pre)
         for k in base:
-            d = base[k]["total"] - fixed[k]["total"]
-            if d > BTN_GATE.get(k, 0):
-                F(f"buttons: {k!r} {d:+d} (gate {BTN_GATE.get(k, 0):+d})")
+            for kind, rows_, gate in (("steady", steady, BTN_GATE), ("cold (arming)", base, BTN_ARM_GATE)):
+                d = rows_[k]["total"] - fixed[k]["total"]
+                if d > gate.get(k, 0):
+                    F(f"buttons ({kind}): {k!r} {d:+d} (gate {gate.get(k, 0):+d})")
     if "anti-slam" in on:
         with tempfile.TemporaryDirectory() as t:
             q = os.path.join(t, "q.hex")

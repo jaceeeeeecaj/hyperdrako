@@ -45,6 +45,8 @@
 #define F_INJ 2                         /* our report is running (bt_dispatch lets it through) */
 #define F_NC0 4                         /* left / right NC open at the last sample (its break was seen) */
 #define F_DEF 0x10                      /* left / right (<< b): a press is being deferred by the slam window (counted once) */
+#define F_LOST 0x40                     /* a contact has no edge channel (stock's sleep / wake took it back): the read tick re-links it */
+#define CFG_KEY 0x1FF3                  /* CONFIG: mode + pin select (the polarity is ours to set) */
 #define FQ 9                            /* +9 / +10: fast left / right qualified (NC open BT_FAST_US since its break; the clock's interrupt sets it) */
 
 extern void bt_next(void);
@@ -250,17 +252,84 @@ static const uint32_t pincnf[] = {BT_PINCNF_LIST};
 static inline void heal(void)
 {
     uint32_t n = sizeof pincnf / sizeof pincnf[0];
-    uint32_t i = B(PIDX);
+    uint32_t x = B(PIDX), i = x & 7;    /* (bits 0..2: the pin; bits 3..7: the re-link pace, link()) */
     if (i >= n)
         i = 0;
-    B(PIDX) = (uint8_t)(i + 1 < n ? i + 1 : 0);
+    B(PIDX) = (uint8_t)((x & ~7u) | (i + 1 < n ? i + 1 : 0));
     uint32_t v = R32(pincnf[i]);
     if ((v & 0xE) != 0xC)                               /* input buffer connected, pull-up (bits 1..3 only) */
         R32(pincnf[i]) = (v & ~0xEu) | 0xC;
 }
 
-/* ------------------------------------------------------------------ arming: four channels, both edges */
+/* ------------------------------------------------------------------ the edge channels: stock's own on our contacts, both edges */
+/* The stock init takes a GPIOTE channel for each of its button records, and those include all four of our contacts (P0.05 / P2.09 NO,
+   P0.08 / P2.10 NC; out/analysis/button_path.md). Stock's engine no longer acts on them, so the service adopts them: the channel whose
+   CONFIG selects the contact's pin in event mode gets our CONFIG (both edges) and its interrupt on this core's group. The allocator is
+   asked only for a contact that has no such channel, so the free channels stay free (eager-wake needs one). Stock's sleep / wake path
+   frees and re-takes its channels: a channel whose CONFIG is no longer ours is dropped (bt_isr), and the read tick links it again. */
 static const uint32_t cfg[4] = {BT_CFG_LIST};           /* event mode, the pin, polarity toggle; L NC, L NO, R NC, R NO */
+
+static inline void take(uint32_t k, uint32_t ch)
+{
+    G(BT_G_CFG + 4 * ch) = cfg[k];
+    G(BT_G_EVT + 4 * ch) = 0;
+    (void)G(BT_G_EVT + 4 * ch);
+    G(BT_G_INTENSET) = 1u << ch;
+    B(CH + k) = (uint8_t)(ch + 1);
+}
+
+static inline uint32_t mine(uint32_t k)
+{
+    return cfg[k] && (k < 2 ? BT_OWN0 : BT_OWN1);
+}
+
+/* every contact of ours without a channel: adopt the channel on its pin (one pass over the 8 CONFIGs); with alloc, the rest from the
+   allocator. Interrupts off. -> F_LOST if one is still without */
+static __attribute__((noinline)) void link(uint32_t alloc)
+{
+    for (uint32_t ch = 0; ch < 8; ch++) {
+        uint32_t c = G(BT_G_CFG + 4 * ch) & CFG_KEY;
+#ifndef MUT_NOADOPT
+        for (uint32_t k = 0; k < 4; k++)
+            if (mine(k) && B(CH + k) == 0xFF && c == (cfg[k] & CFG_KEY))
+                take(k, ch);
+#else
+        (void)c;
+#endif
+    }
+    uint32_t lost = 0;
+    for (uint32_t k = 0; k < 4; k++) {
+        if (!mine(k) || B(CH + k) != 0xFF)
+            continue;
+        uint8_t got[8];
+        if (alloc && (stock_gpiote_alloc((const void *)BT_INST, got) & 0xFFFF) == 0 && got[0] < 8)
+            take(k, got[0]);
+        else
+            lost = 1;
+    }
+    B(FLAGS) = (uint8_t)(lost ? B(FLAGS) | F_LOST : B(FLAGS) & ~F_LOST);
+}
+
+/* the read tick: one contact's channel checked (still ours?); while one is lost, every 32nd tick it is adopted again (no allocation:
+   what stock took back is stock's channel, and the free ones are not ours to take later) */
+static inline void watch(void)
+{
+    uint32_t x = B(PIDX), k = x & 3;
+    uint32_t ch = (uint32_t)B(CH + k) - 1;
+    if (ch < 8 && G(BT_G_CFG + 4 * ch) != cfg[k]) {
+        B(CH + k) = 0xFF;
+        B(FLAGS) = (uint8_t)(B(FLAGS) | F_LOST);
+    }
+    if (!(B(FLAGS) & F_LOST))
+        return;
+    x += 8;
+    B(PIDX) = (uint8_t)x;
+    if (x & 0xF8)
+        return;
+    uint32_t pm = irq_save();
+    link(0);
+    irq_restore(pm);
+}
 
 static __attribute__((noinline)) void arm(void)
 {
@@ -275,30 +344,16 @@ static __attribute__((noinline)) void arm(void)
     R32(BT_T + 0x504) = 0;
     R32(BT_T + 0x508) = 3;
     R32(BT_T + 0x510) = 5;
-#if BT_CLOCK
     R32(BT_T + 0x308) = 0xFFFFFFFF;     /* no compare interrupt until a fast button's NC breaks */
     R8(0xE000E400 + BT_IRQ) = R8(0xE000E400 + 105);     /* the timer's interrupt at the GPIOTE interrupt's level */
     R32(0xE000E104) = 1u << (BT_IRQ - 32);
-#endif
     R32(BT_T) = 1;
 #endif
-    for (uint32_t k = 0; k < 4; k++) {
-        if (!cfg[k] || ((k < 2) ? !BT_OWN0 : !BT_OWN1)) {
-            B(CH + k) = 0xFF;
-            continue;
-        }
-        uint8_t got[8];
-        if ((stock_gpiote_alloc((const void *)BT_INST, got) & 0xFFFF) == 0 && got[0] < 8) {
-            uint32_t ch = got[0];
-            G(BT_G_CFG + 4 * ch) = cfg[k];
-            G(BT_G_EVT + 4 * ch) = 0;
-            (void)G(BT_G_EVT + 4 * ch);
-            G(BT_G_INTENSET) = 1u << ch;
-            B(CH + k) = (uint8_t)(ch + 1);
-        } else {
-            B(CH + k) = 0xFF;                           /* none free: the read tick's sample alone */
-        }
-    }
+    pm = irq_save();
+    for (uint32_t k = 0; k < 4; k++)
+        B(CH + k) = 0xFF;
+    link(1);
+    irq_restore(pm);
 }
 
 /* ------------------------------------------------------------------ entries */
@@ -312,8 +367,9 @@ __attribute__((used)) void bt_isr(void)
         uint32_t ch = (uint32_t)B(CH + k) - 1;
         if (ch >= 8)
             continue;
-        if (G(BT_G_CFG + 4 * ch) != cfg[k]) {           /* stock took the channel back (sleep / wake): the tick's sample covers it */
+        if (G(BT_G_CFG + 4 * ch) != cfg[k]) {           /* stock took the channel back (sleep / wake): the read tick links it again */
             B(CH + k) = 0xFF;
+            B(FLAGS) = (uint8_t)(B(FLAGS) | F_LOST);
             continue;
         }
         volatile uint32_t *ev = (volatile uint32_t *)(uintptr_t)(BT_GPIOTE + BT_G_EVT + 4 * ch);
@@ -363,6 +419,7 @@ __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint3
         arm();
     sample(1);
     heal();
+    watch();
     [[clang::musttail]] return stock_burst(a, b, c, d);
 }
 

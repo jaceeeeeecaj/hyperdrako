@@ -209,12 +209,15 @@ def _slot_regs(e, pre_state, motion):
     e.w(0x2300B73D + 1, [0 if motion else 1])          # radio TX queue 2 (motion): empty flag
 
 
-def mouse_rows(path, flags=None, lag=0):
+def mouse_rows(path, flags=None, lag=0, pre=()):
     """One motion report through every context at 4 kHz with the link up, each on the state the last one left. flags: the click build's saved flag byte
-    (None = the build's shipped default; 0 for a build that has none)."""
+    (None = the build's shipped default; 0 for a build that has none). pre: [(address, bytes)] written first (a module's state after its one-time
+    set-up, to measure its steady cost)."""
     import stats_patch as sp
     rows = {}
     e = Run(path, "mouse", lag)
+    for a_, data in pre:
+        e.w(a_, data)
     if flags is None:
         flags = CLICK_HD_FLAGS if is_click(path) else 0
     if flags:

@@ -24,7 +24,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ZIG_VERSION = "0.13.0"                                     # pinned: the same source must give the same bytes
 CFLAGS = ["-target", "thumb-freestanding-eabi", "-mcpu=cortex_m33", "-Os", "-ffreestanding", "-fno-builtin", "-ffunction-sections", "-fdata-sections",
-          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-Wall", "-Werror", "-std=c11"]
+          "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-Wall", "-Werror", "-std=c11",
+          "-mllvm", "-arm-restrict-it"]      # (IT blocks of one 16-bit instruction only: the emulator the checks run on mis-executes the
+                                             #  instruction after a multi-instruction IT block, 2026-11-20: a dropped movw after `ittt ne`)
 
 
 class CBuildError(RuntimeError):

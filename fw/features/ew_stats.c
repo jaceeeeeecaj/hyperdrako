@@ -100,7 +100,10 @@ __attribute__((used)) int ew_stats_get(uint8_t *pkt)
         put(d, EW_BTS - EW_STATS, 8);
         d[8] = R8(EW_BT);
         d[9] = R8(EW_BT + 1);
-        d[10] = (uint8_t)(R8(EW_ASH) | R8(EW_ASR) << 1);
+        uint32_t live = 0;
+        for (uint32_t k = 0; k < 4; k++)
+            live += (uint32_t)R8(EW_BT + 4 + k) - 1 < 8;
+        d[10] = (uint8_t)(R8(EW_ASH) | R8(EW_ASR) << 1 | live << 4);   /* the window, a real lift, the contacts with an edge channel << 4 */
         uint32_t p0 = R32(EW_P0IN), p2 = R32(EW_P2IN);
         d[11] = (uint8_t)(((p0 >> EW_NC0) & 1) | ((p0 >> EW_NO0) & 1) << 1 | ((p2 >> EW_NC1) & 1) << 2 | ((p2 >> EW_NO1) & 1) << 3);
 #endif
