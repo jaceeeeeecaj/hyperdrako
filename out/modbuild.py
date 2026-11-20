@@ -4014,7 +4014,7 @@ def bt_check(ctx, img, F):
         scen["edges lost: the read tick finds it"] = ([(1100, 0, 1), (2100, 1, 0), (40100, 1, 1), (41100, 0, 0)], 45000,
                                                       [(min(2250, 1250 + fus), 0, 1), (41250, 0, 0)], {"edges": False})
         scen["button queue full at the press: it waits for room"] = ([(1000, 0, 1), (2000, 1, 0), (40000, 1, 1), (41000, 0, 0)], 45000,
-                                                                     [(3000, 0, 1), (41000, 0, 0)], {"queue_full": [(1300, 2900)]})
+                                                                     [(3000, 0, 1), (41000, 0, 0)], {"queue_full": [(min(1300, 1000 + fus) - 50, 2900)]})
     if "fast" in modes:                                    # (fast: a slam's NC pulses shorter than fast-us press nothing; longer ones are fast's trade-off)
         w_ = max(50, fus - 100)
         scen["slam: both NC leaves bounce, NO never closes"] = (bounce(5000, 0, 1, 6, w_) + bounce(5100, 2, 1, 6, w_) + [(5000 + 12 * w_ + w_ - 20, 0, 0),
@@ -4064,7 +4064,9 @@ def bt_check(ctx, img, F):
         if P_:
             land.update({
                 "slam: both plungers thrown within 300 us, back in 4 ms: nothing": (
-                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (3000, 1, 1), (3300, 3, 1), (4000, 0, 0), (4300, 2, 0)], 20000, [], ()),
+                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (3000, 1, 1), (3300, 3, 1), (4000, 0, 0), (4300, 2, 0)], 20000,
+                    [] if pt(0, 1000, 1900) >= 1300 else                # (a fast press decided before the other NC breaks is out of the
+                    [(pt(0, 1000, 1900), 0, 1), (pt(1, 1300, 2200), 1, 1), (4000, 0, 0), (4300, 1, 0)], ()),   # pair veto's reach: the landing window is fast's guard)
                 "slam with fingers holding both down: reported after the veto": (
                     [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (40000, 1, 1), (40300, 3, 1), (41000, 0, 0), (41300, 2, 0)], 50000,
                     "after", ()),
@@ -4083,7 +4085,11 @@ def bt_check(ctx, img, F):
                 n += 1
                 presses = [(t_, b_) for t_, b_, v in reports if v == 1]
                 t0_ = min(pt(0, 1000, 1900), pt(1, 1300, 2200))   # (the veto begins at the first press decision)
-                if sorted(b_ for _, b_ in presses) != [0, 1] or any(not (t0_ + P_ - 300 <= t_ <= t0_ + P_ + 600) for t_, _ in presses) or len(reports) != 4:
+                if pt(0, 1000, 1900) < 1300:                      # (fast decided before the other NC broke: outside the veto, pressed as decided)
+                    ok_ = sorted(presses) == [(pt(0, 1000, 1900), 0), (pt(1, 1300, 2200), 1)]
+                else:
+                    ok_ = sorted(b_ for _, b_ in presses) == [0, 1] and all(t0_ + P_ - 300 <= t_ <= t0_ + P_ + 600 for t_, _ in presses)
+                if not ok_ or len(reports) != 4:
                     F(f"buttons + anti-slam, {name}: reports {reports}, want both presses about {t0_ + P_} us and both releases")
                     return n
                 continue
