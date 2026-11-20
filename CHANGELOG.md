@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (buttons): every mouse button is the service's now, not only left and right: middle (P2.05) and the two side buttons (P1.07, P1.09)
+  are single-contact switches, read at every read tick, a level counting once it has held 4 ms (bounce, slam chatter and bad reads all last
+  far less); the stock debounce engine's reports and timers are dropped for all five, and the delivery / refresh keeps all five true on the
+  receiver. Each GPIO port is read once per sample. Read tick ~274 instructions. plock's cost gate now measures plock alone (its image and
+  its reference without buttons), so a selection with both no longer charges the button service to plock.
 - Mouse: **`buttons`**, the button service (plan/23, fw/core/s_btn.c), replacing click-core, anti-slam and click-irq. Left and right are read as
   the SPDT latch of the debounce references: bottom contact closed = down, top contact closed = up, both open = no change, both closed = a bad
   read (ignored). No added latency on either contact, no timers, immune to bounce and slams. Its own GPIOTE channels on all four contacts

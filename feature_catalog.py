@@ -165,9 +165,9 @@ MOUSE = {
                          "That is the SR latch of every debounce reference: no added latency on either contact, no timers, immune to contact bounce "
                          "and to slams (a slam lifts the top contact but cannot close the bottom one). Its own interrupt channels on all four contacts "
                          "plus a sample at every read tick; reports through the stock report function, so the profile's mapping and wired mode work as "
-                         "before. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed "
+                         "before. Middle and the side buttons have one contact each: their level counts once it has held 4 ms. Wireless, a press or release the radio did not take is sent again at the next tick, and the button state is refreshed "
                          "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core, anti-slam and click-irq (plan/23).",
-                    cost={"read tick": "~135 instructions (both buttons sampled, the delivery check, one pin's config healed)",
+                    cost={"read tick": "~274 instructions (all five buttons sampled, the delivery check, one pin's config healed)",
                           "contact edge": "~126", "elsewhere": "+0"},
                     options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"},
                     notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "

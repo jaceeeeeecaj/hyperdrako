@@ -1,4 +1,8 @@
-/* s_btn.c -- the button service (module `buttons`, plan/23): left and right, SPDT switches, one owner from the contacts to the report.
+/* s_btn.c -- the button service (module `buttons`, plan/23): every mouse button, one owner from the contacts to the report.
+   Left and right (indices 2, 3) are SPDT switches: the latch below. Middle and the two side buttons (indices 4, 5, 6: P2.05, P1.07, P1.09)
+   have one contact each: a level counts once it has held BT_SPST_MS at the read ticks (bounce, slam chatter and a bad read all last far
+   less); their pins are sampled at every read tick. The stock debounce engine reports none of them any more (its reports and timers are
+   dropped for indices 2..6).
 
    Design (plan/23 section 1, the reference SPDT debounce): the blade breaks one contact before it makes the other, and bounce stays on the
    contact being made or broken. So each sample of the two contacts is one of
@@ -21,6 +25,7 @@
    RAM (BT = its STATS address): +0/+1 state (0 up, 1 down), +2 lock, +3 flags (bit 0 armed), +4..+7 channel + 1 per contact (L NC, L NO,
    R NC, R NO; 0xFF none), +8 our report running, +9 report waits (u8), +10 pin heal index, +12 refresh count (u16);
    with eager-wake.stats=on: BT_STATS + 0/1/2/3 presses / releases L R, +4 invalid samples, +5 re-sends, +6 re-sends that failed (u8).
+   BT2 (single-contact buttons, indices 4..6): +0..+2 state, +3..+5 the count of ticks the other level has held.
    Everything else from the composer (-D). */
 #include <stdint.h>
 #include "irq.h"
@@ -57,13 +62,18 @@ static inline void cnt(uint32_t o)
 }
 
 /* ------------------------------------------------------------------ the report */
-static inline uintptr_t entry(uint32_t b)
+static inline uintptr_t entry(uint32_t idx)          /* idx = the button index (2 left, 3 right, 4..6) */
 {
-    return BT_PROFTAB + 7 * R8(BT_PROFILE) + 16 * (b + 2);
+    return BT_PROFTAB + 7 * R8(BT_PROFILE) + 16 * idx;
 }
 
-/* a change of button b to v: through the stock report function, unless the button queue is full (then the next sample retries) */
-static __attribute__((noinline)) void report(uint32_t b, uint32_t v)
+static inline volatile uint8_t *state(uint32_t idx)
+{
+    return idx < 4 ? &B(ST + idx - 2) : &R8(BT2 + idx - 4);
+}
+
+/* a change of button idx to v: through the stock report function, unless the button queue is full (then the next sample retries) */
+static __attribute__((noinline)) void report(uint32_t idx, uint32_t v)
 {
     uint32_t pm = irq_save();
     uint32_t mx = R32(BT_MSGQ + 0xC);
@@ -76,11 +86,12 @@ static __attribute__((noinline)) void report(uint32_t b, uint32_t v)
         return;
     }
 #endif
-    B(ST + b) = (uint8_t)v;
-    cnt(2 * b + (v ? 0 : 1));
+    *state(idx) = (uint8_t)v;
+    if (idx < 4)
+        cnt(2 * (idx - 2) + (v ? 0 : 1));
     B(INJ) = 1;
-    uintptr_t e = entry(b);
-    stock_click_report(R8(e + 2), v, b + 2, e + 4);
+    uintptr_t e = entry(idx);
+    stock_click_report(R8(e + 2), v, idx, e + 4);
     B(INJ) = 0;
     irq_restore(pm);
 }
@@ -89,6 +100,7 @@ static __attribute__((noinline)) void report(uint32_t b, uint32_t v)
 static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 {
     uint32_t s = B(ST + b), v;
+    b += 2;                             /* (the button index) */
     if (!nc && no)                      /* REST */
         v = 0;
     else if (!no && nc)                 /* PRESSED */
@@ -106,37 +118,58 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
         report(b, v);
 }
 
-static __attribute__((noinline)) void sample(void)
+/* a single-contact button (index idx, its pin level: 0 = closed = pressed) at a read tick: a level held BT_SPST_MS counts */
+static inline void single(uint32_t idx, uint32_t level)
+{
+    uint32_t v = !level, s = *state(idx);
+    volatile uint8_t *c = &R8(BT2 + 3 + idx - 4);
+    if (v == s) {
+        *c = 0;
+        return;
+    }
+    uint32_t n = (uint32_t)*c + 1;
+#ifdef MUT_SPSTNOW
+    n = 0xFF;
+#endif
+    if (n >= (uint32_t)R8(BT_TPMS) * BT_SPST_MS) {
+        *c = 0;
+        report(idx, v);
+        return;
+    }
+    *c = (uint8_t)n;
+}
+
+/* each GPIO port is read once per sample (each read is a slow global-domain access): the value of the port at `port` */
+#define PORTV(port) ((port) == BT_PORT0 ? p0 : (port) == BT_PORT1 ? p1 : p2)
+
+static __attribute__((noinline)) void sample(uint32_t tick)
 {
     volatile uint8_t *lk = &B(LOCK);
     if (__builtin_arm_ldrex(lk) != 0)
         return;
     if (__builtin_arm_strex(1, lk) != 0)
         return;
-#if BT_OWN0
-    {
-        uint32_t p = R32(BT_PORT0 + 0xC);
-        latch(0, (p >> BT_NC0) & 1, (p >> BT_NO0) & 1);
+    uint32_t p0 = R32(BT_PORT0 + 0xC), p1 = R32(BT_PORT1 + 0xC), p2 = 0;
+    latch(0, (p0 >> BT_NC0) & 1, (p0 >> BT_NO0) & 1);
+    latch(1, (p1 >> BT_NC1) & 1, (p1 >> BT_NO1) & 1);
+    if (tick) {
+        p2 = R32(BT_PORTX + 0xC);                       /* the port that only single-contact buttons use (P1) */
+        single(4, (PORTV(BT_PORT4) >> BT_PIN4) & 1);
+        single(5, (PORTV(BT_PORT5) >> BT_PIN5) & 1);
+        single(6, (PORTV(BT_PORT6) >> BT_PIN6) & 1);
     }
-#endif
-#if BT_OWN1
-    {
-        uint32_t p = R32(BT_PORT1 + 0xC);
-        latch(1, (p >> BT_NC1) & 1, (p >> BT_NO1) & 1);
-    }
-#endif
     *lk = 0;
 }
 
 /* ------------------------------------------------------------------ the receiver kept true (wireless) */
-static inline void own_bit(uint32_t b, uint32_t *own, uint32_t *mine)
+static inline void own_bit(uint32_t idx, uint32_t *own, uint32_t *mine)
 {
-    uintptr_t e = entry(b);
+    uintptr_t e = entry(idx);
     uint32_t fn = R8(e + 4);
     if (R8(e + 2) != 1 || fn == 0 || fn > 8)    /* not a mouse button: a key or a macro, stock's to report */
         return;
     *own |= 1u << (fn - 1);
-    if (B(ST + b) == 1)
+    if (*state(idx) == 1)
         *mine |= 1u << (fn - 1);
 }
 
@@ -145,12 +178,8 @@ static inline void deliver(void)
     if (R8(BT_TRANSPORT) != 1)
         return;
     uint32_t own = 0, mine = 0;
-#if BT_OWN0
-    own_bit(0, &own, &mine);
-#endif
-#if BT_OWN1
-    own_bit(1, &own, &mine);
-#endif
+    for (uint32_t idx = 2; idx <= 6; idx++)
+        own_bit(idx, &own, &mine);
     uint8_t sent = R8(BT_SENT);
     uint8_t want = (uint8_t)((sent & ~own) | mine);     /* only our bits; every other bit as stock last sent it */
 #if BT_REFRESH
@@ -242,7 +271,7 @@ __attribute__((used)) void bt_isr(void)
     }
 #ifndef MUT_NOEDGE
     if (any)
-        sample();
+        sample(0);
 #else
     (void)any;
 #endif
@@ -255,7 +284,7 @@ __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint3
 {
     if (!(B(FLAGS) & 1))
         arm();
-    sample();
+    sample(1);
     deliver();
     heal();
     [[clang::musttail]] return stock_burst(a, b, c, d);
@@ -264,7 +293,7 @@ __attribute__((used)) uint32_t bt_tick(uint32_t a, uint32_t b, uint32_t c, uint3
 /* the stock report function's entry: the stock engine's reports for our buttons are dropped (ours carry the mark) */
 __attribute__((used)) void bt_dispatch(uint32_t code, uint32_t state, uint32_t button, uint32_t entry_)
 {
-    if (((BT_OWN0 && button == 2) || (BT_OWN1 && button == 3)) && B(INJ) == 0) {
+    if (button >= 2 && button <= 6 && B(INJ) == 0) {    /* the stock engine's report for any of our buttons */
 #ifndef MUT_DROP
         return;
 #endif
@@ -276,7 +305,7 @@ __attribute__((used)) void bt_dispatch(uint32_t code, uint32_t state, uint32_t b
 __attribute__((used)) uint32_t bt_tstart(uint32_t idx, uint32_t ms)
 {
     uint32_t k = idx & 0x7F;
-    if ((BT_OWN0 && k == 2) || (BT_OWN1 && k == 3)) {
+    if (k >= 2 && k <= 6) {
         R8(BT_BSTATE + 0xA + 12 * k) = 0;
         return idx;
     }

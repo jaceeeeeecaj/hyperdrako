@@ -2540,6 +2540,9 @@ CK_CNTCOST = 6                                           # eager-wake.stats=on: 
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
+BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
+BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
+BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
 BT_OFF = 93                                              # buttons: its RAM at STATS + 93..106 (click-core's / anti-slam's bytes: both excluded)
 CK_RCNT_OFF = 81                                         # click-core's delivery refresh: read ticks since the last refresh (u16, STATS + 81..82; clicklog's: excluded)
 CK_SPY_OFF = 77                                          # eager-wake.stats=on with click-core: the send spy's 4 bytes (STATS + 77..80; clicklog's: excluded)
@@ -3822,9 +3825,8 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     e = pp.Emu(img)
     e.allowed += [(sp.STATS, sp.STATS + 192), (0x2302E000, 0x23030000), (BTN_MSGQ, BTN_MSGQ + 0x28), (0x23021000, 0x23021100)]
     P = sp.CK_PINS
-    lv = [1, 0, 1, 0]                                      # at rest: NC closed (0), NO open (1); index: L NC, L NO, R NC, R NO
-    lv = [0, 1, 0, 1]
-    pinof = [(P[0][0], P[0][1]), (P[0][0], P[0][2]), (P[1][0], P[1][1]), (P[1][0], P[1][2])]
+    lv = [0, 1, 0, 1, 1, 1, 1]                             # at rest: NC closed (0), NO open (1); L NC, L NO, R NC, R NO, then 4, 5, 6 open
+    pinof = [(P[0][0], P[0][1]), (P[0][0], P[0][2]), (P[1][0], P[1][1]), (P[1][0], P[1][2])] + list(BT_SINGLE)
 
     def write_pins():
         ports = {}
@@ -3836,7 +3838,7 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
             e.uc.mem_write(port + 0xC, struct.pack("<I", v))
     table = bytearray(0x80)
     prof, fn_l, fn_r = profile
-    for b_, fn in ((0, fn_l), (1, fn_r)):
+    for b_, fn in ((0, fn_l), (1, fn_r), (2, 3), (3, 4), (4, 5)):
         table[16 * (b_ + 2) + 2], table[16 * (b_ + 2) + 4] = 1, fn
     e.uc.mem_write(0x2300AA21, bytes(table))
     e.uc.mem_write(0x2300AE77, b"\x00")
@@ -3893,6 +3895,7 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
                     changed.add(k)
                 i += 1
             write_pins()
+            changed = {k for k in changed if k < 4}         # (the single-contact buttons have no channel: the read tick samples them)
             if edges and changed and len(chans) >= 4:
                 for k in changed:
                     e.uc.mem_write(cip.GPIOTE + cip.G_EVT + 4 * chans[k], struct.pack("<I", 1))
@@ -3958,8 +3961,27 @@ def bt_check(ctx, img, F):
         if reports != want or e.faults:
             F(f"buttons, {name}: reports {reports} want {want} {e.faults[:1]}")
             return n
+    # the single-contact buttons (middle 4 -> report 2, side 5 -> 3, 6 -> 4): a level that holds BT_SPST_MS counts, at the read ticks
+    hold = BT_SPST_MS * 1000
+    single = {
+        "side click with 300 us of bounce": (bounce(1000, 5, 0, 3, 100) + bounce(60000, 5, 1, 3, 100), 80000, [3, 3], (1300 + hold, 60300 + hold)),
+        "middle click": ([(1000, 4, 0), (40000, 4, 1)], 60000, [2, 2], (1000 + hold, 40000 + hold)),
+        "a 1 ms glitch on the side buttons' port (both read closed)": ([(5000, 5, 0), (5000, 6, 0), (6000, 5, 1), (6000, 6, 1)], 15000, [], None),
+        "slam chatter on a side button (2 ms of 200 us pulses)": (bounce(5000, 6, 0, 5, 200) + [(7200, 6, 1)], 15000, [], None),
+    }
+    for name, (events, t_end, want_btns, times) in single.items():
+        reports, sends, e = bt_sim(ctx, img, events, t_end)
+        n += 1
+        got = [b_ for _, b_, _ in reports]
+        ok = got == want_btns and [v for _, _, v in reports] == [1, 0][:len(want_btns)]
+        if ok and times:
+            ok = all(w_ - 300 <= t_ <= w_ + 600 for (t_, _, _), w_ in zip(reports, times))   # (16 samples: the first at the change)
+        if not ok or e.faults:
+            F(f"buttons, {name}: reports {reports} want buttons {want_btns} at about {times} {e.faults[:1]}")
+            return n
     # the stock engine's reports for left / right are dropped, ours pass; other buttons pass
-    for button, inj, drop in ((2, 0, True), (3, 0, True), (2, 1, False), (4, 0, False), (1, 0, False)):
+    for button, inj, drop in ((2, 0, True), (3, 0, True), (4, 0, True), (5, 0, True), (6, 0, True), (2, 1, False), (5, 1, False), (1, 0, False),
+                              (0, 0, False), (7, 0, False)):
         e = pp.Emu(img)
         e.allowed += [(sp.STATS, sp.STATS + 192)]
         e.uc.mem_write(sp.STATS + BT_OFF + 8, bytes([inj]))
@@ -3995,7 +4017,7 @@ class Buttons(Module):
     cost = "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
     options = {"buttons.refresh": "ms, 0 = off, 20..1000 (default 100): the unchanged button state is sent again this often (wireless), so a "
                                   "lost or phantom button state on the receiver lasts at most this long"}
-    mutations = ("noqwait", "pressonbreak", "norefresh", "nodeliver", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "spstnow", "norefresh", "nodeliver", "noedge", "drop", "purge")
 
     def refresh(self, ctx):
         v = str(ctx.opts.get("buttons.refresh", "100"))
@@ -4007,9 +4029,12 @@ class Buttons(Module):
         stats = "eager-wake" in ctx.on and ew_stats_on(ctx.opts)
         own = (0, 1)
         P = sp.CK_PINS
-        pincnf = [P[k][0] + PIN_CNF_OFF + 4 * pin for k in own for pin in (P[k][1], P[k][2])]
+        pincnf = [P[k][0] + PIN_CNF_OFF + 4 * pin for k in own for pin in (P[k][1], P[k][2])] + [port + PIN_CNF_OFF + 4 * pin for port, pin in BT_SINGLE]
         cfgs = [cip.MODE_EVENT | (pin << 4) | (cip.POL_TOGGLE << 16) for k in own for pin in (cip.PIN_NC[k], cip.PIN_NO[k])]
-        d = dict(BT=sp.STATS + BT_OFF, BT_STATS=(sp.STATS + CK_STATS_OFF) if stats else 0, BT_OWN0=1, BT_OWN1=1,
+        d = dict(BT=sp.STATS + BT_OFF, BT2=sp.STATS + BT2_OFF, BT_STATS=(sp.STATS + CK_STATS_OFF) if stats else 0, BT_OWN0=1, BT_OWN1=1,
+                 BT_PORT4=BT_SINGLE[0][0], BT_PIN4=BT_SINGLE[0][1], BT_PORT5=BT_SINGLE[1][0], BT_PIN5=BT_SINGLE[1][1],
+                 BT_PORT6=BT_SINGLE[2][0], BT_PIN6=BT_SINGLE[2][1], BT_SPST_MS=BT_SPST_MS,
+                 BT_PORTX=next(p_ for p_, _ in BT_SINGLE if p_ not in (P[0][0], P[1][0])),
                  BT_PORT0=P[0][0], BT_NC0=P[0][1], BT_NO0=P[0][2], BT_PORT1=P[1][0], BT_NC1=P[1][1], BT_NO1=P[1][2],
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
@@ -4080,7 +4105,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 14)] + ([(CK_STATS_OFF, CK_STATS_OFF + 7)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 14), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 7)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
@@ -4318,7 +4343,7 @@ TICK_EXTRA = {"btn-resync": {"read timer interrupt": 20}, "clicklog": {"read tim
 CIRQ_GUARD_EXTRA = {"button edge: left press": 8}     # with click-core.fastguard: the edge path clears the "reached NO" bit of a released fast button (only with click-irq's timed press)
 CIRQ_GATE = {"button edge: left press": 4, "read timer interrupt": 2}   # click-irq: the timed-edge test on a fast edge; +2 per read tick (the fast filter follows fast-us)
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
-BTN_GATE = {"read timer interrupt": 280}           # buttons (2026-11-20): the ledger's first tick arms 4 channels (+264); a steady tick ~135 (two port reads, the delivery, one PIN_CNF); the button edge is cheaper than stock (-53)
+BTN_GATE = {"read timer interrupt": 460}           # buttons (2026-11-20): the ledger's first tick arms 4 channels; a steady tick ~274 (three port reads, 5 buttons' delivery, one PIN_CNF); the button edge is cheaper than stock
 CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
@@ -4415,7 +4440,12 @@ def ledger_gate(stock, on, opts, img, F):
         ko1_flash.write_hex(f, IMAGE_BASE, sub(fixed_on))
         rows, base, fixed, st = hl.mouse_rows(p), hl.mouse_rows(b), hl.mouse_rows(f), hl.mouse_rows(STOCK_PATH)
         if "plock" in on:                                  # (eager-wake's own cost in the direct path is held by its gate below, not plock's)
-            pp.check_ledger(sub([m for m in on if m != "eager-wake"]) if "eager-wake" in on else img, F, b, "path" in on)
+            mine = [m for m in on if m not in ("eager-wake", "buttons")]      # (plock's gate is plock's own cost: modules with their own gates out,
+            b_ref = b                                                         # of its image and of its reference)
+            if "buttons" in on:
+                b_ref = os.path.join(t, "b2.hex")
+                ko1_flash.write_hex(b_ref, IMAGE_BASE, sub([m for m in nolock_on if m != "buttons"]))
+            pp.check_ledger(sub(mine) if mine != list(on) else img, F, b_ref, "path" in on)
     for k, c in rows.items():
         if c.get("missing") or c.get("fault") or c.get("hit_limit"):
             F(f"ledger row {k!r}: {c.get('missing')} {c.get('fault')}")
