@@ -50,3 +50,4 @@ emulation before anything is flashed. Everything here is a plan; labels: **V** r
 * Every patch ships with a checker that runs the real stock code in Unicorn, a reference model, mutation checks (a deliberately wrong build must fail) and a write guard. See [09-tooling-and-tests.md](09-tooling-and-tests.md).
 * Settings that change behaviour on the air are saved in the settings block and default to the proven behaviour until the user turns them on.
 * Building and checking must work on the Windows private Python (hidapi, unicorn, capstone only): assembled bytes live in the spec files, not produced at build time.
+- [23 -- the button path rebuilt from the reference SPDT design](23-buttons.md): one button service, latch default, state-based report, end-to-end composition test
