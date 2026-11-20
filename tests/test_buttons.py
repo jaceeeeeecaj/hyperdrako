@@ -59,8 +59,7 @@ def test_the_old_click_modules_are_refused_next_to_it(mb, stock):
     for other in ("click-core", "click-irq"):
         with pytest.raises(ValueError, match="buttons replaces"):
             mb.compose(stock, ["buttons", other] + (["click-core"] if other == "click-irq" else []), {})
-    with pytest.raises(ValueError, match="anti-slam.pair"):
-        mb.compose(stock, ["buttons", "anti-slam"], {"anti-slam.pair": "5"})
+    mb.compose(stock, ["buttons", "anti-slam"], {"anti-slam.pair": "5"})          # (the pair veto is the service's now)
 
 
 def test_every_mutation_is_caught_in_the_daily_selection(mb, stock):

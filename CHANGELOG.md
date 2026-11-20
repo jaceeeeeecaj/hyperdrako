@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse (buttons + anti-slam): the pair veto, in the latch. A slam throws both plungers at once (2026-11-04 pin log: 34 of 40 slams had the
+  other NC break within 0.5 ms, 1 of 22 real clicks). Each NC break is stamped (TIMER021, or 022 next to its owners; free-running 1 MHz, read
+  on contact changes only); a press commits at its NO make, ~0.84 ms after its NC broke, so the other button is known by then: both broke
+  within 1 ms and the other was not already down -> no press on either for `anti-slam.pair` ms (default 5), one still down after that is
+  reported then. A click with the other button resting, a chord, two clicks 3 ms apart: at once. The landing window alone missed slams
+  without a clear lift and landings the lift-off thread saw late.
 - Mouse (buttons + anti-slam): the landing window is back. A slam drives resting fingers into the buttons, and those are real presses (the
   bottom contact closes), so the latch alone takes them; without stock's engine the stock landing lockout had gone too. anti-slam now goes
   with buttons: its lift-off thread hooks raise the window flag after a real landing (anti-slam.window, .minlift, .lifted), and the service

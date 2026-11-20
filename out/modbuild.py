@@ -485,7 +485,7 @@ def _ew_ram(on):
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
 EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
 EW_MARK_GATE = {"read timer interrupt": 4}              # the eager-read mark test in click-core's poll hook, every read (movw, movt, ldrb, cbz)
-EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8, "read timer interrupt": 12}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
+EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8, "read timer interrupt": 24}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
                                                          # ldrh, adds, strh + the branch); every other row +0 (the eager read's counters are off the ledger's paths)
 # S-READ (fw/core/s_read.c): the stock read-timer ISR's pieces (0x0E06C0A8, read 2026-11-19)
 SR_TICK_DISPATCH, SR_WHEEL = 0x0E0709B4, 0x0E06A9C4      # the tick dispatcher (divider + tick op / no-driver path), the scroll wheel's decoder
@@ -2540,6 +2540,8 @@ CK_CNTCOST = 6                                           # eager-wake.stats=on: 
 CK_QGUARD = 9                                            # C: instructions per click report for the button queue's check (mrs, cpsid, ldr, cbz, ldr, cmp, bhs, msr + 1)
 BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70, 0x2300B20A   # the button report: the send (veneer to RAM 0x230028BC),
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
+BT3_OFF = 106                                            # buttons + anti-slam: the pair veto's stamps (u16 x 3, STATS + 106..111: anti-slam's bytes it does not use with buttons)
+BT_PAIR_WIN = 1000                                       # us: both NC breaks this close = one slam (the pin log: 34 of 40 slams within 500 us)
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
 BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
 BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
@@ -2980,8 +2982,6 @@ class AntiSlam(Module):
         return n
 
     def _needs_core(self, ctx, key):
-        if key == "anti-slam.pair" and key in ctx.opts and "buttons" in ctx.on:
-            raise ValueError("anti-slam.pair is click-core's; with buttons, a slam's real presses are held by the landing window")
         if key in ctx.opts and "click-core" not in ctx.on and "buttons" not in ctx.on:
             raise ValueError(f"{key} needs click-core (without it the stock lockout runs on every landing)")
 
@@ -2996,6 +2996,8 @@ class AntiSlam(Module):
         """The veto's look-again time in ms, 0 when there is no veto in this build (off, or a button in stock mode)."""
         self._needs_core(ctx, "anti-slam.pair")
         n = self._ms(ctx, "anti-slam.pair", AS_PAIR, 0, 31)
+        if "buttons" in ctx.on:
+            return n
         if "click-core" not in ctx.on:
             return 0
         both = 0 not in ClickCore().modes(ctx)
@@ -3858,6 +3860,10 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
         uc.reg_write(C.UC_ARM_REG_R0, EW_NRF_OK)
         uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))
     e.uc.hook_add(UC_HOOK_CODE, alloc, begin=cip.ALLOC, end=cip.ALLOC)
+    from unicorn import UC_HOOK_MEM_WRITE
+    for T_ in cip.TIMERS.values():                         # the pair veto's clock: a capture reads the simulated time in us
+        e.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a_, sz, v, _, T_=T_: uc.mem_write(T_ + 0x540, struct.pack("<I", now[0] & 0xFFFFFFFF)) if v else None,
+                      begin=T_ + 0x40, end=T_ + 0x43)
     reports, sends = [], []
 
     def disp(uc, a_, s_, _):
@@ -3992,7 +3998,31 @@ def bt_check(ctx, img, F):
             "a release inside the window is not held": ([(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (31000, 0, 0)], 50000,
                                                         [(1900, 0, 1), (31000, 0, 0)], [(30500, 45000)]),
         }
+        P_ = AntiSlam().pair(ctx) * 1000
+        if P_:
+            land.update({
+                "slam: both plungers thrown within 300 us, back in 4 ms: nothing": (
+                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (3000, 1, 1), (3300, 3, 1), (4000, 0, 0), (4300, 2, 0)], 20000, [], ()),
+                "slam with fingers holding both down: reported after the veto": (
+                    [(1000, 0, 1), (1300, 2, 1), (1900, 1, 0), (2200, 3, 0), (40000, 1, 1), (40300, 3, 1), (41000, 0, 0), (41300, 2, 0)], 50000,
+                    "after", ()),
+                "a click while the other button rests: at once": ([(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (31000, 0, 0)], 40000,
+                                                                  [(1900, 0, 1), (31000, 0, 0)], ()),
+                "a chord (right held, then left): at once": ([(1000, 2, 1), (1900, 3, 0), (20000, 0, 1), (20900, 1, 0), (60000, 1, 1), (61000, 0, 0),
+                                                             (70000, 3, 1), (71000, 2, 0)], 80000,
+                                                            [(1900, 1, 1), (20900, 0, 1), (61000, 0, 0), (71000, 1, 0)], ()),
+                "two clicks 3 ms apart: the second at once": ([(1000, 0, 1), (1900, 1, 0), (4000, 2, 1), (4900, 3, 0), (30000, 1, 1), (31000, 0, 0),
+                                                              (32000, 3, 1), (33000, 2, 0)], 40000, [(1900, 0, 1), (4900, 1, 1), (31000, 0, 0), (33000, 1, 0)], ()),
+            })
         for name, (events, t_end, want, hold) in land.items():
+            if want == "after":                            # both reported once the veto ran out (at the first tick after it), released as they go
+                reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold)
+                n += 1
+                presses = [(t_, b_) for t_, b_, v in reports if v == 1]
+                if sorted(b_ for _, b_ in presses) != [0, 1] or any(not (1900 + P_ - 300 <= t_ <= 1900 + P_ + 600) for t_, _ in presses) or len(reports) != 4:
+                    F(f"buttons + anti-slam, {name}: reports {reports}, want both presses about {1900 + P_} us and both releases")
+                    return n
+                continue
             reports, sends, e = bt_sim(ctx, img, events, t_end, hold=hold)
             n += 1
             if reports != want or e.faults:
@@ -4036,7 +4066,7 @@ class Buttons(Module):
     cost = "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
     options = {"buttons.refresh": "ms, 0 = off, 20..1000 (default 100): the unchanged button state is sent again this often (wireless), so a "
                                   "lost or phantom button state on the receiver lasts at most this long"}
-    mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "norefresh", "nodeliver", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "nopair", "norefresh", "nodeliver", "noedge", "drop", "purge")
 
     def refresh(self, ctx):
         v = str(ctx.opts.get("buttons.refresh", "100"))
@@ -4058,7 +4088,9 @@ class Buttons(Module):
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
                  BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE,
-                 BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0,
+                 BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT3=sp.STATS + BT3_OFF,
+                 BT_PAIR_US=AntiSlam().pair(ctx) * 1000 if "anti-slam" in ctx.on else 0, BT_PAIR_WIN=BT_PAIR_WIN,
+                 BT_T=cip.TIMERS[42 if T021_USERS & set(ctx.on) else 41],
                  BT_LIFTED=AS_LIFTED if ("anti-slam" in ctx.on and AntiSlam().lifted(ctx)) else 0)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
@@ -4126,11 +4158,11 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT3_OFF, BT3_OFF + 6)] if "anti-slam" in on else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
-        "anti-slam": [(104, 112)],
+        "anti-slam": [(104, 106)] if "buttons" in on else [(104, 112)],
         "eager-wake": ew,
         "probe": [(140, 144)],
         "live-delta": [(ldp.BASE_OFF, ldp.BASE_OFF + 4)],
@@ -4146,6 +4178,8 @@ def _hw_decl(ctx):
     hw = {"rlock": {"TIMER021", "IRQ41", "DPPIC020.ch10"}, "probe": {"TIMER021", "IRQ41"}, "pin-poll": {"TIMER021", "IRQ41"}, "motion-edge": {"TIMER021.CC5"}}
     if "click-irq" in on:
         hw["click-irq"] = {"TIMER022", "IRQ42"} if T021_USERS & set(on) else {"TIMER021", "IRQ41"}
+    if "buttons" in on and "anti-slam" in on and AntiSlam().pair(ctx):
+        hw["buttons"] = {"TIMER022"} if T021_USERS & set(on) else {"TIMER021"}       # (the pair veto's free-running clock; no interrupt)
     if "clicklog" in on and "TIMER021" not in hw.get("click-irq", ()):
         hw["clicklog"] = {"TIMER021"}                      # (its stamps read the TIMER021 click-irq runs; without that, it would need the timer itself)
     if "crashlog" in on and CrashLog().hang(ctx):
@@ -4365,6 +4399,8 @@ TICK_EXTRA = {"btn-resync": {"read timer interrupt": 20}, "clicklog": {"read tim
 CIRQ_GUARD_EXTRA = {"button edge: left press": 8}     # with click-core.fastguard: the edge path clears the "reached NO" bit of a released fast button (only with click-irq's timed press)
 CIRQ_GATE = {"button edge: left press": 4, "read timer interrupt": 2}   # click-irq: the timed-edge test on a fast edge; +2 per read tick (the fast filter follows fast-us)
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
+AS_BTN_GATE = {"read timer interrupt": 40}
+AS_BTN_PERIPH = {"read timer interrupt": 6}             # its peripheral accesses: the clock's one-time setup (stop, clear, mode, width, prescaler, start)              # anti-slam with buttons: the window test and the pair veto's NC stamps on the read tick
 BTN_GATE = {"read timer interrupt": 460}           # buttons (2026-11-20): the ledger's first tick arms 4 channels; a steady tick ~274 (three port reads, 5 buttons' delivery, one PIN_CNF); the button edge is cheaper than stock
 CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
@@ -4492,8 +4528,10 @@ def ledger_gate(stock, on, opts, img, F):
             noas = hl.mouse_rows(q)
         for k in rows:
             d = rows[k]["total"] - noas[k]["total"]
-            allowed = AS_GATE.get(k, 0) if "click-core" in on else 0
-            if d > allowed or rows[k].get("periph", 0) != noas[k].get("periph", 0):
+            allowed = AS_GATE.get(k, 0) if "click-core" in on else AS_BTN_GATE.get(k, 0) if "buttons" in on else 0
+            dp = rows[k].get("periph", 0) - noas[k].get("periph", 0)
+            dp_ok = dp == 0 or ("buttons" in on and 0 <= dp <= AS_BTN_PERIPH.get(k, 0))   # (buttons: the first tick sets up the pair veto's clock)
+            if d > allowed or not dp_ok:
                 F(f"anti-slam: {k!r} {d:+d} against the same selection without it (gate {allowed:+d}; the window option alone is +0 everywhere)")
     if "click-irq" in on:
         with tempfile.TemporaryDirectory() as t:

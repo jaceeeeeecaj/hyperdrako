@@ -44,6 +44,10 @@
 #define RCNT 9                          /* u16, +9..+10 */
 #define F_ARMED 1
 #define F_INJ 2                         /* our report is running (bt_dispatch lets it through) */
+#define F_NC0 4                         /* left / right NC open at the last sample (its break was stamped) */
+#define F_VETO 0x10                     /* the pair veto is running */
+#define TB(b) R16(BT3 + 2 * (b))        /* the time (us, 16 bit) each NC last broke; BT3 + 4 = when the veto began */
+#define VD R16(BT3 + 4)
 
 extern void bt_next(void);
 extern uint32_t stock_gpiote_alloc(const void *inst, uint8_t *ch);
@@ -115,9 +119,62 @@ static inline int held(void)
     return 0;
 }
 
+/* the pair veto (anti-slam.pair, with anti-slam): a slam throws both plungers at once (2026-11-04 pin log: 34 of 40 slam throws had the
+   other button's NC break within 0.5 ms; 1 of 22 real clicks). A press commits only when its NO makes, at least ~0.84 ms after its NC
+   broke, so by then the other button's NC is known: both broke within BT_PAIR_WIN us of each other and the other was not already down ->
+   no press on either for BT_PAIR_US; one still down after that is reported then. A real click (the other button untouched) or a chord
+   (the other already held) commits at once. */
+#if BT_PAIR_US
+static inline uint32_t now_us(void)
+{
+    R32(BT_T + 0x40) = 1;               /* capture the free-running 1 MHz count into CC0 */
+    return R32(BT_T + 0x540);
+}
+
+static inline int vetoed(uint32_t b)
+{
+    uint32_t f = B(FLAGS), o = b ^ 1;
+    (void)o;
+    if (f & F_VETO) {
+        if ((uint16_t)(now_us() - VD) < BT_PAIR_US)
+            return 1;
+        B(FLAGS) = (uint8_t)(f & ~F_VETO);
+        return 0;
+    }
+#ifndef MUT_NOPAIR
+    if ((f & (F_NC0 << o)) && B(ST + o) == 0) {
+        int32_t d = (int16_t)(TB(b) - TB(o));
+        if (d <= BT_PAIR_WIN && d >= -BT_PAIR_WIN) {
+            VD = (uint16_t)now_us();
+            B(FLAGS) = (uint8_t)(f | F_VETO);
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+
+static inline void stamp(uint32_t b, uint32_t nc)
+{
+    uint32_t f = B(FLAGS), bit = F_NC0 << b;
+    if (nc && !(f & bit)) {             /* NC just broke */
+        TB(b) = (uint16_t)now_us();
+        B(FLAGS) = (uint8_t)(f | bit);
+    } else if (!nc && (f & bit)) {      /* NC made again */
+        f &= ~bit;
+        if (!(f & (F_NC0 << (b ^ 1))))  /* both at rest: a slam is over (no stale veto into a later press) */
+            f &= ~F_VETO;
+        B(FLAGS) = (uint8_t)f;
+    }
+}
+#endif
+
 static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 {
-    uint32_t s = B(ST + b), v;
+    uint32_t s = B(ST + b), v, bi = b;
+#if BT_PAIR_US
+    stamp(b, nc);
+#endif
     b += 2;                             /* (the button index) */
     if (!nc && no)                      /* REST */
         v = 0;
@@ -132,8 +189,17 @@ static inline void latch(uint32_t b, uint32_t nc, uint32_t no)
 #endif
         return;
     }
-    if (v != s && !(v && held()))
-        report(b, v);
+    if (v == s)
+        return;
+    if (v && held())
+        return;
+#if BT_PAIR_US
+    if (v && vetoed(bi))
+        return;
+#else
+    (void)bi;
+#endif
+    report(b, v);
 }
 
 /* a single-contact button (index idx, its pin level: 0 = closed = pressed) at a read tick: a level held BT_SPST_MS counts */
@@ -252,6 +318,14 @@ static __attribute__((noinline)) void arm(void)
     uint32_t pm = irq_save();
     B(FLAGS) = (uint8_t)(B(FLAGS) | F_ARMED);
     irq_restore(pm);
+#if BT_PAIR_US
+    R32(BT_T + 4) = 1;                  /* the veto's clock: stop, clear, timer mode, 32 bit, 1 MHz, start (free-running) */
+    R32(BT_T + 0xC) = 1;
+    R32(BT_T + 0x504) = 0;
+    R32(BT_T + 0x508) = 3;
+    R32(BT_T + 0x510) = 5;
+    R32(BT_T) = 1;
+#endif
     for (uint32_t k = 0; k < 4; k++) {
         if (!cfg[k] || ((k < 2) ? !BT_OWN0 : !BT_OWN1)) {
             B(CH + k) = 0xFF;
