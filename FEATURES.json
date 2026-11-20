@@ -596,7 +596,8 @@
       "elsewhere": "+0"
      },
      "options": {
-      "buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"
+      "buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)",
+      "buttons.deliver": "on (default) | off: none of the service's own button messages (no re-send, no refresh): stock's sends only"
      },
      "settings": [],
      "commands": [],

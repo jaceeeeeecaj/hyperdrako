@@ -169,7 +169,8 @@ MOUSE = {
                          "every 100 ms, so a lost or phantom state on the receiver cannot stick. Replaces click-core and click-irq (plan/23); add anti-slam for the landing window (a slam drives resting fingers into the buttons: real presses no contact logic can tell from a click).",
                     cost={"read tick": "~274 instructions (all five buttons sampled, the delivery check, one pin's config healed)",
                           "contact edge": "~126", "elsewhere": "+0"},
-                    options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)"},
+                    options={"buttons.refresh": "ms, default 100, 0 = off, 20..1000: re-send the unchanged button state this often (wireless)",
+                             "buttons.deliver": "on (default) | off: none of the service's own button messages (no re-send, no refresh): stock's sends only"},
                     notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "
                            "clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",

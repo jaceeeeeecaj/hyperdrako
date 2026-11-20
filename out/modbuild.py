@@ -4046,6 +4046,10 @@ def bt_check(ctx, img, F):
     events = [(1000, 0, 1), (2000, 1, 0)]
     reports, sends, e = bt_sim(ctx, img, events, 2000 + R * 1000 + 600)
     n += 1
+    if not Buttons().deliver(ctx):
+        if sends:
+            F(f"buttons.deliver=off: the service sent {sends[:3]}")
+        return n
     if not sends or sends[0][1] & 1 != 1:
         F(f"buttons: a press the radio has not got is not sent again at the next tick: sends {sends[:4]}")
         return n
@@ -4065,10 +4069,19 @@ class Buttons(Module):
             "button state is refreshed every buttons.refresh ms")
     cost = "read tick: one sample of both buttons, the delivery check, one pin healed; a contact edge: one sample; the report as stock"
     options = {"buttons.refresh": "ms, 0 = off, 20..1000 (default 100): the unchanged button state is sent again this often (wireless), so a "
-                                  "lost or phantom button state on the receiver lasts at most this long"}
+                                  "lost or phantom button state on the receiver lasts at most this long",
+               "buttons.deliver": "on (default) | off: no button message of the service's own at all (no re-send, no refresh): stock's sends only"}
     mutations = ("noqwait", "pressonbreak", "spstnow", "nohold", "nopair", "norefresh", "nodeliver", "noedge", "drop", "purge")
 
+    def deliver(self, ctx):
+        v = str(ctx.opts.get("buttons.deliver", "on"))
+        if v not in ("on", "off"):
+            raise ValueError("buttons.deliver: on | off")
+        return v == "on"
+
     def refresh(self, ctx):
+        if not self.deliver(ctx):
+            return 0
         v = str(ctx.opts.get("buttons.refresh", "100"))
         if not v.isdigit() or not (int(v) == 0 or 20 <= int(v) <= 1000):
             raise ValueError("buttons.refresh: 0 (off) or 20..1000 ms")
@@ -4087,7 +4100,7 @@ class Buttons(Module):
                  BT_PORT0=P[0][0], BT_NC0=P[0][1], BT_NO0=P[0][2], BT_PORT1=P[1][0], BT_NC1=P[1][1], BT_NO1=P[1][2],
                  BT_GPIOTE=cip.GPIOTE, BT_G_CFG=cip.G_CFG, BT_G_EVT=cip.G_EVT, BT_G_INTENSET=cip.G_INTENSET5, BT_INST=cip.INST,
                  BT_PROFILE=0x2300AE77, BT_PROFTAB=0x2300AA21, BT_MSGQ=BTN_MSGQ, BT_TRANSPORT=BTN_TRANSPORT, BT_SENT=BTN_SENT,
-                 BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE,
+                 BT_TPMS=sp.AACB_TPMS, BT_REFRESH=self.refresh(ctx), BT_BSTATE=BSTATE, BT_DELIVER=self.deliver(ctx),
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT3=sp.STATS + BT3_OFF,
                  BT_PAIR_US=AntiSlam().pair(ctx) * 1000 if "anti-slam" in ctx.on else 0, BT_PAIR_WIN=BT_PAIR_WIN,
                  BT_T=cip.TIMERS[42 if T021_USERS & set(ctx.on) else 41],
@@ -4229,7 +4242,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.refresh", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.refresh", "buttons.deliver", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

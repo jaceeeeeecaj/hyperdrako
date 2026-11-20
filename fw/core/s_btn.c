@@ -263,6 +263,9 @@ static inline void own_bit(uint32_t idx, uint32_t *own, uint32_t *mine)
 
 static inline void deliver(void)
 {
+#if !BT_DELIVER
+    return;                             /* (buttons.deliver=off: no send of ours at all; stock's sends only) */
+#endif
     if (R8(BT_TRANSPORT) != 1)
         return;
     uint32_t own = 0, mine = 0;
