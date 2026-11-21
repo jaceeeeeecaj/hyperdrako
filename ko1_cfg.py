@@ -143,6 +143,37 @@ def hangstat_read(m):
     return None
 
 
+def hangstat_motion(m):
+    """buttons.stats=on, page 9: the motion side (reads, reads with motion, link, the last sample, stock's accumulators), or None. Clears its counters."""
+    m._xtag = 0
+    for _ in range(6):
+        n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 9))
+        if n[3] == 16 and n[6] == 0x42 and n[7] == 9:
+            b = bytes(n[8:20])
+            s16 = lambda lo: int.from_bytes(b[lo:lo + 2], "little", signed=True)
+            return {"reads": b[0] | b[1] << 8, "motion_reads": b[2] | b[3] << 8, "link_ready": b[4], "link_state": b[5] + 7, "flags": b[6], "flags2": b[7],
+                    "acc_x": s16(8), "acc_y": s16(10)}
+        if n[3] == 1:
+            return None
+    return None
+
+
+def hangstat_motion_text(v, secs):
+    st = {7: "searching", 8: "linked"}.get(v["link_state"], str(v["link_state"]))
+    out = [f"  motion over {secs:g} s: {v['reads']} reads, {v['motion_reads']} with the motion bit; last sample flags {v['flags']:#04x} {v['flags2']:#04x}"
+           f"{' (lift)' if v['flags2'] & 8 else ''}",
+           f"  radio link: {'ready' if v['link_ready'] else 'NOT ready'}, state {st}; stock's motion accumulators x {v['acc_x']}, y {v['acc_y']}"]
+    if v["reads"] and not v["motion_reads"]:
+        out.append("  -> the sensor reports no motion (move the mouse while this runs): the freeze is at the sensor")
+    elif v["motion_reads"] and (v["acc_x"] or v["acc_y"]) and v["link_state"] == 8:
+        out.append("  -> motion is read but stock's accumulators hold it: the motion sends are not going through (radio queue)")
+    elif v["motion_reads"] and v["link_state"] != 8:
+        out.append("  -> motion is read, the link is not up for motion: stock drops it while searching")
+    elif v["motion_reads"]:
+        out.append("  -> motion is read and sent from the mouse: look at the dongle (ko1 chain once, ko1 link once)")
+    return out
+
+
 def hangstat_text(h, secs):
     sat = lambda v: f"{v}{'+' if v == 255 else ''}"
     obs_ok = (h["obs"] & 0xF7) == 0xB7
@@ -4255,9 +4286,15 @@ def main(argv=None):
         elif a.cmd == "hangstat":
             if hangstat_read(m) is None:
                 raise CfgError("no reply from the hang readout: the mouse build needs buttons.stats=on")
+            hangstat_motion(m)
+            print(f"  (move the mouse during the next {a.seconds:g} s)")
             time.sleep(max(0.05, a.seconds))
             for line in hangstat_text(hangstat_read(m), a.seconds):
                 print(line)
+            v = hangstat_motion(m)
+            if v is not None:
+                for line in hangstat_motion_text(v, a.seconds):
+                    print(line)
         elif a.cmd == "eagerstat" and eagerstat_stats(m) is not None:
             d0 = eagerstat_stats(m)
             for line in eagerstat_text(d0):

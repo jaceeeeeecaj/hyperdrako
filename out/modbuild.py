@@ -3634,6 +3634,7 @@ def scmd_clients(on, opts=None):
 
 C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c", "bt_stats_get": "features/bt_stats.c"}
 BT_DIAG_OFF = 84                                         # buttons.stats=on: the hang readout's two u8 counters (STATS + 84..85; motion-edge's otherwise)
+BT_DIAG2_OFF = 80                                        # and its page 9 counters, reads / reads with motion (u16 x 2, STATS + 80..83; plock's otherwise)
 
 
 def ew_stats_defines(on=(), ck_own=()):
@@ -3647,7 +3648,7 @@ def ew_stats_defines(on=(), ck_own=()):
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     if "buttons" in set(on):
         P_ = sp.CK_PINS
-        d.update(BTS_DIAG=sp.STATS + BT_DIAG_OFF, BTS_BT=sp.STATS + BT_OFF, BTS_ASH=AS_HOLD, BTS_ASR=AS_REAL, BTS_P0IN=P_[0][0] + 0xC,
+        d.update(BTS_DIAG=sp.STATS + BT_DIAG_OFF, BTS_DIAG2=sp.STATS + BT_DIAG2_OFF, BTS_BT=sp.STATS + BT_OFF, BTS_ASH=AS_HOLD, BTS_ASR=AS_REAL, BTS_P0IN=P_[0][0] + 0xC,
                  BTS_P2IN=P_[1][0] + 0xC, BTS_NC0=P_[0][1], BTS_NO0=P_[0][2], BTS_NC1=P_[1][1], BTS_NO1=P_[1][2])
         d.update(EW_BT=sp.STATS + BT_OFF, EW_BTS=sp.STATS + CK_STATS_OFF, EW_ASH=AS_HOLD, EW_ASR=AS_REAL,
                  EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
@@ -4437,7 +4438,7 @@ class Buttons(Module):
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
                  BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US0=self.fast_us(ctx, 0), BT_FAST_US1=self.fast_us(ctx, 1),
                  BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D, BT_REL_US=self.rel_us(ctx),
-                 BT_DIAG=(sp.STATS + BT_DIAG_OFF) if bt_stats_on(ctx.opts) else 0)
+                 BT_DIAG=(sp.STATS + BT_DIAG_OFF) if bt_stats_on(ctx.opts) else 0, BT_DIAG2=sp.STATS + BT_DIAG2_OFF, BT_SAMPLE=0x2300A966)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs
@@ -4515,7 +4516,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_DIAG_OFF, BT_DIAG_OFF + 2)] if bt_stats_on(ctx.opts) else []) + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_DIAG2_OFF, BT_DIAG_OFF + 2)] if bt_stats_on(ctx.opts) else []) + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),

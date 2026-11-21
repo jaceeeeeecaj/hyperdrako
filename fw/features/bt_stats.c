@@ -15,8 +15,40 @@
 #define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define R8(a)  (*(volatile uint8_t *)(uintptr_t)(a))
 
+#define R16(a) (*(volatile uint16_t *)(uintptr_t)(a))
+
+/* page 9: the motion side, to tell "the sensor reports nothing" from "the motion does not leave the mouse":
+     [8..9]   reads since the last readout (u16)            [10..11] of those, reads whose sample had the motion bit (u16)
+     [12]     link ready (0x2300B20E)   [13] link state - 7 (0x2300B20F: 0 searching, 1 linked; stock's getter adds 7)
+     [14]     the last sample's flags (0x2300A966, bit 7 motion)   [15] its next byte (bit 3 lift)
+     [16..17] stock's x accumulator (0x2300A94E)   [18..19] y (0x2300A94C): cleared when a motion send goes through, so growing = sends failing
+   Both counters are cleared by the readout. */
+static int page9(uint8_t *pkt)
+{
+    uint8_t *d = pkt + 8;
+    uint16_t n = R16(BTS_DIAG2), m = R16(BTS_DIAG2 + 2);
+    R16(BTS_DIAG2) = 0;
+    R16(BTS_DIAG2 + 2) = 0;
+    d[0] = (uint8_t)n;
+    d[1] = (uint8_t)(n >> 8);
+    d[2] = (uint8_t)m;
+    d[3] = (uint8_t)(m >> 8);
+    d[4] = R8(0x2300B20E);
+    d[5] = R8(0x2300B20F);
+    d[6] = R8(0x2300A966);
+    d[7] = R8(0x2300A967);
+    d[8] = R8(0x2300A94E);
+    d[9] = R8(0x2300A94F);
+    d[10] = R8(0x2300A94C);
+    d[11] = R8(0x2300A94D);
+    pkt[6] = 'B';
+    return 16;
+}
+
 __attribute__((used)) int bt_stats_get(uint8_t *pkt)
 {
+    if (pkt[3] == 14 && pkt[7] == 9)
+        return page9(pkt);
     if (pkt[3] != 14 || pkt[7] != 8)
         return -1;
     uint8_t *d = pkt + 8;

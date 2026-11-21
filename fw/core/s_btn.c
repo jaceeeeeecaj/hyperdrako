@@ -517,6 +517,11 @@ __attribute__((used)) void bt_tick(void)
 #endif
     if (!(B(FLAGS) & F_ARMED))
         arm();
+#if BT_DIAG
+    R16(BT_DIAG2) = (uint16_t)(R16(BT_DIAG2) + 1);                  /* (hang readout page 9: reads, reads with motion; the decode has run) */
+    if (R8(BT_SAMPLE) & 0x80)
+        R16(BT_DIAG2 + 2) = (uint16_t)(R16(BT_DIAG2 + 2) + 1);
+#endif
     sample(1);
     heal();
     watch();
