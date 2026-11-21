@@ -14,7 +14,7 @@ fn = list(csv.DictReader(open(os.path.join(ROOT, "out", "analysis", "zmap", f"fu
 starts = [int(r["addr"], 16) for r in fn]
 end = starts[-1] + int(fn[-1]["size"])
 lo, hi = (0x0E067000, 0x0E08D000) if dev == "mouse" else (0x0E0B1000, 0x0E0CA000)
-ram = (0x23000C58, 0x2BCC, 0x0E086AB4) if dev == "mouse" else None
+ram = (0x23000C58, 0x2BCC, 0x0E086AB4) if dev == "mouse" else (0x230007A0, 0x3B48, 0x0E0C44BC)   # (the RAM-code blocks: run address, length, flash)
 notes = sorted(glob.glob(os.path.join(ROOT, "out", "analysis", "*.md")) + glob.glob(os.path.join(ROOT, "plan", "*.md"))
                + glob.glob(os.path.join(ROOT, "README*.md")))
 dongle_words = re.compile(r"dongle|receiver|RX|rx_", re.I)

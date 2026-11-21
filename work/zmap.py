@@ -13,7 +13,7 @@ import ko1_flash
 ap = argparse.ArgumentParser(); ap.add_argument("stock"); ap.add_argument("names", nargs="+"); ap.add_argument("--top", type=int, default=40); ap.add_argument("--out")
 a = ap.parse_args()
 base, buf = ko1_flash.load_hex(a.stock)[:2]; buf = bytes(buf); end = base + len(buf)
-RAM_SRC, RAM_RUN, RAM_LEN = (0x0E086AB4, 0x23000C58, 0x2BCC) if base == 0x0E067000 else (None, None, 0)
+RAM_SRC, RAM_RUN, RAM_LEN = (0x0E086AB4, 0x23000C58, 0x2BCC) if base == 0x0E067000 else (0x0E0C44BC, 0x230007A0, 0x3B48)   # (the RAM-code blocks)
 def to_flash(t):
     if RAM_SRC and RAM_RUN <= t < RAM_RUN + RAM_LEN: return t - RAM_RUN + RAM_SRC
     return t
