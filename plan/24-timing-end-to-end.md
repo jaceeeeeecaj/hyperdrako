@@ -59,19 +59,34 @@ Kept as they are: the sensor settings (fix-a, fix-b, lod, sds, ce-static), chans
 * Hardware, at each step: `ko1 e2e` (several runs, the rebuilt Nov 18 build B as the reference), the user's feel, and the phase counters
   (read lead, arrival vs SOF) read back.
 
-## 5. Steps
+## 5. Steps (user, 2026-11-21: ownership first, then the whole chain in simulation, then hardware)
 
-0. **Measure first (bottom-up): every stage's p50 / p99 on the user's hardware, before any piece is built.**
-   * Dongle: `chainstat` exists (rx_gap, rx_to_sub, sub_to_arm, arm_to_col, col_phase, col_gap, rx_to_col, sof_gap) but its percentiles are
-     8-bucket edges; it gets histograms fine enough to gate on (4 us bins over the useful range, a tail bucket).
-   * Mouse: a chain stat to match, in C, on the same terms: read timer fired -> read started, read -> SPI done, SPI done -> motion queued,
-     queued -> frame build (its slot), frame build -> acknowledged (resends counted), and the read's phase against the frame build. Stamps
-     from the core's cycle counter (DWT CYCCNT, one load, no peripheral) and the slot timer for phases. Needs RAM proven free on the mouse
-     first (plan/19 T0b: a pattern test above the static objects in a probe build, ~10 minutes on the mouse).
-   * Baselines: the current build and the rebuilt Nov 18 build B, several runs each, alongside `ko1 e2e`.
-   * **Gate for every later piece:** its own stage's p50 and p99 improve, no other stage's p99 gets worse, the end-to-end p50 / p99 (mouse
-     read -> host collection, the two chain stats joined) improve, and the user's feel agrees. A piece that fails the gate is not kept.
-1. Mouse S-READ owns the read: phase lock anchored to the frame build (follows the grid), request wake that replaces the next read, 1:1
-   entry with backlog merge, frame period option. Hardware check against B.
-2. Dongle radio -> USB in C: per-sample report armed before the poll; the servo in C. Hardware check.
-3. Timing profile + pairing in ko1 and the manifests; retire the absorbed modules (old options mapped or refused with a pointer).
+A piece that touches the read, the radio or the USB path is designed and judged in a simulation of the whole chain first; it reaches the
+mouse / dongle only after it passes there. The simulation runs our code, so the code on the path is ours before the simulation is built.
+
+0. **Ownership.** One resource map for both devices (extends plan/21 section 3, which covers the mouse only in part and the dongle hardly):
+   every timer and compare channel, interrupt and its level, DPPI / PPIB channel, the radio interrupt and slot handlers, the SPI, the
+   GPIOTE, the USB arm / complete path, the RAM each part holds; who owns it today (stock, a module, nobody). Then the motion path itself
+   moves into our C on both devices, behind the same entry points, equal to stock where stock is kept (differential tests against the stock
+   code, as plan/22 did for the read interrupt):
+   * mouse: the read interrupt (S-READ, done), the SPI-end handler (decode, motion callback, the radio send), the slot handlers' frame build
+     and resend, the ACK handler's grid correction;
+   * dongle: the radio interrupt's frame receive and ACK build, the dispatcher's motion entry, the report path to the USB endpoint (arm,
+     complete), the SOF capture and the grid servo.
+1. **The chain simulator.** Both real images in the emulator together, on one event clock, with modelled hardware: the sensor's frames (the
+   frame period from 0x0653 / 0x0662 x 0x0742 x 1.25 us, oscillator drift), the read timer, both slot timers, the air (loss, retry, the ACK
+   and its `0xAA` correction), the dongle's SOF and the host's polls (with jitter, and missed polls). Each image's time from its executed
+   instructions (cycle model calibrated against the hardware ledger and chainstat). Output: every stage's p50 / p99, and each sample's
+   age at the host (sensor frame -> host collection). The current builds and the rebuilt build B run in it first: the simulator must
+   reproduce what the user's hardware shows (off-grid share, chainstat's stages) before it is trusted.
+2. **Measurement on the hardware, matching the simulator's stages** (also the simulator's calibration):
+   * dongle: `chainstat` with histograms fine enough to gate on (4 us bins over the useful range, a tail bucket);
+   * mouse: a chain stat on the same terms (read timer fired -> read started, read -> SPI done, SPI done -> queued, queued -> frame build,
+     frame build -> acknowledged, resends; the read's phase against the build), stamps from the cycle counter (DWT CYCCNT) and the slot
+     timer; needs RAM proven free on the mouse (plan/19 T0b).
+   * baselines: the current build and the rebuilt build B, several runs each, alongside `ko1 e2e`.
+3. **The design, in the simulator:** the read owner (phase lock anchored to the frame build, the replacing wake read, 1:1 entry with
+   backlog merge, the frame period), the dongle's per-sample delivery before the poll and its servo. **Gate:** its own stage's p50 / p99
+   improve, no other stage's p99 worsens, the end-to-end p50 / p99 improve, in the simulator; then on the hardware with the chain stats,
+   `ko1 e2e` and the user's feel. A piece that fails is not kept.
+4. Timing profile + pairing in ko1 and the manifests; retire the absorbed modules (old options mapped or refused with a pointer).
