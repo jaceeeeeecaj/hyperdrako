@@ -10,7 +10,30 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased
+## 0.4.6 (2026-11-21)
+
+State at this release (it supersedes the entries below where they differ: the pair veto, the re-send / refresh and the burst-call tick are gone):
+- Mouse (buttons): the button service owns all five buttons. Left / right SPDT, per button `safe` (latch) or `fast`: `buttons.fast-us`
+  (.left / .right, 0..3000 us, 0 = press at the top contact's break, from the edge interrupt); a fast press not yet at the bottom contact is
+  released only after the top contact has stayed closed `buttons.fast-release-ms` (default 3; break bounces no longer release it); a 5 ms
+  settle after every release (only the bottom contact presses meanwhile). Middle / side: a level held 4 ms. Edges from stock's own GPIOTE
+  channels on the four contacts (adopted, re-linked after sleep / wake; the free channels stay free, so eager-wake gets one). Stock's own
+  edge paths are shut (its engine lockout held, SENSE off on the service's pins: its SENSE handler wrote the radio's one-shot button byte and
+  made phantom / storm clicks). The read-tick sample runs at the SPI-end interrupt's exit, after the read's decode and send, and only while
+  the sensor driver reads (nothing in front of the sensor read any more). No button message of its own.
+- Mouse (anti-slam with buttons): one slam window from the sensor's lift state, the same for every mode: from a real lift through the landing
+  to `anti-slam.window` after it; presses are not committed while it is open, releases never held. `anti-slam.pair` / `.lifted` are
+  click-core's and refused with buttons.
+- Mouse: `buttons.stats=on` and `ko1 cfg hangstat`: reads finishing and button interrupts since the last readout, the sensor driver's state,
+  the anti-slam window, stock's pressed mask against the mask the radio last accepted (a dropped button message shows as the two differing).
+  eagerstat page 4 (button counters, live edge channels).
+- Build: path and xtal default to assembly (their C made tracking worse on the mouse); anti-slam, click-core, click-irq default to C (the
+  assembly stays as the cost reference). C is compiled with single-instruction IT blocks (the emulator the checks run on mis-executes longer
+  ones). `--irq-level 4` belongs in every build: without it the reads jitter across the frame build (4..30 % of 4 kHz reports off the grid).
+- Known open: a hang after some time on wireless (no fault recorded; `hangstat --via receiver` while it is stuck); an occasional release lost
+  after a drag (suspected: the radio dropped the button message; `hangstat` shows it); the timing services restructure (plan/24).
+
+### Earlier, unreleased notes folded into 0.4.6
 
 - Mouse (buttons): no button message of the service's own any more: the re-send, the refresh and their options are gone. With them off the
   receiver's phantom button reports stopped (2026-11-20, on the mouse); the radio gets exactly stock's button messages. The service keeps the
