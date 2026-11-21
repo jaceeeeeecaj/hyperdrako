@@ -461,10 +461,11 @@ __attribute__((used)) void bt_timer(void *arg)
 }
 #endif
 
-/* the read interrupt's exit (its call of ISR_DIRECT_PM: the stock handler 0x0E06C10C, which rlock and pin-poll also leave through, and
-   S-READ's own call): a sample, one pin healed, one channel checked, after the read is done and its motion queued. The sensor read and the
-   motion's way to the radio are not delayed by it (2026-11-20: at the burst call it put +188 instructions and 6 slow peripheral accesses
-   in front of every sensor read; reads near the frame build left in the other slot: 3.6 % of reports off the 4 kHz grid). */
+/* the SPI-end interrupt's exit (IRQ 421, its call of ISR_DIRECT_PM at 0x0E06BAD6): a sample, one pin healed, one channel checked, after
+   the read's DMA has completed and its decode, motion callback and radio send (path) have run. Every read owner (stock, S-READ, rlock,
+   eager reads) ends there, and nothing of the read's way to the radio waits for it. (2026-11-20/21: at the burst call it put +188
+   instructions and 6 slow accesses in front of every read; at the read interrupt's exit it still held off the SPI-end handler, which shares
+   its level with --irq-level 4: reads near the frame build left in the other slot, 3 % of reports off the 4 kHz grid.) */
 __attribute__((used)) void bt_tick(void)
 {
     if (!(B(FLAGS) & F_ARMED))

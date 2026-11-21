@@ -485,6 +485,7 @@ def _ew_ram(on):
 EW_SAVED = 138                                           # STATS offset (u16): the read period saved by an eager re-time, 0 = none pending (pin-poll's bytes: excluded)
 EW_SKIP = 139                                            # request mode: 1 = skip the next regular read (after an extra one); STATS + 138 is the request flag
 EW_MARK_GATE = {"read timer interrupt": 4}              # the eager-read mark test in click-core's poll hook, every read (movw, movt, ldrb, cbz)
+EW_STATS_BTN = {"SPI end interrupt": 20, "sample to queue (thread hop)": 20}   # with buttons: its counters (presses / releases, bad reads, deferred) in its tick, at the SPI end
 EW_STATS_GATE = {"SPI end interrupt": 8, "sample to queue (thread hop)": 8, "read timer interrupt": 24}   # eager-wake.stats=on against off: the decode counter in WEWI (in flight? ldrb, cbz,
                                                          # ldrh, adds, strh + the branch); every other row +0 (the eager read's counters are off the ledger's paths)
 # S-READ (fw/core/s_read.c): the stock read-timer ISR's pieces (0x0E06C0A8, read 2026-11-19)
@@ -1298,7 +1299,7 @@ def ew_c_functions(ctx, addrs):
         srcs.append(os.path.join("core", "s_read.c"))
         defines += _cdef(SREAD)
     syms = {"ew_next": ext_next(ctx.on, addrs, "gpiote105", "WEWV") | 1, "stock_gpiote_alloc": EW_ALLOC | 1, "stock_isr418": EW_ISR418 | 1,
-            "stock_isr_pm": (addrs.get("WBTK", sp.EXT) if "buttons" in ctx.on else EW_PM) | 1, "stock_isr_exit": EW_INTEXIT | 1,
+            "stock_isr_pm": EW_PM | 1, "stock_isr_exit": EW_INTEXIT | 1,
             "rlock_wriq": addrs.get("WRIQ", sp.EXT) | 1,
             "stock_tick_dispatch": SR_TICK_DISPATCH | 1, "stock_wheel": SR_WHEEL | 1}
     if not rq41:
@@ -2560,7 +2561,7 @@ BTN_SEND, BTN_MASK_A, BTN_MASK_B, BTN_SENT = 0x0E084EA0, 0x23009D40, 0x23009C70,
 BTN_TRANSPORT, BTN_LINK = 0x2300AE83, 0x2300B20E         # the pressed masks (press path: A | B), the last mask sent; the transport (1 wireless), the link flags
 BT2_OFF = 86                                             # buttons: the single-contact buttons' state and counts, STATS + 86..91 (click-irq's: excluded)
 BT_SINGLE = ((0x5F938400, 5), (0x5F938200, 7), (0x5F938200, 9))   # indices 4, 5, 6: P2.05, P1.07, P1.09 (out/analysis/button_path.md, the input records)
-BT_TICK_SITE = 0x0E06C10C                                # the stock read interrupt's exit: bl ISR_DIRECT_PM (rlock and pin-poll leave through it too)
+BT_TICK_SITE = 0x0E06BAD6                                # the SPI-end interrupt's exit (IRQ 421, 0x0E06BA8C): bl ISR_DIRECT_PM, after the read's decode and motion send
 BT_SET_OFF = 106                                         # fast buttons: the settle after a release (u16 x 2 times, u8 x 2 flags: STATS + 106..111)
 BT_SETTLE_US = 5000                                      # after a release only NO presses a fast button until NC has stayed closed this long (bounce: 1.6 ms mean, 6.2 max)
 BT_SPST_MS = 4                                           # a single-contact button's level must hold this long (QMK's default is 5 ms)
@@ -4029,11 +4030,11 @@ def bt_check(ctx, img, F):
     n = 0
     A = ctx.addrs
     if _bl_target(img, BT_TICK_SITE) != A["WBTK"]:
-        F(f"buttons: the read interrupt's exit does not call WBTK ({_bl_target(img, BT_TICK_SITE)})")
+        F(f"buttons: the SPI-end interrupt's exit does not call WBTK ({_bl_target(img, BT_TICK_SITE)})")
     if _bl_target(img, 0x0E07CCF2) != sp.BURST:
         F("buttons: the sensor burst call is not stock's (nothing of the service may sit in front of the sensor read)")
-    if "WERT" in A and not _calls_to(img, A["WERT"], A["WBTK"]):
-        F("buttons: S-READ's read interrupt does not leave through WBTK (its reads would not sample the buttons)")
+    if _bl_target(img, 0x0E06C10C) != EW_PM:
+        F("buttons: the read interrupt's exit is not stock's (the sample runs after the SPI end, off the read's way to the radio)")
         return 1
     if ext_head(ctx.on, "gpiote105") == "WBTI":
         e105 = cip.SWISR + 8 * cip.IRQ_G
@@ -4308,9 +4309,9 @@ class Buttons(Module):
         if o(sp.EDGE_SITE, 8) != sp.EDGE_OLD:
             sys.exit("buttons: the edge handler site is not stock")
         if o(BT_TICK_SITE, 4) != sp.assemble([f"bl #{EW_PM:#x}"], BT_TICK_SITE):
-            sys.exit(f"buttons: the read interrupt's exit at {BT_TICK_SITE:#x} is not `bl` ISR_DIRECT_PM")
-        E = [(BT_TICK_SITE, o(BT_TICK_SITE, 4), sp.assemble([f"bl #{addrs['WBTK']:#x}"], BT_TICK_SITE), "BUTTONS:read_exit",
-              "read interrupt's exit: the button sample after the read (then ISR_DIRECT_PM)", False),
+            sys.exit(f"buttons: the SPI-end interrupt's exit at {BT_TICK_SITE:#x} is not `bl` ISR_DIRECT_PM")
+        E = [(BT_TICK_SITE, o(BT_TICK_SITE, 4), sp.assemble([f"bl #{addrs['WBTK']:#x}"], BT_TICK_SITE), "BUTTONS:spi_end_exit",
+              "SPI-end interrupt's exit: the button sample after the read's decode and motion send (then ISR_DIRECT_PM)", False),
              (sp.DISPATCH_FLASH, o(sp.DISPATCH_FLASH, 8), jump(addrs["WBDS"]), "BUTTONS:report_hook",
               "click report function -> WBDS: the stock engine's reports for left / right dropped (RAM code)", True),
              (TSTART_FLASH, o(TSTART_FLASH, 10), jump(addrs["WBTS"]) + b"\x00\xbf", "BUTTONS:tstart",
@@ -4603,9 +4604,9 @@ CIRQ_GATE = {"button edge: left press": 4, "read timer interrupt": 2}   # click-
 ABS_LESS = ("motion sample: sum and send",)              # abs must take work off these rows; no row may grow
 AS_BTN_GATE = {"read timer interrupt": 40}
 AS_BTN_PERIPH = {"read timer interrupt": 6}             # anti-slam with buttons: the window test (two RAM bytes) at a press only
-BTN_GATE = {"read timer interrupt": 200}           # steady (armed, channels linked): one sample of both buttons (three port reads), the single-contact
-                                                   # buttons, one PIN_CNF healed, one channel's CONFIG checked
-BTN_ARM_GATE = {"read timer interrupt": 900}       # the first tick (once per boot): arming adds one pass over the 8 CONFIGs and the channels taken
+BTN_GATE = {"SPI end interrupt": 200, "sample to queue (thread hop)": 200}         # steady (armed, channels linked), after the read's decode and send: one sample of both buttons (three port
+                                                   # reads), the single-contact buttons, one PIN_CNF healed, one channel's CONFIG checked
+BTN_ARM_GATE = {"SPI end interrupt": 900, "sample to queue (thread hop)": 900}      # the first SPI end (once per boot): arming adds one pass over the 8 CONFIGs and the channels taken
 CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)
@@ -4632,8 +4633,9 @@ def ledger_gate(stock, on, opts, img, F):
             d, dp = rows[k]["total"] - nos[k]["total"], rows[k].get("periph", 0) - nos[k].get("periph", 0)
             if rows[k].get("missing") or rows[k].get("fault") or rows[k].get("hit_limit"):
                 F(f"ledger row {k!r}: {rows[k].get('missing')} {rows[k].get('fault')}")
-            if d > EW_STATS_GATE.get(k, 0) or dp != 0:
-                F(f"eager-wake.stats: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against stats off (gate {EW_STATS_GATE.get(k, 0)})")
+            g_ = EW_STATS_GATE.get(k, 0) + (EW_STATS_BTN.get(k, 0) if "buttons" in on else 0)
+            if d > g_ or dp != 0:
+                F(f"eager-wake.stats: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against stats off (gate {g_})")
         _, st = ledger_gate(stock, on, o2, noimg, F)
         return rows, st
     c_mods = sorted(set(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
