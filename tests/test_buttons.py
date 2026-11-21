@@ -38,6 +38,8 @@ MATRIX = [
     (BASE + ["live-delta", "eager-wake", "buttons", "anti-slam"],                 # (split fast-us: left 150, right 600)
      dict(C, **{"eager-wake.mode": "request", "buttons.left": "fast", "buttons.right": "fast", "buttons.fast-us": "300",
                 "buttons.fast-us.left": "150", "buttons.fast-us.right": "600", "anti-slam.window": "40"})),
+    (BASE + ["buttons", "anti-slam"], {"buttons.left": "fast", "buttons.right": "fast", "buttons.fast-us": "0", "anti-slam.window": "40",
+                                       "buttons.fast-release-ms": "3"}),
     (BASE + ["buttons", "anti-slam", "crashlog"], dict({"path.impl": "c", "xtal.impl": "c"}, **{"buttons.left": "fast", "buttons.right": "fast", "buttons.fast-us": "100",
                                                             "anti-slam.window": "40", "buttons.stats": "on"})),
     (["fix-a", "fix-b", "lod", "sds", "rlock", "path", "live-delta", "eager-wake", "buttons", "anti-slam"],

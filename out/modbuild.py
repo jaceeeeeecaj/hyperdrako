@@ -4022,6 +4022,79 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     return reports, sends, e
 
 
+def fast_model(events, b, fus, rel, settle=None):
+    """The fast button's reference (s_btn.c latch / stamp) on contact events [(t_us, contact, level)] (contact 2b = NC, 2b + 1 = NO; level 1 =
+    open), edges all delivered: -> [(t_us, b, state)]. Press: NC open fus continuously (0: at the break) or NO's make; release: NC's make once
+    NO was seen, else NC closed rel continuously; settle after a release: only NO presses until NC has stayed closed `settle`."""
+    settle = BT_SETTLE_US if settle is None else settle
+    nck, nok = 2 * b, 2 * b + 1
+    nc, no = 0, 1                                          # closed = 0
+    s, nos, settling, t_make, t_q, t_r, out = 0, False, False, -10 ** 9, None, None, []
+    evs = sorted(e_ for e_ in events if e_[1] in (nck, nok))
+    i, inf = 0, 10 ** 15
+
+    def press(t, by_no):
+        nonlocal s, nos, settling, t_q, t_r
+        s, nos, settling, t_q, t_r = 1, by_no, False, None, None
+        out.append((t, b, 1))
+
+    def release(t):
+        nonlocal s, nos, settling, t_q, t_r, t_make
+        s, nos, settling, t_q, t_r = 0, False, True, None, None
+        t_make = t
+        out.append((t, b, 0))
+    while True:
+        t_ev = evs[i][0] if i < len(evs) else inf
+        t_tm = min([x for x in (t_q, t_r) if x is not None] or [inf])
+        if t_ev == inf and t_tm == inf:
+            return out
+        if t_tm < t_ev:                                    # a compare fires
+            if t_q is not None and t_tm == t_q:
+                if s == 0 and nc and not (no == 0):
+                    press(t_tm, False)
+                t_q = None
+            elif t_r is not None and t_tm == t_r:
+                if s == 1 and not nos and nc == 0:
+                    release(t_tm)
+                t_r = None
+            continue
+        t = t_ev
+        old_nc = nc
+        while i < len(evs) and evs[i][0] == t:
+            _, k, lvl = evs[i]
+            if k == nck:
+                nc = lvl
+            else:
+                no = lvl
+            i += 1
+        if nc and not old_nc:                              # NC broke
+            t_r = None
+            if s == 0:
+                if settling and t - t_make < settle:
+                    pass
+                else:
+                    settling = False
+                    if fus == 0:
+                        t_q = None
+                        if no:                             # (FLIGHT now: pressed at once)
+                            press(t, False)
+                    else:
+                        t_q = t + fus
+        elif not nc and old_nc:                            # NC made
+            t_q = None
+            t_make = t
+            if s == 1 and not nos:
+                t_r = t + rel
+        if nc and not no:                                  # PRESSED
+            if s == 0:
+                press(t, True)
+            else:
+                nos = True
+        elif not nc and no:                                # REST
+            if s == 1 and nos:
+                release(t)
+
+
 def _calls_to(img, fn, target, span=0x400):
     """True if the code from fn (span bytes) has a bl / b.w to target."""
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
@@ -4117,6 +4190,33 @@ def bt_check(ctx, img, F):
         scen["fast: a click 10 ms after a release is fast again"] = (
             [(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (30800, 0, 0), (41000, 0, 1), (41900, 1, 0), (60000, 1, 1), (60800, 0, 0)], 70000,
             [(min(1900, 1000 + fus), 0, 1), (30800, 0, 0), (min(41900, 41000 + fus), 0, 1), (60800, 0, 0)], {})
+    rel = Buttons().rel_us(ctx)
+    fus_b = (fus0, fus1)
+    for name, (events, t_end, want, kw) in list(scen.items()):     # fast buttons: the reference model decides (every fast-us, 0 included)
+        if not kw and "fast" in modes:
+            want_ = []
+            for b_ in (0, 1):
+                if modes[b_] == "fast":
+                    want_ += fast_model(events, b_, fus_b[b_], rel)
+                else:
+                    want_ += [w_ for w_ in want if w_[1] == b_]
+            scen[name] = (events, t_end, sorted(want_), kw)
+    if "fast" in modes:                                    # the fast-release rules on their own
+        fb_ = 0 if modes[0] == "fast" else 1
+        nc_, no_ = 2 * fb_, 2 * fb_ + 1
+        f_ = fus_b[fb_]
+        scen["fast: break bounces after the fast press never release it"] = (
+            [(1000, nc_, 1), (1000 + f_ + 100, nc_, 0), (1000 + f_ + 160, nc_, 1), (1000 + f_ + 300, nc_, 0), (1000 + f_ + 340, nc_, 1),
+             (2600 + f_, no_, 0), (40000, no_, 1), (40800, nc_, 0)], 60000, None, {})
+        scen["fast: a 1 ms top-contact glitch, NO never: one click, released after fast-release-ms"] = (
+            [(5000, nc_, 1), (6000 + f_, nc_, 0)], 30000, None, {})
+        for k_ in ("fast: break bounces after the fast press never release it", "fast: a 1 ms top-contact glitch, NO never: one click, released after fast-release-ms"):
+            ev_ = scen[k_][0]
+            w_ = fast_model(ev_, fb_, f_, rel)
+            if [v for _, _, v in w_] != [1, 0]:            # (the rules themselves: exactly one click, whatever the model says)
+                F(f"buttons, {k_}: the reference gives {w_}, want exactly one press and one release")
+                return n
+            scen[k_] = (ev_, scen[k_][1], w_, {})
     for name, (events, t_end, want, kw) in scen.items():
         reports, sends, e = bt_sim(ctx, img, events, t_end, **kw)
         n += 1
@@ -4280,12 +4380,14 @@ class Buttons(Module):
                                "contact has been open buttons.fast-us (earlier by up to the throw, ~0.8 ms; a resting finger or a hard slam "
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
-               "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
+               "buttons.fast-us": "0..3000 us (default 400): how long the top contact must stay open for a fast press (0: at the break itself); both buttons",
+               "buttons.fast-release-ms": "1..20 ms (default 3): a fast press the blade has not carried to the bottom contact yet is released only "
+                                          "when the top contact has stayed closed this long (its break bounces never release it)",
                "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
                "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)",
                "buttons.stats": "on | off (default off): the hang readout (`ko1 cfg hangstat`): reads finishing and button interrupts since the last "
                                 "readout, the sensor driver's state, the anti-slam window; answers while the mouse is stuck (over the cable)"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noready", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noready", "nodefrel", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []
@@ -4300,9 +4402,16 @@ class Buttons(Module):
         """us the top contact must stay open for a fast press of button b (0 left, 1 right): buttons.fast-us.left / .right, else buttons.fast-us."""
         key = f"buttons.fast-us.{('left', 'right')[b]}"
         v = str(ctx.opts.get(key, ctx.opts.get("buttons.fast-us", "400")))
-        if not v.isdigit() or not 100 <= int(v) <= 3000:
-            raise ValueError(f"{key if key in ctx.opts else 'buttons.fast-us'}: 100..3000 us")
+        if not v.isdigit() or not 0 <= int(v) <= 3000:
+            raise ValueError(f"{key if key in ctx.opts else 'buttons.fast-us'}: 0..3000 us")
         return int(v)
+
+    def rel_us(self, ctx):
+        """buttons.fast-release-ms: how long NC must stay closed to release a fast press the blade has not carried to NO yet."""
+        v = str(ctx.opts.get("buttons.fast-release-ms", "3"))
+        if not v.isdigit() or not 1 <= int(v) <= 20:
+            raise ValueError("buttons.fast-release-ms: 1..20 ms")
+        return int(v) * 1000
 
     def irq(self, ctx):
         return 42 if T021_USERS & set(ctx.on) else 41
@@ -4327,7 +4436,7 @@ class Buttons(Module):
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
                  BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US0=self.fast_us(ctx, 0), BT_FAST_US1=self.fast_us(ctx, 1),
-                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D,
+                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D, BT_REL_US=self.rel_us(ctx),
                  BT_DIAG=(sp.STATS + BT_DIAG_OFF) if bt_stats_on(ctx.opts) else 0)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
@@ -4478,7 +4587,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "buttons.fast-release-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

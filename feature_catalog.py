@@ -173,7 +173,8 @@ MOUSE = {
                                              "buttons.fast-us (earlier by up to the throw, ~0.8 ms; a resting finger or a hard slam that opens it that "
                                              "long clicks); the release is the same in both",
                              "buttons.right": "safe (default) | fast: as buttons.left",
-                             "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
+                             "buttons.fast-us": "0..3000 us (default 400): how long the top contact must stay open for a fast press (0: at the break); both buttons",
+                             "buttons.fast-release-ms": "1..20 ms (default 3): a fast press not yet at the bottom contact is released only when the top contact has stayed closed this long",
                              "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
                              "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)",
                              "buttons.stats": "on | off (default off): the hang readout (`ko1 cfg hangstat`): reads finishing and button interrupts since the last readout, the sensor driver's state, the anti-slam window"},
