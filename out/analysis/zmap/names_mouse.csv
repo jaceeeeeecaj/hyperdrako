@@ -1,11 +1,16 @@
 stock_addr,name,size,insns,match,source
 0x0e0677a0,__aeabi_frsub,364,124,exact,?
 0x0e0677a8,__subsf3,356,121,exact,?
+0x0e0677ac,__aeabi_fadd|__addsf3,352,120,exact,?
+0x0e06790c,__aeabi_ui2f|__floatunsisf,36,13,exact,?
+0x0e067914,__aeabi_i2f|__floatsisf,28,10,exact,?
 0x0e067930,__floatundisf,140,45,exact,?
 0x0e067940,__floatdisf,124,39,exact,?
 0x0e0679bc,__mulsf3,360,116,exact,?
 0x0e067b24,__divsf3,310,100,exact,?
 0x0e067c5c,__gtsf2,110,37,exact,?
+0x0e067c64,__lesf2|__ltsf2,102,34,exact,?
+0x0e067c6c,__nesf2|__cmpsf2,94,31,exact,?
 0x0e067ccc,__aeabi_cfrcmple,24,10,exact,?
 0x0e067cd4,__aeabi_cfcmple,16,6,exact,?
 0x0e067ce4,__aeabi_fcmpeq,18,6,exact,?
