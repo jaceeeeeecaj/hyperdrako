@@ -22,8 +22,12 @@ nRF5340. The slot grid, ACKs, resends, the `0xAA` grid correction, the hop list 
 ## Result (out/analysis/zmap/)
 | Image | Functions | Zephyr-named | Vendor | Vendor already discussed in the notes |
 |---|---|---|---|---|
-| mouse | 989 | 358 (37 KB) | 631 (110 KB, incl. data blocks) | 151 functions, 68 KB |
-| dongle | 721 | 354 (35 KB) | 367 (57 KB) | 62 functions, 33 KB |
+| mouse | 1010 | 403 (41 KB) | 607 (107 KB, incl. data blocks) | 149 functions, 67 KB |
+| dongle | 725 | 379 (37 KB) | 346 (55 KB) | 74 functions, 34 KB |
+
+References: two Zephyr app builds (USB HID + peripherals; the second linked without dropping unused sections, with poll / reboot / flash /
+settings ZMS / CRC), the ESB samples (nothing matched), picolibc and libgcc from the Zephyr SDK (memcpy, memset, the printf core, soft-float),
+merged per address (`work/zmerge.py`: the most confident row; aliases kept; conflicting names dropped).
 
 Independent checks (names landing where the repo had decoded the function by hand): `usbd_thread` = 0x0E075028 (mouse_flow.md's `usbd`
 thread entry); `nrfx_gpiote_init_check` = 0x0E078AEC (called before the GPIOTE interrupt's priority set-up); `arm_irq_priority_set` =
@@ -33,6 +37,21 @@ the pend primitive) is what the callee check now rejects.
 
 Files: `names_<dev>.csv` (matched names, how: exact / near / anchored / similar), `functions_<dev>.csv` (every function),
 `annotated_<dev>.csv` (every function with the notes that discuss it).
+
+## The hot paths in named terms (`out/analysis/zmap/path_<dev>.md`, `work/zpath.py`)
+The hot-path ledger's stages run in the emulator with every instruction attributed to its function:
+
+* **Mouse, sensor -> radio frame: vendor code end to end.** Read interrupt 143 instructions (vendor: the sensor driver's tick op, the read
+  dispatcher, the wheel decoder, the SPI burst start), SPI end 113 (the decode, the chip-select pin), motion send 73 (the motion callback),
+  frame build 299 (the slot-end handler 134, **memcpy 76** copying the frame, the frame builder 65), resend 130, button edge 129. Zephyr's
+  share is the interrupt exit (`_arch_isr_direct_pm` + `z_arm_exc_exit`, 13 per interrupt), `nrf_gpio_pin_set` (9) and one `k_sem_give`.
+  So on the mouse, Zephyr is not where the time goes; the vendor's own code and its structure are.
+* **Dongle, radio -> USB:** the radio interrupt 311 (vendor handler 213, **memcpy 68**, the ACK builder 19), the dispatcher 151 in a thread
+  (vendor, **memcpy 34**). Zephyr's cost here is not in these stages but **between** them: the frame crosses three thread hops (radio
+  interrupt -> ring -> dispatcher thread -> protocol thread -> USB thread, `dongle_flow.md`), each a kernel hand-off plus a context switch and
+  a scheduling wait the ledger's per-stage runs do not include; `chainstat`'s rx_to_sub / sub_to_arm measure them on the hardware.
+* Copies: the frame is memcpy'd in the mouse's frame build (76) and twice in the dongle (68 + 34) for a 7-byte payload; the per-call cost
+  is picolibc's generic memcpy (byte loop for small unaligned copies).
 
 ## Next
 1. More reference variants for the Zephyr code still unnamed: the dwc2 interrupt / transfer paths with the vendor's options (0x0E075D14 is
