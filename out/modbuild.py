@@ -3952,6 +3952,7 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     tick_fn = _bl_target(img, BT_TICK_SITE)                # (the read interrupt's exit: the button tick)
     e105 = cip.SWISR + 8 * cip.IRQ_G
     isr_fn = struct.unpack("<I", bytes(img[e105 - sp.IMAGE_BASE:e105 - sp.IMAGE_BASE + 4]))[0] & ~1
+    e.uc.mem_write(0x2300BD2D, b"\x01")                   # (the sensor driver reads: the tick runs)
     write_pins()
     ev = sorted(events)
     i, t = 0, 0
@@ -4185,6 +4186,18 @@ def bt_check(ctx, img, F):
     if [x for x in sends if not x[2].startswith("stock")]:
         F(f"buttons: button messages of its own: {sends}")
         return n
+    # an SPI end while the sensor driver does not read (start-up scripts, recovery): nothing at all, not even the arming
+    e = pp.Emu(img)
+    e.uc.mem_write(0x2300BD2D, b"\x00")
+    hit_pm = []
+    e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: (hit_pm.append(1), uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR))), begin=EW_PM, end=EW_PM)
+    before = len(sp.STRAY)
+    e.run(_bl_target(img, BT_TICK_SITE), {})
+    n += 1
+    if e.periph or sp.STRAY[before:] or e.uc.mem_read(sp.STATS + BT_OFF + 3, 1)[0] or not hit_pm or e.faults:
+        F(f"buttons: an SPI end with the driver not reading: peripheral writes {e.periph[:3]}, flags {e.uc.mem_read(sp.STATS + BT_OFF + 3, 1)[0]}, "
+          f"exit step {'run' if hit_pm else 'not run'} {e.faults[:1]} (want: nothing, straight to the exit step)")
+        return n
     # the edge channels: stock's own on the four contacts are adopted (none from the allocator: the free ones stay for eager-wake); without
     # them, four from the allocator; a channel stock takes back (sleep / wake) is linked again and its edges arrive between ticks again
     ev_ = [(1000, 0, 1), (1110, 1, 0), (20000, 1, 1), (20110, 0, 0), (60000, 0, 1), (60110, 1, 0), (80000, 1, 1), (80110, 0, 0)]
@@ -4240,7 +4253,7 @@ class Buttons(Module):
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
                "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
                "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)"}
-    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noedge", "drop", "purge")
+    mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noready", "noedge", "drop", "purge")
 
     def modes(self, ctx):
         out = []
@@ -4282,7 +4295,7 @@ class Buttons(Module):
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
                  BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US0=self.fast_us(ctx, 0), BT_FAST_US1=self.fast_us(ctx, 1),
-                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US)
+                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs

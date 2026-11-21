@@ -468,6 +468,10 @@ __attribute__((used)) void bt_timer(void *arg)
    its level with --irq-level 4: reads near the frame build left in the other slot, 3 % of reports off the 4 kHz grid.) */
 __attribute__((used)) void bt_tick(void)
 {
+#ifndef MUT_NOREADY
+    if (!R8(BT_READS_ON))               /* the SPI bus also runs the sensor's start-up / recovery scripts: nothing until the driver reads */
+        [[clang::musttail]] return stock_isr_pm();
+#endif
     if (!(B(FLAGS) & F_ARMED))
         arm();
     sample(1);
