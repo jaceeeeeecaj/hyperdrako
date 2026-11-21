@@ -1,0 +1,285 @@
+stock_addr,name,size,insns,match,source
+0x0e0b1808,__udivmoddi4,668,242,near 0.98,?
+0x0e0b2288,sys_arch_reboot,36,14,exact,arch
+0x0e0b513c,control_bound,36,13,near 0.92,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0b5160,register_ept,160,61,near 0.97,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0b5200,control_received,228,88,near 0.95,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0b5350,workq_callback_process,520,196,near 0.93,libzephyr.a(icmsg.c.obj)
+0x0e0b5558,icmsg_open,240,95,near 0.95,libzephyr.a(icmsg.c.obj)
+0x0e0b5724,usage_fault.constprop.0,92,36,exact,arch
+0x0e0b5780,bus_fault.constprop.0,108,47,near 0.98,arch
+0x0e0b57ec,mem_manage_fault.constprop.0,120,52,near 0.98,arch
+0x0e0b5988,z_arm_fault_init,32,12,exact,arch
+0x0e0b5b44,arm_irq_enable,28,12,exact,arch
+0x0e0b5b60,arm_irq_disable,40,16,exact,arch
+0x0e0b5d14,region_init,52,17,exact,arch
+0x0e0b5d48,region_allocate_and_init,36,13,exact,arch
+0x0e0b5d6c,mpu_configure_regions_and_partition.constprop.0,328,106,exact,arch
+0x0e0b5eb4,arm_core_mpu_enable,24,8,exact,arch
+0x0e0b5ecc,arm_core_mpu_disable,20,7,exact,arch
+0x0e0b5ef4,arm_core_mpu_mark_areas_for_dynamic_regions,184,65,near 0.97,arch
+0x0e0b5fac,z_arm_mpu_init,284,110,near 0.95,arch
+0x0e0b6114,net_buf_destroy,60,25,near 0.92,lib
+0x0e0b6160,net_buf_id,32,13,near 0.92,lib
+0x0e0b6180,fixed_data_alloc,36,14,near 0.93,lib
+0x0e0b61a4,net_buf_alloc_len,252,108,near 0.96,lib
+0x0e0b62d8,soc_early_init_hook,252,77,near 0.99,soc
+0x0e0b7078,usbd_thread,328,122,near 0.98,subsys/usb
+0x0e0b75b4,udc_ep_buf_alloc,48,23,near 0.91,drivers/usb
+0x0e0b75e4,usbhs_disable_core,20,8,exact,drivers/usb
+0x0e0b75f8,usbhs_irq_clear,16,7,exact,drivers/usb
+0x0e0b7608,usbhs_post_hibernation_entry,40,15,exact,drivers/usb
+0x0e0b7630,usbhs_pre_hibernation_exit,40,15,exact,drivers/usb
+0x0e0b7ca0,usbhs_is_phy_clk_off,36,14,near 0.93,drivers/usb
+0x0e0b7cc4,udc_dwc2_disable,160,55,near 0.96,drivers/usb
+0x0e0b87cc,cache_data_enable,16,7,exact,drivers
+0x0e0b87dc,cache_data_flush_range,16,7,exact,drivers
+0x0e0b87ec,cache_data_invd_range,16,7,exact,drivers
+0x0e0b87fc,cache_instr_enable,16,7,exact,drivers
+0x0e0b8dbc,console_out,40,20,near 0.90,drivers
+0x0e0b8e94,gpio_nrfx_pin_configure,392,144,near 0.97,drivers
+0x0e0b90b4,gpio_nrfx_pin_interrupt_configure,284,110,near 0.98,drivers
+0x0e0b91d0,z_impl_hwinfo_get_device_id,60,27,exact,drivers
+0x0e0b9350,bellboard_rx_set_enabled,204,85,near 0.94,drivers
+0x0e0b941c,bellboard_rx_init,76,28,exact,drivers
+0x0e0b97a4,sys_clock_timeout_handler,64,23,near 0.96,drivers
+0x0e0b97e4,sys_clock_driver_init,100,40,near 0.90,drivers
+0x0e0b9848,sys_clock_elapsed,32,12,near 0.92,drivers
+0x0e0b9868,sys_clock_set_timeout,80,29,near 0.93,drivers
+0x0e0b98b8,SystemInit,20,6,exact,nrfx
+0x0e0b98cc,nrfx_flag32_alloc,64,26,near 0.96,nrfx
+0x0e0b990c,nrfx_flag32_free,56,24,exact,nrfx
+0x0e0b99ec,release_handler,116,43,near 0.98,nrfx
+0x0e0b9ac8,pin_te_get.isra.0,32,13,near 0.92,nrfx
+0x0e0b9ae8,pin_is_output.isra.0,36,14,near 0.93,nrfx
+0x0e0b9b0c,pin_in_use_by_te.isra.0,36,14,near 0.93,nrfx
+0x0e0b9b30,irq_handler,544,199,near 0.96,nrfx
+0x0e0b9d50,pin_trigger_disable,144,54,near 0.94,nrfx
+0x0e0b9de0,pin_uninit,164,60,near 0.97,nrfx
+0x0e0b9e84,nrfx_gpiote_input_configure,472,157,near 0.97,nrfx
+0x0e0ba05c,nrfx_gpiote_output_configure,296,103,near 0.94,nrfx
+0x0e0ba184,nrfx_gpiote_global_callback_set,28,12,near 0.92,nrfx
+0x0e0ba1a0,nrfx_gpiote_channel_get,60,26,near 0.92,nrfx
+0x0e0ba1dc,nrfx_gpiote_init,164,69,near 0.94,nrfx
+0x0e0ba280,nrfx_gpiote_init_check,28,12,near 0.92,nrfx
+0x0e0ba2ec,nrfx_gpiote_trigger_enable,256,97,near 0.96,nrfx
+0x0e0ba3fc,cc_channel_prepare,64,27,near 0.96,nrfx
+0x0e0ba43c,syscounter_check,56,25,near 0.96,nrfx
+0x0e0ba4c8,nrfx_grtc_init,168,69,near 0.99,nrfx
+0x0e0ba570,nrfx_grtc_syscounter_cc_absolute_set,152,60,near 0.95,nrfx
+0x0e0ba608,nrfx_grtc_irq_handler,176,64,near 0.95,nrfx
+0x0e0bb32c,nrfs_temp_service_notify,76,31,near 0.90,nrfx
+0x0e0bb378,nrfs_usb_service_notify,76,30,near 0.90,nrfx
+0x0e0bb440,nrfs_dispatcher_notify,48,20,near 0.90,nrfx
+0x0e0bb470,nrfs_backend_try_send_directly_over_ipc_service,48,22,near 0.95,nrfx
+0x0e0bb5e8,nrfs_backend_send_work,56,24,near 0.92,nrfx
+0x0e0bb960,z_impl_k_msgq_put,180,73,near 0.96,kernel
+0x0e0bba14,z_impl_k_msgq_get,200,84,near 0.98,kernel
+0x0e0bbadc,z_impl_k_mutex_lock,240,99,near 0.92,kernel
+0x0e0bbbcc,z_impl_k_mutex_unlock,160,65,near 0.95,kernel
+0x0e0bbf44,submit_to_queue_locked,184,76,near 0.95,kernel
+0x0e0bc0e8,k_work_reschedule_for_queue,92,38,near 0.92,kernel
+0x0e0bc1d0,z_impl_k_thread_create,88,36,near 0.94,kernel
+0x0e0bc248,z_swap_irqlock,52,19,near 0.95,kernel
+0x0e0bc840,z_impl_k_sleep,92,34,near 0.97,kernel
+0x0e0bcbf0,z_add_timeout,292,104,near 0.94,kernel
+0x0e0bcee0,z_impl_k_timer_start,116,44,near 0.93,kernel
+0x0e0bd6b0,free_list_add,78,31,near 0.97,libzephyr.a(heap.c.obj)
+0x0e0bd6fe,free_list_remove_bidx,58,21,exact,libzephyr.a(heap.c.obj)
+0x0e0bd738,free_list_remove,26,8,exact,libzephyr.a(heap.c.obj)
+0x0e0bd752,alloc_chunk,110,39,near 0.97,libzephyr.a(heap.c.obj)
+0x0e0bd7c0,merge_chunks,44,17,exact,libzephyr.a(heap.c.obj)
+0x0e0bd7ec,split_chunks,52,20,exact,libzephyr.a(heap.c.obj)
+0x0e0bd820,free_chunk,98,36,exact,libzephyr.a(heap.c.obj)
+0x0e0bd882,sys_heap_free,30,12,near 0.92,libzephyr.a(heap.c.obj)
+0x0e0bd8a0,sys_heap_alloc,82,34,near 0.97,libzephyr.a(heap.c.obj)
+0x0e0bd8f8,sys_heap_aligned_alloc,208,80,near 0.99,libzephyr.a(heap.c.obj)
+0x0e0bda46,printk,26,10,exact,libzephyr.a(printk.c.obj)
+0x0e0bda60,setup_bundle_data.constprop.0,58,25,exact,libzephyr.a(bitarray.c.obj)
+0x0e0bda9a,set_region,144,57,near 0.95,libzephyr.a(bitarray.c.obj)
+0x0e0bdb2a,match_region,140,53,near 0.91,libzephyr.a(bitarray.c.obj)
+0x0e0bdcc0,sys_bitarray_alloc,164,66,near 0.95,libzephyr.a(bitarray.c.obj)
+0x0e0bdd64,sys_bitarray_free,108,46,near 0.93,libzephyr.a(bitarray.c.obj)
+0x0e0bddd0,sys_slist_find_and_remove,54,27,near 0.93,soc
+0x0e0be118,register_ept,24,11,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be138,deregister_ept,30,12,exact,libzephyr.a(ipc_icmsg.c.obj)
+0x0e0be162,alloc_tx_buffer,234,91,near 0.99,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be24c,get_tx_buffer,26,9,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be266,buffer_from_index_validate,106,40,near 0.97,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be2d0,buffer_to_index_validate,42,17,near 0.94,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be2fa,hold_rx_buffer,28,10,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be31a,send_control_message,62,22,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be358,send_release,40,17,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be380,release_rx_buffer,20,8,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be394,release_tx_blocks,78,33,near 0.97,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be3e2,release_tx_buffer,44,19,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be40e,drop_tx_buffer,20,7,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be422,received_release_data,48,19,near 0.95,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be452,send_block,72,29,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be49a,send_nocopy,66,26,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be4dc,send,78,31,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be52a,ept_bound_process,458,162,near 0.98,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be6f4,get_ept_and_rx_validate,94,40,exact,libzephyr.a(ipc_icbmsg.c.obj)
+0x0e0be752,atomic_set,16,6,exact,libzephyr.a(icmsg.c.obj)
+0x0e0be776,icmsg_close,106,44,near 0.95,libzephyr.a(icmsg.c.obj)
+0x0e0be7e0,icmsg_send,116,45,near 0.98,libzephyr.a(icmsg.c.obj)
+0x0e0be8ba,pbuf_tx_init,68,29,near 0.97,libzephyr.a(pbuf.c.obj)
+0x0e0be8fe,pbuf_rx_init,24,10,near 0.90,libzephyr.a(pbuf.c.obj)
+0x0e0bea00,pbuf_get_initial_buf,114,45,near 0.98,libzephyr.a(pbuf.c.obj)
+0x0e0bea72,pbuf_read,236,89,near 0.99,libzephyr.a(pbuf.c.obj)
+0x0e0beb5e,pbuf_handshake_read,22,9,exact,libzephyr.a(pbuf.c.obj)
+0x0e0beb74,pbuf_handshake_write,16,6,exact,libzephyr.a(pbuf.c.obj)
+0x0e0bec44,arch_irq_unlock_outlined,14,6,exact,arch
+0x0e0bec74,arm_cmse_mpu_region_get,18,6,exact,arch
+0x0e0bec86,mpu_configure_region,50,19,exact,arch
+0x0e0beccc,net_buf_alloc_with_data,38,16,near 0.94,lib
+0x0e0becf2,net_buf_frag_insert,22,11,near 0.91,lib
+0x0e0bed08,net_buf_frag_add,34,16,near 0.94,lib
+0x0e0bed2a,net_buf_frag_del,24,11,near 0.91,lib
+0x0e0bed42,sys_put_le32,18,8,exact,lib
+0x0e0bed54,net_buf_simple_init_with_data,12,6,exact,lib
+0x0e0bed60,net_buf_simple_add,12,6,exact,lib
+0x0e0bed6c,net_buf_simple_add_mem,18,8,exact,lib
+0x0e0bed7e,net_buf_simple_add_u8,16,8,exact,lib
+0x0e0bed8e,net_buf_simple_add_le16,20,10,exact,lib
+0x0e0beda2,net_buf_simple_add_le32,22,10,exact,lib
+0x0e0bedb8,net_buf_simple_remove_mem,14,7,exact,lib
+0x0e0bedc6,net_buf_simple_pull,16,8,exact,lib
+0x0e0bedd6,net_buf_simple_tailroom,16,8,exact,lib
+0x0e0bee20,dmm_heap_start_get.isra.0,18,7,exact,soc
+0x0e0bee32,dmm_heap_size_get.isra.0,16,6,exact,soc
+0x0e0bee6c,usbd_device_set_code_triple,72,30,near 0.97,subsys/usb
+0x0e0bef1e,usbd_init,96,34,near 0.97,subsys/usb
+0x0e0bef7e,usbd_enable,92,33,near 0.94,subsys/usb
+0x0e0bf024,usbd_device_get_vreq,40,19,exact,subsys/usb
+0x0e0bf0a2,usbd_get_descriptor,52,25,exact,subsys/usb
+0x0e0bf0d6,usbd_add_descriptor,282,114,near 0.99,subsys/usb
+0x0e0bf226,udc_test_mode,64,29,near 0.97,subsys/usb
+0x0e0bf266,udc_set_address,50,23,exact,subsys/usb
+0x0e0bf2a4,usbd_class_bcast_event,68,32,near 0.91,subsys/usb
+0x0e0bf2e8,usbd_ep_bm_is_set.isra.0,18,7,exact,subsys/usb
+0x0e0bf2fa,unassign_eps.constprop.0,140,50,near 0.94,subsys/usb
+0x0e0bf386,init_configuration,434,174,near 0.96,subsys/usb
+0x0e0bf538,usbd_init_configurations,92,42,near 0.95,subsys/usb
+0x0e0bf5a6,usbd_config_get,40,20,near 0.90,subsys/usb
+0x0e0bf5ce,usbd_config_get_current,36,13,exact,subsys/usb
+0x0e0bf5f2,usbd_config_exist,14,6,exact,subsys/usb
+0x0e0bf698,usbd_add_configuration,286,121,near 0.94,subsys/usb
+0x0e0bf836,usbd_class_get_by_ep,70,29,exact,subsys/usb
+0x0e0bf8aa,usbd_register_class,144,53,near 0.92,subsys/usb
+0x0e0bf93a,usbd_interface_modify,152,67,near 0.94,subsys/usb
+0x0e0bf9d2,usbd_interface_shutdown,84,37,near 0.92,subsys/usb
+0x0e0bfa26,usbd_interface_default,80,32,near 0.97,subsys/usb
+0x0e0bfa76,usbd_interface_set,120,50,near 0.96,subsys/usb
+0x0e0bfaee,usbd_ep_bm_clear,28,11,exact,subsys/usb
+0x0e0bfb0a,usbd_ep_enable,56,24,near 0.96,subsys/usb
+0x0e0bfb6e,usbd_ep_ctrl_enqueue,124,48,near 0.92,subsys/usb
+0x0e0bfbea,usbd_ep_enqueue,48,18,exact,subsys/usb
+0x0e0bfc26,usbd_ep_set_halt,40,17,near 0.94,subsys/usb
+0x0e0bfc4e,usbd_ep_clear_halt,30,12,near 0.92,subsys/usb
+0x0e0bfc6c,usbd_ep_is_halted,22,9,exact,subsys/usb
+0x0e0bfc82,usbd_msg_register_cb,44,17,near 0.94,subsys/usb
+0x0e0bfcae,usbd_msg_pub_simple,28,11,near 0.91,subsys/usb
+0x0e0bfcda,usbd_hid_get_desc,16,7,exact,subsys/usb
+0x0e0bfd10,usbd_hid_request,150,54,near 0.94,subsys/usb
+0x0e0bfda6,usbd_hid_disable,34,14,near 0.93,subsys/usb
+0x0e0bfdc8,usbd_hid_enable,64,23,near 0.91,subsys/usb
+0x0e0bfe54,hid_dev_output_handler,84,32,near 0.94,subsys/usb
+0x0e0bfea8,hid_dev_submit_report,148,52,near 0.96,subsys/usb
+0x0e0bff42,hid_device_register,12,6,exact,subsys/usb
+0x0e0bff4e,udc_pool_data_unref,24,9,exact,drivers/usb
+0x0e0bff66,udc_pool_data_alloc,46,19,near 0.95,drivers/usb
+0x0e0bff94,udc_buf_destroy,48,21,near 0.95,drivers/usb
+0x0e0bffc4,ep_check_config.constprop.0,104,40,exact,drivers/usb
+0x0e0c0044,udc_set_suspended,46,16,near 0.94,drivers/usb
+0x0e0c0072,udc_get_ep_cfg,18,7,exact,drivers/usb
+0x0e0c0096,udc_register_ep,44,17,near 0.94,drivers/usb
+0x0e0c00ca,udc_buf_get_all,46,21,near 0.90,drivers/usb
+0x0e0c0120,udc_submit_event,24,9,exact,drivers/usb
+0x0e0c0138,udc_submit_ep_event,48,18,near 0.94,drivers/usb
+0x0e0c0168,udc_ep_try_config,136,56,near 0.96,drivers/usb
+0x0e0c01f0,udc_ep_enable_internal,100,37,near 0.95,drivers/usb
+0x0e0c0254,udc_ep_enable,82,31,near 0.97,drivers/usb
+0x0e0c02a6,udc_ep_disable_internal,62,26,near 0.92,drivers/usb
+0x0e0c02e4,udc_ep_disable,56,24,near 0.96,drivers/usb
+0x0e0c031c,udc_ep_set_halt,84,36,near 0.94,drivers/usb
+0x0e0c0370,udc_ep_clear_halt,96,41,near 0.93,drivers/usb
+0x0e0c03d0,udc_ep_enqueue,80,35,near 0.91,drivers/usb
+0x0e0c0466,udc_ep_buf_free,28,13,exact,drivers/usb
+0x0e0c0482,udc_device_speed,44,21,near 0.90,drivers/usb
+0x0e0c04ae,udc_enable,82,33,near 0.91,drivers/usb
+0x0e0c0500,udc_disable,64,26,near 0.96,drivers/usb
+0x0e0c059e,udc_shutdown,78,31,near 0.94,drivers/usb
+0x0e0c05ec,udc_ctrl_submit_s_out_status,76,28,near 0.96,drivers/usb
+0x0e0c0638,udc_ctrl_submit_s_in_status,76,28,near 0.96,drivers/usb
+0x0e0c0684,udc_ctrl_submit_s_status,62,23,near 0.91,drivers/usb
+0x0e0c06d0,udc_ctrl_stage_is_data_out,14,6,exact,drivers/usb
+0x0e0c06de,udc_ctrl_stage_is_data_in,14,6,exact,drivers/usb
+0x0e0c06ec,udc_ctrl_stage_is_status_out,14,6,exact,drivers/usb
+0x0e0c06fa,udc_ctrl_stage_is_status_in,14,6,exact,drivers/usb
+0x0e0c0708,udc_ctrl_stage_is_no_data,14,6,exact,drivers/usb
+0x0e0c0716,udc_ctrl_update_stage,116,51,near 0.92,drivers/usb
+0x0e0c078a,usbhs_init_caps,22,7,exact,drivers/usb
+0x0e0c07a0,udc_dwc2_set_address,34,12,exact,drivers/usb
+0x0e0c07c2,udc_dwc2_test_mode,46,17,near 0.94,drivers/usb
+0x0e0c07f0,udc_dwc2_device_speed,20,8,exact,drivers/usb
+0x0e0c082a,udc_dwc2_irq_enable_func_0,22,8,exact,drivers/usb
+0x0e0c0844,atomic_clear,20,8,exact,drivers/usb
+0x0e0c0858,udc_dwc2_lock,28,9,exact,drivers/usb
+0x0e0c0874,dwc2_clear_control_in_nak.isra.0,24,8,exact,drivers/usb
+0x0e0c088c,dwc2_set_epint.isra.0,44,16,near 0.94,drivers/usb
+0x0e0c08b8,dwc2_flush_tx_fifo.isra.0,22,9,exact,drivers/usb
+0x0e0c0958,udc_dwc2_init,46,20,near 0.90,drivers/usb
+0x0e0c0986,udc_dwc2_unlock,18,6,exact,drivers/usb
+0x0e0c099c,udc_dwc2_host_wakeup,20,8,exact,drivers/usb
+0x0e0c09b0,k_msleep.isra.0,36,11,exact,drivers/usb
+0x0e0c09d4,atomic_set_bit,30,11,exact,drivers/usb
+0x0e0c0a8e,udc_dwc2_ep_enqueue,64,24,exact,drivers/usb
+0x0e0c0ace,dwc2_driver_preinit,550,184,near 0.99,drivers/usb
+0x0e0c0d68,dwc2_core_soft_reset,82,34,near 0.97,drivers/usb
+0x0e0c0dba,dwc2_exit_hibernation,448,146,near 0.99,drivers/usb
+0x0e0c0f7a,dwc2_handle_hibernation_exit,426,133,near 0.96,drivers/usb
+0x0e0c1976,_cache_checks.constprop.0,122,45,near 0.96,drivers
+0x0e0c1ff4,gpio_nrfx_port_get_raw,12,6,exact,drivers
+0x0e0c2000,gpio_nrfx_port_set_masked_raw,20,8,exact,drivers
+0x0e0c2028,gpio_nrfx_port_toggle_bits,20,9,exact,drivers
+0x0e0c203c,gpio_nrfx_manage_callback,82,40,near 0.93,drivers
+0x0e0c2098,vevif_task_tx_send,56,25,near 0.96,drivers
+0x0e0c20d4,bellboard_tx_send,34,15,near 0.93,drivers
+0x0e0c20fe,pinctrl_lookup_state,38,17,exact,drivers
+0x0e0c2124,nrf_gpio_pin_clock_set,38,12,exact,drivers
+0x0e0c21ec,pinctrl_apply_state.isra.0,30,13,exact,drivers
+0x0e0c22d4,counter,18,6,exact,drivers
+0x0e0c2372,nrf_gpio_reconfigure,146,55,near 0.91,nrfx
+0x0e0c2404,nrf_gpio_cfg_sense_set,30,11,exact,nrfx
+0x0e0c2422,call_handler,62,25,near 0.96,nrfx
+0x0e0c2460,__nrfy_internal_gpiote_events_process,82,32,near 0.97,nrfx
+0x0e0c262c,nrfs_backend_send,20,8,exact,nrfx
+0x0e0c26c8,do_device_init,46,22,near 0.95,kernel
+0x0e0c26fe,z_heap_alloc_helper,132,48,near 0.96,kernel
+0x0e0c27ca,create_free_list,52,22,exact,kernel
+0x0e0c2884,unpend_thread_no_timeout,26,10,exact,kernel
+0x0e0c289e,adjust_owner_prio.isra.0,16,6,exact,kernel
+0x0e0c28bc,unpend_thread_no_timeout,26,10,exact,kernel
+0x0e0c28d6,queue_insert,208,81,near 0.91,kernel
+0x0e0c29ce,k_queue_append,22,9,exact,kernel
+0x0e0c29e4,k_queue_prepend,20,8,exact,kernel
+0x0e0c2a18,flag_test_and_clear,22,8,exact,kernel
+0x0e0c2a2e,unschedule_locked,30,11,near 0.91,kernel
+0x0e0c2a5a,cancel_async_locked,102,40,near 0.93,kernel
+0x0e0c2afc,k_work_init,18,8,exact,kernel
+0x0e0c2b52,k_work_submit_to_queue,32,13,near 0.92,kernel
+0x0e0c2bda,k_is_in_isr,12,6,exact,kernel
+0x0e0c2bec,sys_dlist_remove,16,6,exact,kernel
+0x0e0c2bfc,unpend_thread_no_timeout,20,8,exact,kernel
+0x0e0c2c10,add_to_waitq_locked,80,34,near 0.97,kernel
+0x0e0c2d2a,z_unpend_all,38,17,exact,kernel
+0x0e0c2d50,z_impl_k_usleep,26,10,exact,kernel
+0x0e0c2db0,z_sched_waitq_walk,68,30,near 0.97,kernel
+0x0e0c2df4,next_timeout,46,17,near 0.94,kernel
+0x0e0c2e7e,sys_timepoint_calc,72,27,exact,kernel
+0x0e0c2ec6,sys_timepoint_timeout,66,26,exact,kernel
+0x0e0c2f08,k_timer_init,24,8,exact,kernel
+0x0e0c2f58,k_event_wait_internal,130,50,near 0.96,kernel
+0x0e0c2fda,event_walk_op,48,21,exact,kernel
+0x0e0c3034,z_alloc_helper,48,20,near 0.90,kernel
