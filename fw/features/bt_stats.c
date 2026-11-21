@@ -5,8 +5,10 @@
      [10] the sensor driver's reads enabled (0x2300BD2D)   [11] its request pending (0x2300BD2C)   [12] a read in flight (0x2300A8F4)
      [13] the sensor's OBS copy (0x2300BD22; healthy when & 0xF7 == 0xB7)
      [14] anti-slam: window | real lift << 1   [15] left | right state << 1 | the service armed << 2 | a channel lost << 3
-     [16] the contacts now (bit 0 L NC, 1 L NO, 2 R NC, 3 R NO; 1 = open)   [17] the transport (0x2300AE83: 1 wireless)
-     [18] the button GPIOTE interrupt enabled in the NVIC (IRQ 105) | pending << 1   [19] 0
+     [16] the contacts now (bit 0 L NC, 1 L NO, 2 R NC, 3 R NO; 1 = open)
+     [17] the mask the radio last accepted (0x2300B20A: what the receiver, so the PC, has)
+     [18] the button GPIOTE interrupt enabled in the NVIC (IRQ 105) | pending << 1 | wireless (0x2300AE83 == 1) << 2
+     [19] stock's pressed mask (0x23009D40: what the PC should see); [17] != [19] while wireless = a button message the radio dropped
    Both counters are cleared by the readout. Anything else: -1 (not ours). Command path only. */
 #include <stdint.h>
 
@@ -31,9 +33,10 @@ __attribute__((used)) int bt_stats_get(uint8_t *pkt)
     d[7] = (uint8_t)((R8(BTS_BT) & 1) | (R8(BTS_BT + 1) & 1) << 1 | (f & 1) << 2 | ((f >> 6) & 1) << 3);
     uint32_t p0 = R32(BTS_P0IN), p2 = R32(BTS_P2IN);
     d[8] = (uint8_t)(((p0 >> BTS_NC0) & 1) | ((p0 >> BTS_NO0) & 1) << 1 | ((p2 >> BTS_NC1) & 1) << 2 | ((p2 >> BTS_NO1) & 1) << 3);
-    d[9] = R8(0x2300AE83);
-    d[10] = (uint8_t)(((R32(0xE000E100 + 4 * (105 / 32)) >> (105 % 32)) & 1) | ((R32(0xE000E200 + 4 * (105 / 32)) >> (105 % 32)) & 1) << 1);
-    d[11] = 0;
+    d[9] = R8(0x2300B20A);                              /* the mask the radio last accepted (what the receiver, so the PC, has) */
+    d[10] = (uint8_t)(((R32(0xE000E100 + 4 * (105 / 32)) >> (105 % 32)) & 1) | ((R32(0xE000E200 + 4 * (105 / 32)) >> (105 % 32)) & 1) << 1
+                      | (R8(0x2300AE83) == 1) << 2);
+    d[11] = (uint8_t)(R32(0x23009D40) & 0x1F);           /* stock's pressed mask (what the PC should see) */
     pkt[6] = 'B';
     return 16;
 }

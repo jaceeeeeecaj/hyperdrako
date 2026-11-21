@@ -136,7 +136,8 @@ def hangstat_read(m):
             b = bytes(n[8:20])
             return {"spi_ends": b[0], "btn_irqs": b[1], "reads_on": b[2], "pending": b[3], "in_flight": b[4], "obs": b[5],
                     "window": b[6] & 1, "real_lift": b[6] >> 1 & 1, "left": b[7] & 1, "right": b[7] >> 1 & 1, "armed": b[7] >> 2 & 1,
-                    "lost": b[7] >> 3 & 1, "contacts": b[8], "transport": b[9], "irq105_en": b[10] & 1, "irq105_pend": b[10] >> 1 & 1}
+                    "lost": b[7] >> 3 & 1, "contacts": b[8], "sent": b[9], "irq105_en": b[10] & 1, "irq105_pend": b[10] >> 1 & 1,
+                    "transport": 1 if b[10] >> 2 & 1 else 0, "pressed": b[11]}
         if n[3] == 1:
             return None
     return None
@@ -150,7 +151,9 @@ def hangstat_text(h, secs):
            f"OBS {h['obs']:#04x} ({'healthy' if obs_ok else 'NOT healthy'})",
            f"  anti-slam: window {'OPEN' if h['window'] else 'closed'}, real lift {'yes' if h['real_lift'] else 'no'}; buttons: left {'down' if h['left'] else 'up'}, "
            f"right {'down' if h['right'] else 'up'}, armed {h['armed']}, channel lost {h['lost']}, contacts {h['contacts']:#x}",
-           f"  transport {'wireless' if h['transport'] == 1 else 'wired' if h['transport'] == 0 else h['transport']}; button IRQ 105 enabled {h['irq105_en']}, pending {h['irq105_pend']}"]
+           f"  transport {'wireless' if h['transport'] == 1 else 'wired'}; button IRQ 105 enabled {h['irq105_en']}, pending {h['irq105_pend']}",
+           f"  button masks: stock's pressed {h['pressed']:#04x}, last accepted by the radio {h['sent']:#04x}"
+           + ("  <- DIFFERENT: a button message was dropped on the way to the receiver (the PC keeps the old state)" if h["transport"] == 1 and h["pressed"] != h["sent"] else "")]
     if h["spi_ends"] == 0:
         out.append("  -> no reads finish: " + ("the driver has its reads disabled (its recovery did not finish)" if not h["reads_on"]
                                                  else "a read is stuck in flight" if h["in_flight"] else "the read timer does not fire"))
