@@ -600,7 +600,8 @@
       "buttons.right": "safe (default) | fast: as buttons.left",
       "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
       "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
-      "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)"
+      "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)",
+      "buttons.stats": "on | off (default off): the hang readout (`ko1 cfg hangstat`): reads finishing and button interrupts since the last readout, the sensor driver's state, the anti-slam window"
      },
      "settings": [],
      "commands": [],

@@ -3632,7 +3632,8 @@ def scmd_clients(on, opts=None):
     return cl + [(p, m, "C:" + f) for p, m, f, _ in cc] if SCMD_DISPATCH and (len(cl) >= 2 or cc) else []
 
 
-C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c"}
+C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c", "bt_stats_get": "features/bt_stats.c"}
+BT_DIAG_OFF = 84                                         # buttons.stats=on: the hang readout's two u8 counters (STATS + 84..85; motion-edge's otherwise)
 
 
 def ew_stats_defines(on=(), ck_own=()):
@@ -3645,6 +3646,9 @@ def ew_stats_defines(on=(), ck_own=()):
         d.update(EW_CK=sp.STATS + CK_STATS_OFF, EW_CKS=CKB + sp.CK_S, EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
     if "buttons" in set(on):
+        P_ = sp.CK_PINS
+        d.update(BTS_DIAG=sp.STATS + BT_DIAG_OFF, BTS_BT=sp.STATS + BT_OFF, BTS_ASH=AS_HOLD, BTS_ASR=AS_REAL, BTS_P0IN=P_[0][0] + 0xC,
+                 BTS_P2IN=P_[1][0] + 0xC, BTS_NC0=P_[0][1], BTS_NO0=P_[0][2], BTS_NC1=P_[1][1], BTS_NO1=P_[1][2])
         d.update(EW_BT=sp.STATS + BT_OFF, EW_BTS=sp.STATS + CK_STATS_OFF, EW_ASH=AS_HOLD, EW_ASR=AS_REAL,
                  EW_P0IN=sp.CK_PINS[0][0] + 0xC, EW_P2IN=sp.CK_PINS[1][0] + 0xC,
                  EW_NC0=sp.CK_PINS[0][1], EW_NO0=sp.CK_PINS[0][2], EW_NC1=sp.CK_PINS[1][1], EW_NO1=sp.CK_PINS[1][2])
@@ -3657,7 +3661,16 @@ def scmd_c_clients(on, opts):
     out = []
     if "eager-wake" in set(on) and ew_stats_on(opts):
         out.append((40, "eager-wake", "ew_stats_get", "features/ew_stats.c"))
+    if "buttons" in set(on) and bt_stats_on(opts):
+        out.append((41, "buttons", "bt_stats_get", "features/bt_stats.c"))
     return out
+
+
+def bt_stats_on(opts):
+    v = (opts or {}).get("buttons.stats", "off")
+    if v not in ("on", "off"):
+        raise ValueError("buttons.stats: on | off")
+    return v == "on"
 
 
 def ew_stats_on(opts):
@@ -4186,6 +4199,23 @@ def bt_check(ctx, img, F):
     if [x for x in sends if not x[2].startswith("stock")]:
         F(f"buttons: button messages of its own: {sends}")
         return n
+    if bt_stats_on(ctx.opts):                              # the hang readout through the GET 0x96 site (S-CMD): the counters, then cleared
+        e = pp.Emu(img)
+        PKT = 0x23020000
+        e.uc.mem_write(sp.STATS + BT_DIAG_OFF, bytes([37, 255]))
+        e.uc.mem_write(0x2300BD2D, b"\x00")
+        e.uc.mem_write(0x2300BD22, b"\xb7")
+        e.uc.mem_write(PKT, bytes([0, 0, 0, 14, 1, 0x96, 0, 8]) + bytes(56))
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.reg_write(C.UC_ARM_REG_PC, uc.reg_read(C.UC_ARM_REG_LR)), begin=sp.SQUAL_POST, end=sp.SQUAL_POST)
+        e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
+        e.run(pp.GET_SITE, {"r4": PKT}, limit=20000)
+        got = bytes(e.uc.mem_read(PKT + 6, 8))
+        n += 1
+        if e.uc.reg_read(C.UC_ARM_REG_R3) != 16 or got[:6] != bytes([0x42, 8, 37, 255, 0, 0]) or got[7] != 0xB7 or \
+                bytes(e.uc.mem_read(sp.STATS + BT_DIAG_OFF, 2)) != b"\x00\x00" or e.faults:
+            F(f"buttons.stats: the hang readout replied r3 {e.uc.reg_read(C.UC_ARM_REG_R3)} {got.hex()}, counters after "
+              f"{bytes(e.uc.mem_read(sp.STATS + BT_DIAG_OFF, 2)).hex()} {e.faults[:1]} (want 16, 42 08 25 ff 00 00 .. b7, counters cleared)")
+            return n
     # an SPI end while the sensor driver does not read (start-up scripts, recovery): nothing at all, not even the arming
     e = pp.Emu(img)
     e.uc.mem_write(0x2300BD2D, b"\x00")
@@ -4252,7 +4282,9 @@ class Buttons(Module):
                "buttons.right": "safe (default) | fast: as buttons.left",
                "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
                "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
-               "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)"}
+               "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)",
+               "buttons.stats": "on | off (default off): the hang readout (`ko1 cfg hangstat`): reads finishing and button interrupts since the last "
+                                "readout, the sensor driver's state, the anti-slam window; answers while the mouse is stuck (over the cable)"}
     mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noready", "noedge", "drop", "purge")
 
     def modes(self, ctx):
@@ -4295,7 +4327,8 @@ class Buttons(Module):
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
                  BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US0=self.fast_us(ctx, 0), BT_FAST_US1=self.fast_us(ctx, 1),
-                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D)
+                 BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US, BT_READS_ON=0x2300BD2D,
+                 BT_DIAG=(sp.STATS + BT_DIAG_OFF) if bt_stats_on(ctx.opts) else 0)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
         return defs
@@ -4373,7 +4406,7 @@ def _ram_decl(ctx):
         "clicklog": [(0, 82)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
-        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
+        "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_DIAG_OFF, BT_DIAG_OFF + 2)] if bt_stats_on(ctx.opts) else []) + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
         "click-core": [(93, 96), (96, 103), (WPIN_IDX - sp.STATS, WPIN_IDX - sp.STATS + 1)]
                       + ([(CK_STATS_OFF, CK_STATS_OFF + 8), (CK_SPY_OFF, CK_SPY_OFF + 4)] if "eager-wake" in on and ew_stats_on(ctx.opts) else [])
                       + ([(CK_RCNT_OFF, CK_RCNT_OFF + 2)] if _impl(ctx, "click-core") == "c" and ck_deliver(ctx) and ck_refresh(ctx) else []),
@@ -4445,7 +4478,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -4619,7 +4652,7 @@ AS_BTN_GATE = {"read timer interrupt": 40}
 AS_BTN_PERIPH = {"read timer interrupt": 6}             # anti-slam with buttons: the window test (two RAM bytes) at a press only
 BTN_GATE = {"SPI end interrupt": 200, "sample to queue (thread hop)": 200}         # steady (armed, channels linked), after the read's decode and send: one sample of both buttons (three port
                                                    # reads), the single-contact buttons, one PIN_CNF healed, one channel's CONFIG checked
-BTN_ARM_GATE = {"SPI end interrupt": 900, "sample to queue (thread hop)": 900}      # the first SPI end (once per boot): arming adds one pass over the 8 CONFIGs and the channels taken
+BTN_ARM_GATE = {"SPI end interrupt": 950, "sample to queue (thread hop)": 950}      # the first SPI end (once per boot): arming adds one pass over the 8 CONFIGs and the channels taken
 CLICK_GATE = {"read timer interrupt": 140, "button edge: left press": 80}   # (+~32 per tick: own_pin checks 4 PIN_CNF words; the owned edge re-arms its channel itself instead of the engine)
 ME_GATE = {"sample to queue (thread hop)": 3, "SPI end interrupt": 3}           # motion-edge, mode off: the mode test at the top of WEWI
 EW_GATE = {"sample to queue (thread hop)": 12, "SPI end interrupt": 12}         # eager-wake: the idle count in the direct path; every other ledger row +0 (the vector wrapper is counted in its own check)

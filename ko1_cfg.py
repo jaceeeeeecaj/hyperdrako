@@ -127,6 +127,38 @@ def eagerstat_stats(m):
     return d
 
 
+def hangstat_read(m):
+    """buttons.stats=on (GET 0x96 length 14, page 8, reply 'B'): the hang readout's 12 bytes decoded, or None. Clears its counters."""
+    m._xtag = 0
+    for _ in range(6):
+        n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 8))
+        if n[3] == 16 and n[6] == 0x42 and n[7] == 8:
+            b = bytes(n[8:20])
+            return {"spi_ends": b[0], "btn_irqs": b[1], "reads_on": b[2], "pending": b[3], "in_flight": b[4], "obs": b[5],
+                    "window": b[6] & 1, "real_lift": b[6] >> 1 & 1, "left": b[7] & 1, "right": b[7] >> 1 & 1, "armed": b[7] >> 2 & 1,
+                    "lost": b[7] >> 3 & 1, "contacts": b[8], "transport": b[9], "irq105_en": b[10] & 1, "irq105_pend": b[10] >> 1 & 1}
+        if n[3] == 1:
+            return None
+    return None
+
+
+def hangstat_text(h, secs):
+    sat = lambda v: f"{v}{'+' if v == 255 else ''}"
+    obs_ok = (h["obs"] & 0xF7) == 0xB7
+    out = [f"  over {secs:g} s: SPI ends (reads finishing) {sat(h['spi_ends'])}, button interrupts {sat(h['btn_irqs'])}",
+           f"  sensor driver: reads {'ENABLED' if h['reads_on'] else 'DISABLED'}, request pending {h['pending']}, read in flight {h['in_flight']}, "
+           f"OBS {h['obs']:#04x} ({'healthy' if obs_ok else 'NOT healthy'})",
+           f"  anti-slam: window {'OPEN' if h['window'] else 'closed'}, real lift {'yes' if h['real_lift'] else 'no'}; buttons: left {'down' if h['left'] else 'up'}, "
+           f"right {'down' if h['right'] else 'up'}, armed {h['armed']}, channel lost {h['lost']}, contacts {h['contacts']:#x}",
+           f"  transport {'wireless' if h['transport'] == 1 else 'wired' if h['transport'] == 0 else h['transport']}; button IRQ 105 enabled {h['irq105_en']}, pending {h['irq105_pend']}"]
+    if h["spi_ends"] == 0:
+        out.append("  -> no reads finish: " + ("the driver has its reads disabled (its recovery did not finish)" if not h["reads_on"]
+                                                 else "a read is stuck in flight" if h["in_flight"] else "the read timer does not fire"))
+    if h["btn_irqs"] == 255:
+        out.append("  -> the button interrupt runs constantly (255+ in the window): if you are not clicking, an event nobody clears")
+    return out
+
+
 def btnstat_decode(b):
     """eager-wake.stats page 4 (buttons): counters (u8, saturating), state, the slam window, the contacts now."""
     con = b[11]
@@ -3769,6 +3801,9 @@ def build_parser():
                                            "handled, eager reads requested / run / bursts / decodes (stats build); --seconds N: what changed over N seconds "
                                            "(hold still, then move, a few times)")
     ewp.add_argument("--seconds", type=float, default=0)
+    hsp = sub.add_parser("hangstat", help="the hang readout (mouse build with buttons.stats=on): reads finishing and button interrupts since the "
+                                          "last readout, the sensor driver's state, the anti-slam window; run it while the mouse is stuck (over the cable)")
+    hsp.add_argument("--seconds", type=float, default=1.0, help="the window the counters cover (default 1 s)")
     crp = sub.add_parser("crash", help="the last crash record (mouse build with `crashlog`): reason, faulting PC / LR, fault registers, crash count; --clear erases it")
     crp.add_argument("--clear", action="store_true")
     crp.add_argument("--test", action="store_true", help="trigger a deliberate fault (undefined instruction): the mouse must reset by itself and leave a record")
@@ -4214,6 +4249,12 @@ def main(argv=None):
             if a.raw:
                 save_json(a.raw, run)
                 print(f"saved {a.raw}")
+        elif a.cmd == "hangstat":
+            if hangstat_read(m) is None:
+                raise CfgError("no reply from the hang readout: the mouse build needs buttons.stats=on")
+            time.sleep(max(0.05, a.seconds))
+            for line in hangstat_text(hangstat_read(m), a.seconds):
+                print(line)
         elif a.cmd == "eagerstat" and eagerstat_stats(m) is not None:
             d0 = eagerstat_stats(m)
             for line in eagerstat_text(d0):

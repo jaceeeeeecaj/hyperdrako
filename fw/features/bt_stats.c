@@ -1,0 +1,39 @@
+/* bt_stats.c -- buttons.stats=on: the hang readout, a C client of S-CMD (GET 0x96, request length 14, [7] = 8; reply length 16, [6] = 'B').
+   Answers while the rest of the mouse is stuck, as long as the command path runs (over the cable, or the receiver if the link is up).
+     [8]  SPI-end interrupts since the last readout (u8, saturating; the button service counts them at the SPI end's exit): 0 = no reads finish
+     [9]  button GPIOTE interrupts since the last readout (u8, saturating): 255 with no clicking = an interrupt that never stops
+     [10] the sensor driver's reads enabled (0x2300BD2D)   [11] its request pending (0x2300BD2C)   [12] a read in flight (0x2300A8F4)
+     [13] the sensor's OBS copy (0x2300BD22; healthy when & 0xF7 == 0xB7)
+     [14] anti-slam: window | real lift << 1   [15] left | right state << 1 | the service armed << 2 | a channel lost << 3
+     [16] the contacts now (bit 0 L NC, 1 L NO, 2 R NC, 3 R NO; 1 = open)   [17] the transport (0x2300AE83: 1 wireless)
+     [18] the button GPIOTE interrupt enabled in the NVIC (IRQ 105) | pending << 1   [19] 0
+   Both counters are cleared by the readout. Anything else: -1 (not ours). Command path only. */
+#include <stdint.h>
+
+#define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
+#define R8(a)  (*(volatile uint8_t *)(uintptr_t)(a))
+
+__attribute__((used)) int bt_stats_get(uint8_t *pkt)
+{
+    if (pkt[3] != 14 || pkt[7] != 8)
+        return -1;
+    uint8_t *d = pkt + 8;
+    d[0] = R8(BTS_DIAG);
+    d[1] = R8(BTS_DIAG + 1);
+    R8(BTS_DIAG) = 0;
+    R8(BTS_DIAG + 1) = 0;
+    d[2] = R8(0x2300BD2D);
+    d[3] = R8(0x2300BD2C);
+    d[4] = R8(0x2300A8F4);
+    d[5] = R8(0x2300BD22);
+    d[6] = (uint8_t)((R8(BTS_ASH) & 1) | (R8(BTS_ASR) & 1) << 1);
+    uint32_t f = R8(BTS_BT + 3);
+    d[7] = (uint8_t)((R8(BTS_BT) & 1) | (R8(BTS_BT + 1) & 1) << 1 | (f & 1) << 2 | ((f >> 6) & 1) << 3);
+    uint32_t p0 = R32(BTS_P0IN), p2 = R32(BTS_P2IN);
+    d[8] = (uint8_t)(((p0 >> BTS_NC0) & 1) | ((p0 >> BTS_NO0) & 1) << 1 | ((p2 >> BTS_NC1) & 1) << 2 | ((p2 >> BTS_NO1) & 1) << 3);
+    d[9] = R8(0x2300AE83);
+    d[10] = (uint8_t)(((R32(0xE000E100 + 4 * (105 / 32)) >> (105 % 32)) & 1) | ((R32(0xE000E200 + 4 * (105 / 32)) >> (105 % 32)) & 1) << 1);
+    d[11] = 0;
+    pkt[6] = 'B';
+    return 16;
+}

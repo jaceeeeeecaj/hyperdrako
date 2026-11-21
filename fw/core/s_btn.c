@@ -67,6 +67,17 @@ static inline void cnt(uint32_t o)
 #endif
 }
 
+static inline void diag(uint32_t o)    /* buttons.stats=on: the hang readout's counters (u8, saturating; bt_stats.c clears them) */
+{
+#if BT_DIAG
+    uint32_t v = R8(BT_DIAG + o);
+    if (v != 0xFF)
+        R8(BT_DIAG + o) = (uint8_t)(v + 1);
+#else
+    (void)o;
+#endif
+}
+
 /* ------------------------------------------------------------------ the report */
 static inline uintptr_t entry(uint32_t idx)          /* idx = the button index (2 left, 3 right, 4..6) */
 {
@@ -410,6 +421,7 @@ static __attribute__((noinline)) void arm(void)
 /* software ISR entry 105 (GPIOTE130), first client: our channels' events -> a sample; then the next client, registers and lr as entered */
 __attribute__((used)) void bt_isr(void)
 {
+    diag(1);
     if (!(B(FLAGS) & F_ARMED))
         arm();
     uint32_t any = 0;
@@ -468,6 +480,7 @@ __attribute__((used)) void bt_timer(void *arg)
    its level with --irq-level 4: reads near the frame build left in the other slot, 3 % of reports off the 4 kHz grid.) */
 __attribute__((used)) void bt_tick(void)
 {
+    diag(0);
 #ifndef MUT_NOREADY
     if (!R8(BT_READS_ON))               /* the SPI bus also runs the sensor's start-up / recovery scripts: nothing until the driver reads */
         [[clang::musttail]] return stock_isr_pm();
