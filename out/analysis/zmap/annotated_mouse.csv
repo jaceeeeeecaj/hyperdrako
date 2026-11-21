@@ -1,25 +1,22 @@
 addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e0677a0,8,__aeabi_frsub,?,,0,
-0x0e0677a8,4,__subsf3,?,,0,
-0x0e0677ac,352,__aeabi_fadd,?,,0,
-0x0e06790c,8,__aeabi_ui2f,?,,0,
-0x0e067914,28,__aeabi_i2f,?,,0,
+0x0e0677a8,392,__subsf3,?,,0,
 0x0e067930,16,__floatundisf,?,,0,
 0x0e067940,124,__floatdisf,?,,0,
 0x0e0679bc,360,__mulsf3,?,,0,
 0x0e067b24,312,__divsf3,?,,0,
-0x0e067c5c,8,__gtsf2,?,,0,
-0x0e067c64,8,__lesf2,?,,0,
-0x0e067c6c,96,__nesf2,?,,0,
+0x0e067c5c,16,__gtsf2,?,,0,
+0x0e067c6c,96,,vendor?,,0,
 0x0e067ccc,8,__aeabi_cfrcmple,?,,0,
 0x0e067cd4,16,__aeabi_cfcmple,?,,0,
 0x0e067ce4,20,__aeabi_fcmpeq,?,,0,
 0x0e067cf8,20,__aeabi_fcmpgt,?,,0,
 0x0e067d0c,20,__aeabi_dcmple,?,,0,
 0x0e067d20,20,__aeabi_fcmpge,?,,0,
-0x0e067d34,84,__aeabi_dcmplt,?,,0,
+0x0e067d34,20,__aeabi_dcmplt,?,,0,
+0x0e067d48,64,__fixunssfsi,libgcc,,0,
 0x0e067d88,52,,vendor?,plan/01-click-path.md,1,"plan/01-click-path.md:41: User report: with Speed Click off, clicks do not work; with it on they do. Stock firmware has it off and clicks work, so this is specific to our builds. What the stock code shows (RAM code read at its RAM addresses; the "
-0x0e067dbc,20,,vendor?,,0,
+0x0e067dbc,20,strcmp,picolibc,,0,
 0x0e067dd0,672,__udivmoddi4,?,,0,
 0x0e068070,212,,vendor?,out/analysis/battery_path.md,2,"out/analysis/battery_path.md:17: | Change path | `0x0E068462..0x0E0684C2`: publish, then `0x0E06E608(3)` (report 3 = battery) if `0x2300A974 == 1` (set by `0x0E06811C` when the host/dongle asks for battery reports), dirty flag `0x2300AACE` = 1 |"
 0x0e068144,72,,vendor?,out/analysis/battery_path.md;out/analysis/sensor_phase.md,2,out/analysis/battery_path.md:11: | ADC read | `0x0E06818C` (driver call); completion callback `0x0E068154` counts the sample and gives the semaphore |
@@ -535,7 +532,7 @@ addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e07cd4c,48,,vendor?,,0,
 0x0e07cd7c,160,,vendor?,,0,
 0x0e07ce1c,1040,,vendor?,README_e2e_polling.md;README_lod.md;README_performance_ce_hyper_modes_analysis.md;out/analysis/mouse_flow.md;out/analysis/selection_logic.md;plan/07-mouse-software-path.md;plan/18-sensor-paced-handoff.md,36,"README_e2e_polling.md:135: (`0x0E07CE1C`), which re-applies DPI, LOD, the other settings and the perf mode. With CE on that includes"
-0x0e07d22c,1206,,vendor?,,0,
+0x0e07d22c,1206,__l_vfprintf,picolibc,,0,
 0x0e07d6e2,6,,vendor?,plan/01-click-path.md,1,"plan/01-click-path.md:41: User report: with Speed Click off, clicks do not work; with it on they do. Stock firmware has it off and clicks work, so this is specific to our builds. What the stock code shows (RAM code read at its RAM addresses; the "
 0x0e07d6e8,26,,vendor?,,0,
 0x0e07d702,20,,vendor?,,0,
@@ -924,12 +921,12 @@ addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e084324,808,,vendor?,README_click.md;out/analysis/selection_logic.md;plan/08-code-space-and-safety.md,5,"README_click.md:86: * **CE mode is removed.** Its sensor script (`0x0E083F4E..0x0E084324`, 982 bytes, called only from the mode dispatch) is a third spare"
 0x0e08464c,812,,vendor?,out/analysis/selection_logic.md;plan/08-code-space-and-safety.md,3,out/analysis/selection_logic.md:30: | `copy1` | `0x0E084324-0x0E08464C` | 84 | `0x03` (12k) | `0x004F` = 4000 DPI | `0x05` |
 0x0e084978,812,,vendor?,out/analysis/selection_logic.md;plan/08-code-space-and-safety.md,3,out/analysis/selection_logic.md:31: | `copy2` | `0x0E08464C-0x0E084978` | 84 | `0x03` (12k) | `0x004F` = 4000 DPI | `0x05` |
-0x0e084ca4,26,,vendor?,out/analysis/selection_logic.md;plan/08-code-space-and-safety.md,2,out/analysis/selection_logic.md:32: | `copy3` | `0x0E084978-0x0E084CA4` | 84 | `0x03` (12k) | `0x004F` = 4000 DPI | `0x05` |
-0x0e084cbe,52,,vendor?,,0,
-0x0e084cf2,16,,vendor?,,0,
-0x0e084d02,32,,vendor?,,0,
-0x0e084d22,24,,vendor?,,0,
-0x0e084d3a,174,,vendor?,,0,
+0x0e084ca4,26,memcpy,picolibc,out/analysis/selection_logic.md;plan/08-code-space-and-safety.md,2,out/analysis/selection_logic.md:32: | `copy3` | `0x0E084978-0x0E084CA4` | 84 | `0x03` (12k) | `0x004F` = 4000 DPI | `0x05` |
+0x0e084cbe,52,memmove,picolibc,,0,
+0x0e084cf2,16,memset,picolibc,,0,
+0x0e084d02,32,memcmp,picolibc,,0,
+0x0e084d22,24,strnlen,picolibc,,0,
+0x0e084d3a,174,__ultoa_invert,picolibc,,0,
 0x0e084de8,12,,vendor?,,0,
 0x0e084df4,80,,vendor?,,0,
 0x0e084e44,84,,vendor?,,0,

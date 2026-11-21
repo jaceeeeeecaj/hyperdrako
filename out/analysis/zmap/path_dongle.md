@@ -8,7 +8,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 | function | instr | name | note |
 |---|---|---|---|
 | 0x0e0c541c | 213 | vendor | README_e2e_polling.md:72 |
-| 0x0e0c3076 | 68 | vendor |  |
+| 0x0e0c3076 | 68 | memcpy |  |
 | 0x0e0c52e0 | 19 | vendor | out/analysis/abs_position.md:92 |
 | 0x0e0c6308 | 5 | vendor | out/analysis/usb_submit_phase_background.md:405 |
 | 0x0e0c634c | 2 | vendor | out/analysis/usb_submit_phase_background.md:330 |
@@ -20,7 +20,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 | function | instr | name | note |
 |---|---|---|---|
 | 0x0e0c541c | 213 | vendor | README_e2e_polling.md:72 |
-| 0x0e0c3076 | 68 | vendor |  |
+| 0x0e0c3076 | 68 | memcpy |  |
 | 0x0e0c52e0 | 19 | vendor | out/analysis/abs_position.md:92 |
 | 0x0e0b4ab0 | 10 | vendor |  |
 | 0x0e0c6308 | 5 | vendor | out/analysis/usb_submit_phase_background.md:405 |
@@ -54,7 +54,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 |---|---|---|---|
 | 0x0e0c49a4 | 48 | vendor | README_latency.md:25 |
 | 0x0e0b4d2c | 47 | vendor |  |
-| 0x0e0c3076 | 34 | vendor |  |
+| 0x0e0c3076 | 34 | memcpy |  |
 | 0x0e0c53e4 | 17 | vendor | README_e2e_polling.md:68 |
 | 0x0e0bd636 | 2 | vendor |  |
 | 0x0e0c63c4 | 1 | vendor |  |
@@ -67,7 +67,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 |---|---|---|---|
 | 0x0e0c49a4 | 48 | vendor | README_latency.md:25 |
 | 0x0e0b4d2c | 47 | vendor |  |
-| 0x0e0c3076 | 34 | vendor |  |
+| 0x0e0c3076 | 34 | memcpy |  |
 | 0x0e0c53e4 | 17 | vendor | README_e2e_polling.md:68 |
 | 0x0e0bd636 | 2 | vendor |  |
 | 0x0e0c63c4 | 1 | vendor |  |

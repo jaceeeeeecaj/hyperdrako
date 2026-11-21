@@ -57,7 +57,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 | function | instr | name | note |
 |---|---|---|---|
 | 0x0e088b6c | 134 | vendor | README_latency.md:22 |
-| 0x0e084ca4 | 76 | vendor | out/analysis/selection_logic.md:32 |
+| 0x0e084ca4 | 76 | memcpy | out/analysis/selection_logic.md:32 |
 | 0x0e088a20 | 65 | vendor | README_e2e_polling.md:32 |
 | 0x0e0893e8 | 19 | vendor | out/analysis/eager_wake.md:30 |
 | 0x0e089328 | 3 | vendor | README_e2e_polling.md:30 |
@@ -77,7 +77,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 | function | instr | name | note |
 |---|---|---|---|
 | 0x0e088b6c | 83 | vendor | README_latency.md:22 |
-| 0x0e084ca4 | 38 | vendor | out/analysis/selection_logic.md:32 |
+| 0x0e084ca4 | 38 | memcpy | out/analysis/selection_logic.md:32 |
 | 0x0e087b04 | 8 | vendor | out/analysis/abs_position.md:107 |
 | 0x0e089524 | 1 | vendor |  |
 

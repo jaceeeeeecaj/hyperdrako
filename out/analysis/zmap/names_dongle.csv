@@ -1,4 +1,7 @@
 stock_addr,name,size,insns,match,source
+0x0e0b17d4,strcmp,20,8,exact,picolibc
+0x0e0b17e8,strcpy,16,6,exact,picolibc
+0x0e0b17f8,strlen,16,7,exact,picolibc
 0x0e0b1808,__udivmoddi4,668,242,near 0.98,?
 0x0e0b2288,sys_arch_reboot,36,14,exact,arch
 0x0e0b513c,control_bound,36,13,near 0.92,libzephyr.a(ipc_icbmsg.c.obj)
@@ -122,6 +125,7 @@ stock_addr,name,size,insns,match,source
 0x0e0bcbf0,z_add_timeout,292,104,near 0.94,kernel
 0x0e0bcdd0,z_timer_expiration_handler,272,103,anchored 0.78,kernel
 0x0e0bcee0,z_impl_k_timer_start,116,44,near 0.93,kernel
+0x0e0bd050,__l_vfprintf,1204,474,near 0.98,picolibc
 0x0e0bd6b0,free_list_add,78,31,near 0.97,libzephyr.a(heap.c.obj)
 0x0e0bd6fe,free_list_remove_bidx,58,21,exact,libzephyr.a(heap.c.obj)
 0x0e0bd738,free_list_remove,26,8,exact,libzephyr.a(heap.c.obj)
@@ -369,3 +373,8 @@ stock_addr,name,size,insns,match,source
 0x0e0c2f58,k_event_wait_internal,130,50,near 0.96,kernel
 0x0e0c2fda,event_walk_op,48,21,exact,kernel
 0x0e0c3034,z_alloc_helper,48,20,near 0.90,kernel
+0x0e0c3076,memcpy,26,11,exact,picolibc
+0x0e0c3090,memset,16,7,exact,picolibc
+0x0e0c30a0,memcmp,32,15,exact,picolibc
+0x0e0c30e4,strnlen,24,12,exact,picolibc
+0x0e0c30fc,__ultoa_invert,172,63,exact,picolibc

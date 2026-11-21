@@ -1,8 +1,8 @@
 addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e0b17a0,52,,vendor?,,0,
-0x0e0b17d4,20,,vendor?,,0,
-0x0e0b17e8,16,,vendor?,,0,
-0x0e0b17f8,16,,vendor?,,0,
+0x0e0b17d4,20,strcmp,picolibc,,0,
+0x0e0b17e8,16,strcpy,picolibc,,0,
+0x0e0b17f8,16,strlen,picolibc,,0,
 0x0e0b1808,668,__udivmoddi4,?,,0,
 0x0e0b1aa4,572,,vendor?,out/analysis/dongle_flow.md,2,"out/analysis/dongle_flow.md:61: * The thread `usbd_app` (entry `0x0E0B1AEC`) only blocks on a semaphore (`0x23004094`) in a loop: it is not the context of those callbacks. The callbacks run in the thread `usbd` (see ""USB event path"" below)."
 0x0e0b1ce0,92,,vendor?,,0,
@@ -299,7 +299,7 @@ addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e0bcffc,12,,vendor?,,0,
 0x0e0bd008,16,,vendor?,,0,
 0x0e0bd018,56,,vendor?,,0,
-0x0e0bd050,1206,,vendor?,,0,
+0x0e0bd050,1206,__l_vfprintf,picolibc,,0,
 0x0e0bd506,8,,vendor?,,0,
 0x0e0bd50e,16,,vendor?,out/analysis/dongle_flow.md,1,"out/analysis/dongle_flow.md:54: * `0x0E0C4554` pops ring queue 2 of the array at `0x23005DDC`, copies the next 8-byte report to `0x23005DC8` and submits it with `0x0E0C49A4`, which writes it through the HID device API (`0x0E0C63D4` -> `0x0E0BFF3C`, a d"
 0x0e0bd51e,4,,vendor?,,0,
@@ -661,12 +661,12 @@ addr,size,zephyr_name,source,notes,mentions,first_mention
 0x0e0c302e,6,,vendor?,,0,
 0x0e0c3034,48,z_alloc_helper,kernel,,0,
 0x0e0c3064,18,,vendor?,,0,
-0x0e0c3076,26,,vendor?,,0,
-0x0e0c3090,16,,vendor?,,0,
-0x0e0c30a0,32,,vendor?,,0,
+0x0e0c3076,26,memcpy,picolibc,,0,
+0x0e0c3090,16,memset,picolibc,,0,
+0x0e0c30a0,32,memcmp,picolibc,,0,
 0x0e0c30c0,36,,vendor?,,0,
-0x0e0c30e4,24,,vendor?,,0,
-0x0e0c30fc,172,,vendor?,,0,
+0x0e0c30e4,24,strnlen,picolibc,,0,
+0x0e0c30fc,172,__ultoa_invert,picolibc,,0,
 0x0e0c31a8,24,,vendor?,out/analysis/dongle_flow.md;out/analysis/rxlog_build.md,2,"out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr.w pc, [pc]` veneers (`0x0E0C31B8..0x0E0C31EF`: seven, to RAM `0x23000839`, `0x230007ED`, `0x2300168B`, `0x23001909`, `0x23001481`, `0x23000C05`, `0x23000C4D`)."
 0x0e0c31c0,8,,vendor?,,0,
 0x0e0c31c8,24,,vendor?,,0,

@@ -1,16 +1,11 @@
 stock_addr,name,size,insns,match,source
 0x0e0677a0,__aeabi_frsub,364,124,exact,?
 0x0e0677a8,__subsf3,356,121,exact,?
-0x0e0677ac,__aeabi_fadd,352,120,exact,?
-0x0e06790c,__aeabi_ui2f,36,13,exact,?
-0x0e067914,__aeabi_i2f,28,10,exact,?
 0x0e067930,__floatundisf,140,45,exact,?
 0x0e067940,__floatdisf,124,39,exact,?
 0x0e0679bc,__mulsf3,360,116,exact,?
 0x0e067b24,__divsf3,310,100,exact,?
 0x0e067c5c,__gtsf2,110,37,exact,?
-0x0e067c64,__lesf2,102,34,exact,?
-0x0e067c6c,__nesf2,94,31,exact,?
 0x0e067ccc,__aeabi_cfrcmple,24,10,exact,?
 0x0e067cd4,__aeabi_cfcmple,16,6,exact,?
 0x0e067ce4,__aeabi_fcmpeq,18,6,exact,?
@@ -18,6 +13,8 @@ stock_addr,name,size,insns,match,source
 0x0e067d0c,__aeabi_dcmple,18,6,exact,?
 0x0e067d20,__aeabi_fcmpge,18,6,exact,?
 0x0e067d34,__aeabi_dcmplt,18,6,exact,?
+0x0e067d48,__fixunssfsi,62,21,exact,libgcc
+0x0e067dbc,strcmp,20,8,exact,picolibc
 0x0e067dd0,__udivmoddi4,668,242,near 0.98,?
 0x0e06b664,sys_arch_reboot,36,14,exact,arch
 0x0e0729e0,workq_callback_process,520,196,near 0.93,libzephyr.a(icmsg.c.obj)
@@ -164,6 +161,7 @@ stock_addr,name,size,insns,match,source
 0x0e07c290,z_add_timeout,292,104,near 0.94,kernel
 0x0e07c470,z_timer_expiration_handler,272,103,anchored 0.78,kernel
 0x0e07c580,z_impl_k_timer_start,116,44,near 0.93,kernel
+0x0e07d22c,__l_vfprintf,1204,474,near 0.98,picolibc
 0x0e07d778,nrf_gpio_pin_clear,24,10,exact,nrfx
 0x0e07d83a,nrf_gpio_pin_set,24,10,exact,nrfx
 0x0e07d86a,nrf_gpio_pin_clock_set,38,12,exact,drivers
@@ -393,3 +391,9 @@ stock_addr,name,size,insns,match,source
 0x0e0831ec,k_event_wait_internal,130,50,near 0.96,kernel
 0x0e08326e,event_walk_op,48,21,exact,kernel
 0x0e0832c8,z_alloc_helper,48,20,near 0.90,kernel
+0x0e084ca4,memcpy,26,11,exact,picolibc
+0x0e084cbe,memmove,52,21,exact,picolibc
+0x0e084cf2,memset,16,7,exact,picolibc
+0x0e084d02,memcmp,32,15,exact,picolibc
+0x0e084d22,strnlen,24,12,exact,picolibc
+0x0e084d3a,__ultoa_invert,172,63,exact,picolibc

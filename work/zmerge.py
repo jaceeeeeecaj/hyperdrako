@@ -9,6 +9,9 @@ for f in sys.argv[2:]:
     for r in csv.DictReader(open(f)):
         a = r["stock_addr"]
         if a in best and best[a]["name"] != r["name"]:
+            if best[a]["match"] == r["match"] == "exact" and best[a]["source"] == r["source"]:
+                best[a] = dict(best[a], name=best[a]["name"] + "|" + r["name"])     # (one function, two symbols: an alias)
+                continue
             conflicts.append((a, best[a]["name"], best[a]["match"], r["name"], r["match"]))
         if a not in best or rank(r["match"]) < rank(best[a]["match"]):
             best[a] = r

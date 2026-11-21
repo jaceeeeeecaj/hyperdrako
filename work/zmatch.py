@@ -88,7 +88,34 @@ def stock_function_starts(s_insns, base, size):
     return out
 
 
+def load_archive(ar_path):
+    """Functions of every object in a static library (picolibc, libgcc): [(name, 0, code)], {name: member}. Relocations are unresolved
+    (bl targets point nowhere), which the tokens mask anyway."""
+    import subprocess, tempfile, glob as _g
+    from elftools.elf.elffile import ELFFile
+    tool = os.environ.get("ZREF_AR", "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-ar")
+    funcs, objs = [], {}
+    with tempfile.TemporaryDirectory() as t:
+        subprocess.run([tool, "x", os.path.abspath(ar_path)], cwd=t, check=True)
+        for o in sorted(_g.glob(os.path.join(t, "*.o"))):
+            with open(o, "rb") as f:
+                e = ELFFile(f)
+                symtab = e.get_section_by_name(".symtab")
+                if symtab is None:
+                    continue
+                for sym in symtab.iter_symbols():
+                    if sym["st_info"]["type"] != "STT_FUNC" or sym["st_size"] < 4 or sym["st_shndx"] in ("SHN_UNDEF", "SHN_ABS"):
+                        continue
+                    sec = e.get_section(sym["st_shndx"])
+                    off = sym["st_value"] & ~1
+                    funcs.append((sym.name, 0, sec.data()[off:off + sym["st_size"]]))
+                    objs[sym.name] = os.path.basename(ar_path) + "(" + os.path.basename(o) + ")"
+    return funcs, objs
+
+
 def load_ref(elf_path, map_path):
+    if elf_path.endswith(".a"):
+        return load_archive(elf_path)
     from elftools.elf.elffile import ELFFile
     funcs = []
     with open(elf_path, "rb") as f:
@@ -130,6 +157,10 @@ def src_of(obj):
     if not obj:
         return "?"
     o = obj.replace("\\", "/")
+    if "libgcc" in o:
+        return "libgcc"
+    if o.startswith("libc.a(") or "picolibc" in o:
+        return "picolibc"
     for key, tag in (("/kernel/", "kernel"), ("/arch/", "arch"), ("udc", "drivers/usb"), ("device_next", "subsys/usb"), ("subsys/usb", "subsys/usb"),
                      ("/drivers/", "drivers"), ("hal_nordic", "nrfx"), ("/soc/", "soc"), ("/libc/", "libc"), ("net_buf", "lib"),
                      ("/lib/", "lib"), ("libgcc", "libgcc"), ("/app/", "app")):
@@ -188,6 +219,8 @@ def main(argv=None):
             by_src[src][0] += 1
             by_src[src][1] += len(code)
     for _round in range(5):                                 # (passes 2 and 3 again while they find more: each name is a new anchor and callee check)
+        if a.elf.endswith(".a"):
+            break                                          # (a library has no link order to anchor on)
         _before = len(rows)
         # pass 2, anchored: functions come from the same object files in the same order in both builds; an unnamed stock function between two
         # named neighbours is compared with the reference functions between the same two, by sequence similarity (tolerates inserted / removed
