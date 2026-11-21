@@ -61,6 +61,16 @@ Kept as they are: the sensor settings (fix-a, fix-b, lod, sds, ce-static), chans
 
 ## 5. Steps
 
+0. **Measure first (bottom-up): every stage's p50 / p99 on the user's hardware, before any piece is built.**
+   * Dongle: `chainstat` exists (rx_gap, rx_to_sub, sub_to_arm, arm_to_col, col_phase, col_gap, rx_to_col, sof_gap) but its percentiles are
+     8-bucket edges; it gets histograms fine enough to gate on (4 us bins over the useful range, a tail bucket).
+   * Mouse: a chain stat to match, in C, on the same terms: read timer fired -> read started, read -> SPI done, SPI done -> motion queued,
+     queued -> frame build (its slot), frame build -> acknowledged (resends counted), and the read's phase against the frame build. Stamps
+     from the core's cycle counter (DWT CYCCNT, one load, no peripheral) and the slot timer for phases. Needs RAM proven free on the mouse
+     first (plan/19 T0b: a pattern test above the static objects in a probe build, ~10 minutes on the mouse).
+   * Baselines: the current build and the rebuilt Nov 18 build B, several runs each, alongside `ko1 e2e`.
+   * **Gate for every later piece:** its own stage's p50 and p99 improve, no other stage's p99 gets worse, the end-to-end p50 / p99 (mouse
+     read -> host collection, the two chain stats joined) improve, and the user's feel agrees. A piece that fails the gate is not kept.
 1. Mouse S-READ owns the read: phase lock anchored to the frame build (follows the grid), request wake that replaces the next read, 1:1
    entry with backlog merge, frame period option. Hardware check against B.
 2. Dongle radio -> USB in C: per-sample report armed before the poll; the servo in C. Hardware check.
