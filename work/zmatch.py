@@ -57,6 +57,37 @@ def disasm(m, data, base):
     return [(i.address, i.size, i.mnemonic, i.op_str) for i in m.disasm(data, base)]
 
 
+def callees(insns):
+    """bl / blx targets of an instruction list."""
+    return [int(op[1:], 16) & ~1 for _, _, mn, op in insns if mn in ("bl", "blx") and op.startswith("#")]
+
+
+def callee_check(s_seg, r_insns, named_at, ref_name_at):
+    """(agreements, disagreements) between the stock function's calls to already-named functions and the reference function's callees."""
+    r_names = {ref_name_at.get(t) for t in callees(r_insns)} - {None}
+    agree = dis = 0
+    for t in callees(s_seg):
+        n = named_at.get(t)
+        if n is None:
+            continue
+        if n in r_names:
+            agree += 1
+        else:
+            dis += 1
+    return agree, dis
+
+
+def stock_function_starts(s_insns, base, size):
+    """bl / blx targets and the vector table's entries: the stock image's function starts (as zmap.py)."""
+    out = set()
+    for addr, sz, mn, op in s_insns:
+        if mn in ("bl", "blx") and op.startswith("#"):
+            t = int(op[1:], 16)
+            if base <= t < base + size:
+                out.add(t & ~1)
+    return out
+
+
 def load_ref(elf_path, map_path):
     from elftools.elf.elffile import ELFFile
     funcs = []
@@ -128,6 +159,7 @@ def main(argv=None):
         key = tuple(t if t[0] in ("DATA",) or not BRANCH.match(t[0]) else (t[0], "BR") for t in s_tok[i:i + K])
         index[key].append(i)
     funcs, objs = load_ref(a.elf, a.map)
+    ref_name_at = {ra: name for name, ra, _ in funcs}
     rows, covered, by_src = [], 0, defaultdict(lambda: [0, 0])
     taken = set()
     for name, ra, code in sorted(funcs, key=lambda f: -len(f[2])):
@@ -155,6 +187,120 @@ def main(argv=None):
             covered += len(code)
             by_src[src][0] += 1
             by_src[src][1] += len(code)
+    for _round in range(5):                                 # (passes 2 and 3 again while they find more: each name is a new anchor and callee check)
+        _before = len(rows)
+        # pass 2, anchored: functions come from the same object files in the same order in both builds; an unnamed stock function between two
+        # named neighbours is compared with the reference functions between the same two, by sequence similarity (tolerates inserted / removed
+        # instructions from configuration differences). Accepted at >= 0.75 and a unique best.
+        import difflib
+        ref_by_addr = sorted(funcs, key=lambda f: f[1])
+        ref_pos = {name: i for i, (name, _, _) in enumerate(ref_by_addr)}
+        named_at = {int(r[0], 16): r[1] for r in rows}
+        s_starts = sorted(set(stock_function_starts(s_insns, base, len(buf))) | set(named_at))
+        added = 0
+        named_list = sorted(named_at.items())
+        for j, sa in enumerate(s_starts):
+            if sa in named_at or sa in taken:
+                continue
+            prev_n = max(((x, n) for x, n in named_list if x < sa), default=None)
+            next_n = min(((x, n) for x, n in named_list if x > sa), default=None)
+            if not prev_n or not next_n or prev_n[1] not in ref_pos or next_n[1] not in ref_pos:
+                continue
+            lo_i, hi_i = sorted((ref_pos[prev_n[1]], ref_pos[next_n[1]]))
+            cands = [f for f in ref_by_addr[lo_i + 1:hi_i] if f[0] not in {r[1] for r in rows}]
+            if not cands or len(cands) > 40:
+                continue
+            s_end = s_starts[j + 1] if j + 1 < len(s_starts) else base + len(buf)
+            i0 = addr_idx.get(sa)
+            if i0 is None:
+                continue
+            seg = []
+            for ins in s_insns[i0:]:
+                if ins[0] >= s_end:
+                    break
+                seg.append(ins)
+            if len(seg) < a.min_insns:
+                continue
+            st = tokens(seg, sa, s_end)
+            scored = []
+            for name, ra, code in cands:
+                r_insns = disasm(m, code, ra)
+                rt = tokens(r_insns, ra, ra + len(code))
+                if not 0.6 <= len(rt) / max(1, len(st)) <= 1.6:
+                    continue
+                ag, di = callee_check(seg, r_insns, named_at, ref_name_at)
+                if di:
+                    continue                                   # (a call to a named function the reference does not make: not this one)
+                scored.append((difflib.SequenceMatcher(None, st, rt, autojunk=False).ratio(), name, len(code), len(r_insns), ag))
+            scored.sort(reverse=True)
+            if scored and scored[0][0] >= (0.75 if scored[0][4] else 0.85) and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.1):
+                ratio, name, size, ni, _ = scored[0]
+                src = src_of(objs.get(name))
+                rows.append((f"{sa:#010x}", name, s_end - sa, len(seg), f"anchored {ratio:.2f}", src))
+                taken.add(sa)
+                covered += s_end - sa
+                by_src[src][0] += 1
+                by_src[src][1] += s_end - sa
+                added += 1
+        print(f"  (anchored pass: {added} more)")
+        # pass 3, large functions anywhere: mnemonic-level similarity (register choices and operands differ with configuration), a long identical
+        # run, a unique best. Only functions of >= 40 instructions, sizes within 0.7..1.4 of each other; accepted at mnemonic ratio >= 0.75 with a
+        # run of >= max(20, 8 % of the length) and a margin of >= 0.05 over the next candidate.
+        from collections import Counter
+        import math
+        named_names = {r[1] for r in rows}
+        ref_big = []
+        for name, ra, code in funcs:
+            if name in named_names:
+                continue
+            ri = disasm(m, code, ra)
+            if len(ri) >= 40:
+                mn = [x[2] for x in ri]
+                ref_big.append((name, len(code), mn, Counter(mn), ri))
+        def cos(c1, c2):
+            dot = sum(v * c2.get(k, 0) for k, v in c1.items())
+            return dot / (math.sqrt(sum(v * v for v in c1.values())) * math.sqrt(sum(v * v for v in c2.values())) or 1)
+        added3 = 0
+        s_starts = sorted(set(s_starts) | {int(r[0], 16) for r in rows})
+        for j, sa in enumerate(s_starts):
+            if sa in taken or any(int(r[0], 16) == sa for r in rows):
+                continue
+            s_end = s_starts[j + 1] if j + 1 < len(s_starts) else base + len(buf)
+            i0 = addr_idx.get(sa)
+            if i0 is None:
+                continue
+            seg = [x for x in s_insns[i0:i0 + 4000] if x[0] < s_end]
+            if len(seg) < 40:
+                continue
+            smn = [x[2] for x in seg]
+            sc = Counter(smn)
+            pre = sorted(((cos(sc, rc), n, sz, rmn, ri) for n, sz, rmn, rc, ri in ref_big if 0.7 <= len(rmn) / len(smn) <= 1.4), reverse=True)[:4]
+            scored = []
+            cur_named = {int(r[0], 16): r[1] for r in rows}
+            for _, n, sz, rmn, ri in pre:
+                if n in named_names:
+                    continue
+                ag, di = callee_check(seg, ri, cur_named, ref_name_at)
+                if di:
+                    continue
+                sm = difflib.SequenceMatcher(None, smn, rmn, autojunk=False)
+                run = max((b_.size for b_ in sm.get_matching_blocks()), default=0)
+                scored.append((sm.ratio(), run, n, sz, ag))
+            scored.sort(reverse=True)
+            if scored:
+                r0, run0, n0, sz0, ag0 = scored[0]
+                if r0 >= (0.75 if ag0 else 0.85) and run0 >= max(20, 0.08 * len(smn)) and (len(scored) == 1 or r0 - scored[1][0] >= 0.05):
+                    src = src_of(objs.get(n0))
+                    rows.append((f"{sa:#010x}", n0, s_end - sa, len(seg), f"similar {r0:.2f}", src))
+                    named_names.add(n0)
+                    taken.add(sa)
+                    covered += s_end - sa
+                    by_src[src][0] += 1
+                    by_src[src][1] += s_end - sa
+                    added3 += 1
+        print(f"  (similarity pass: {added3} more)")
+        if len(rows) == _before:
+            break
     rows.sort()
     if a.out:
         with open(a.out, "w", newline="") as f:
