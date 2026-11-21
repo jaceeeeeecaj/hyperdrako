@@ -45,8 +45,30 @@ static int page9(uint8_t *pkt)
     return 16;
 }
 
+/* page 10: the radio side of the button bits (a stuck click while the mouse knows the button is up):
+     [8..11]  the button queue (radio queue 0, 0x2300B4E9): full, empty, head, tail      [12] its capacity
+     [13..16] the motion queue (queue 2, +0x254): full, empty, head, tail
+     [17] 0x2300B20D: the button bits every frame carries (set when the frame builder pops queue 0)
+     [18] 0x2300B20B: the one-shot bits ORed into the next frame      [19] 0x2300B1F4: a frame pending (the builder waits for it)
+   Read only. */
+static int page10(uint8_t *pkt)
+{
+    uint8_t *d = pkt + 8;
+    for (int i = 0; i < 5; i++)
+        d[i] = R8(0x2300B4E9 + i);
+    for (int i = 0; i < 4; i++)
+        d[5 + i] = R8(0x2300B4E9 + 2 * 0x12A + i);
+    d[9] = R8(0x2300B20D);
+    d[10] = R8(0x2300B20B);
+    d[11] = R8(0x2300B1F4);
+    pkt[6] = 'B';
+    return 16;
+}
+
 __attribute__((used)) int bt_stats_get(uint8_t *pkt)
 {
+    if (pkt[3] == 14 && pkt[7] == 10)
+        return page10(pkt);
     if (pkt[3] == 14 && pkt[7] == 9)
         return page9(pkt);
     if (pkt[3] != 14 || pkt[7] != 8)

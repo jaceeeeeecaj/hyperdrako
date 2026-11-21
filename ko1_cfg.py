@@ -158,6 +158,33 @@ def hangstat_motion(m):
     return None
 
 
+def hangstat_frames(m):
+    """buttons.stats=on, page 10: the radio side of the button bits (both radio queues, the frames' button byte, the one-shot, a frame
+    pending), or None."""
+    m._xtag = 0
+    for _ in range(6):
+        n = m.l.xfer(pkt(m.t, 14, 1, 0x96, m.profile, 10))
+        if n[3] == 16 and n[6] == 0x42 and n[7] == 10:
+            b = bytes(n[8:20])
+            return {"q0": tuple(b[0:4]), "q0_cap": b[4], "q2": tuple(b[5:9]), "frame_bits": b[9], "oneshot": b[10], "pending": b[11]}
+        if n[3] == 1:
+            return None
+    return None
+
+
+def hangstat_frames_text(f, h):
+    q = lambda t: f"full {t[0]} empty {t[1]} head {t[2]} tail {t[3]}"
+    out = [f"  radio button queue: {q(f['q0'])} (capacity {f['q0_cap']}); motion queue: {q(f['q2'])}",
+           f"  button bits every frame carries {f['frame_bits'] & 0x1f:#04x}, one-shot {f['oneshot']:#04x}, frame pending {f['pending']}"]
+    if h and (f["frame_bits"] & 0x1f) != (h["sent"] & 0x1f):
+        out.append(f"  -> the frames carry {f['frame_bits'] & 0x1f:#04x} but the radio accepted {h['sent']:#04x}: the button queue's entry was not "
+                   "popped into the frames" + (" (the queue says empty: its state is off)" if f["q0"][1] else " (it is still queued)"))
+    elif h and (f["frame_bits"] & 0x1f) == (h["pressed"] & 0x1f):
+        out.append("  -> the mouse's frames carry the right button bits: if the PC still shows a button held, the dongle keeps the old state "
+                   "(ko1 chain once, ko1 link once)")
+    return out
+
+
 def hangstat_motion_text(v, secs):
     st = {7: "searching", 8: "linked"}.get(v["link_state"], str(v["link_state"]))
     out = [f"  motion over {secs:g} s: {v['reads']} reads, {v['motion_reads']} with the motion bit; last sample flags {v['flags']:#04x} {v['flags2']:#04x}"
@@ -4291,9 +4318,14 @@ def main(argv=None):
             time.sleep(max(0.05, a.seconds))
             for line in hangstat_text(hangstat_read(m), a.seconds):
                 print(line)
+            h8 = hangstat_read(m)
             v = hangstat_motion(m)
             if v is not None:
                 for line in hangstat_motion_text(v, a.seconds):
+                    print(line)
+            fr = hangstat_frames(m)
+            if fr is not None:
+                for line in hangstat_frames_text(fr, h8):
                     print(line)
         elif a.cmd == "eagerstat" and eagerstat_stats(m) is not None:
             d0 = eagerstat_stats(m)
