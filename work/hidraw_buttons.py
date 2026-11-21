@@ -40,11 +40,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--node")
     ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--all", action="store_true", help="read every interface of the receiver; non-mouse ones print every report that differs from the last")
     a = ap.parse_args()
     found = nodes()
     for n, name, mouse, rid in found:
         print(f"{n}: {name}{'  (mouse)' if mouse else ''}{'  (report IDs)' if rid else ''}")
-    pick = [(n, rid) for n, _, mouse, rid in found if (a.node == n if a.node else mouse)]
+    pick = [(n, rid) for n, _, mouse, rid in found if (a.node == n if a.node else (a.all or mouse))]
+    mice = {n for n, _, mouse, _ in found if mouse}
     if not pick:
         sys.exit("no mouse hidraw node of the receiver found (try --node /dev/hidrawN from the list above)")
     fds = {}
@@ -67,6 +69,12 @@ def main():
                 if not data:
                     continue
                 count += 1
+                if n not in mice:                          # (keyboard / consumer / vendor interfaces: every report that changes, whole)
+                    key = (n, "raw")
+                    if last.get(key) != data:
+                        print(f"{time.time() - t0:8.3f} s  {n}  report {data.hex(' ')}")
+                        last[key] = data
+                    continue
                 rep_id = data[0] if rid else None
                 btn = data[1] if rid and len(data) > 1 else data[0]
                 key = (n, rep_id)
@@ -75,7 +83,7 @@ def main():
                     print(f"{time.time() - t0:8.3f} s  {n}{'' if rep_id is None else f' id {rep_id}'}  buttons {btn:#04x}  report {data.hex(' ')}")
                     last[key] = btn
             if time.time() - tick >= 2:
-                now = ", ".join(f"{n}{'' if i is None else f' id {i}'}: {b:#04x}" for (n, i), b in sorted(last.items(), key=str))
+                now = ", ".join(f"{n}{'' if i is None else f' id {i}'}: {b:#04x}" for (n, i), b in sorted(last.items(), key=str) if i != "raw")
                 print(f"{time.time() - t0:8.3f} s  ({count} reports in the last 2 s; button byte now: {now or 'no reports'})")
                 count, tick = 0, time.time()
     except KeyboardInterrupt:
