@@ -35,6 +35,9 @@ MATRIX = [
     (BASE + ["eager-wake", "buttons", "anti-slam"], dict(C, **{"eager-wake.mode": "retime", "eager-wake.idle-ms": "4", "buttons.left": "fast",
                                                               "buttons.right": "fast", "buttons.fast-us": "100", "anti-slam.window": "40",
                                                               "anti-slam.impl": "c"})),
+    (BASE + ["live-delta", "eager-wake", "buttons", "anti-slam"],                 # (split fast-us: left 150, right 600)
+     dict(C, **{"eager-wake.mode": "request", "buttons.left": "fast", "buttons.right": "fast", "buttons.fast-us": "300",
+                "buttons.fast-us.left": "150", "buttons.fast-us.right": "600", "anti-slam.window": "40"})),
     (["fix-a", "fix-b", "lod", "sds", "rlock", "path", "live-delta", "eager-wake", "buttons", "anti-slam"],
      {"eager-wake.mode": "request", "buttons.left": "fast"}),
     (BASE + ["eager-wake", "buttons"], dict(C, **{"eager-wake.mode": "retime", "buttons.left": "fast", "buttons.fast-us": "700"})),

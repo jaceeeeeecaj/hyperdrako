@@ -173,7 +173,9 @@ MOUSE = {
                                              "buttons.fast-us (earlier by up to the throw, ~0.8 ms; a resting finger or a hard slam that opens it that "
                                              "long clicks); the release is the same in both",
                              "buttons.right": "safe (default) | fast: as buttons.left",
-                             "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"},
+                             "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
+                             "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
+                             "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)"},
                     notes=["The press is reported when the bottom contact closes (about 0.84 ms after the top contact breaks on a typical switch): "
                            "clicking at the top-contact break gains at most that and turns slams and resting fingers into clicks (plan/23)."]),
     "click-core": dict(title="Two-contact click modes, fixed at flash time", group="Buttons", status="experimental", family="module", kind="fixed",

@@ -47,7 +47,7 @@
 #define F_DEF 0x10                      /* left / right (<< b): a press is being deferred by the slam window (counted once) */
 #define F_LOST 0x40                     /* a contact has no edge channel (stock's sleep / wake took it back): the read tick re-links it */
 #define CFG_KEY 0x1FF3                  /* CONFIG: mode + pin select (the polarity is ours to set) */
-#define FQ 9                            /* +9 / +10: fast left / right qualified (NC open BT_FAST_US since its break; the clock's interrupt sets it) */
+#define FQ 9                            /* +9 / +10: fast left / right qualified (NC open fast-us since its break; the clock's interrupt sets it) */
 #define TM(b) R16(BT_SET + 2 * (b))     /* fast: when NC last made (us, 16 bit) while settling after a release */
 #define SETL(b) R8(BT_SET + 4 + (b))    /* fast: 1 = settling after a release (only NO presses until NC has stayed closed BT_SETTLE_US) */
 
@@ -123,6 +123,7 @@ static inline int held(void)
 }
 
 #define FASTB(b) ((b) ? BT_FAST1 : BT_FAST0)
+#define FUS(b) ((b) ? BT_FAST_US1 : BT_FAST_US0)   /* buttons.fast-us (.left / .right) */
 
 #if BT_CLOCK
 static inline uint32_t now_us(void)
@@ -132,7 +133,7 @@ static inline uint32_t now_us(void)
 }
 #endif
 
-/* fast (buttons.left / .right = fast): the press once NC has been open BT_FAST_US (a TIMER compare at the break + BT_FAST_US runs a sample
+/* fast (buttons.left / .right = fast): the press once NC has been open FUS(b) (a TIMER compare at the break + FUS(b) runs a sample
    then: bt_timer); NO making presses at once in either mode; the release is the latch's (NC closes). An NC open for less than that (bounce,
    a slam pulse) presses nothing: its next break is stamped afresh. */
 #if BT_CLOCK
@@ -152,7 +153,7 @@ static inline void stamp(uint32_t b, uint32_t nc)
             SETL(b) = 0;
         }
 #endif
-        R32(BT_T + 0x544 + 4 * b) = now_us() + BT_FAST_US;  /* CC[1 + b] */
+        R32(BT_T + 0x544 + 4 * b) = now_us() + FUS(b);      /* CC[1 + b] */
         R32(BT_T + 0x144 + 4 * b) = 0;                      /* EVENTS_COMPARE[1 + b] */
         R32(BT_T + 0x304) = 1u << (17 + b);                 /* INTENSET */
     } else if (!nc && (f & bit)) {      /* NC made again: the press it was timing is off */
@@ -438,7 +439,7 @@ __attribute__((used)) void bt_isr(void)
 }
 
 #if BT_CLOCK
-/* the clock's interrupt (software ISR entry BT_IRQ, r0 = the timer): a fast button's NC has been open BT_FAST_US -> qualified, a sample.
+/* the clock's interrupt (software ISR entry BT_IRQ, r0 = the timer): a fast button's NC has been open FUS(b) -> qualified, a sample.
    (At the GPIOTE interrupt's level: no edge sample runs between the check and the mark; a read tick's sample that holds the lock sees the
    mark at its next look.) */
 __attribute__((used)) void bt_timer(void *arg)

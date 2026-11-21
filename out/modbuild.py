@@ -4072,7 +4072,9 @@ def bt_check(ctx, img, F):
         "button queue full at the press: it waits for room": ([(1000, 0, 1), (2000, 1, 0), (40000, 1, 1), (41000, 0, 0)], 45000,
                                                               [(3000, 0, 1), (41000, 0, 0)], {"queue_full": [(1500, 2900)]}),
     }
-    modes, fus = Buttons().modes(ctx), Buttons().fast_us(ctx)
+    modes = Buttons().modes(ctx)
+    fus0, fus1 = Buttons().fast_us(ctx, 0), Buttons().fast_us(ctx, 1)   # (buttons.fast-us, .left / .right per button)
+    fus = fus0
     if modes[0] == "fast":                                 # the left button's scenarios in fast mode: the press fus after the last NC break
         scen["clean click with bounce on every contact"] = (click_l, 60000, [(min(1900, 1300 + fus), 0, 1), (51000, 0, 0)], {})
         scen["edges lost: the read tick finds it"] = ([(1100, 0, 1), (2100, 1, 0), (40100, 1, 1), (41100, 0, 0)], 45000,
@@ -4080,10 +4082,11 @@ def bt_check(ctx, img, F):
         scen["button queue full at the press: it waits for room"] = ([(1000, 0, 1), (2000, 1, 0), (40000, 1, 1), (41000, 0, 0)], 45000,
                                                                      [(3000, 0, 1), (41000, 0, 0)], {"queue_full": [(min(1300, 1000 + fus) - 50, 2900)]})
     if "fast" in modes:                                    # (fast: a slam's NC pulses shorter than fast-us press nothing; longer ones are fast's trade-off)
-        w_ = max(50, fus - 100)
+        w_ = max(50, min(f_ for f_, m_ in ((fus0, modes[0]), (fus1, modes[1])) if m_ == "fast") - 100)
         scen["slam: both NC leaves bounce, NO never closes"] = (bounce(5000, 0, 1, 6, w_) + bounce(5100, 2, 1, 6, w_) + [(5000 + 12 * w_ + w_ - 20, 0, 0),
                                                                (5100 + 12 * w_ + w_ - 20, 2, 0)], 5000 + 14 * w_ + 4000, [], {})
     if modes[1] == "fast":
+        fus = fus1
         scen["partial press: NC open 300 ms, NO never"] = ([(1000, 2, 1), (301000, 2, 0)], 310000, [(1000 + fus, 1, 1), (301000, 1, 0)], {})
         scen["double click right 60 ms apart"] = ([(1000, 2, 1), (2000, 3, 0), (30000, 3, 1), (31000, 2, 0), (61000, 2, 1), (62000, 3, 0),
                                                    (90000, 3, 1), (91000, 2, 0)], 100000,
@@ -4091,6 +4094,7 @@ def bt_check(ctx, img, F):
         scen["fast: a top-contact pulse shorter than fast-us presses nothing"] = (
             [(5000, 2, 1), (5000 + fus // 2, 2, 0), (9000, 2, 1), (9000 + fus - 30, 2, 0)], 15000, [], {})
     if modes[0] == "fast":                                 # (left fast: its release bounce)
+        fus = fus0
         g_ = fus + 150                                     # (release bounce: NC open again for longer than fast-us, three times, within 2 ms)
         scen["fast: the release's NC bounce presses nothing (settle)"] = (
             [(1000, 0, 1), (1900, 1, 0), (30000, 1, 1), (30800, 0, 0), (31000, 0, 1), (31000 + g_, 0, 0), (31300 + g_, 0, 1), (31300 + 2 * g_, 0, 0),
@@ -4123,8 +4127,8 @@ def bt_check(ctx, img, F):
             F(f"buttons, {name}: reports {reports} want buttons {want_btns} at about {times} {e.faults[:1]}")
             return n
     if "anti-slam" in ctx.on:                              # the landing window holds presses, never releases
-        md, fu = Buttons().modes(ctx), Buttons().fast_us(ctx)
-        pt = lambda b_, brk, mk: min(mk, brk + fu) if md[b_] == "fast" else mk    # (the press: NO's make, or fast-us after the NC break)
+        md = Buttons().modes(ctx)
+        pt = lambda b_, brk, mk: min(mk, brk + Buttons().fast_us(ctx, b_)) if md[b_] == "fast" else mk    # (the press: NO's make, or fast-us after the NC break)
         land = {
             "a press inside the landing window: reported when it ends": ([(1000, 0, 1), (1900, 1, 0), (60000, 1, 1), (61000, 0, 0)], 70000,
                                                                          [(20000, 0, 1), (61000, 0, 0)], [(500, 20000)]),
@@ -4184,7 +4188,7 @@ def bt_check(ctx, img, F):
     # them, four from the allocator; a channel stock takes back (sleep / wake) is linked again and its edges arrive between ticks again
     ev_ = [(1000, 0, 1), (1110, 1, 0), (20000, 1, 1), (20110, 0, 0), (60000, 0, 1), (60110, 1, 0), (80000, 1, 1), (80110, 0, 0)]
     md0 = Buttons().modes(ctx)[0]
-    t_on = lambda brk, mk: min(mk, brk + Buttons().fast_us(ctx)) if md0 == "fast" else mk
+    t_on = lambda brk, mk: min(mk, brk + Buttons().fast_us(ctx, 0)) if md0 == "fast" else mk
     for kind, kw, want_alloc in (("stock's channels adopted", {}, 0), ("no stock channels: from the allocator", {"stock_ch": False}, 4),
                                  ("left NO taken back by stock at 30 ms: linked again", {"retake": [(30000, 1)]}, 0)):
         reports, sends, e = bt_sim(ctx, img, ev_, 90000, **kw)
@@ -4232,7 +4236,9 @@ class Buttons(Module):
                                "contact has been open buttons.fast-us (earlier by up to the throw, ~0.8 ms; a resting finger or a hard slam "
                                "that opens it that long clicks); the release is the latch's in both",
                "buttons.right": "safe (default) | fast: as buttons.left",
-               "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press"}
+               "buttons.fast-us": "100..3000 us (default 400): how long the top contact must stay open for a fast press; both buttons",
+               "buttons.fast-us.left": "the same for the left button only (default: buttons.fast-us)",
+               "buttons.fast-us.right": "the same for the right button only (default: buttons.fast-us)"}
     mutations = ("noqwait", "pressonbreak", "fastearly", "spstnow", "nohold", "noreal", "noadopt", "nosettle", "nolock", "nosenseoff", "noedge", "drop", "purge")
 
     def modes(self, ctx):
@@ -4244,10 +4250,12 @@ class Buttons(Module):
             out.append(v)
         return out
 
-    def fast_us(self, ctx):
-        v = str(ctx.opts.get("buttons.fast-us", "400"))
+    def fast_us(self, ctx, b):
+        """us the top contact must stay open for a fast press of button b (0 left, 1 right): buttons.fast-us.left / .right, else buttons.fast-us."""
+        key = f"buttons.fast-us.{('left', 'right')[b]}"
+        v = str(ctx.opts.get(key, ctx.opts.get("buttons.fast-us", "400")))
         if not v.isdigit() or not 100 <= int(v) <= 3000:
-            raise ValueError("buttons.fast-us: 100..3000 us")
+            raise ValueError(f"{key if key in ctx.opts else 'buttons.fast-us'}: 100..3000 us")
         return int(v)
 
     def irq(self, ctx):
@@ -4272,7 +4280,7 @@ class Buttons(Module):
                  BT_TPMS=sp.AACB_TPMS, BT_BSTATE=BSTATE,
                  BT_HOLD=AS_HOLD if "anti-slam" in ctx.on else 0, BT_REAL=AS_REAL,
                  BT_T=cip.TIMERS[self.irq(ctx)], BT_IRQ=self.irq(ctx), BT_CLOCK=self.clock(ctx),
-                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US=self.fast_us(ctx),
+                 BT_FAST0=self.modes(ctx)[0] == "fast", BT_FAST1=self.modes(ctx)[1] == "fast", BT_FAST_US0=self.fast_us(ctx, 0), BT_FAST_US1=self.fast_us(ctx, 1),
                  BT_SET=sp.STATS + BT_SET_OFF, BT_SETTLE_US=BT_SETTLE_US)
         defs = _cdef(d, ctx.broken, self.mutations)
         defs += ["BT_PINCNF_LIST=" + ",".join(f"{a:#x}" for a in pincnf), "BT_CFG_LIST=" + ",".join(f"{c:#x}" for c in cfgs)]
@@ -4423,7 +4431,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
