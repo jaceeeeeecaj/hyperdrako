@@ -12,6 +12,7 @@ stock_addr,name,size,insns,match,source
 0x0e0b57ec,mem_manage_fault.constprop.0,120,52,near 0.98,arch
 0x0e0b5864,z_arm_fault,292,113,similar 0.93,arch
 0x0e0b5988,z_arm_fault_init,32,12,exact,arch
+0x0e0b5a1c,z_arm_clear_arm_mpu_config,36,13,exact,arch
 0x0e0b5b44,arm_irq_enable,28,12,exact,arch
 0x0e0b5b60,arm_irq_disable,40,16,exact,arch
 0x0e0b5c14,arch_new_thread,56,19,anchored 0.89,arch
@@ -52,6 +53,8 @@ stock_addr,name,size,insns,match,source
 0x0e0b8e94,gpio_nrfx_pin_configure,392,144,near 0.97,drivers
 0x0e0b90b4,gpio_nrfx_pin_interrupt_configure,284,110,near 0.98,drivers
 0x0e0b91d0,z_impl_hwinfo_get_device_id,60,27,exact,drivers
+0x0e0b920c,z_impl_hwinfo_get_reset_cause,128,50,exact,drivers
+0x0e0b928c,z_impl_hwinfo_clear_reset_cause,36,12,exact,drivers
 0x0e0b9350,bellboard_rx_set_enabled,204,85,near 0.94,drivers
 0x0e0b941c,bellboard_rx_init,76,28,exact,drivers
 0x0e0b95ec,manager_set_domain_locked,56,23,anchored 0.87,drivers
@@ -105,6 +108,8 @@ stock_addr,name,size,insns,match,source
 0x0e0bc27c,ready_thread,132,58,similar 0.98,kernel
 0x0e0bc300,unready_thread,84,37,anchored 0.86,kernel
 0x0e0bc370,move_thread_to_end_of_prio_q,144,62,anchored 0.87,kernel
+0x0e0bc400,z_impl_k_thread_suspend,240,102,anchored 0.88,kernel
+0x0e0bc63c,z_impl_k_thread_resume,60,24,anchored 0.92,kernel
 0x0e0bc6a0,k_sched_lock,40,18,anchored 0.89,kernel
 0x0e0bc6c8,k_sched_unlock,104,45,similar 0.98,kernel
 0x0e0bc740,z_impl_k_yield,136,60,similar 0.97,kernel
@@ -168,6 +173,9 @@ stock_addr,name,size,insns,match,source
 0x0e0bea72,pbuf_read,236,89,near 0.99,libzephyr.a(pbuf.c.obj)
 0x0e0beb5e,pbuf_handshake_read,22,9,exact,libzephyr.a(pbuf.c.obj)
 0x0e0beb74,pbuf_handshake_write,16,6,exact,libzephyr.a(pbuf.c.obj)
+0x0e0beb84,is_in_flash_area_bounds,26,13,exact,libzephyr.a(flash_map.c.obj)
+0x0e0beba0,flash_area_read,42,18,near 0.94,libzephyr.a(flash_map.c.obj)
+0x0e0bebca,flash_area_write,42,18,near 0.94,libzephyr.a(flash_map.c.obj)
 0x0e0bec44,arch_irq_unlock_outlined,14,6,exact,arch
 0x0e0bec74,arm_cmse_mpu_region_get,18,6,exact,arch
 0x0e0bec86,mpu_configure_region,50,19,exact,arch
@@ -188,8 +196,10 @@ stock_addr,name,size,insns,match,source
 0x0e0bee20,dmm_heap_start_get.isra.0,18,7,exact,soc
 0x0e0bee32,dmm_heap_size_get.isra.0,16,6,exact,soc
 0x0e0bee6c,usbd_device_set_code_triple,72,30,near 0.97,subsys/usb
+0x0e0beeb4,usbd_wakeup_request,96,40,exact,subsys/usb
 0x0e0bef1e,usbd_init,96,34,near 0.97,subsys/usb
 0x0e0bef7e,usbd_enable,92,33,near 0.94,subsys/usb
+0x0e0befda,usbd_disable,60,21,exact,subsys/usb
 0x0e0bf024,usbd_device_get_vreq,40,19,exact,subsys/usb
 0x0e0bf04c,usbd_device_register_vreq,86,33,anchored 0.88,subsys/usb
 0x0e0bf0a2,usbd_get_descriptor,52,25,exact,subsys/usb
@@ -295,6 +305,9 @@ stock_addr,name,size,insns,match,source
 0x0e0c12b4,udc_dwc2_ep_deactivate,196,68,near 0.97,drivers/usb
 0x0e0c13ae,udc_dwc2_ep_dequeue,46,18,near 0.94,drivers/usb
 0x0e0c1976,_cache_checks.constprop.0,122,45,near 0.96,drivers
+0x0e0c1f66,nrf_mram_erase,50,18,exact,drivers
+0x0e0c1f98,nrf_mram_read,38,14,exact,drivers
+0x0e0c1fbe,nrf_mram_write,54,19,exact,drivers
 0x0e0c1ff4,gpio_nrfx_port_get_raw,12,6,exact,drivers
 0x0e0c2000,gpio_nrfx_port_set_masked_raw,20,8,exact,drivers
 0x0e0c2028,gpio_nrfx_port_toggle_bits,20,9,exact,drivers
@@ -329,9 +342,12 @@ stock_addr,name,size,insns,match,source
 0x0e0c2a2e,unschedule_locked,30,11,near 0.91,kernel
 0x0e0c2a5a,cancel_async_locked,102,40,near 0.93,kernel
 0x0e0c2afc,k_work_init,18,8,exact,kernel
+0x0e0c2b0e,k_work_busy_get,30,12,anchored 0.92,kernel
 0x0e0c2b2c,z_work_submit_to_queue,38,16,anchored 0.94,kernel
 0x0e0c2b52,k_work_submit_to_queue,32,13,near 0.92,kernel
 0x0e0c2b72,k_work_cancel,30,12,anchored 0.92,kernel
+0x0e0c2b9c,k_work_init_delayable,24,10,exact,kernel
+0x0e0c2bb4,k_work_cancel_delayable,38,15,anchored 0.93,kernel
 0x0e0c2bda,k_is_in_isr,12,6,exact,kernel
 0x0e0c2bec,sys_dlist_remove,16,6,exact,kernel
 0x0e0c2bfc,unpend_thread_no_timeout,20,8,exact,kernel
