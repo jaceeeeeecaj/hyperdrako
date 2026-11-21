@@ -30,9 +30,10 @@ def main():
     out = open(a.log, "a", buffering=1) if a.log else sys.stdout
     hf = os.open(a.hidraw, os.O_RDONLY | os.O_NONBLOCK)
     ef = os.open(a.event, os.O_RDONLY | os.O_NONBLOCK)
+    qf = os.open(a.event, os.O_RDONLY | os.O_NONBLOCK)   # EVIOCGKEY flushes the queued key events of the fd it is asked on: own fd
     t0 = time.time()
     p = lambda s: print(f"{time.strftime('%H:%M:%S')} {time.time() - t0:10.4f}  {s}", file=out)
-    p(f"watching {a.hidraw} (raw) and {a.event} (kernel); kernel state now {kstate(ef):#04x}")
+    p(f"watching {a.hidraw} (raw) and {a.event} (kernel); kernel state now {kstate(qf):#04x}")
     raw, last_raw_t, mism, n, tick, last_change = None, 0.0, None, 0, time.time(), 0.0
     while time.time() - t0 < a.hours * 3600:
         r, _, _ = select.select([hf, ef], [], [], 0.02)
@@ -63,7 +64,7 @@ def main():
                         p("kernel SYN_DROPPED (this reader's evdev buffer overflowed: events lost)")
                     if ty == 1 and code in BTN:
                         p(f"kernel {BTN[code]} {'down' if val else 'up'}")
-        ks = kstate(ef)
+        ks = kstate(qf)
         rs = (raw or 0) & 0x1F
         if ks != rs and raw is not None:
             if mism is None:
