@@ -10,6 +10,13 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## Unreleased
+- Mouse: `motion-queue` (experimental): the radio's motion queue holds 1..8 reports (`ko1 install mouse ... --motion-queue 2`; stock 8; `--motion-queue.read 125`: one read a
+  slot at 8 kHz). Stock reads every 115 us and sends every 125, so its queue is full while the mouse moves. +0 on every path.
+- `ko1 install`: backups hold the whole image. Before, they stopped at the stock length, without the modules' code behind it: **mouse backups of patched builds in `backups/`
+  from before this are not complete; do not restore them.** `ko1 fw dump --whole` does the same by hand.
+- The button service's reference model no longer replaces click-core's (the click-core / anti-slam checks ran against the wrong one and stopped with an error).
+
 ## 0.4.6 (2026-11-21)
 
 State at this release (it supersedes the entries below where they differ: the pair veto, the re-send / refresh and the burst-call tick are gone):

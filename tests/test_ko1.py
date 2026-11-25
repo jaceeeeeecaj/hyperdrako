@@ -112,6 +112,35 @@ def test_dump_flash_verify_roundtrip():
         assert code != 0 and "verify mismatch" in out, out
 
 
+def test_whole_dump_holds_the_code_behind_the_stock_image():
+    """A patched image runs past the stock length; `dump --whole` (ko1 install's backup) has all of it, a plain --like dump does not; the stock image stays as it was."""
+    sim, base, img = fresh_sim()
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "a.hex")
+        sim.flash[:] = sim.flash[:] + bytearray(b"\xff" * max(0, len(img) + 0x4000 - len(sim.flash)))
+        code, out = run(ko1_flash.main, ["--yes", "dump", "--whole", "--like", STOCK, "-o", p])
+        assert code == 0 and ko1_flash.load_hex(p) == (base, img), out
+        more = bytes(range(1, 200)) * 9
+        sim.flash[len(img):len(img) + len(more)] = more
+        code, out = run(ko1_flash.main, ["--yes", "dump", "--whole", "--like", STOCK, "-o", p])
+        b, got = ko1_flash.load_hex(p)
+        assert code == 0 and b == base and bytes(got[:len(img) + len(more)]) == bytes(img) + more and bytes(got[len(img) + len(more):]).strip(b"\xff") == b"", out
+        code, out = run(ko1_flash.main, ["--yes", "dump", "--like", STOCK, "-o", p])
+        assert len(ko1_flash.load_hex(p)[1]) == len(img)
+        real = ko1_flash.Link.read32 if hasattr(ko1_flash, "Link") else None
+        if real:                                           # the device refuses what is behind the image: the old backup, with a warning
+            def read32(self, addr):
+                if addr >= base + len(img) + 32:
+                    raise RuntimeError("refused")
+                return real(self, addr)
+            ko1_flash.Link.read32 = read32
+            try:
+                code, out = run(ko1_flash.main, ["--yes", "dump", "--whole", "--like", STOCK, "-o", p])
+            finally:
+                ko1_flash.Link.read32 = real
+            assert code == 0 and "WARNING" in out and len(ko1_flash.load_hex(p)[1]) == len(img), out
+
+
 RX_APP = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpuapp_App_v01.09.02.05.hex")
 RX_RAD = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex")
 RXCAN_APP = os.path.join(_TMP, "patched_RXCANARY_APP.hex")

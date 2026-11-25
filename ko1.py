@@ -1135,7 +1135,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         stem = os.path.join("backups", f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
         os.makedirs("backups", exist_ok=True)
         likes = sum((["--like", p] for p in stocks), [])
-        if not _fw(dev + ["--yes", "dump", "-o", stem + ".hex" if mouse else stem] + likes):
+        if not _fw(dev + ["--yes", "dump", "--whole", "-o", stem + ".hex" if mouse else stem] + likes):
             print("backup failed; nothing was flashed.", file=sys.stderr)
             return False
         saved = [stem + ".hex"] if mouse else [stem + "_app.hex", stem + "_rad.hex"]

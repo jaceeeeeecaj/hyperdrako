@@ -121,7 +121,9 @@ Needs: nothing. Conflicts: lock, db, track, click, rx, abslite.
 
 * option `motion-queue.read`: 8 kHz read period in us: 115 (stock, default) or 125 (one read a slot; wants xtal)
 
-* Simulated and checked in emulation 2026-11-25 (work/queue_fix.py), not yet run on a mouse. The full queue itself is measured (work/merge_spectrum.py).
+* Depth 2 ran on a mouse 2026-11-25: no more missed ticks than depth 8 from about 1.8 counts a tick up; below, ticks with no counts show (6.9 against 3.2 % at 1.0..1.2). The latency gain is simulated, not measured.
+
+* `ko1 install mouse ... --motion-queue 2 [--motion-queue.read 125]`.
 
 ### `plock`: Phase lock (plock) (experimental)
 

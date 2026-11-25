@@ -548,6 +548,30 @@ def cmd_dump(a):
                 progress(f"dump {mcu.key}", i + 1, total, t0)
         print()
         data = bytes(out[:length])
+        if getattr(a, "whole", False):                     # a patched image runs on behind the stock length (the modules' code): on until a whole erased page
+            extra, why = bytearray(), None
+            at = start + 32 * total
+            while why is None:
+                try:
+                    blob = b"".join(link.read32(at + len(extra) + 32 * k) for k in range(128))
+                except (Exception, SystemExit) as e:  # noqa: BLE001
+                    why = f"reading at {at + len(extra):#010x} failed: {e}"
+                    break
+                if blob == b"\xff" * len(blob):
+                    break
+                extra += blob
+                if len(extra) >= 0x40000:
+                    why = "no erased page within 256 KB"
+            if why:
+                extra = bytearray()
+                print(f"  WARNING: {mcu.key}: {why}. This backup stops at the stock length: if a patched image was on the device, its added code is not in it.")
+            data = (bytes(out) + bytes(extra)).rstrip(b"\xff")
+            if len(data) <= length:
+                data = bytes(out[:length])
+            else:
+                data += b"\xff" * (-len(data) % 16)
+                print(f"  the image runs {len(data) - length} bytes past the stock length: backed up too")
+                tmpl, length = None, len(data)
         if tmpl:
             write_hex_like(tmpl, out_path, start, data)
         else:
@@ -607,6 +631,8 @@ def main(argv=None):
     d.add_argument("-o", "--output", required=True,
                    help="output hex; receiver with --mcu both: a stem, writes <stem>_app.hex and <stem>_rad.hex")
     d.add_argument("--mcu", choices=["app", "rad", "both"], default="both", help="receiver: which image (default both)")
+    d.add_argument("--whole", action="store_true",
+                   help="go on behind the length until a whole erased page: the complete patched image (ko1 install's backups use it)")
     d.add_argument("--start", default=None, help="start address (default: the stock image base)")
     d.add_argument("--length", default=None, help="bytes (default: size of the stock v1.9 image)")
     d.add_argument("--like", metavar="FILE.hex", action="append",

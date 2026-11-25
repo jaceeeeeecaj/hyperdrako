@@ -71,7 +71,7 @@ MOUSE = {
                               "not fit waits in stock's accumulators; none is lost. At 4 kHz and below the queue is normally empty and nothing changes.",
                          cost={"hot path": "+0", "where": "one immediate in the queue set-up"},
                          options={"motion-queue": "entries, 1..8 (default 2; 1 loses reports when a read is late)", "motion-queue.read": "8 kHz read period in us: 115 (stock, default) or 125 (one read a slot; wants xtal)"},
-                         notes=["Simulated and checked in emulation 2026-11-25 (work/queue_fix.py), not yet run on a mouse. The full queue itself is measured (work/merge_spectrum.py)."]),
+                         notes=["Depth 2 ran on a mouse 2026-11-25: no more missed ticks than depth 8 from about 1.8 counts a tick up; below, ticks with no counts show (6.9 against 3.2 % at 1.0..1.2). The latency gain is simulated, not measured.", "`ko1 install mouse ... --motion-queue 2 [--motion-queue.read 125]`."]),
     "plock": dict(title="Phase lock (plock)", group="Timing", status="experimental", family="module", kind="live",
                   what="Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, "
                        "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "
