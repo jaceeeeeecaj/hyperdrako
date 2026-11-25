@@ -20,8 +20,11 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
    order stays stock's (objects are not separate yet). The mouse's RAM map was cut at 0x23020000; it reaches 0x230239A4 (USB / dmm heaps), corrected.
 2. **Module builds are source too, as a bridge (S, 2026-11-25):** `relink.py --on BUILD.hex` splits a composed build, the modules' appended code and edits included: the user's mouse build, build B and
    the dongle build are byte-identical (one padding byte behind an odd length) and behave the same shuffled with their RAM moved, and with our C linked in (15 mouse / 12 dongle functions; the rest
-   are the modules'). Found on the way: `ldr.w pc` with its word on a halfword boundary, module code aligned between words. A module itself still makes byte edits. Next: each module as source
-   (an edited C function, or a unit), starting with the user's: path, motion-queue, xtal, click-core, anti-slam, debounce-fixed, then the sensor scripts (fix-a, fix-b, lod, sds, ce-static, fps-fixed).
+   are the modules'). Found on the way: `ldr.w pc` with its word on a halfword boundary, module code aligned between words. **Native now (`src/`, `python3 src/build.py`):** path, xtal, click-core, anti-slam are C linked in (calls from stock, stock functions wrapped; no trampolines, no addresses of ours), their RAM symbolic;
+   fix-a, fix-b, sds, ce-static, fps-fixed are values in `fw/sensor` (the seven sensor scripts, 5.5 KB of stock, as tables), debounce-fixed and motion-queue in `fw/mouse`. Equal to the patched build on every
+   hooked entry (`work/native_check.py`, `own_check.py`) and frame for frame in the simulator, also shuffled with the RAM moved. **Still a byte edit in the user's build: `lod`** (the protocol handler). The source build
+   keeps all sensor modes (patched builds give up three for code space). The scripts cost about 8 instructions more per register write (mode change only; the write itself is an SPI transfer): an exception to the cost rule.
+   Not in the source build: the manifest `ko1 install` appends; build B's modules (eager-wake, click-irq, crashlog); the dongle's passes.
 3. **Reading and naming the vendor code** (mouse 403 unread + 145 partly noted functions, 53 KB; dongle 199 + 49, 17 KB), each checked first against NCS samples and libraries: real sources replace units.
 4. **Zephyr / nrfx from source** instead of units (named functions: 603 / 544), where the rebuilt reference matches; the rest stays as units.
 5. C for the vendor's critical parts: link and pairing, rates, long messages, wheel, sleep, settings, battery, buttons; same differential tests, same cost rule.

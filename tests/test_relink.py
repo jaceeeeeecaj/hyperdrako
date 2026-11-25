@@ -94,3 +94,9 @@ def test_a_wrong_module_is_seen():
 def test_source_build_in_the_chain():
     import native_chain
     for pad, order, (conserved, reports, stray), ref, equal, *_ in native_chain.main(): assert conserved and reports == ref and not stray and equal
+
+
+def test_our_c_outside_the_motion_path():
+    """Sensor scripts, queue set-up, button timing: equal to stock, and with modules' values to the patched image; a wrong value is seen."""
+    import own_check
+    assert not own_check.check(25) and own_check.check(5, wrong={"fps-fixed": "12k"})

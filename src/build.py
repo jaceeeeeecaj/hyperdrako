@@ -3,16 +3,25 @@
 scripts, debounce, queue depth, options) are composed into the units first.   build.py [--out HEX] [--no-c] [module ...] [--opt k=v ...]   (default: the user's selection)"""
 import argparse, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
-import ko1_flash, modbuild as mb, modules, relink  # noqa: E402
+import re
+import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
 def moved(on, opts, c=True, pad=0, order=None, ramdelta=0):
-    vals = [m for m in on if m not in modules.NATIVE]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
+    vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
-    M = relink.Moved("mouse", pad, order, relink.c_replacements("mouse", defines=mods["defines"]) if c else None, ramdelta, f, mods)
+    sv = own.sensor(on, opts)
+    def edit(f, text):
+        if not f.endswith("scripts.h"): return text
+        used = set()
+        def val(m):
+            k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
+        text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
+    C = relink.c_replacements("mouse", defines=mods["defines"] + own.defines(on, opts), more=own.MOUSE, edit=edit) if c else None
+    M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M
 

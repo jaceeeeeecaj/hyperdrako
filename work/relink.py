@@ -401,21 +401,34 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
 SDK = "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
 
 
-def c_replacements(dev, only=None, extra=(), defines=()):
-    """The motion path's C (fw/motion): {"objs": [object], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}"""
-    import cbuild
-    src = os.path.join(ROOT, "fw", "motion", f"{dev}_motion.c")
-    import tempfile
-    t = tempfile.mkdtemp(prefix="relink_c_"); text = open(src).read(); p = os.path.join(t, os.path.basename(src))      # RAM addresses become symbol + offset: they follow the RAM's layout
+def ram_text(dev, text):
+    """C with stock's RAM addresses as symbol + offset: they follow the RAM's layout."""
     def ram(m):
         r = ramexpr(dev, int(m[1], 16)); return f"RAMA({r[0]}, {r[1]})" if r else m[0]
-    if text.count("0x23"): text = "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
-    open(p, "w").write(text)
-    o = cbuild.compile_gcc([p, *extra], defines=["MOTION_IMAGE=1", "SRC_TREE=1", *defines], incs=[os.path.dirname(src)])
-    byname = {f.name: f.addr for f in sd.FNS[dev]}
-    fl = lambda n: n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or byname.get(n, 0x23000000) < 0x20000000
-    sec = [x for k in o for x in cbuild.sections(k) if x.startswith(".text.")]
-    return dict(objs=o, names=byname, sections=dict(flash=[x for x in sec if fl(x[6:])], ram=[x for x in sec if not fl(x[6:])]))
+    return "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
+
+
+def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
+    """Our C: the motion path (fw/motion) and `more` = [(file, {C name: stock address})]: {"objs": [...], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}.
+    edit(file, text) may change a source's text (a build's values)."""
+    import cbuild, tempfile
+    t, objs, names, flash, ram = tempfile.mkdtemp(prefix="relink_c_"), [], {}, [], []
+    files = ([(f"fw/motion/{dev}_motion.c", {f.name: f.addr for f in sd.FNS[dev]})] if motion else []) + list(more)
+    for f, nm in files:
+        src = os.path.join(ROOT, f); d = os.path.join(t, os.path.dirname(f)); os.makedirs(d, exist_ok=True)
+        for h in os.listdir(os.path.dirname(src)):
+            if h.endswith(".h"):
+                x = open(os.path.join(os.path.dirname(src), h)).read(); open(os.path.join(d, h), "w").write(edit(os.path.join(os.path.dirname(f), h), x) if edit else x)
+        os.makedirs(os.path.join(t, "fw", "motion"), exist_ok=True); import shutil; shutil.copy(os.path.join(ROOT, "fw", "motion", "m33.h"), os.path.join(t, "fw", "motion", "m33.h"))
+        text = open(src).read(); text = edit(f, text) if edit else text; p = os.path.join(t, f); open(p, "w").write(ram_text(dev, text))
+        o = cbuild.compile_gcc([p], defines=["MOTION_IMAGE=1", "SRC_TREE=1", *defines], incs=[d]); names.update(nm); objs += o
+        for x in cbuild.sections(o[0]):
+            if x.startswith(".text."):
+                n = x[6:]; (flash if n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or nm.get(n, 0x23000000 if "motion/" in f else 0) < 0x20000000 else ram).append(x)
+    if extra:
+        o = cbuild.compile_gcc(list(extra), defines=["MOTION_IMAGE=1", "SRC_TREE=1"]); objs += o
+        for k in o: ram += [x for x in cbuild.sections(k) if x.startswith(".text.")]
+    return dict(objs=objs, names=names, sections=dict(flash=flash, ram=ram))
 
 
 def apply_mods(s, asm, mods):
