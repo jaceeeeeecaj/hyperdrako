@@ -80,12 +80,15 @@ STOP = object()
 
 
 class Sim:
-    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40, speed=None, cap=8, jitter=0.0):
+    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40, speed=None, cap=8, jitter=0.0, sub_us=12.0, arm_us=17.0, col_us=7.5, done_us=33.0, slow=0.0):
         self.now, self.sof0, self.egu, self.dongle_tx, self.period, self.read = 0.0, 0.0, False, False, period, read
         self.cost = collections.defaultdict(list)
         self.rng, self.mrng = random.Random(seed), random.Random(seed + 1)
         self.loss, self.ack_loss, self.trace, self.sens, self.host = loss, ack_loss, [], [], []
         self.m, self.d = Dev("mouse", self, mimg), Dev("dongle", self, dimg)
+        self.done_us, self.slow, self.waited = done_us, slow, 0                   # IN complete runs done_us after the collection (the usbd thread); `slow`: share of reports whose thread hop takes 60 us more
+        self.sub_us, self.arm_us, self.col_us = sub_us, arm_us, col_us      # measured 2026-11-25 (chainstat): END -> submit at least 12 us, submit -> armed 17..19, collected 7.5 us after the SOF
+        self.rxt, self.stage, self.armed_at = {}, [], 0.0
         self.speed, self.jitter, self.nread = speed, jitter, 0
         self.drift, self.hdrift, self.bursts, self.outage, self.badch = 1 + drift * 1e-6, 1 + hdrift * 1e-6, bursts, outage, badch    # ppm of the mouse's / the host's clock against the dongle's
         self.brng = random.Random(seed + 2); self.active, self.next_b, self.bad, self.next_o, self.out = True, 0.0, None, 0.0, False
@@ -120,12 +123,20 @@ class Sim:
         def alloc(x):
             x.heap = (x.heap + 1) % 64
             return 0x2301C000 + 32 * x.heap
-        def append(x): x.msgs.append(x.reg("r1")); return 0
+        def append(x):
+            x.msgs.append(x.reg("r1"))
+            if x.r8(x.reg("r1") + 5) == 2: self.rxq.append(self.rx_last)
+            return 0
         def submit(x):
-            self.pending = bytes(x.uc.mem_read(x.reg("r2"), 8)); return 0
+            self.pending = bytes(x.uc.mem_read(x.reg("r2"), 8))
+            hop = 0 if getattr(self, "in_done", False) else self.sub_us + (60 if self.slow and self.brng.random() < self.slow else 0)
+            self.sub_at = self.now + hop; self.armed_at = self.sub_at + self.arm_us
+            self.sub_rx = self.rxq.popleft() if self.rxq else self.rx_last
+            return 0
         d.stubs = {0x0E0BCFE8: alloc, 0x0E0C29CE: append, 0x0E0BBC6C: qget, 0x0E0C3064: lambda x: 0, 0x0E0BFF3C: submit, 0x0E0C2692: lambda x: 0, 0x23001098: lambda x: self.lost("dongle"), 0x23001570: lambda x: 0,
                    0x0E0B4A74: lambda x: 0, 0x0E0B1DCC: lambda x: 0}
-        self.pending = None
+        self.rxq = collections.deque()
+        self.pending, self.rx_last, self.sub_at, self.sub_rx = None, 0.0, 0.0, 0.0
         # events: (time, order, name); timers are read from the registers
         import heapq
         self.hq, self.seq = heapq, 0
@@ -170,12 +181,23 @@ class Sim:
     def sof(self):
         d = self.d
         d.call(0x23001908)
-        if self.pending is not None and d.r32(0x23006D4C) == 1:      # the host takes what is armed
+        self.at(self.now + self.col_us, self.collect)
+        self.at(self.now + 125 * self.hdrift, self.sof)
+
+    def collect(self):
+        d = self.d
+        if self.pending is not None and d.r32(0x23006D4C) == 1 and self.armed_at <= self.now:      # the host takes what is armed
             r, self.pending = self.pending, None
             self.host.append((self.now, r)); self.trace.append(("host", self.now, r))
-            d.call(0x23000838)
+            self.stage.append((self.sub_rx, self.sub_at, self.armed_at, self.now))
+            self.at(self.now + self.done_us, self.complete)
         self.thread()
-        self.at(self.now + 125 * self.hdrift, self.sof)
+
+    def complete(self):
+        self.in_done = True
+        self.d.call(0x23000838)
+        self.in_done = False
+        self.thread()
 
     def thread(self):
         self.d.call(0x23000998)
@@ -249,7 +271,7 @@ class Sim:
     def d_end(self, frame):
         d = self.d
         if d.r8(sd.H + 0x189) != 6: return
-        d.w(sd.H + 0x149, frame)
+        d.w(sd.H + 0x149, frame); self.rx_last = self.now
         d.w32(RAD + 0xE0C, 1); d.w32(RAD + 0xE10, d.r8(0x23008417)); d.w32(RAD + 0x218, 1)
         self.dongle_tx = False
         d.call(0x230019D8)

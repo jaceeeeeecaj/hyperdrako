@@ -32,7 +32,7 @@ def test_all_combinations_equal(kw):
 def test_planted_error_is_seen(dev, old, new):
     im, out = {dev: mp.build(dev, mut=(old, new))[0]}, []
     for k in (0, 1):
-        s = chain.Sim(im.get("mouse") if k else None, im.get("dongle") if k else None, loss=.05, ack_loss=.05, seed=14, bursts=True, badch=.95, hop=12)
+        s = chain.Sim(im.get("mouse") if k else None, im.get("dongle") if k else None, loss=.05, ack_loss=.05, seed=24, hdrift=-400, bursts=True, badch=.95, hop=12)
         try:
             s.run(60000)
         except RuntimeError as e:

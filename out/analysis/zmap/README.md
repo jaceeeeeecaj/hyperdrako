@@ -146,6 +146,16 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
   do not help (a backlog never drains). The user's selection: 1059 -> 311 us (`work/queue_build.py`). 4 kHz: no change.
 * Module `motion-queue` (modbuild; depth 2 by default, `.read=125` optional), `work/queue_hex.py` for one byte of a finished hex. **Not run on a mouse.**
 
+## 8 kHz: the dongle keeps one report standing too (2026-11-25)
+* M (`chain-8k.jsonl`): rx_to_sub 62..90 us mean, 84 % at 56 us or more; with nothing waiting it is 12..20. S: the loop with chainstat's latencies (12 us to
+  submit, 17 to arm, collected 7.5 after the SOF, IN complete 33 us later) gives 11..25 us; adding a 60 us slower thread hop in 0.2..1 % of the reports gives 56..64 %
+  waiting, rx_to_sub 69..78, arm_to_col 70, rx_to_col 156..165 (hardware 141..185): one slow hop leaves a report in front of every later one until a tick is
+  missed. The 33 us, the 60 us and the 0.2..1 % are fitted; the cause of the slow hops is not known (U).
+* `coalesce` never acts on it (one in flight, one waiting). Answers plan/17's open question: a backlog does form in real use, of one report.
+* Not fixed on purpose: draining it costs an empty poll and a double report at every slow hop; the standing report is a constant delay (consistency first). **The user decides.**
+* Cost of the C images by state: every radio / slot state's mean is at most +5.3 instructions over stock, the sent / acked frame states 37..50 below (mouse); the
+  large single values are the link coming up, grid shifts, pairing.
+
 ## Open
 1. Still unnamed inside the Zephyr area, with a close reference: `dwc2_tx_fifo_write` (0x0E07563C, 0.67), `pinctrl_configure_pins`
    (0x0E077AC8, 0.80), `pm_device_runtime_get` (0x0E073118, 0.83), `uarte_135_init` (0x0E077F44, 0.84): different options, not accepted.
