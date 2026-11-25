@@ -30,7 +30,7 @@ def trace(m, d, us=60000):
 
 @pytest.mark.parametrize("pad,order,c", [(8, None, 0), (0, 1, 0), (6, 7, 0), (0, None, 1), (6, 7, 1)])
 def test_moved_images_behave_the_same(pad, order, c):
-    M, D = (relink.Moved(d, pad, order, relink.c_replacements(d) if c else None) for d in DEV)
+    M, D = (relink.Moved(d, pad, order, relink.c_replacements(d) if c else None, 0x100000 if order else 0) for d in DEV)      # (shuffled RAM code grows by its alignment: the RAM moves; far, so the harness can tell old from new)
     assert sum(v != k for k, v in M.u.items()) > 1000 or not (pad or order)
     assert trace(M, D) == trace(None, None)
 

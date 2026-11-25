@@ -177,7 +177,7 @@ class Cpu(chain.Dev):
         if getattr(image, "ramdelta", 0):                   # the image's RAM is elsewhere: what still goes to the old place is a missed address
             from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
             lo, hi = image.s.rhi, 0x23024000 if dev == "mouse" else 0x23020000; D = image.ramdelta
-            self.uc.mem_map(0x23000000 + D, 0x40000); raw = self.uc
+            self.uc.mem_map(0x23000000 + (D & ~0xFFF), 0x41000); raw = self.uc
             raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _: self.timed and self.stray.append((hex(self.reg("pc")), hex(a))), begin=lo, end=hi - 1)
             self.uc = MovedRam(raw, lo, hi, D); self.R = lambda v: v + D if lo <= v < hi else v
         self.unicorn_fix()

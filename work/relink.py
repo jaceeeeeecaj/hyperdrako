@@ -417,11 +417,12 @@ def build(s, pad=0, order=None, c=None, ramdelta=0):
 class Moved:
     """A built (moved) image with the map stock address -> its address; what chain.Dev takes as an image."""
     def __init__(self, dev, pad=0, order=None, c=None, ramdelta=0):
-        s = Split(dev).run(); b, us, *_, t = build(s, pad, order, c, ramdelta); self.t = t; self.c = c; self.ramdelta = ramdelta; self.s, self.dev = s, dev
+        s = Split(dev).run(); b, us, *_, t = build(s, pad, order, c, ramdelta); self.t = t; self.c = c;  self.s, self.dev = s, dev
         r = subprocess.run([SDK + "nm", f"{t}/a.elf"], capture_output=True, text=True).stdout
         self.u = {int(m[2], 16): int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w U_([0-9a-f]{8})$", r, re.M)}
         self.sym = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (d_\w+|__ramcode_lma)$", r, re.M)}
         g = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
+        self.ramdelta = g["r_data"] - s.rhi               # (what the RAM really moved by: more than asked for when the RAM code grew)
         self.cf = {a: g[n] & ~1 for n, a in (c or {}).get("names", {}).items() if n in g}
         self.ulo = sorted(self.u); self.base, self.buf = s.base, b; self.lma = self.sym["__ramcode_lma"]
 
