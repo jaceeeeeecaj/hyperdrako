@@ -36,12 +36,13 @@ def report(name, p, ok, v):
     print(f"{name}: {m} stretches, median speed {np.median(v[ok]):.1f}; power over noise at 695.7 Hz {band(695.7):.1f}, 2x {band(1391):.1f}, control 640 Hz {band(640):.1f}, 760 Hz {band(760):.1f}; strongest {[(round(q), round(w, 1)) for w, q in top]}")
 
 
-if sys.argv[1:] == ["--synth"]:
-    sys.path[:0] = ["out", "."]
-    import chain, struct
-    for rd in (125, 115):
-        s = chain.Sim(read=rd, speed=3, seed=3); s.run(1000000)
-        R = [(t, *struct.unpack_from("<hh", r, 2)) for t, r in s.host]
-        report(f"simulated, reads every {rd} us", *series(R))
-else:
-    for f in sys.argv[1:]: report(f, *series(json.load(open(f))["reports"]))
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--synth"]:
+        sys.path[:0] = ["out", "."]
+        import chain, struct
+        for rd in (125, 115):
+            s = chain.Sim(read=rd, speed=3, seed=3); s.run(1000000)
+            R = [(t, *struct.unpack_from("<hh", r, 2)) for t, r in s.host]
+            report(f"simulated, reads every {rd} us", *series(R))
+    else:
+        for f in sys.argv[1:]: report(f, *series(json.load(open(f))["reports"]))

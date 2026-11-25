@@ -11,6 +11,7 @@ A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`g
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
 ## Unreleased
+- Analysis: the whole-chain simulator runs both images with CPU time and preemption (`out/chain2.py`) and reproduces the 8 kHz traces; peripheral, RAM and module-claim ownership tables (`out/analysis/zmap`). The motion path in C composes onto module builds (`out/motion_patch.py --on`).
 - Mouse: `motion-queue` (experimental): the radio's motion queue holds 1..8 reports (`ko1 install mouse ... --motion-queue 2`; stock 8; `--motion-queue.read 125`: one read a
   slot at 8 kHz). Stock reads every 115 us and sends every 125, so its queue is full while the mouse moves. +0 on every path.
 - Mouse: `queuestat` (diagnostic): the motion queue's fill level at every read, `ko1 cfg queuestat`. No build manifest with it (the S-CMD site).

@@ -15,3 +15,10 @@ Step 1, the simulator. Done when:
 - 1.5 p50 / p99 of every stage and of the age
 - 1.6 it reproduces the hardware: chainstat's stages, the 696 Hz merging, missed ticks by speed, the off-grid share; build B runs in it
 Not reachable without the user's device: `queuestat` on the mouse, build B's hardware numbers of today.
+
+## Status 2026-11-25: every item done; what each rests on
+- 0.1 `work/zdevices.py`: 34 / 29 peripherals, none without an owner. 0.2 `work/zram.py`: no range unowned. 0.3 `work/zclaims.py` (25 of the mouse's modules; `clicklog` and `motion-edge` do not
+  compose alone; dongle modules: 13). 0.4, 0.5 `fw/motion`, `zmap/README.md`. 0.6 `motion_patch.py --on`, `tests/test_motion_on_modules.py`.
+- 1.1 - 1.4 `out/chain2.py`. 1.5 printed by it. 1.6 `work/chain2_replay.py`, `chain2_cal.py`, `chain2_grid.py`, `tests/test_chain2.py`.
+- Fitted, so not evidence by themselves: the USB hop times, the arrival phase, the slow tail (its frequency is measured). Not fitted: missed ticks by speed, gap sizes, 696 Hz, the depth-2 run.
+- Open by nature: `queuestat` (predicts 7..8 waiting at depth 8), the 1.24 ms itself, the off-grid share of a given run (its phase is unknown).

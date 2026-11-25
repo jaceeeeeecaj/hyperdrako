@@ -180,7 +180,7 @@ def walk(img, lo, ins):
     return out
 
 
-_OBJ = {}; _DIS = {}; _dis = _DIS.get
+_OBJ = {}; _DIS = {}
 _DEPTH = []                                                # (inside _try)
 
 
@@ -207,8 +207,8 @@ def build(dev, only=None, mut=None, path=None, room=()):
     for h in HELPERS[dev]:
         e = extent(img, h)
         if not e & changed_by: dead[h] = e
-    ins = _dis(path) if path in _DIS else [i for lo, hi in ((img.base, img.fl), (img.ram, img.ram + img.n), (img.fl + img.n, img.base + len(img.buf))) for i in CS.disasm(img.get(lo, hi - lo), lo)]
-    _DIS[path] = ins
+    ins = _DIS[dev, path] if (dev, path) in _DIS else [i for lo, hi in ((img.base, img.fl), (img.ram, img.ram + img.n), (img.fl + img.n, img.base + len(img.buf))) for i in CS.disasm(img.get(lo, hi - lo), lo)]
+    _DIS[dev, path] = ins
     while True:
         tot = free.union(*dead.values())
         used = set()

@@ -168,7 +168,7 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
 3. Move the motion path into our C. Mouse: SPI-end handler, frame build / resend, ACK grid correction. Dongle: radio RX + ACK, dispatcher
    motion entry, USB arm / complete, SOF servo. Each goes in behind the stock entry points, with differential tests against stock.
    Started: see above. Next: the cost; the chain simulator.
-4. The whole-chain simulator (plan/24 step 1): first version, `out/chain.py`. Next: CPU time and preemption in it, calibration on the hardware.
+4. The whole-chain simulator (plan/24 step 1): **complete, `out/chain2.py`, see the last section** (`out/chain.py` is the zero-time first version, kept for the C / stock comparison).
 
 ## Ownership (plan/25 step 0, complete 2026-11-25)
 
@@ -184,3 +184,34 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
   on both sides: `report_submit`, `hid_in_complete`, `hid_sof` (all in C).
 * C onto a module build (0.6): `out/motion_patch.py DEV --on BUILD.hex`; what a module edits stays the module's (and, for lack of room, the fewest more).
   `tests/test_motion_on_modules.py`.
+
+## The preemptive simulator (plan/25 step 1, complete 2026-11-25; `out/chain2.py`, `tests/test_chain2.py`)
+
+Both real images execute on one clock with instruction time, nested interrupts by level (basepri / primask honoured), cooperative threads; TIMER020 / 130 / 131, DPPI, RADIO
+by their registers (`work/chain2_cal.py`, `chain2_replay.py`, `chain2_grid.py`). About 40 s a simulated second.
+
+* **Reproduces, without fitting it:** the user's own hand (smoothed trace) replayed, missed 8 kHz ticks by speed, all of them inside the model:
+
+| counts a tick | depth 8: hardware / simulator | depth 2: hardware / simulator |
+|---|---|---|
+| 0.4 .. 0.8 | 27.0 / 26.3 % | 28.3 / 28.0 % |
+| 0.8 .. 1.0 | 11.9 / 10.6 % | 12.7 / 13.0 % |
+| 1.0 .. 1.2 | 3.3 / 3.9 % | 6.8 / 7.9 % |
+| 1.2 .. 1.5 | 0.48 / 0.61 % | 2.8 / 3.0 % |
+| 1.5 .. 1.8 | 0.15 / 0.17 % | 0.54 / 0.62 % |
+| all | 0.62 / 0.65 % | 5.40 / 5.69 % |
+
+  (depth 2 was run after the model was finished: a prediction. The third trace, faster hand: 0.31 / 0.28 %.) Gap sizes agree (2 ticks: 703 / 764). The 696 Hz merging and its
+  second harmonic, controls at 640 / 760 flat.
+* **Calibrated (fitted) on chainstat:** the USB hops (arm 15.5, dwc2 8.5, usbd 14, message 4.5 us, the arm's measured slow tail), the arrival phase (START 14..22: the frame
+  68..72 us after the SOF). With that: frame -> USB 86 us (hardware 62..90), -> armed 19 (17..19), -> collected 75 (61..77), frame -> host 180 (141..185), 88 % waiting
+  56 us or more (84 %). The least frame -> USB, 12.9 (12.6), came out before any fit. The slow tail's cause is still unknown; its frequency is the hardware's own.
+* **Off-grid at 4 kHz:** 0..23 % by the phase against the microframe, mean 5.2 %, peak cycle 7.1 s = 125 us / 17.5 ppm (hardware: episodes every 6.98 s, about 550 hops/s; simulator
+  up to 830/s; single runs 0..30 %). Which phase a given run had is not known: a range agrees, not a run. Build B (path, eager-wake, click-core, click-irq, anti-slam) runs, MOTION edges included.
+* Findings: (1) **stock's servo is only evaluated while the dongle's TIMER131 stamp of the SOF falls in a 10 us window of 125** (it resets the last stamp to 0xFF, and the test
+  compares with that): a few per cent of the time, which gives the 7 s rhythm of the stock episodes; there it corrects in trains at the upper edge (f 75). (2) the phase decides everything at
+  8 kHz: at f 58..76 one report stands in the dongle (age +125 us), at f 5..40 none does. (3) the sensor-to-host age at depth 8 is p50 1.24 ms, p99 1.39; at depth 2 0.43 / 0.59 ms, of which
+  the queue is 980 / 200. Still not measured on hardware.
+* CPU load: mouse 20 %, dongle 53 % (USB spins included). The C images on the user's build give the same reports and stages.
+* **NOT in it:** caches and bus waits beyond an average per instruction, other threads' work, sleep, search / pairing, buttons, wheel, the radio's analogue side (loss is a number);
+  1 kHz is not validated. Ramp 40 us and 14 us turnaround are bounded by the code (idle TXEN at 84 is READY at 124.5, CC1 is 16 before CC3), not measured.
