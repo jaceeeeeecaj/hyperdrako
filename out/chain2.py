@@ -356,13 +356,17 @@ class Sim2:
         self.speed, self.circles, self.noise, self.motion, self.outage, self.badch, self.next_o, self.oout = speed, circles, noise, motion, outage, badch, 0.0, False
         self.subs = []; self.soft = []; self.trace, self.host, self.reads, self.stage, self.frames, self.rxlog = [], [], [], [], [], []
         # the link's state in RAM: the zero-time loop's start state (chain.Sim), taken over
-        base = chain.Sim(mimg, dimg, period=period, seed=seed, hop=hop, cap=cap or 8)
+        slot = {125: 125, 250: 125, 500: 250, 1000: 500}[period]; code = {125: 0x80, 250: 0x40, 500: 0x20, 1000: 0x10}[period]      # (the images' own rate set-up, below)
+        base = chain.Sim(mimg, dimg, period=slot, seed=seed, hop=hop, cap=cap or 8)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
         for a, b in ((base.m, m), (base.d, d)):
             b.uc.mem_write(0x23000000, bytes(a.uc.mem_read(0x23000000, 0x40000)))
             for p in (TMR, RAD, RDT, SOFT, SPI, DPPI): b.uc.mem_write(p, bytes(a.uc.mem_read(p, 0x1000)))
             b.unicorn_fix()
         del base
+        m.w(0x2300B39A, bytes([code])); m.call(0x230023D0); d.call(0x23001700, code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions
+        assert int.from_bytes(m.uc.mem_read(0x2300A962, 2), "little") == slot == int.from_bytes(d.uc.mem_read(0x2300801A, 2), "little")
+        if code != 0x80: d.w(0x230083C2, b"\0"); d.w(0x230083C5, b"\0")      # (the SOF servo is stock's for 8 kHz only)
         m.call(0x0E0720D0); d.call(0x0E0B4814)              # the images' DPPI set-up
         for q in range(7): m.call(0x0E0725C0, q)            # and the radio queues' (its own depths)
         if cap: m.w(0x2300B73D + 4, bytes([cap]))

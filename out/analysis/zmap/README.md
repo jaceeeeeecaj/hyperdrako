@@ -215,3 +215,11 @@ by their registers (`work/chain2_cal.py`, `chain2_replay.py`, `chain2_grid.py`).
 * CPU load: mouse 20 %, dongle 53 % (USB spins included). The C images on the user's build give the same reports and stages.
 * **NOT in it:** caches and bus waits beyond an average per instruction, other threads' work, sleep, search / pairing, buttons, wheel, the radio's analogue side (loss is a number);
   1 kHz is not validated. Ramp 40 us and 14 us turnaround are bounded by the code (idle TXEN at 84 is READY at 124.5, CC1 is 16 before CC3), not measured.
+
+## queuestat on the hardware (M, 2026-11-25, `queuestat8.hex`) and what it corrected
+* 8 kHz, a slow hand (86.4 % of the reads with motion): waiting 0..8 = 8.0 28.0 13.3 6.6 5.3 5.3 5.9 8.7 19.0 %, mean 3.70, refused 1.59 %. Simulator, the slow trace scaled to the same
+  share (interpolated between 85.4 and 87.9 %): 7.5 32 14.7 6.8 5.3 4.8 4.8 6.3 18 %, mean 3.4, refused 1.4 %. **The stated prediction (7..8 in motion) was wrong for such a hand; it holds only
+  while nearly every read has motion** (trace-8k, 97 %: 75 % at 8, mean 7.1, S). So the queue is not a constant 1 ms: it fills and drains with the speed, and the age swings 0.2 .. 1.3 ms (S; the queue share 0.1 .. 1 ms is M).
+* 4 kHz: 0: 13.5 %, 1: 86.4 %, never more than 3. **The simulator's 4 kHz set-up was wrong** (250 us slots; the image uses 125 us there): it gave 5..8 waiting. The rate is now set by the images' own
+  functions (0x230023D0, 0x23001700: slot, hop 4 instead of 40, limits). Now 100 % at 1; the 13.5 % at 0 (the slot interrupt took it before the count, or a still read) is not reproduced.
+* The 8 kHz results above were rerun after that: unchanged (0.65 %, 5.69 %). 4 kHz off-grid: 0..21 %, mean 5.4 %.

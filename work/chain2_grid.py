@@ -1,5 +1,5 @@
 """chain2_grid.py -- off-grid reports at 4 kHz in the simulator (ko1 e2e's measure: an interval off a multiple of 250 us by more than 0.35 period) by the frames' phase against
-the host's microframe: one drift cycle (17.5 ppm = 7.1 s for 125 us) in 16 slices.   chain2_grid.py [mouse=HEX] [dongle=HEX] [servo=0|1]"""
+the host's microframe: one drift cycle (17.5 ppm = 7.1 s for 125 us) in 16 slices.   chain2_grid.py [mouse=HEX] [dongle=HEX]"""
 import os, sys
 sys.path[:0] = ["out", ".", "work"]
 from concurrent.futures import ProcessPoolExecutor
@@ -8,9 +8,8 @@ import chain2
 
 
 def one(a):
-    kw, f0 = a; kw = dict(kw); servo = kw.pop("servo", 0)
-    s = chain2.Sim2(chain2.load("mouse", kw.pop("mouse", None)), chain2.load("dongle", kw.pop("dongle", None)), period=250, hdrift=17.5, f0=f0, speed=6, loss=.0005, ack_loss=.0003, seed=int(f0) + 1,
-                    tweak=None if servo else (lambda s: (s.d.w(0x230083C2, b"\0"), s.d.w(0x230083C5, b"\0"))), **kw)
+    kw, f0 = a; kw = dict(kw); kw.pop("servo", 0)
+    s = chain2.Sim2(chain2.load("mouse", kw.pop("mouse", None)), chain2.load("dongle", kw.pop("dongle", None)), period=250, hdrift=17.5, f0=f0, speed=6, loss=.0005, ack_loss=.0003, seed=int(f0) + 1, **kw)
     s.quiet = 1e18
     try: s.run(1050000)
     except RuntimeError as e: return f0, None, str(e), 0
