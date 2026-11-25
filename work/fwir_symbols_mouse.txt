@@ -3,7 +3,7 @@
 
 # --- interrupt and thread roots (V = read in the code)
 isr    0e06c0a8 rdtimer_isr     irq418 prio -4(?)  read timer compare
-isr    0e079cfc slot_timer_isr  irq40 TIMER020 prio0
+isr    0e072574 slot_timer_isr  irq40 TIMER020 prio0: the direct vector entry, calls slot_end (the table handler 0e079cfc never runs, 2026-11-24)
 isr    0e0781ec egu020_isr      irq37 prio2
 isr    0e075fe4 usbhs_isr       irq134 wired only
 isr    0e08908c slot_end        irq40 TIMER020 slot-end handler (installed by driver glue)

@@ -57,6 +57,40 @@ def _run(args, cwd=None):
     return r.stdout
 
 
+# ---- the second compiler, for fw/motion only (user, 2026-11-24): stock's own, GCC 12.2 of Zephyr SDK 0.17.1. It loads an address with one literal
+# load where clang uses movw + movt. Setup: work/zref_setup.sh (or the SDK's arm toolchain anywhere, HYPERDRAKO_GCC = its gcc).
+GCC_VERSION = "12.2.0"                                     # pinned, as ZIG_VERSION
+GCC_FLAGS = ["-mcpu=cortex-m33+nodsp", "-mthumb", "-mfloat-abi=soft", "-Os", "-DAI=1", "-ffreestanding", "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-fno-partial-inlining",
+             "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+             "-fno-common", "-Wall", "-Werror", "-std=gnu11"]
+
+
+def gcc():
+    p = os.environ.get("HYPERDRAKO_GCC")
+    c = [p] if p else []
+    d = ROOT
+    for _ in range(3):
+        c.append(os.path.join(d, ".tools", "arm-zephyr-eabi", "bin", "arm-zephyr-eabi-gcc"))
+        d = os.path.dirname(d)
+    c.append("/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc")
+    for x in c:
+        if os.path.exists(x):
+            v = _run([x, "-dumpfullversion"]).strip()
+            if v != GCC_VERSION:
+                raise CBuildError(f"{x} is GCC {v}, the motion code is pinned to {GCC_VERSION}")
+            return x
+    raise CBuildError("no GCC for fw/motion: Zephyr SDK 0.17.1's arm-zephyr-eabi in .tools/ (or HYPERDRAKO_GCC, or work/zref_setup.sh)")
+
+
+def compile_gcc(sources, defines=(), incs=(), outdir=None):
+    outdir, cc, objs = outdir or tempfile.mkdtemp(prefix="cbuild_"), gcc(), []
+    for src in sources:
+        o = os.path.join(outdir, os.path.basename(src)[:-2] + ".gcc.o")
+        _run([cc, *GCC_FLAGS, *[f"-D{d}" for d in defines], *[f"-I{i}" for i in incs], "-c", src, "-o", o])
+        objs.append(o)
+    return objs
+
+
 def compile_c(sources, defines=(), incs=(), outdir=None):
     outdir = outdir or tempfile.mkdtemp(prefix="cbuild_")
     objs = []

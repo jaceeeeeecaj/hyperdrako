@@ -1,0 +1,899 @@
+/* mouse_motion.c -- the mouse's motion path, stock v01.09.02.05 behaviour in our C (plan/24 step 0, read 2026-11-24).
+   SPI end -> decode -> motion callback -> radio queues -> frame builder -> slot-timer interrupt. Each entry equals the stock function at the
+   address in its comment; tests/test_motion_c.py runs both on random states (RAM, register accesses in order, stock calls, basepri).
+   Not wired into any image. */
+#include "m33.h"
+
+/* off the hot path: stock's memcpy (in flash), as stock */
+#define copy_cold(d, s, n) EXT(0x0E084CA4, void (*)(volatile void *, const volatile void *, u32))((d), (s), (n))
+
+/* ---- radio queues: 0x12A bytes each from 0x2300B4E9: full, empty, head, tail, capacity, then 12-byte slots at +10 */
+#define Q(i) ((volatile u8 *)(uintptr_t)(0x2300B4E9u + 0x12Au * (i)))
+
+INL void q_adv(volatile u8 *q, u32 from, u32 other, u32 set, u32 clr)
+{
+    u8 n = (u8)(q[from] + 1);
+    if (q[4] <= n)
+        n = 0;
+    q[from] = n;
+    if (q[other] == n)
+        q[set] = 1;
+    q[clr] = 0;
+}
+
+/* 0x23003458 */
+__attribute__((used)) int q_put(u32 i, const u8 *d, u32 n)
+{
+    volatile u8 *q = Q(i);
+    if (q[0] || !d || !n)
+        return 0;
+    u32 k = irq_lock();
+    copy(q + 10 + 12u * q[2], d, n);
+    PUBLISH();
+    q_adv(q, 2, 3, 0, 1);
+    irq_unlock(k);
+    return 1;
+}
+
+/* 0x230034CC (runs in the slot interrupt, no lock) */
+__attribute__((used)) int q_get(u32 i, u8 *d, u32 n)
+{
+    volatile u8 *q = Q(i);
+    if (q[1])
+        return 0;
+    copy(d, q + 10 + 12u * q[3], n);
+    PUBLISH();
+    q_adv(q, 3, 2, 1, 0);
+    return 1;
+}
+
+/* 0x23003520: an entry that carries its length in the first byte */
+__attribute__((used)) int q_get_len(u32 i, u8 *d, u8 *len)
+{
+    volatile u8 *q = Q(i);
+    if (q[1])
+        return 0;
+    volatile u8 *s = q + 10 + 12u * q[3];
+    *len = s[0];
+    copy_cold(d, s + 1, s[0]);
+    PUBLISH();
+    q_adv(q, 3, 2, 1, 0);
+    return 1;
+}
+
+/* 0x2300358C: entries waiting (stock: a full queue reports capacity - 1) */
+__attribute__((used)) u32 q_count(u32 i)
+{
+    volatile u8 *q = Q(i);
+    if (q[0])
+        return (u8)(q[4] - 1);
+    if (q[1])
+        return 0;
+    int c = q[4];
+    return (u8)((c + q[2] - q[3]) % c);
+}
+
+/* ---- 0x0E06BA8C: SPI end (vector 421) */
+__attribute__((used)) void spi_end_isr(void)
+{
+    u32 spim = R32(0x23003B4C);
+    if (R32(spim + 0x108)) {
+        R32(spim + 0x108) = 0;
+        if (R8(0x2300AAC7)) {                              /* a burst read of ours: stop, release the chip select (P2.07), decode */
+            R32(spim + 4) = 1;
+            R32(0x5F938404) = 0x80;
+            u32 op = R32(R32(0x23009D28) + 0x44);
+            if (op)
+                ((void (*)(u8 *, u32))(uintptr_t)op)((u8 *)(uintptr_t)(R32(0x230084C4) + 1), R8(0x2300AAC6));
+            R8(0x2300AAC7) = 0;
+            a_set(0x230084CC, 1);
+        } else {
+            EXT(0x0E07B370, void (*)(u32))(0x23005C74);    /* k_sem_give: a blocking transfer's caller */
+        }
+    }
+    EXT(0x0E073844, void (*)(void))();                     /* _arch_isr_direct_pm */
+    EXT(0x0E073384, void (*)(void))();                     /* z_arm_exc_exit */
+}
+
+/* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
+__attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
+{
+    if (!R8(0x2300BD2D) || !b || !n)
+        return;
+    a_set(0x2300A8F8, 0);
+    R8(0x2300BD22) = b[1];
+    u32 m = b[0];
+    R8(0x2300BD23) = (u8)(~(m >> 5) & 1);
+    volatile u8 *s = (volatile u8 *)0x2300A966;
+    __asm__("" : "+r"(s));
+    s[0] = (u8)(m >> 7);
+    s[1] = (u8)(b[0] >> 3 & 1);
+    *(volatile u16 *)(s + 2) = *(const volatile u16 *)(b + 2);
+    *(volatile u16 *)(s + 4) = *(const volatile u16 *)(b + 4);
+    if (R32(0x2300A868))
+        EXT(0x0E07B370, void (*)(u32))(0x23005C34);
+}
+
+/* ---- 0x23002834: 3 = radio off, else 7 + link state */
+__attribute__((used)) u32 radio_state(void)
+{
+    volatile u8 *r = (volatile u8 *)0x2300B20E;
+    if (!r[0])
+        return 3;
+    return (u8)(r[1] + 7);
+}
+
+/* 0x230028BC: hand a message to the radio: 7 buttons, 8 wheel, 9 motion, else a long message in chunks */
+__attribute__((used)) u32 radio_send(u32 type, const u8 *m)
+{
+    volatile u8 *r = (volatile u8 *)0x2300B20E;
+    if (!r[0])
+        return 3;
+    if (type != 5) {
+        if (!r[1])
+            return 7;
+        if (type == 7) {
+            u8 b = m[2];
+            if (b == R8(0x2300B20A))
+                return 1;
+            if (!q_put(0, m + 2, 1))
+                return 6;
+            R8(0x2300B20A) = m[2];
+            return 1;
+        }
+        if (type == 8)
+            return q_put(1, m + 3, 1) ? 1 : 6;
+        if (type == 9)
+            return q_put(2, m + 4, 4) ? 1 : 6;
+    }
+    return EXT(0x2300284C, int (*)(u32, const u8 *, u32))(type, m + 2, m[0]) ? 1 : 6;
+}
+
+/* ---- 0x0E0705F8: the motion callback */
+#define X R16(0x2300A94E)
+#define Y R16(0x2300A94C)
+#define EV 0x23009D44u
+#define EV2 0x23009C74u
+#define WH1 R8(0x2300AE88)
+#define WH2 R8(0x2300AB84)
+#ifdef MOTION_IMAGE                                         /* flash to RAM: through the entries' addresses, as stock's veneers */
+#define SEND(t, m) EXT(0x230028BC, u32 (*)(u32, const u8 *))((t), (m))
+#define RSTATE() EXT(0x23002834, u32 (*)(void))()
+#else
+#define SEND(t, m) radio_send((t), (m))
+#define RSTATE() radio_state()
+#endif
+static __attribute__((noinline)) void f_and(u32 a, u32 v) { a_and(a, v); }
+static inline u32 transport(void) { return EXT(0x0E06E448, u32 (*)(void))(); }
+
+__attribute__((used)) void motion_cb(const volatile u8 *s)
+{
+    if (s[0]) {
+        X = (u16)(X + *(const volatile u16 *)(s + 2));
+        Y = (u16)(Y + *(const volatile u16 *)(s + 4));
+    }
+    u8 f[8] __attribute__((aligned(4)));
+    if (transport() == 1) {
+        if (RSTATE() == 7) {                          /* not linked: drop what is pending */
+            Y = 0;
+            X = 0;
+            if ((a_load(EV) & 2) || (a_load(EV2) & 0x10)) {
+                WH1 = 0;
+                f_and(EV, ~2u);
+                f_and(EV2, ~0x10u);
+            }
+        } else {
+            u32 any = 0;
+            if ((u16)(X | Y)) {
+                if (a_load(EV2) & 0x20) {
+                    f_and(EV2, ~0x20u);
+                    X = (u16)(X + R16(0x2300A946));
+                    Y = (u16)(Y + R16(0x2300A944));
+                }
+                *(u16 *)(f + 4) = X;
+                *(u16 *)(f + 6) = Y;
+                if (SEND(9, f) == 1) {
+                    Y = 0;
+                    X = 0;
+                }
+                any = 1;
+            }
+            if ((a_load(EV) & 2) || (a_load(EV2) & 0x10)) {
+                f[3] = (u8)(WH1 + WH2);
+                if (SEND(8, f) == 1) {
+                    WH1 = 0;
+                    WH2 = 0;
+                    f_and(EV, ~2u);
+                    f_and(EV2, ~0x10u);
+                    any = 1;
+                }
+            }
+            if (any)
+                EXT(0x0E06B964, void (*)(void))();
+        }
+    } else if (transport() == 0) {                         /* wired: the 8-byte report */
+        volatile u8 *p = (volatile u8 *)0x2300AE68;
+        BASE(p);
+        clear(p, 8);
+        u32 wheel = 1;
+        if (!(a_load(EV) & 2) && !(a_load(EV2) & 0x10)) {
+            wheel = 0;
+            p[1] = 0;
+            if (!X && !Y)
+                goto out;
+        } else {
+            p[1] = (u8)(WH1 + WH2);
+        }
+        *(volatile u16 *)(p + 2) = X;
+        *(volatile u16 *)(p + 4) = Y;
+        p[0] = (u8)a_load(0x23009D40);
+        if (EXT(0x0E06C2F8, int (*)(u32, volatile u8 *, u32))(3, p, 8)) {
+            Y = 0;
+            X = 0;
+            if (wheel) {
+                WH1 = 0;
+                f_and(EV, ~2u);
+                WH2 = 0;
+                f_and(EV2, ~0x10u);
+            }
+        }
+    }
+out:
+    if (s[1])
+        EXT(0x0E068B64, void (*)(void))();                 /* lifted */
+    else
+        EXT(0x0E068B9C, void (*)(void))();
+}
+
+/* ---- 0x23002BC4: build the next radio frame at out (length, -, header, buttons, dx, dy); 0 = nothing to send */
+__attribute__((used)) int frame_build(u8 *out)
+{
+    u8 b;
+    s16 d[2];
+    if (!out)
+        return 0;
+    u32 lq = R8(0x2300B1F8);
+    if (lq && !R8(0x2300B1FA)) {                           /* a long message's chunk */
+        q_get_len(lq, out + 2, out);
+        out[0] = (u8)(out[0] + 1);
+        u8 k = R8(0x2300B1F8);
+        R8(0x2300B1F8) = 0;
+        R8(0x2300B1FB) = k;
+        R8(0x2300B1FA) = k;
+        R8(0x2300B1F9) = 1;
+        return 1;
+    }
+    if (R8(0x2300B1F7) && !R8(0x2300B1FB)) {
+        out[0] = 2;
+        out[2] = 0xA9;
+        return 1;
+    }
+    int btn = q_get(0, &b, 1);
+    if (btn)
+        R8(0x2300B20D) = b & 0x1F;
+    int any = q_get(1, &b, 1);
+    if (any) {
+        R8(0x2300B20C) = b;
+    } else {
+        R8(0x2300B20C) = 0;
+        any = btn;
+    }
+    if (!q_get(2, (u8 *)d, 4)) {
+        d[0] = d[1] = 0;
+        if (!any && !R8(0x2300B20B))
+            return 0;
+    }
+    u32 bb = R8(0x2300B20D) | R8(0x2300B20B);
+    if (R8(0x2300B20B)) {                                  /* the one-shot button byte */
+        R8(0x2300B1F5) = 1;
+        R8(0x2300B20B) = 0;
+    }
+    u32 w = R8(0x2300B20C), dir = 0, cnt = 0;
+    if (w) {
+        dir = (u32)(R8(0x2300B20C) >> 7) ^ 1;
+        u32 t = R8(0x2300B20C);
+        cnt = R8(0x2300B20C);
+        if (t & 0x80)
+            cnt = -cnt;
+        cnt &= 3;
+    }
+    out[3] = (u8)((bb & 0x1F) | dir << 5 | cnt << 6);
+    out[0] = 7;
+    R8(0x2300B1FA) = 2;
+    out[2] = 2;
+    *(s16 *)(out + 4) = d[0];
+    *(s16 *)(out + 6) = d[1];
+    R8(0x2300B1F9) = 1;
+    return 1;
+}
+
+/* ---- 0x23003230: the slot timer's interrupt (vector 40's body) */
+__attribute__((used)) void slot_timer(void)
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    volatile u8 *g = (volatile u8 *)0x2300B1FE;            /* the radio state bytes: +0, +1, +2, +4 (B202), +0x12 (B210) */
+    BASE(t);
+#define T(o) t[(o) / 4]
+    if (T(0x158)) {                                        /* CC6: build and send this slot's frame */
+        T(0x158) = 0;
+        EXT(0x23002D10, void (*)(void))();
+    }
+    if (T(0x14C)) {                                        /* CC3: the slot boundary */
+        T(0x14C) = 0;
+        EXT(0x23002954, void (*)(void))();
+        if (R8(0x2300B210)) {
+            u32 cb = R32(0x23009E6C);
+            if (cb)
+                ((void (*)(void))(uintptr_t)cb)();
+        }
+        T(0x144) = 0;
+        T(0x148) = 0;
+    }
+    if (T(0x150)) {                                        /* CC4: the receive window's end */
+        T(0x150) = 0;
+        BASE(g);
+        if (g[0x12] && g[4]) {
+            u32 st = R8(0x2300B399);
+            volatile u32 *rd = (volatile u32 *)0x5302C400;
+            if (st == 2) {
+                BASE(rd);
+                rd[0] |= 4;
+                R32(0x53022504) = 8;
+                if (!g[0]) {
+                    u32 old = g[1];
+                    g[1] = 0;
+                    if (old != 0xFF) {
+                        R8(0x2300B396) = (u8)(R8(0x2300B396) + 1);
+                        g[2] = 1;
+                        R8(0x2300B172) = 0;
+                    }
+                }
+            } else if (st == 1) {
+                BASE(rd);
+                if (!rd[0x120 / 4]) {
+                    rd[0] |= 4;
+                    R32(0x53022504) = 8;
+                }
+            }
+        }
+    }
+    if (T(0x154)) {                                        /* CC5 */
+        T(0x154) = 0;
+        if (R8(0x2300B210)) {
+            u32 cb = R32(0x23009E68);
+            if (cb)
+                ((void (*)(void))(uintptr_t)cb)();
+        }
+    }
+}
+
+/* ---- 0x23002D10: the frame-build compare of every slot: resend, send the next frame, keep-alive, idle, hop; pairing search when the link is off.
+   States (0x2300B394): 1 / 3 search, 4 sent (waiting for the ACK), 6 no ACK (resend), 8 acked. */
+#define TXB 0x2300B2D4u                                    /* the frame as built; its DMA copy is TXB + 0x80 */
+#define DPPI_SET R32(0x53022504)
+#define DPPI_CLR R32(0x53022508)
+#define RADIO(o) R32(0x5302C000 + (o))
+#define HOPCNT R32(0x23009E90)
+#define STATE R8(0x2300B394)
+
+static __attribute__((noinline)) void set_channel(u32 ch)  /* 0x23001CA8 */
+{
+    volatile u32 *r = (volatile u32 *)0x5302C000;
+    BASE(r);
+    r[0x70C / 4] &= ~0x80000000u;
+    r[0x708 / 4] = ch;
+    r[0x7C / 4] = 1;
+}
+
+static __attribute__((noinline)) void hop_step(void)
+{
+    volatile u32 *h = (volatile u32 *)0x23009E8C;          /* +0 slots per hop, +4 the count */
+    BASE(h);
+    h[1] = h[1] + 1;
+    if (h[1] < h[0])
+        return;
+    h[1] = 0;
+    u32 i = (R8(0x2300A95C) + 1u) % 5;
+    R8(0x2300A95C) = (u8)i;
+    set_channel(R8(0x2300B3A0 + i));
+}
+
+static inline void tx_dma(void)
+{
+    DPPI_SET = 2;
+    DPPI_SET = 0x10;
+    RADIO(0xED0) = TXB + 0x80;
+}
+
+static __attribute__((noinline)) void tx_frame(u32 cnt)    /* header byte, DMA copy */
+{
+    volatile u8 *b = (volatile u8 *)TXB;
+    BASE(b);
+    b[1] = (u8)(R8(0x2300B204) | R8(0x2300B203) << 1 | cnt << 2);
+    copy(b + 0x80, b, (u8)(b[0]) + 1u);
+}
+
+static inline void keepalive(void)                         /* 0x23002D04 */
+{
+    volatile u8 *b = (volatile u8 *)TXB;
+    b[2] = 0xA8;
+    b[0] = 7;
+}
+
+static __attribute__((noinline)) void listen_mode1(void)
+{
+    DPPI_SET = 1;
+    DPPI_SET = 4;
+    RADIO(0x400) &= ~4u;
+    DPPI_CLR = 8;
+    R32(0x53028308) = 0x100000;
+}
+
+static void search(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    if (!g[4])
+        return;
+    if (STATE != 3 && STATE != 1)
+        return;
+    DPPI_SET = 0x10;
+    RADIO(0xED0) = 0x2300B294;
+    u32 c = (u8)(R8(0x2300B39E) + 1), set = g[5], lim = set ? 1 : 2;
+    if (c >= lim) {
+        R8(0x2300B39E) = 0;
+        u32 i = (R8(0x2300B3A5) + 1) & 1;
+        R8(0x2300B3A5) = (u8)i;
+        set_channel(set ? R8(0x2300476C + i) : R8(0x23004768 + 2u * R8(0x2300B206) + i));
+    } else {
+        R8(0x2300B39E) = (u8)c;
+    }
+    copy_cold((void *)0x2300B294, (void *)0x2300B214, R8(0x2300B214) + 1u);
+    STATE = 1;
+}
+
+__attribute__((used)) void slot_start(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    BASE(g);
+    if (!g[2]) {
+        search();
+        return;
+    }
+    u32 st = g[0x186];
+    if (st == 4 || st == 6) {                              /* not acked: the same frame again, with the resend marks */
+        if (!g[1]) {
+            u32 c = (u8)(R8(0x2300B201) + 1);
+            if (c > 3) {
+                R8(0x2300B201) = 0;
+                EXT(0x23001D64, void (*)(void))();
+                return;
+            }
+            R8(0x2300B201) = (u8)c;
+        }
+        DPPI_SET = 2;
+        DPPI_SET = 0x10;
+        RADIO(0x710) = 0x1C;
+        if (g[1]) {
+            hop_step();
+            R8(0x2300B39F) = 1;
+        }
+        tx_frame(HOPCNT);
+        g[0x186] = 4;
+        R8(0x2300B172) = 0;
+        return;
+    }
+    if (st != 8)
+        return;
+    volatile u8 *f = (volatile u8 *)0x2300B1F4;            /* +0 frame ready, +1 send at once, +6 B1FA, +8 .. */
+    BASE(f);
+    R8(0x2300B39C) = (u8)(R8(0x2300B39C) + 1);
+    if (!g[1]) {                                           /* link not up: an empty frame every slot */
+        DPPI_SET = 1;
+        DPPI_SET = 4;
+        tx_dma();
+        keepalive();
+        tx_frame(0);
+        g[0x186] = 4;
+        f[0xE] = 0;
+        goto out;
+    }
+    if (!f[0] && frame_build((u8 *)0x2300B174)) {
+        f[0] = 1;
+        if (!(q_count(0) && q_count(1) && q_count(2)))
+            f[1] = 1;
+    }
+    if (R8(0x2300B173))
+        f[0xC] = 1;
+    if (R8(0x2300B39C) < R8(0x2300B39D) && !f[1] && !f[0xC])
+        goto idle;
+    if (!f[0]) {
+        if (!f[0xC]) {
+            R8(0x2300B39C) = 0;
+            goto idle;
+        }
+        tx_dma();
+        keepalive();
+        tx_frame(HOPCNT);
+        f[0xE] = 0;
+        g[0x186] = 4;
+        f[0xC] = 0;
+        if (R8(0x2300B399) == 1)
+            listen_mode1();
+        R8(0x2300B39C) = 0;
+        goto out;
+    }
+    tx_dma();
+    copy((void *)TXB, (void *)0x2300B174, R8(0x2300B174) + 1u);
+    if (HOPCNT && !R8(0x2300B39F) && !(R8(0x2300B39A) & 0x80))
+        HOPCNT = HOPCNT - 1;
+    R8(0x2300B39F) = 0;
+    tx_frame(HOPCNT);
+    f[0xE] = 0;
+    f[9] = f[6];
+    f[6] = 0;
+    g[0x186] = 4;
+    f[8] = f[5];
+    f[5] = 0;
+    if (R8(0x2300B399) == 1)
+        listen_mode1();
+    f[0xC] = 0;
+    f[0xB] = 0;
+    f[0] = 0;
+    f[0xA] = 1;
+    R8(0x2300B39C) = 0;
+    R8(0x2300B396) = 0;
+    f[1] = 0;
+    goto out;
+idle:
+    hop_step();
+    {
+        u32 m = R8(0x2300B399);
+        if (m == 1) {
+            DPPI_CLR = 4;
+            DPPI_CLR = 1;
+            RADIO(0x400) &= ~4u;
+            RADIO(0x10) = 1;
+            DPPI_CLR = 8;
+            R32(0x53028304) = 0x100000;
+            u32 v = R16(0x2300A962);
+            R32(0x53028540) = v - 0x29;
+            R32(0x53028550) = v - 0x3F;
+        } else if (m == 2) {
+            RADIO(0x400) &= ~4u;
+            RADIO(0x10) = 1;
+            DPPI_CLR = 8;
+        }
+    }
+out:
+    R8(0x2300B172) = 1;
+}
+
+/* ---- 0x23002954: the slot boundary: apply a moved grid, count the idle listening, the link time-out, the link quality figure */
+#define TMR(o) R32(0x53028000 + (o))
+typedef u32 (*f2_t)(u32, u32);
+typedef u32 (*f1_t)(u32);
+#define FADD EXT(0x0E0677AC, f2_t)                         /* libgcc soft float, as bit patterns */
+#define FSUB EXT(0x0E0677A8, f2_t)
+#define FMUL EXT(0x0E0679BC, f2_t)
+#define FDIV EXT(0x0E067B24, f2_t)
+#define FGE  EXT(0x0E067D20, f2_t)
+#define FUI  EXT(0x0E06790C, f1_t)
+#define FFIX EXT(0x0E067D48, f1_t)
+
+static __attribute__((noinline)) void grid_tail(u32 cc1, u32 cc0, u32 cc4)
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    t[0x544 / 4] = cc1;
+    t[0x540 / 4] = cc0;
+    t[0x550 / 4] = cc4;
+    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
+    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+}
+
+__attribute__((used)) void slot_boundary(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    volatile u8 *f = (volatile u8 *)0x2300B1F4;            /* +2 B1F6, +3 B1F7, +A B1FE, +B B1FF, +C B200 */
+    BASE(g);
+    if (!g[0])
+        return;
+    u32 st = g[0x186];
+    if (st == 4) {
+        u32 m = R8(0x2300B399);
+        if (m == 1 || m == 2) {
+            BASE(t);
+            u32 now = t[0x54C / 4], p = R16(0x2300A962);
+            if (now != p) {                                /* the period changed: back to it */
+                t[0x54C / 4] = p;
+                t[0x548 / 4] = t[0x54C / 4] - 0x11;
+                if (m == 1) {
+                    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+                } else {
+                    t[0x544 / 4] = 0;
+                    t[0x540 / 4] = t[0x54C / 4] - 0x29;
+                    t[0x550 / 4] = t[0x54C / 4] - 0x3F;
+                    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
+                    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+                }
+            }
+        }
+    } else if (st == 8 && R8(0x2300B172) && g[1]) {
+        BASE(f);
+        volatile u8 *c = (volatile u8 *)0x2300B396;        /* +0 misses, +1, +2 limits, +3 mode, +7 listen every */
+        BASE(c);
+        if (!f[0xA]) {
+            u32 m = c[3];
+            if (m == 1) {
+                u32 n = (u8)(f[0xB] + 1);
+                int lim = (int)c[7] - 1;
+                f[0xB] = (u8)n;
+                if ((int)n >= lim) {
+                    f[0xB] = 0;
+                    u32 k = (u8)(c[0] + 1);
+                    u32 l = c[2];
+                    c[0] = (u8)k;
+                    if (l > k) {
+                        f[0xC] = 1;
+                    } else {
+                        c[0] = 0;
+                        f[0xA] = 1;
+                    }
+                    R8(0x2300B172) = 0;
+                }
+            } else if (m == 2 && c[0] >= c[2]) {
+                c[0] = 0;
+                f[0xA] = 1;
+            }
+        } else {
+            u32 n = (u8)(f[0xB] + 1);
+            u32 l = c[1];
+            f[0xB] = (u8)n;
+            if (l <= n) {
+                f[0xB] = 0;
+                f[0xC] = 1;
+                R8(0x2300B172) = 0;
+            }
+        }
+    }
+    if (!g[2]) {
+        EXT(0x23001DFC, void (*)(void))();
+        return;
+    }
+    if (R8(0x2300B1F7) && !R8(0x2300B1F6)) {
+        R8(0x2300B1F6) = 1;
+        R16(0x2300A958) = R16(0x2300A954);
+    }
+    if (g[1]) {
+        u32 n = (u16)(R16(0x2300A958) + 1);
+        u32 lim = R16(0x2300A956);
+        R16(0x2300A958) = (u16)n;
+        if (lim <= n) {                                    /* link lost */
+            R16(0x2300A958) = 0;
+            EXT(0x23001D64, void (*)(void))();
+            a_set(0x23009E08, 1);
+            a_set(0x23009E1C, 0);
+        }
+        u32 q = R8(0x2300B1F7) ? 0 : FUI(R16(0x2300A958));
+        u32 x = FADD(R32(0x23009E84), 0x3F800000);
+        R32(0x23009E88) = q;
+        R32(0x23009E84) = x;
+        if (FGE(x, 0x43C80000)) {                          /* every 400 slots: (400 - lost) / n x 100 */
+            u32 v = (u8)FFIX(FMUL(FDIV(FSUB(0x43C80000, q), x), 0x42C80000));
+            u32 old = R8(0x2300B395);
+            int d = v >= old ? (int)(v - old) : (int)(old - v);
+            if (d > 0x19)
+                R8(0x2300AACE) = 1;
+            R8(0x2300B395) = (u8)v;
+            R32(0x23009E84) = 0;
+        }
+    }
+    EXT(0x23002930, void (*)(void))();
+}
+
+/* ---- 0x23001E58: the radio's interrupt (vector 44's body): packet done (21C), CRC ok / address events (208, 20C); the ACK */
+static inline void ack_found(u32 off, u32 prof)            /* the dongle answered: its hop list and address, the link's first slot */
+{
+    (void)off;
+    u32 p = R8(0x23004770 + prof);
+    R8(0x2300B207) = (u8)p;
+    RADIO(0xE3C) = p;
+    RADIO(0xE40) = 1u << p;
+    set_channel(R8(0x2300B3A0));
+    RADIO(0xED0) = 0x2300B354;
+    RADIO(0x710) = 0x18;
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    BASE(g);
+    g[2] = 1;
+    g[4] = 0;
+    HOPCNT = 0;
+}
+
+static void ack_search(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    BASE(g);
+    if (RADIO(0xE0C) != 1 || RADIO(0xE10) != R8(0x2300B207)) {
+        RADIO(0x10) = 1;
+        return;
+    }
+    copy_cold(g + 0x46, g + 0x86, g[0x86] + 1u);
+    u32 pair = g[5];
+    if (g[0x46] != (pair ? 0xB : 0xA) || g[0x47] != 0xAD)
+        return;
+    RADIO(0x10) = 1;
+    DPPI_CLR = 8;
+    DPPI_SET = 8;
+    TMR(0x548) = TMR(0x54C) - 0x11;
+    TMR(0x544) = 0;
+    TMR(0x550) = 0;
+    g[0x186] = 8;
+    R8(0x2300B202) = 1;
+    const u8 *h = (const u8 *)g + 0x48;
+    u32 prof;
+    if (pair) {
+        R8(0x2300B204) = 0;
+        R8(0x2300B203) = 0;
+        prof = *h++;
+        R8(0x2300B205) = (u8)prof;
+    } else {
+        prof = R8(0x2300B206);
+    }
+    R32(0x2300B3A0) = ((const struct un32 *)h)->v;
+    R8(0x2300B3A4) = h[4];
+    R8(0x2300A95C) = 0;
+    ack_found(0, prof);
+}
+
+static __attribute__((noinline)) void grid_shift(void)     /* 0xAA: the dongle moves our slot grid */
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    t[0x54C / 4] = R16(0x2300A962) + R8(0x2300B357);
+    t[0x548 / 4] = t[0x54C / 4] - 0x11;
+    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+}
+
+static void ack_linked(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    volatile u8 *f = (volatile u8 *)0x2300B1F4;
+    BASE(g);
+    if (RADIO(0xE0C) != 1 || RADIO(0xE10) != R8(0x2300B207))
+        return;
+    u32 m = R8(0x2300B399);
+    BASE(f);
+    if (m == 1) {
+        if (g[0x148] != 0xA8) {
+            if (f[0xA] == 1)
+                listen_mode1();
+            f[0xA] = 0;
+            f[0xB] = 0;
+            R8(0x2300B396) = 0;
+        }
+        DPPI_CLR = 2;
+    } else if (m == 2) {
+        RADIO(0x400) &= ~4u;
+        RADIO(0x10) = 1;
+        DPPI_CLR = 8;
+        DPPI_CLR = 2;
+        if (g[0x148] != 0xA8) {
+            f[0xA] = 0;
+            f[0xB] = 0;
+            R8(0x2300B396) = 0;
+        }
+    }
+    RADIO(0x710) = 0x18;
+    f[0xE] = 1;
+    u32 v = R8(0x2300B204);
+    g[0x186] = 8;
+    if (!(((v + 1) ^ g[0x147]) & 1)) {                     /* our frame was received */
+        R8(0x2300B204) = (u8)(v ^ 1);
+        u32 k = f[9];
+        if (k && f[8]) {
+            if (k > 2)
+                f[7] = 0;
+            f[9] = 0;
+            f[8] = 0;
+        }
+        R8(0x2300B173) = 0;
+    }
+    u32 t = R8(0x2300B203);
+    if (!((t ^ g[0x147] >> 1) & 1)) {                      /* a new payload from the dongle */
+        if (g[0x148] == 0xAA) {
+            R8(0x2300B203) = (u8)(t ^ 1);
+            grid_shift();
+            R8(0x2300B173) = 1;
+        } else if (g[0x148] != 0xA8 && !R8(0x2300B3A7)) {
+            R8(0x2300B203) = (u8)(R8(0x2300B203) ^ 1);
+            copy_cold((void *)0x2300B1B5, g + 0x148, 5);
+            R8(0x2300B1B4) = 5;
+            u32 cb = R32(0x23009E64);
+            if (cb)
+                ((void (*)(void))(uintptr_t)cb)();
+        }
+    }
+    if (!R8(0x2300B1F7))
+        R16(0x2300A958) = 0;
+    if (g[1])
+        return;
+    g[1] = 1;                                              /* the link is up */
+    RADIO(0x710) = 0x18;
+    g[2] = 1;
+    g[4] = 0;
+    m = R8(0x2300B399);
+    if (m == 1) {
+        DPPI_SET = 1;
+        DPPI_SET = 4;
+        RADIO(0x400) &= ~4u;
+        DPPI_CLR = 8;
+        TMR(0x550) = 0;
+    } else if (m == 2) {
+        DPPI_CLR = 4;
+        DPPI_CLR = 1;
+        TMR(0x304) = 0x100000;
+        u32 p = R16(0x2300A962);
+        TMR(0x540) = p - 0x29;
+        TMR(0x550) = p - 0x3F;
+        TMR(0x544) = 0;
+    }
+    f[0xA] = 1;
+    f[0xB] = 0;
+    R8(0x2300B396) = 0;
+    if (a_load(0x23009E08))
+        a_set(0x23009E08, 0);
+    a_set(0x23009E0C, 1);
+    if (g[5]) {                                            /* a pairing finished */
+        u8 p = R8(0x2300B205);
+        R8(0x2300B206) = p;
+        R8(0x23009E2B) = p;
+        g[5] = 0;
+        R32(0x23009E94) = 0;
+        R8(0x23004767) = 9;
+        a_set(0x23009E00, 1);
+        a_set(0x23009E14, 0);
+    }
+}
+
+__attribute__((used)) void radio_irq(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    volatile u32 *r = (volatile u32 *)0x5302C000;
+    BASE(r);
+    if (r[0x21C / 4] == 1) {
+        r[0x21C / 4] = 0;
+        BASE(g);
+        u32 st = g[0x186];
+        if (st == 6) {
+            ack_linked();
+        } else if (st == 4) {                              /* sent: acked or not */
+            if (R8(0x2300B208)) {
+                r[0x400 / 4] &= ~0x20000u;
+                g[0x186] = 8;
+                R8(0x2300B208) = 0;
+            } else {
+                g[0x186] = 6;
+                if (R8(0x2300B399) == 2)
+                    DPPI_SET = 8;
+            }
+        } else if (st == 1) {
+            g[0x186] = 3;
+        } else if (st == 3) {
+            ack_search();
+        }
+    }
+    if (r[0x208 / 4] == 1) {
+        r[0x208 / 4] = 0;
+        DPPI_CLR = 0x10;
+    }
+    if (r[0x20C / 4] == 1) {
+        if (STATE == 6 && R8(0x2300B399) == 1 && (TMR(0x300) & 0x100000)) {
+            r[0x400 / 4] &= ~4u;
+            DPPI_CLR = 8;
+            DPPI_SET = 1;
+            DPPI_SET = 4;
+        }
+        r[0x20C / 4] = 0;
+    }
+}

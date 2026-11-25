@@ -3,7 +3,9 @@
 # Addresses inside the RAM block may be given as the flash alias (canonicalised to the run address).
 
 # --- interrupt roots (V)
-isr    0e0ba84c slot_timer_isr   irq40 prio0 TIMER020 slot grid
+isr    0e0b4ae4 slot_timer_isr   irq40 prio0 TIMER020 slot grid: the direct vector entry (the table handler 0e0ba84c never runs, 2026-11-24)
+isr    0e0b4ab0 radio_isr        irq44 direct vector entry
+isr    0e0b1aa4 timer130_isr     irq418 direct vector entry; what enables it is unknown
 isr    0e0c4b88 rx_put_isr       irq37 prio3 EGU020: queue_put then the dispatcher callback
 isr    0e0b8034 usbhs_isr        irq134 prio1 USB device interrupt; builds the SOF / endpoint events
 # --- thread roots (V, from the k_thread_create call sites)

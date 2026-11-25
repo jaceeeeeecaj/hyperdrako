@@ -16,3 +16,6 @@ Setup (outside the repo, /root/zref; ~1 GB):
 Matching: `work/zmatch.py STOCK.hex build/kitchen/zephyr/zephyr.elf build/kitchen/zephyr/zephyr.map --out names.csv` (in the venv).
 First pass 2026-11-21: mouse 246 functions (109 exact), dongle 263 (116 exact), ~13 % of each image; check: usbd_thread lands on 0x0E075028,
 the `usbd` thread entry mouse_flow.md found from the thread creation sites. More subsystems in the reference build name more of the image.
+
+**2026-11-24:** `zref_setup.sh` (the tree), `zref_refs.sh` (all reference builds), `zref_remap.sh OUT kitchen kitchen_sof kitchen2 x_base x_nogc x_pmd x_pmr x_o2 x_rt x_rtt`
+(match, merge, map) redo everything; copy `names_*` / `functions_*` to out/analysis/zmap/, then `zannotate.py`, `zpath.py --md`, `zres.py --out`.

@@ -34,7 +34,7 @@ Other RF threads (V): `RF_RX_RECV_Thread` is a **poll loop** at flash `0x0E0C50B
 
 ## Interrupt map of the dongle Cpurad (V from the software ISR table and the irq-connect calls; 2026-10-27)
 
-Every vector points at Zephyr's common ISR wrapper (`0x0E0B5CB8`); the real handlers are in the software ISR table (flash `0x0E0C6C9C..`) or set at run time by the connect helper `0x0E0B5B88(irq, prio)`.
+**Corrected 2026-11-24 (V, raw vector words):** IRQ 40, 44 and 418 have direct vector entries (`0x0E0B4AE4`, `0x0E0B4AB0`, `0x0E0B1AA4`); the IRQ 40 table handler `0x0E0BA84C` below never runs from the vector. All others: every vector points at Zephyr's common ISR wrapper (`0x0E0B5CB8`); the real handlers are in the software ISR table (flash `0x0E0C6C9C..`) or set at run time by the connect helper `0x0E0B5B88(irq, prio)`.
 nRF54H20 interrupt numbers follow the peripheral address: IRQ = (base >> 12) & 0xFF (Timer020 `0x53028000` = 40, EGU020 `0x53025000` = 37, RADIO `0x5302C000` = 44, USBHS `usbhs@86000` = 134).
 
 | IRQ | Peripheral | Priority | Handler (flash) | Notes |

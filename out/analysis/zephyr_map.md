@@ -19,7 +19,13 @@ nRF5340. The slot grid, ACKs, resends, the `0xAA` grid correction, the hop list 
 * `work/zmap.py`: every function (bl targets, vector table), named or vendor. `work/zannotate.py`: each function with the repo notes that
   mention addresses inside it.
 
-## Result (out/analysis/zmap/)
+## Second pass (2026-11-24): see zmap/README.md for the current numbers
+Function starts through pointers and tail calls (`work/zfuncs.py`), references with the vendor's peripherals (`zref_app/ext.overlay`) and
+PM / -O2 variants, an ordered pass, and the error rate measured on known builds (`work/zcheck.py`): mouse 538 of 1335 named, dongle 503 of
+956. The table and the 0x0E075D14 guess below are the first pass (superseded); the corrections are listed in the README. Resource map in
+named terms: `zmap/resources_<dev>.md` (`work/zres.py`).
+
+## Result (first pass, out/analysis/zmap/)
 | Image | Functions | Zephyr-named | Vendor | Vendor already discussed in the notes |
 |---|---|---|---|---|
 | mouse | 1010 | 403 (41 KB) | 607 (107 KB, incl. data blocks) | 149 functions, 67 KB |
@@ -54,7 +60,4 @@ The hot-path ledger's stages run in the emulator with every instruction attribut
   is picolibc's generic memcpy (byte loop for small unaligned copies).
 
 ## Next
-1. More reference variants for the Zephyr code still unnamed: the dwc2 interrupt / transfer paths with the vendor's options (0x0E075D14 is
-   `udc_dwc2_isr_handler` at 79 % mnemonic similarity, held back by the callee check), PM / nrfs, the system timer, settings storage, IPC.
-2. The motion path in named terms: which Zephyr and which vendor functions sit between the sensor and the radio frame (mouse), the radio
-   frame and the USB poll (dongle), with their cost from the hot-path ledger. The input for the ownership step (plan/24 step 0).
+The open list is kept in `zmap/README.md`.

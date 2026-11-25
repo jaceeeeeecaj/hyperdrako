@@ -7,7 +7,7 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0c541c | 213 | vendor | README_e2e_polling.md:72 |
+| 0x0e0c56f4 | 213 | vendor | out/analysis/chain_sync_static.md:66 |
 | 0x0e0c3076 | 68 | memcpy |  |
 | 0x0e0c52e0 | 19 | vendor | out/analysis/abs_position.md:92 |
 | 0x0e0c6308 | 5 | vendor | out/analysis/usb_submit_phase_background.md:405 |
@@ -19,10 +19,10 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0c541c | 213 | vendor | README_e2e_polling.md:72 |
+| 0x0e0c56f4 | 213 | vendor | out/analysis/chain_sync_static.md:66 |
 | 0x0e0c3076 | 68 | memcpy |  |
 | 0x0e0c52e0 | 19 | vendor | out/analysis/abs_position.md:92 |
-| 0x0e0b4ab0 | 10 | vendor |  |
+| 0x0e0b4ab0 | 10 | vendor | out/analysis/dongle_flow.md:37 |
 | 0x0e0c6308 | 5 | vendor | out/analysis/usb_submit_phase_background.md:405 |
 | 0x0e0c634c | 2 | vendor | out/analysis/usb_submit_phase_background.md:330 |
 | 0x0e0c62d4 | 2 | vendor |  |
@@ -33,27 +33,27 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 | function | instr | name | note |
 |---|---|---|---|
 | 0x0e0c4df4 | 36 | vendor | out/analysis/chain_sync_static.md:69 |
-| 0x0e0c5f3c | 12 | vendor | out/analysis/chain_sync_static.md:67 |
-| 0x0e0b4ae4 | 10 | vendor |  |
+| 0x0e0c60d0 | 12 | vendor | out/analysis/chain_sync_static.md:262 |
+| 0x0e0b4ae4 | 10 | vendor | out/analysis/dongle_flow.md:37 |
 
 ## SOF callback (servo): 24 instructions
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0c541c | 24 | vendor | README_e2e_polling.md:72 |
+| 0x0e0c5624 | 24 | vendor | README_rx_abs.md:90 |
 
 ## USB interrupt: SOF branch: 2 instructions
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0b7d64 | 2 | vendor | README_rx_abs.md:88 |
+| 0x0e0b8034 | 2 | udc_dwc2_isr_handler | README_rx_abs.md:88 |
 
 ## dispatcher: delta frame: 151 instructions
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0c49a4 | 48 | vendor | README_latency.md:25 |
-| 0x0e0b4d2c | 47 | vendor |  |
+| 0x0e0c49f0 | 48 | vendor | README_rx_abs.md:8 |
+| 0x0e0b4d50 | 47 | vendor |  |
 | 0x0e0c3076 | 34 | memcpy |  |
 | 0x0e0c53e4 | 17 | vendor | README_e2e_polling.md:68 |
 | 0x0e0bd636 | 2 | vendor |  |
@@ -65,8 +65,8 @@ reference build match (out/analysis/zephyr_map.md), `vendor` otherwise, with the
 
 | function | instr | name | note |
 |---|---|---|---|
-| 0x0e0c49a4 | 48 | vendor | README_latency.md:25 |
-| 0x0e0b4d2c | 47 | vendor |  |
+| 0x0e0c49f0 | 48 | vendor | README_rx_abs.md:8 |
+| 0x0e0b4d50 | 47 | vendor |  |
 | 0x0e0c3076 | 34 | memcpy |  |
 | 0x0e0c53e4 | 17 | vendor | README_e2e_polling.md:68 |
 | 0x0e0bd636 | 2 | vendor |  |

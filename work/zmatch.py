@@ -20,7 +20,7 @@ import sys
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [os.path.dirname(HERE)]
+sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB  # noqa: E402
 
@@ -77,15 +77,10 @@ def callee_check(s_seg, r_insns, named_at, ref_name_at):
     return agree, dis
 
 
-def stock_function_starts(s_insns, base, size):
-    """bl / blx targets and the vector table's entries: the stock image's function starts (as zmap.py)."""
-    out = set()
-    for addr, sz, mn, op in s_insns:
-        if mn in ("bl", "blx") and op.startswith("#"):
-            t = int(op[1:], 16)
-            if base <= t < base + size:
-                out.add(t & ~1)
-    return out
+def stock_function_starts(s_insns, base, buf):
+    """The stock image's function starts, pointer targets and tail calls included (zfuncs.py)."""
+    import zfuncs
+    return set().union(*zfuncs.starts(s_insns, base, buf))
 
 
 def load_archive(ar_path):
@@ -229,7 +224,7 @@ def main(argv=None):
         ref_by_addr = sorted(funcs, key=lambda f: f[1])
         ref_pos = {name: i for i, (name, _, _) in enumerate(ref_by_addr)}
         named_at = {int(r[0], 16): r[1] for r in rows}
-        s_starts = sorted(set(stock_function_starts(s_insns, base, len(buf))) | set(named_at))
+        s_starts = sorted(set(stock_function_starts(s_insns, base, buf)) | set(named_at))
         added = 0
         named_list = sorted(named_at.items())
         for j, sa in enumerate(s_starts):
@@ -314,15 +309,17 @@ def main(argv=None):
                 if n in named_names:
                     continue
                 ag, di = callee_check(seg, ri, cur_named, ref_name_at)
-                if di:
-                    continue
+                if di and (ag < 3 * di or len(smn) < 80):
+                    continue                               # (a large function with mostly agreeing callees may differ in one inlined call)
                 sm = difflib.SequenceMatcher(None, smn, rmn, autojunk=False)
                 run = max((b_.size for b_ in sm.get_matching_blocks()), default=0)
-                scored.append((sm.ratio(), run, n, sz, ag))
+                scored.append((sm.ratio(), run, n, sz, ag, di))
             scored.sort(reverse=True)
             if scored:
-                r0, run0, n0, sz0, ag0 = scored[0]
-                if r0 >= (0.75 if ag0 else 0.85) and run0 >= max(20, 0.08 * len(smn)) and (len(scored) == 1 or r0 - scored[1][0] >= 0.05):
+                r0, run0, n0, sz0, ag0, di0 = scored[0]
+                if r0 >= (0.75 if ag0 else 0.85) and (run0 >= max(20, 0.08 * len(smn)) or ag0 >= 5 and not di0 and (len(scored) == 1 or r0 - scored[1][0] >= 0.25)) and (len(scored) == 1 or r0 - scored[1][0] >= 0.05):
+                    if di0 and (r0 < 0.8 or len(scored) > 1 and r0 - scored[1][0] < 0.25):
+                        continue
                     src = src_of(objs.get(n0))
                     rows.append((f"{sa:#010x}", n0, s_end - sa, len(seg), f"similar {r0:.2f}", src))
                     named_names.add(n0)
@@ -334,6 +331,62 @@ def main(argv=None):
         print(f"  (similarity pass: {added3} more)")
         if len(rows) == _before:
             break
+    # pass 4, ordered: between two named neighbours the linker keeps the object order, so what is unnamed there in the stock image is matched to
+    # the reference's unnamed functions between the same two, as an order-preserving alignment on mnemonics. Accepted at a mnemonic ratio
+    # >= 0.6 (>= 0.8 without an agreeing callee, >= 0.85 under 12 instructions), no disagreeing callee, and 0.1 over any other pairing.
+    if not a.elf.endswith(".a"):
+        import difflib
+        ref_by_addr = sorted(funcs, key=lambda f: f[1])
+        ref_pos = {}
+        for i, (name, _, _) in enumerate(ref_by_addr):
+            ref_pos.setdefault(name, i)
+        named_at = {int(r[0], 16): r[1] for r in rows}
+        used = set(named_at.values())
+        s_starts = sorted(stock_function_starts(s_insns, base, buf) | set(named_at))
+        anchors = [(sa, named_at[sa]) for sa in s_starts if sa in named_at and named_at[sa] in ref_pos]
+        added = 0
+        for (a0, n0), (a1, n1) in zip(anchors, anchors[1:]):
+            gap = [x for x in s_starts if a0 < x < a1 and x not in named_at]
+            p0, p1 = ref_pos[n0], ref_pos[n1]
+            if not gap or not 1 < p1 - p0 <= 25 or len(gap) > 20:
+                continue
+            cands = [f for f in ref_by_addr[p0 + 1:p1] if f[0] not in used]
+            scored = {}
+            for sa in gap:
+                nx = min((x for x in s_starts if x > sa), default=base + len(buf))
+                i0 = addr_idx.get(sa)
+                if i0 is None:
+                    continue
+                seg = [x for x in s_insns[i0:i0 + 3000] if x[0] < nx]
+                smn = [x[2] for x in seg]
+                for c, (name, ra, code) in enumerate(cands):
+                    ri = disasm(m, code, ra)
+                    if len(ri) < 4 or not 0.6 <= len(ri) / max(1, len(smn)) <= 1.6:
+                        continue
+                    ag, di = callee_check(seg, ri, named_at, ref_name_at)
+                    if di:
+                        continue
+                    ra_ = difflib.SequenceMatcher(None, smn, [x[2] for x in ri], autojunk=False).ratio()
+                    if ra_ >= (0.85 if len(ri) < 12 else 0.6 if ag else 0.8):
+                        scored[sa, c] = (ra_, nx - sa, len(seg))
+            for (sa, c), (ra_, size, ni) in sorted(scored.items(), key=lambda kv: -kv[1][0]):
+                if any(o[0] >= ra_ - 0.1 for k, o in scored.items() if (k[0] == sa) != (k[1] == c)):
+                    continue                               # (another pairing of either is about as good)
+                name = cands[c][0]
+                if sa in named_at or name in used:
+                    continue
+                done = [(x, ref_pos[named_at[x]]) for x in gap if x in named_at]
+                if any((x < sa) != (q < ref_pos[name]) for x, q in done):
+                    continue                               # (order not preserved)
+                src = src_of(objs.get(name))
+                rows.append((f"{sa:#010x}", name, size, ni, f"ordered {ra_:.2f}", src))
+                named_at[sa] = name
+                used.add(name)
+                covered += size
+                by_src[src][0] += 1
+                by_src[src][1] += size
+                added += 1
+        print(f"  (ordered pass: {added} more)")
     rows.sort()
     if a.out:
         with open(a.out, "w", newline="") as f:

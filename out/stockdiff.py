@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""stockdiff.py -- our C against the stock function it replaces (plan/24 step 0), in Unicorn: the same random state through both.
+
+Compared: all RAM outside the stack, peripheral reads and writes in order, calls into the rest of stock (target, arguments the callee's spec
+names, basepri there), the return value where the function has one, r4..r11 / sp / basepri at the exit, faults. Not compared: RAM access order,
+time (instruction counts are collected). Also collected: which instructions of the stock function the trials reached.
+
+    stockdiff.py mouse|dongle [--trials N] [--only NAME] [--mut SRC:OLD=>NEW]     exit status 1 on any difference
+"""
+import argparse, collections, os, random, re, struct, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, ROOT]
+import cbuild, ko1_flash  # noqa: E402
+
+CODE, RET, SP = 0x0E0F0000, 0x23038000, 0x23030000
+STK_LO, STK_HI = 0x2302E000, 0x23031000
+IMG = {"mouse": (0x0E086AB4, 0x23000C58, 0x2BCC), "dongle": (0x0E0C44BC, 0x230007A0, 0x3B48)}
+OUTB = 0x2301A000                                          # scratch the callers pass (inputs, output buffers)
+
+
+class Fn:
+    """stock address, size, argument builder(rng, put) -> [r0..], state builder(rng, put), externals, returns"""
+    def __init__(self, name, addr, size, setup, ret=False):
+        self.name, self.addr, self.size, self.setup, self.ret = name, addr, size, setup, ret
+
+
+# externals: address -> (argument names compared, answers).  'm8@1' = 8 bytes at r1
+EXT = {
+    "mouse": {0x0E07B370: (["r0"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
+              0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
+              0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
+              0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
+    "dongle": {0x0E0BCFE8: (["r0"], [0, 0x2301C000, 0x2301C000, 0x2301C000]), 0x0E0C29CE: (["r0", "r1"], None),
+               0x0E0B22FC: (["r0", "r1"], None), 0x230007EC: (["r0", "m@1"], None), 0x0E0B1DCC: ([], None), 0x0E0BFF3C: (["r0", "r1", "r2", "m8@2"], [0, 0, 5]),
+               0x23001700: (["r0"], None), 0x23000E90: ([], None), 0x0E0C2692: (["r0"], None), 0x0E0B4A74: ([], None), 0x23001098: ([], None), 0x23001570: ([], None)},
+}
+
+
+def u8(v): return bytes([v & 255])
+def u16(v): return struct.pack("<H", v & 0xFFFF)
+def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
+
+
+def ring(r, put, base, stride, slots, slot, hdr, lens=None, size=None):
+    cap = r.randint(2, slots)
+    h, t = r.randrange(cap), r.randrange(cap)
+    k = r.random()
+    if k < .2: t = h; st = (0, 1)
+    elif k < .4: t = h; st = (1, 0)
+    elif h == t: st = (0, 1)
+    else: st = (0, 0)
+    put(base, bytes([*st, h, t, cap, size if size is not None else r.randint(17, 25)]) + r.randbytes(stride - 6))
+    for i in range(slots):
+        if lens:
+            put(base + hdr + slot * i, u8(r.choice(lens)))
+
+
+def mq(r, put, lens=None):
+    for i in range(3 + 4):
+        ring(r, put, 0x2300B4E9 + 0x12A * i, 0x12A, 24, 12, 10, lens)
+
+
+def dq(r, put, lens=range(1, 24)):
+    for i in range(5):
+        ring(r, put, 0x23005DDC + 0x280 * i, 0x280, 24, 25, 12, lens)
+
+
+def rb(r, put, *addrs, vals=(0, 0, 1, 1, 2, 3, 7, 0x80, 0xFF)):
+    for a in addrs:
+        put(a, u8(r.choice(list(vals) + [r.randrange(256)])))
+
+
+def m_qput(r, put):
+    mq(r, put); put(OUTB, r.randbytes(16)); return [r.randrange(3), r.choice([0, OUTB, OUTB, OUTB]), r.choice([0, 1, 4, 11])]
+def m_qget(r, put): mq(r, put); put(OUTB, r.randbytes(32)); return [r.randrange(3), OUTB, r.choice([1, 4])]
+def m_qgetl(r, put): mq(r, put, range(0, 12)); put(OUTB, r.randbytes(32)); return [r.randrange(3), OUTB + 2, OUTB]
+def m_qcount(r, put): mq(r, put); return [r.randrange(3)]
+def m_spi(r, put):
+    put(0x23003B4C, u32(0x5F9A5000)); put(0x5F9A5108, u32(r.choice([0, 1, 1, 1]))); put(0x2300AAC7, u8(r.choice([0, 1, 1])))
+    put(0x23009D28, u32(OUTB + 0x100)); put(OUTB + 0x144, u32(r.choice([0, 0x2301B001, 0x2301B001]))); put(0x230084C4, u32(OUTB)); put(0x2300AAC6, r.randbytes(1))
+    put(0x230084CC, u32(0)); return []
+def m_dec(r, put):
+    rb(r, put, 0x2300BD2D, vals=(0, 1, 1, 1)); put(OUTB, r.randbytes(8)); put(0x2300A868, u32(r.choice([0, 0x2301B001]))); put(0x2300A8F8, r.randbytes(4))
+    put(0x2300BD22, r.randbytes(2)); put(0x2300A966, r.randbytes(6)); return [r.choice([0, OUTB, OUTB, OUTB]), r.choice([0, 6, 6, 6])]
+def m_state(r, put): rb(r, put, 0x2300B20E, 0x2300B20F, vals=(0, 0, 1, 1, 2)); return []
+def m_send(r, put):
+    mq(r, put); rb(r, put, 0x2300B20E, 0x2300B20F, vals=(0, 1, 1, 1, 1)); put(0x2300B20A, u8(r.randrange(3))); put(OUTB, bytes([r.randrange(60), 0, r.randrange(3)]) + r.randbytes(20))
+    return [r.choice([5, 7, 7, 8, 8, 9, 9, 9, 3, 4, 6]), OUTB]
+def m_mcb(r, put):
+    mq(r, put); put(0x2300B20E, u8(r.choice([0, 1, 1, 1, 1, 1, 1]))); put(0x2300B20F, u8(r.choice([0, 1, 1, 1, 2])))
+    z = lambda: u16(r.choice([0, 0, 1, 0xFFFF, r.randrange(65536)]))
+    put(0x2300A94C, z() + z()); put(0x2300A944, u16(r.randrange(65536)) + u16(r.randrange(65536)))
+    for a, bits in ((0x23009D44, (2,)), (0x23009C74, (0x10, 0x20))):
+        put(a, u32(sum(b for b in bits if r.random() < .4) | r.getrandbits(32) & ~0x32 & 0xFFFFFFFF))
+    put(0x23009D40, r.randbytes(4)); rb(r, put, 0x2300AE88, 0x2300AB84); put(0x2300AE68, r.randbytes(8))
+    put(OUTB, u8(r.choice([0, 1])) + u8(r.choice([0, 1])) + z() + z()); return [OUTB]
+def m_fb(r, put):
+    mq(r, put, range(0, 11)); put(OUTB, r.randbytes(24)); put(0x2300B1F5, r.randbytes(7)); rb(r, put, 0x2300B20C, 0x2300B20D)
+    put(0x2300B1F8, u8(r.choice([0, 0, 1, 3, 4, 5]))); put(0x2300B1FA, u8(r.choice([0, 0, 2]))); put(0x2300B1F7, u8(r.choice([0, 0, 1]))); put(0x2300B1FB, u8(r.choice([0, 1])))
+    put(0x2300B20B, u8(r.choice([0, 0, 1, 2, 0x1F, 255]))); return [r.choice([OUTB] * 15 + [0])]
+def m_slot(r, put):
+    for o in (0x144, 0x148, 0x14C, 0x150, 0x154, 0x158): put(0x53028000 + o, u32(r.choice([0, 1])))
+    rb(r, put, 0x2300B210, 0x2300B202, vals=(0, 1, 1)); put(0x2300B399, u8(r.choice([0, 1, 1, 2, 2, 3]))); put(0x2300B1FE, u8(r.choice([0, 0, 1])))
+    put(0x2300B1FF, u8(r.choice([0xFF, 0, 5]))); put(0x2300B396, r.randbytes(1)); put(0x2300B200, r.randbytes(1)); put(0x2300B172, r.randbytes(1))
+    put(0x23009E6C, u32(r.choice([0, 0x2301B101]))); put(0x23009E68, u32(r.choice([0, 0x2301B201]))); put(0x5302C400, r.randbytes(4)); put(0x5302C520, u32(r.choice([0, 0, 4]))); return []
+
+def m_start(r, put):
+    mq(r, put, range(0, 11)); g = 0x2300B20E
+    put(g, bytes([1, r.choice([0, 1, 1, 1]), r.choice([0, 1, 1, 1, 1]), 0, r.choice([0, 1, 1]), r.choice([0, 1]), r.randrange(40)])); put(0x2300B206, u8(r.randrange(2)))
+    put(0x2300B214, u8(r.randrange(60))); put(0x2300B215, r.randbytes(0x7F)); put(0x2300B294, r.randbytes(0x40))
+    put(0x2300B2D4, u8(r.randrange(60)) + r.randbytes(0xBF)); put(g + 0x186, u8(r.choice([4, 6, 8, 8, 8, 8, 8, 1, 3, 0, 2])))
+    put(0x2300B201, u8(r.choice([0, 2, 3, 255]))); put(0x2300B204, r.randbytes(1)); put(0x2300B203, r.randbytes(1)); put(0x2300B202, r.randbytes(1))
+    n = r.choice([0, 1, 5, 40, 0x100]); put(0x23009E8C, u32(r.choice([n, n + 1, n + 2, 1, 40]))); put(0x23009E90, u32(n)); put(0x2300A95A, r.randbytes(2) + u8(r.choice([0, 1, 2, 3, 4, 4, 255])))
+    put(0x2300B3A0, r.randbytes(5) + r.randbytes(1)); put(0x23004768, r.randbytes(8)); put(0x2300B396, r.randbytes(1)); put(0x2300B399, u8(r.choice([0, 1, 1, 2, 2])))
+    put(0x2300B39A, r.randbytes(1)); put(0x2300B39C, u8(r.choice([0, 1, 5, 255]))); put(0x2300B39D, u8(r.choice([0, 2, 6, 200]))); put(0x2300B39E, u8(r.choice([0, 1, 254, 255]))); put(0x2300B39F, u8(r.choice([0, 0, 1])))
+    put(0x2300B172, r.randbytes(1) + u8(r.choice([0, 0, 1]))); put(0x2300B174, u8(r.randrange(60)) + r.randbytes(0x7F))
+    put(0x2300B1F4, u8(r.choice([0, 0, 1])) + u8(r.choice([0, 0, 1])) + r.randbytes(10) + u8(r.choice([0, 0, 1]))); put(0x2300B1F8, u8(r.choice([0, 0, 3]))); put(0x2300B1F7, u8(r.choice([0, 0, 1])))
+    put(0x2300B20B, u8(r.choice([0, 0, 1]))); put(0x2300A962, r.randbytes(2)); put(0x5302C400, r.randbytes(4)); put(0x5302C70C, r.randbytes(4)); return []
+
+def m_bound(r, put):
+    g = 0x2300B20E
+    put(g, bytes([r.choice([0, 1, 1, 1, 1]), r.choice([0, 1, 1]), r.choice([0, 1, 1])])); put(g + 0x186, u8(r.choice([4, 4, 8, 8, 8, 6, 0])))
+    put(0x2300B396, bytes([r.choice([0, 1, 3, 255]), r.choice([0, 1, 2, 9]), r.choice([0, 1, 2, 9]), r.choice([0, 1, 1, 1, 2, 2, 3])])); put(0x2300B39D, u8(r.choice([0, 1, 2, 6])))
+    p = r.choice([125, 250, 1000]); put(0x2300A962, u16(p)); put(0x5302854C, u32(r.choice([p, p, p + 30, 5])))
+    put(0x2300B172, u8(r.choice([0, 1, 1]))); put(0x2300B1F4, bytes([0, 0, r.choice([0, 1]), r.choice([0, 0, 1])])); put(0x2300B1FE, bytes([r.choice([0, 0, 1]), r.choice([0, 1, 2, 4, 254, 255]), r.randrange(2)]))
+    n = r.choice([0, 1, 50, 300, 65535]); put(0x2300A954, u16(r.randrange(600)) + u16(r.choice([n, n + 1 & 65535, n + 2 & 65535, 900])) + u16(n))
+    put(0x23009E84, struct.pack("<f", r.choice([0.0, 12.0, 398.0, 399.0, 400.0, 1000.0]))); put(0x23009E88, r.randbytes(4)); put(0x2300B395, u8(r.choice([r.randrange(256), 73, 74, 124, 125, 98, 99, 60, 61, 62, 63]))); put(0x2300AACE, u8(0))
+    put(0x23009E08, r.randbytes(4)); put(0x23009E1C, r.randbytes(4)); return []
+def m_irq(r, put):
+    g = 0x2300B20E
+    for o, v in ((0x21C, [0, 1, 1, 1, 1]), (0x208, [0, 1]), (0x20C, [0, 1])): put(0x5302C000 + o, u32(r.choice(v)))
+    put(g, bytes([1, r.choice([0, 0, 1]), r.randrange(2), 0, r.randrange(2), r.choice([0, 0, 1, 1])])); st = r.choice([1, 3, 3, 3, 4, 4, 6, 6, 6, 6, 6, 6, 2, 8, 0]); put(g + 0x186, u8(st))
+    put(0x5302CE0C, u32(r.choice([0, 1, 1, 1, 1, 1, 1]))); k = r.randrange(8); put(0x2300B207, u8(k)); put(0x5302CE10, u32(r.choice([k] * 7 + [k + 1])))
+    ln = r.choice([6, 10, 11, 30]); put(g + 0x86, u8(r.choice([0xA, 0xB, 0xB, 0xA, 7])) + u8(r.choice([0xAD] * 6 + [1])) + u8(r.randrange(8)) + r.randbytes(0x3D)); put(g + 0x46, r.randbytes(0x40))
+    put(0x2300B203, r.randbytes(3)); put(0x2300B206, u8(r.randrange(8))); put(0x23004770, bytes(r.randrange(8) for _ in range(8))); put(0x2300B3A0, r.randbytes(6)); put(0x2300B3A7, u8(r.choice([0, 0, 0, 1])))
+    put(0x2300B208, u8(r.choice([0, 1]))); put(0x2300B399, u8(r.choice([1, 1, 2, 2, 0]))); put(0x2300B396, r.randbytes(1)); put(0x53028300, u32(r.choice([0, 0x100000, 0xFFFFFFFF])))
+    put(g + 0x146, u8(6) + r.randbytes(1) + u8(r.choice([0xA8, 0xA8, 0xAA, 0xAA, 0xA9, 1])) + r.randbytes(20)); put(0x2300B1F4, bytes([0, 0, 0, r.choice([0, 0, 1]), 0, 0, 0, r.randrange(256), r.choice([0, 1]), r.choice([0, 1, 2, 3, 5]), r.choice([0, 1, 1, 2]), r.randrange(256)]))
+    put(0x2300B202, r.randbytes(1)); put(0x2300B173, r.randbytes(1)); put(0x2300B1B4, r.randbytes(6)); put(0x23009E64, u32(r.choice([0, 0x2301B101]))); put(0x2300A958, r.randbytes(6)); put(0x2300A962, u16(r.choice([125, 250, 1000])))
+    put(0x23009E00, u32(0)); put(0x23009E08, u32(r.choice([0, 1]))); put(0x23009E0C, u32(0)); put(0x23009E14, u32(5)); put(0x23009E90, r.randbytes(8)); put(0x5302C400, r.randbytes(4)); put(0x5302C70C, r.randbytes(4)); put(0x5302854C, u32(r.randrange(100, 2000))); return []
+
+
+def d_put(r, put):
+    for i in range(5): ring(r, put, 0x23005DDC + 0x280 * i, 0x280, 24, 25, 12, None, size=25)
+    put(OUTB, r.randbytes(32)); return [r.randrange(5), r.choice([0, OUTB, OUTB, OUTB]), r.choice([0, 1, 16, 23])]
+def rq(r, put, lens=range(1, 24)):
+    for i in range(2):
+        ring(r, put, 0x23006FC4 + 0x280 * i, 0x280, 24, 25, 12, lens)
+def d_peek(r, put): dq(r, put); put(OUTB, r.randbytes(40)); return [r.randrange(5), r.choice([0, OUTB, OUTB, OUTB])]
+def d_pop(r, put): dq(r, put); return [r.randrange(5)]
+def d_take(r, put): rq(r, put); return [r.randrange(5), r.choice([0, OUTB + 1, OUTB + 1, OUTB + 1]), r.choice([0, OUTB, OUTB, OUTB])]
+def d_push(r, put): put(OUTB, r.randbytes(40)); put(0x2301C000, r.randbytes(32)); return [r.randrange(8), r.choice([0, OUTB, OUTB, OUTB]), r.choice([0, 1, 8, 15, 16, 17, 30])]
+def d_get(r, put):
+    rq(r, put); put(0x23006E18, u32(r.choice([0, 1, 1, 1]))); put(0x23006E1C, u8(r.choice([0, 1, 1, 1]))); put(OUTB + 0x80, u32(OUTB)); return [r.choice([0, OUTB + 0x80, OUTB + 0x80])]
+def d_disp(r, put):
+    rq(r, put, range(1, 20)); put(0x23006E18, u32(r.choice([0] + [1] * 9))); put(0x23006E1C, u8(r.choice([0] + [1] * 9)))
+    put(0x23006FC4, u8(0) + u8(0)); t = r.randrange(2); put(0x23006FC4 + 2, bytes([r.randrange(3), t, 4]))
+    ln = r.choice([1, 1, 2, 2, 7, 7, 7, 10, 16]); put(0x23006FC4 + 12 + 25 * t, u8(ln))
+    put(0x23006FC4 + 13 + 25 * t, u8(r.choice([2, 2, 2, 3, 4, 5, 6, 0, 1, 7]) | r.choice([0, 8]) | r.choice([0, 1, 1, 2, 15]) << 4))
+    put(0x23008152, u8(r.choice([0, 1, 1]))); put(0x2300835E, bytes(r.choice([0, 0, 3, 255]) for _ in range(3))); put(0x23008361, r.randbytes(0x60)); put(0x2301C000, r.randbytes(32)); return []
+def d_rb(r, put):
+    for i in range(5): ring(r, put, 0x23005DDC + 0x280 * i, 0x280, 24, 25, 12, None, size=25)
+    put(OUTB, r.randbytes(80)); return [r.choice([2, 2, 3, 4, 5, 6, 7, 0, 1, 8]), r.choice([0] + [OUTB] * 7), r.randint(1, 60)]
+def d_sub(r, put): put(0x23006D4C, u32(r.choice([0, 0, 1, 2]))); put(0x2300296C, r.randbytes(4)); put(OUTB, r.randbytes(8)); return [r.choice([0, OUTB, OUTB]), r.randrange(0x20000)]
+def d_inc(r, put):
+    dq(r, put, range(1, 24)); put(0x23006D4C, u32(r.choice([0, 1, 1, 1, 1]))); put(0x2300296C, r.randbytes(4)); put(0x23008037, r.randbytes(40)); return []
+def d_sof(r, put):
+    put(0x230083C0, r.randbytes(2) + bytes([r.choice([0, 1, 2, 2, 2, 3]), r.randrange(256), r.choice([0, 1, 1, 1]), r.choice([0, 1, 1, 1])]))
+    put(0x23008004, u16(r.choice([0, 0x3F, 0x40, 0x41, 0xFFFF, 300]))); put(0x5F9A3540, u32(r.choice([0x7A, 0x7B, 0x7F, 0x80, 0x3E5, 0x3E6, 0x3EA, 0x3EB, 0]))); return []
+def d_ack(r, put): rq(r, put); put(0x2300841B, r.randbytes(1) + u8(r.choice([0, 0, 1]))); put(OUTB, r.randbytes(16)); return [OUTB]
+
+H = 0x23006E18
+def link(r, put):
+    put(H, u32(r.choice([0, 1, 1, 1, 1, 1])) + bytes([r.choice([0, 1, 1]), r.choice([0, 1, 1]), 0, 1, r.choice([0, 0, 1]), 0])); put(H + 9, r.randbytes(0x40))
+    rq(r, put); put(0x23008006, r.randbytes(6)); put(0x2300800A, u8(r.choice([0, 1, 3, 4, 255]))); p = r.choice([125, 250, 1000]); put(0x23008018, u16(2 * p) + u16(p))
+    n = r.choice([0, 3, 12, 60]); put(0x23006FA4, u32(r.choice([n, n + 1, n + 2, n + 3, 12])) + u32(n)); put(0x2300840D, r.randbytes(0x18)); put(0x23008418, u8(r.choice([0, 0, 1, 5]))); put(0x23008419, u8(r.choice([0, 1])))
+    put(0x2300840E, u8(r.choice([0, 2, 3, 255]))); put(0x2300841F, u8(r.choice([0, 1, 255]))); put(0x230083C6, r.randbytes(5)); put(0x23006DE2, r.randbytes(4)); put(0x23006DE6, u8(r.choice([0, 1, 2])))
+    put(0x23002E80, r.randbytes(0x2F)); put(0x23002EAF, bytes(r.randrange(8) for _ in range(4))); put(0x5302C400, r.randbytes(4)); put(0x5302C70C, r.randbytes(4)); put(0x23006DB4, r.randbytes(0x24)); put(0x23008010, u16(r.choice([0, 50, 500]))); put(0x23008012, u16(r.choice([0, 47, 48, 50, 600])))
+    return p
+def d_irq(r, put):
+    p = link(r, put); st = r.choice([1, 1, 1, 3, 4, 6, 6, 6, 6, 6, 6, 6, 8, 2, 5]); put(H + 0x189, u8(st))
+    put(0x5302C20C, u32(r.choice([0, 1]))); put(0x5302C218, u32(r.choice([0] + [1] * 6))); k = r.randrange(8); put(0x23008417, u8(k)); put(0x5302CE0C, u32(r.choice([0, 1, 1, 1, 1, 1]))); put(0x5302CE10, u32(r.choice([k] * 6 + [k + 1])))
+    put(H + 0x89, bytes([r.choice([3, 10, 10, 20]), r.choice([0xDA] * 7 + [0])]) + r.randbytes(40)); put(0x23008006, u16(r.choice([0, 5, p - 5, p, r.randrange(2 * p)])))
+    put(0x53028550, u32(r.choice([0, 0x10, 0x11, 0x15, 0x16, p - 1, p, p + 40, 2 * p - 30, 2 * p - 28, 2 * p - 1, r.randrange(2 * p)]))); put(0x5302854C, u32(r.choice([p, 2 * p])))
+    put(0x53028554, u32(r.choice([0, 20, 0x33, 0x34, 0xD2, 0xD3, 0x1CC, 0x1CD, p - 0x51, p - 0x50, p - 1, p, p + 30, 2 * p - 0x51, 2 * p - 0x50, r.randrange(2 * p)]) & 0xFFFF))
+    put(0x230083BF, r.choice([bytes([r.randrange(256), r.randrange(256), r.choice([255, r.randrange(256)])]), (lambda a, b, c: bytes([(a + b + c) & 255, a, (a + b) & 255]))(r.randrange(256), r.randint(0x74, 0x84), r.choice([0x40, 0x4A, 0x4B, 0x55, 0x5E, 0x5F, 0x70, 0x7C, 0x7D]))])); put(0x230083C2, u8(r.choice([3, 3, 3, 1]))); put(0x5F9A3540, r.randbytes(4))
+    put(0x2300841A, u8(r.choice([0, 1, 255]))); put(0x2300841C, u8(r.choice([0, 1]))); put(0x2300841D, u8(r.choice([8, 0x80]))); put(0x230083CC, u8(r.choice([0, 1, 2]))); put(0x230083CD, r.randbytes(40))
+    put(H + 0x149, bytes([r.choice([0, 1, 2, 3, 3, 7, 7, 10, 24]), r.choice([0, 0, 0, 2, r.randrange(256)]), r.choice([2, 2, 2, 3, 0xA8, 0xA9, 0xAA, 0x13])]) + r.randbytes(30)); put(H + 0x109, r.randbytes(40))
+    if r.random() < .15: put(H + 0x148, u32(0x02000300 | r.getrandbits(32) & 0x00FF00FF))
+    return []
+def d_miss(r, put): link(r, put); put(H + 0x189, u8(r.choice([1, 3, 4, 4, 6, 6, 8, 8, 0, 2, 9]))); return []
+def d_next(r, put):
+    p = link(r, put); put(H + 0x189, u8(r.choice([1, 1, 6, 6, 8, 8, 3]))); put(0x5302854C, u32(r.choice([p, 2 * p]))); put(0x53028554, u32(r.choice([0, 2 * p - 11, 2 * p - 10, 0x3D3, 0x3D4, 0x7BB, 0x7BC, 3000])))
+    put(0x230083CB, bytes([r.choice([0, 0, 1]), r.choice([0, 1, 1])])); put(0x5302C218, u32(1)); put(0x2300800E, r.randbytes(2)); return []
+def d_slot(r, put):
+    d_next(r, put); put(H + 0x189, u8(r.choice([1, 3, 4, 6, 8, 8])))
+    for o in (0x144, 0x148, 0x14C): put(0x53028000 + o, u32(r.choice([0, 1])))
+    return []
+
+
+FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034CC, 0x50, m_qget, 1), Fn("q_get_len", 0x23003520, 0x68, m_qgetl, 1),
+                 Fn("q_count", 0x2300358C, 0x30, m_qcount, 1), Fn("spi_end_isr", 0x0E06BA8C, 0x62, m_spi), Fn("paw_decode", 0x0E07CA04, 0x52, m_dec),
+                 Fn("radio_state", 0x23002834, 0x12, m_state, 1), Fn("radio_send", 0x230028BC, 0x6A, m_send, 1), Fn("motion_cb", 0x0E0705F8, 0x1D2, m_mcb),
+                 Fn("frame_build", 0x23002BC4, 0x11C, m_fb, 1), Fn("slot_timer", 0x23003230, 0xE2, m_slot),
+                 Fn("slot_start", 0x23002D10, 0x4E8, m_start),
+                 Fn("slot_boundary", 0x23002954, 0x20C, m_bound), Fn("radio_irq", 0x23001E58, 0x4D6, m_irq)],
+       "dongle": [Fn("ring_put", 0x23000B74, 0x8C, d_put, 1), Fn("ring_peek", 0x23000C04, 0x44, d_peek, 1), Fn("ring_pop", 0x23000C4C, 0x38, d_pop, 1),
+                  Fn("ring_take", 0x0E0B4D50, 0x8C, d_take, 1), Fn("push_msg", 0x230007A0, 0x48, d_push, 1), Fn("frame_get", 0x230016C8, 0x34, d_get, 1),
+                  Fn("rx_dispatch", 0x23000CD4, 0x17A, d_disp, 1), Fn("report_build", 0x23000898, 0x100, d_rb, 1), Fn("report_submit", 0x23000C88, 0x42, d_sub, 1),
+                  Fn("hid_in_complete", 0x23000838, 0x4E, d_inc, 1), Fn("hid_sof", 0x23001908, 0xAE, d_sof), Fn("ack_payload", 0x230015C4, 0x46, d_ack),
+                  Fn("radio_irq", 0x230019D8, 0x814, d_irq), Fn("slot_miss", 0x230010D8, 0x132, d_miss), Fn("slot_next", 0x23002220, 0x15C, d_next),
+                  Fn("slot_irq", 0x230023B4, 0x36, d_slot)]}
+
+
+class Machine:
+    def __init__(self, dev, blob):
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+        from unicorn.arm_const import UC_CPU_ARM_CORTEX_M33
+        import unicorn.arm_const as C
+        self.C, self.dev = C, dev
+        base, buf = ko1_flash.load_hex(os.path.join(ROOT, "official-firmware", f"54H_{dev}_Cpurad_App_v01.09.02.05.hex"))[:2]
+        buf = bytes(buf)
+        self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
+        uc.mem_map(0x0E060000, 0xB0000); uc.mem_write(base, buf); uc.mem_write(CODE, blob)
+        uc.mem_map(0x23000000, 0x40000); uc.mem_map(0x50000000, 0x10000000)
+        fl, self.ram, self.n = IMG[dev]
+        uc.mem_write(self.ram, buf[fl - base:fl - base + self.n])
+        if dev == "dongle":                                # (Unicorn drops instructions behind this pair of IT blocks, depending on its translation cache: the same
+            assert bytes(uc.mem_read(0x23002352, 2)) == b"\x3f\xbf" and bytes(uc.mem_read(0x23002360, 2)) == b"\x3c\xbf"   # run differs with a trace hook on)
+            uc.mem_write(0x23002352, b"\x09\xd2")          # itttt lo -> bhs 0x23002368: the same instructions, now behind a branch
+            uc.mem_write(0x23002360, b"\x00\xbf")          # itt lo -> nop
+        uc.mem_write(RET, b"\x00\xbf\x00\xbf")
+        self.snap = uc.mem_read(0x23000000, 0x40000)
+        self.uc_hook = uc.hook_add(UC_HOOK_CODE, self._code)
+        uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._mem, begin=0x50000000, end=0x5FFFFFFF)
+        self.pages = set()
+
+    def reg(self, k): return self.uc.reg_read(getattr(self.C, "UC_ARM_REG_" + k.upper()))
+
+    def _mem(self, uc, acc, a, size, v, _):
+        from unicorn import UC_MEM_WRITE
+        self.pages.add(a & ~0xFFF)
+        self.log.append(("w", a, size, v & (1 << 8 * size) - 1) if acc == UC_MEM_WRITE else ("r", a, size))
+
+    def _code(self, uc, a, size, _):
+        if self.done:
+            return
+        if a == RET:
+            self.done = True; uc.emu_stop(); return
+        spec = EXT[self.dev].get(a)
+        if spec and a != self.entry:
+            args = []
+            for s in spec[0]:
+                if s.startswith("m"):
+                    n, r = re.match(r"m(\d*)@(\d)", s).groups()
+                    n = int(n) if n else self.reg("r2")
+                    args.append((n, bytes(uc.mem_read(self.reg("r" + r), min(n, 64)))))
+                else:
+                    args.append(self.reg(s))
+            self.log.append(("call", a, tuple(args), self.reg("basepri")))
+            ans = spec[1]
+            if ans:
+                i = self.cnt[a]; self.cnt[a] += 1
+                v = random.Random((self.seed << 8) + i + a).choice(ans)
+                uc.reg_write(self.C.UC_ARM_REG_R0, v)
+            lr = self.reg("lr")
+            for k in ("R1", "R2", "R3", "R12"):            # (a call destroys them)
+                uc.reg_write(getattr(self.C, "UC_ARM_REG_" + k), 0xDEAD0000 + len(self.log))
+            if not ans:
+                uc.reg_write(self.C.UC_ARM_REG_R0, 0xDEADBEEF)
+            uc.reg_write(self.C.UC_ARM_REG_PC, lr | 1)
+            return
+        self.steps += 1
+        self.seen.add(a)
+
+    def run(self, entry, seed, args, mem):
+        uc, C = self.uc, self.C
+        uc.mem_write(0x23000000, bytes(self.snap))
+        for p in self.pages: uc.mem_write(p, bytes(0x1000))
+        for a, d in mem: uc.mem_write(a, d)
+        self.pages |= {a & ~0xFFF for a, _ in mem if a >= 0x50000000}
+        self.log, self.cnt, self.seed, self.done, self.steps, self.seen, self.entry = [], collections.Counter(), seed, False, 0, set(), entry
+        for k in range(13): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), 0x11110000 + k)
+        for k, v in enumerate(args): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), v)
+        uc.reg_write(C.UC_ARM_REG_SP, SP); uc.reg_write(C.UC_ARM_REG_LR, RET | 1); uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
+        fault = None
+        try:
+            uc.emu_start(entry | 1, 0, count=60000)
+        except Exception as e:  # noqa: BLE001
+            fault = f"{e} at {self.reg('pc'):#x}"
+        if not self.done and not fault:
+            fault = "no return"
+        ram = bytearray(uc.mem_read(0x23000000, 0x40000))
+        ram[STK_LO - 0x23000000:STK_HI - 0x23000000] = bytes(STK_HI - STK_LO)
+        return dict(fault=fault, ram=bytes(ram), log=self.log, regs=tuple(self.reg(f"r{k}") for k in range(4, 12)) + (self.reg("sp"), self.reg("basepri")),
+                    r0=self.reg("r0"), steps=self.steps, seen=self.seen)
+
+
+def build(dev, mut=None, cc="gcc"):
+    d = os.path.join(ROOT, "fw", "motion"); src = os.path.join(d, f"{dev}_motion.c")
+    t = tempfile.mkdtemp(prefix="stockdiff_")
+    text = open(src).read()
+    if mut:
+        old, new = mut
+        assert text.count(old) >= 1, f"mutation site not found: {old}"
+        text = text.replace(old, new, 1)
+    p = os.path.join(t, f"{dev}_motion.c"); open(p, "w").write(text)
+    objs = (cbuild.compile_gcc if cc == "gcc" else cbuild.compile_c)([p], incs=[d], outdir=t)
+    sec, place, a = cbuild.sections(objs[0]), {}, CODE
+    for n in sorted(sec):
+        place[n] = a; a = (a + sec[n] + 15) & ~15
+    out = cbuild.link(objs, place, {}, outdir=t)
+    blob = bytearray(a - CODE)
+    for n, b in out.items(): blob[place[n] - CODE:place[n] - CODE + len(b)] = b
+    return bytes(blob), {n[6:]: place[n] for n in sec if n.startswith(".text.")}, sec
+
+
+def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"):
+    blob, at, sec = build(dev, mut, cc)
+    m = Machine(dev, blob)
+    import capstone
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
+    bad, table = [], []
+    for f in FNS[dev]:
+        if only and f.name != only: continue
+        diffs, seen, sa, sb, worse = 0, set(), 0, 0, 0
+        for k in range(trials):
+            rng = random.Random(f"{f.name}{k}"); mem = []
+            args = f.setup(rng, lambda a, d: mem.append((a, d)))
+            A, B = m.run(f.addr, k, args, mem), m.run(at[f.name], k, args, mem)
+            seen |= A["seen"]; sa += A["steps"]; sb += B["steps"]; worse = max(worse, B["steps"] - A["steps"])
+            why = [w for w in ("fault", "log", "regs", "ram") if A[w] != B[w]] + (["r0"] if f.ret and A["r0"] != B["r0"] else []) + (["stock fault"] if A["fault"] else [])
+            if why:
+                diffs += 1
+                if diffs <= limit:
+                    d = {"ram": next((hex(0x23000000 + i) for i in range(0x40000) if A["ram"][i] != B["ram"][i]), ""), "log": next(((x, y) for x, y in zip(A["log"] + [None], B["log"] + [None]) if x != y), ""),
+                         "r0": (A["r0"], B["r0"]), "fault": (A["fault"], B["fault"]), "regs": (A["regs"], B["regs"])}
+                    bad.append(f"{f.name} trial {k}: {why} " + " ".join(str(d.get(w, "")) for w in why))
+        # (literal pools and jump tables inside a function are not code; 0x23002C86 is the skipped-or-not `rsbs` of an IT block, which the hook does not see)
+        DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001CA8, 0x23001D10), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88)]
+        body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
+        # instructions reached (literal pools and jump tables at the end are outside size)
+        cov = sum(x in seen for x in body) / len(body)
+        miss = [hex(x) for x in body if x not in seen]
+        table.append((f.name, f.addr, diffs, cov, sa / trials, sb / trials, worse, sec[".text." + f.name], f.size, miss))
+        if verbose:
+            print(f"{f.name:16} {f.addr:#010x} diffs {diffs}/{trials}  stock code reached {100 * cov:5.1f} %  instr/run {sa / trials:6.1f} -> {sb / trials:6.1f}  worst +{worse}  bytes {f.size} -> {sec['.text.' + f.name]}" + (f"  missed {miss[:6]}" if miss else ""))
+    return bad, table
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("dev", choices=FNS); ap.add_argument("--trials", type=int, default=1500); ap.add_argument("--only"); ap.add_argument("--mut"); ap.add_argument("--cc", choices=("gcc", "clang"), default="gcc")
+    a = ap.parse_args()
+    bad, _ = check(a.dev, a.trials, a.only, tuple(a.mut.split("=>")) if a.mut else None, cc=a.cc)
+    print("\n".join(bad)); sys.exit(bool(bad))

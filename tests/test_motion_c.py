@@ -1,0 +1,100 @@
+"""plan/24 step 0: the motion path in C (fw/motion) against the stock functions (out/stockdiff.py). Skipped without the C toolchain."""
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "out"), ROOT]
+import cbuild  # noqa: E402
+
+try:
+    cbuild.gcc()
+    cbuild.zig()                                           # (the linker, and the second compiler)
+except cbuild.CBuildError as e:
+    pytest.skip(str(e), allow_module_level=True)
+import stockdiff as sd  # noqa: E402
+
+
+@pytest.mark.parametrize("dev,fn", [(d, f.name) for d in sd.FNS for f in sd.FNS[d]])
+def test_equal_to_stock(dev, fn):
+    bad, table = sd.check(dev, 1500 if fn == 'radio_irq' else 400, only=fn, verbose=False)
+    assert not bad, bad[0]
+    assert table[0][3] > 0.97, table[0][9]                 # the trials reach the stock code
+
+
+@pytest.mark.parametrize("dev", list(sd.FNS))
+def test_equal_to_stock_with_clang(dev):
+    bad, _ = sd.check(dev, 150, verbose=False, cc="clang")
+    assert not bad, bad[0]
+
+
+# one wrong line each: the comparison must see it
+MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x40"),
+       ("mouse", "spi_end_isr", "R32(spim + 0x108) = 0;", ""), ("mouse", "paw_decode", "s[1] = (u8)(b[0] >> 3 & 1)", "s[1] = (u8)(b[0] >> 2 & 1)"),
+       ("mouse", "radio_send", "q_put(2, m + 4, 4)", "q_put(2, m + 4, 3)"), ("mouse", "motion_cb", "f_and(EV2, ~0x20u);", ""),
+       ("mouse", "frame_build", "R8(0x2300B20B) = 0;", ""), ("mouse", "frame_build", "out[0] = 7;", "out[0] = 6;"),
+       ("mouse", "slot_timer", "T(0x148) = 0;", ""), ("mouse", "q_count", "% c);", "% c - 1);"), ("mouse", "q_put", "q_adv(q, 2, 3, 0, 1);", "q_adv(q, 2, 3, 0, 0);"),
+       ("mouse", "slot_start", "R8(0x2300B39F) = 1;", ""), ("mouse", "slot_start", "% 5;", "% 4;"), ("mouse", "slot_start", "v - 0x3F", "v - 0x3E"),
+       ("mouse", "slot_start", "DPPI_SET = 0x10;\n    RADIO(0xED0) = TXB", "RADIO(0xED0) = TXB"),
+       ("mouse", "slot_boundary", "(int)c[7] - 1", "(int)c[7]"), ("mouse", "slot_boundary", "d > 0x19", "d > 0x18"), ("mouse", "slot_boundary", "a_set(0x23009E1C, 0);", ""),
+       ("mouse", "radio_irq", "R16(0x2300A962) + R8(0x2300B357)", "R16(0x2300A962) - R8(0x2300B357)"), ("mouse", "radio_irq", "if (k > 2)", "if (k > 1)"),
+       ("mouse", "radio_irq", "r[0x400 / 4] &= ~0x20000u;", ""), ("mouse", "radio_irq", "R8(0x23009E2B) = p;", ""), ("mouse", "radio_irq", "h[4];", "h[3];"),
+       ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),
+       ("dongle", "radio_irq", "R8(0x23008419) = 1;", "R8(0x23008419) = 0;"), ("dongle", "radio_irq", "h[0x189] = 4;", ""), ("dongle", "radio_irq", "a - 0x11 > 4", "a - 0x11 > 3"),
+       ("dongle", "slot_miss", "SLOTCNT + 2", "SLOTCNT + 1"), ("dongle", "slot_miss", "c <= 1", "c < 1"), ("dongle", "slot_next", "WINDOW - 0xAu", "WINDOW - 0xBu"),
+       ("dongle", "slot_irq", "t[0x540 / 4] = 0;", ""),
+       ("dongle", "rx_dispatch", "dir ? 1 : 0xFF", "dir ? 0xFF : 1"),
+       ("dongle", "report_build", "id | 0x80", "id"), ("dongle", "report_submit", "a_set(BUSY, 1);", ""), ("dongle", "hid_in_complete", "ring_pop(2);", ""),
+       ("dongle", "hid_sof", "> 0x7A", ">= 0x7A"), ("dongle", "ack_payload", "o[3] = R8(0x2300841B);", ""), ("dongle", "push_msg", "n >= 16 ? 16 : n", "n"),
+       ("dongle", "ring_take", "copy(d, s + 1, s[0]);", "copy(d, s + 2, s[0]);")]
+
+
+@pytest.mark.parametrize("dev,fn,old,new", MUT)
+def test_mutation_is_caught(dev, fn, old, new):
+    bad, _ = sd.check(dev, 2500 if fn == 'radio_irq' else 3000 if fn == 'slot_boundary' else 600, only=fn, mut=(old, new), verbose=False)
+    assert bad
+
+
+def test_ring_put_unlocks():
+    """Stock's ring_put returns with basepri raised when the entry does not fit its slot; ours does not (a deliberate deviation)."""
+    blob, at, _ = sd.build("dongle")
+    m = sd.Machine("dongle", blob)
+    mem = [(0x23005DDC, bytes([0, 1, 0, 0, 4, 8])), (sd.OUTB, bytes(32))]
+    stock, ours = m.run(0x23000B74, 0, [0, sd.OUTB, 16], mem), m.run(at["ring_put"], 0, [0, sd.OUTB, 16], mem)
+    assert stock["r0"] == ours["r0"] == 0 and stock["regs"][-1] == 0x60 and ours["regs"][-1] == 0
+
+
+# ---- the images with the C linked over the stock functions (out/motion_patch.py)
+import motion_patch as mp  # noqa: E402
+import motion_rows  # noqa: E402
+
+
+@pytest.mark.parametrize("dev", list(sd.FNS))
+def test_image_equals_stock(dev):
+    new, place, tramp, refs, sec, _ = mp.build(dev)
+    assert not refs
+    img = mp.Img(dev)
+    new.codebytes = {new.run(new.base + k) for k in range(len(img.buf)) if new.buf[k] != img.buf[k]}
+    assert not mp.check(dev, new, 300)
+    if dev == "mouse":
+        out = mp.build(dev, mut=("out[0] = 7;", "out[0] = 6;"))[0]      # the image check sees a wrong line
+        out.codebytes = {out.run(out.base + k) for k in range(len(img.buf)) if out.buf[k] != img.buf[k]}
+        assert mp.check(dev, out, 100, only=["frame_build"])
+
+
+@pytest.mark.parametrize("dev", list(sd.FNS))
+def test_usual_paths_cost(dev):
+    """The usual states: at most a few instructions over stock on any (the rule is plan/22 section 3; these are the known exceptions' bounds)."""
+    for name, a, b, _ in motion_rows.rows(dev):
+        assert b <= a + 4, (name, a, b)
+
+
+@pytest.mark.parametrize("dev", list(sd.FNS))
+def test_hex_is_the_checked_image(dev, tmp_path):
+    import ko1_flash
+    new = mp.build(dev)[0]
+    p = str(tmp_path / "x.hex")
+    mp.write_hex(dev, new, p)
+    base, buf = ko1_flash.load_hex(p)[:2]
+    assert base == new.base and bytes(buf) == bytes(new.buf)

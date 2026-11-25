@@ -6,7 +6,7 @@ runs to the next start. Named = a zmatch row at that address. Prints the totals 
     zmap.py STOCK.hex NAMES.csv [NAMES.csv ...] [--top 40] [--out CSV]
 """
 import argparse, csv, struct, sys, os
-sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
 import ko1_flash
 
@@ -18,14 +18,11 @@ def to_flash(t):
     if RAM_SRC and RAM_RUN <= t < RAM_RUN + RAM_LEN: return t - RAM_RUN + RAM_SRC
     return t
 md = Cs(CS_ARCH_ARM, CS_MODE_THUMB); md.skipdata = True
-starts = set()
-for i in md.disasm(buf, base):
-    if i.mnemonic in ("bl", "blx", "b.w") and i.op_str.startswith("#"):
-        t = to_flash(int(i.op_str[1:], 16))
-        if base <= t < end and i.mnemonic != "b.w": starts.add(t & ~1)
-for k in range(16, 16 + 480):                              # vector table
-    v = struct.unpack("<I", buf[4 * k:4 * k + 4])[0]
-    if v & 1 and base <= (v & ~1) < end: starts.add(v & ~1)
+insns = [(i.address, i.size, i.mnemonic, i.op_str) for i in md.disasm(buf, base)]
+import zfuncs
+called, pointed, tailed = zfuncs.starts(insns, base, buf, to_flash)
+starts = called | pointed | tailed
+print(f"starts: {len(called)} called / vector, {len(pointed)} through a pointer only, {len(tailed)} through a tail call only")
 names = {}
 for f in a.names:
     for r in csv.DictReader(open(f)):
