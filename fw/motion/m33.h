@@ -17,7 +17,11 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int16_t 
 #define R32(a) (*(volatile u32 *)(uintptr_t)(a))
 #define R16(a) (*(volatile u16 *)(uintptr_t)(a))
 #define R8(a)  (*(volatile u8 *)(uintptr_t)(a))
+#ifdef SRC_TREE                                            /* plan/26: built with the stock sources: a function by its symbol, wherever the linker puts it */
+#define EXT(a, t) ({ extern void S_##a(void); (t)S_##a; })
+#else
 #define EXT(a, t) ((t)(uintptr_t)((a) | 1u))               /* a stock function, by address */
+#endif
 INL u32 a_load(u32 a) { return __atomic_load_n((u32 *)(uintptr_t)a, __ATOMIC_ACQUIRE); }
 INL void a_set(u32 a, u32 v) { (void)__atomic_exchange_n((u32 *)(uintptr_t)a, v, __ATOMIC_ACQ_REL); }
 INL void a_and(u32 a, u32 v) { (void)__atomic_fetch_and((u32 *)(uintptr_t)a, v, __ATOMIC_ACQ_REL); }

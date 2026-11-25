@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""relink.py -- the stock image as a tree of relocatable units (plan/26): units = functions with their pools, data objects; every reference between units symbolic.
+    relink.py split mouse|dongle     analysis only: coverage of the separation code / pool / table / data, references, what is unexplained
+    relink.py build mouse|dongle [--shift N] [--out HEX]   assemble + link; without --shift it must equal stock byte for byte
+Code is found by following control flow from every known start (vectors, names, branch targets, odd pointers), never by a linear sweep."""
+import argparse, bisect, collections, csv, os, re, struct, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); Z = os.path.join(ROOT, "out", "analysis", "zmap")
+sys.path[:0] = [HERE, os.path.join(ROOT, "out"), ROOT]
+import capstone, motion_patch as mp, stockdiff as sd  # noqa: E402
+CS = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
+RAMCODE = {"mouse": (0x23000C58, 0x23003820), "dongle": (0x230007A0, 0x230026E0)}
+DATA = {"mouse": (0x0E08967C, 0x2648), "dongle": (0x0E0C63FC, 0x1BF8)}        # .data's flash image
+VECT = {"mouse": 16 + 471, "dongle": 16 + 471}
+COND = "eq|ne|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|cs|cc"
+INS = {}
+
+
+class Split:
+    """Addresses here are run addresses (RAM code at its RAM address)."""
+    def __init__(self, dev):
+        self.dev, self.img = dev, mp.Img(dev); i = self.img
+        self.base, self.end = i.base, i.base + len(i.buf); self.rlo, self.rhi = RAMCODE[dev]; self.rfl = i.fl
+        self.dfl, self.dn = DATA[dev]
+        self.kind, self.why = {}, {}                       # halfword -> 'c' first halfword of an instruction, 'C' rest, 'p' pool, 't' table
+        self.insn, self.calls, self.lits, self.tabs, self.bad = {}, collections.defaultdict(set), {}, {}, []
+        self.starts = set(); self.atabs = {}; self.noret_hits = set(); self.conf = set()
+
+    def incode(self, a): return self.base + 4 * VECT[self.dev] <= a < self.rodata() or self.rlo <= a < self.rhi
+
+    def w(self, a): return struct.unpack("<I", self.img.get(a, 4))[0]
+
+    def seed(self):
+        i, todo = self.img, set()
+        for k in range(VECT[self.dev]):
+            v = self.w(self.base + 4 * k)
+            if v & 1 and self.incode(v & ~1): todo.add(v & ~1)
+        for r in csv.DictReader(open(f"{Z}/class_{self.dev}.csv")):
+            a = i.run(int(r["addr"], 16))
+            if r["class"] in ("named", "in_c", "read") and self.incode(a): todo.add(a)
+        todo |= {f.addr for f in sd.FNS[self.dev]}
+        todo |= {int(x, 16) for x in re.findall(r"EXT\((0x[0-9A-F]+)", open(os.path.join(ROOT, "fw", "motion", f"{self.dev}_motion.c")).read())}      # (what our C calls)
+        return todo
+
+    def walk(self, todo):
+        todo = list(todo)
+        while todo:
+            s = todo.pop(); self.flow(s, todo)
+
+    def flow(self, s, todo):
+        st = [(s, None)]
+        while st:
+            a, _ = st.pop(); prev = []
+            while True:
+                if a in self.insn: break
+                if not self.incode(a): self.bad.append((a, "flow out of the code")); break
+                if self.kind.get(a) and prev and prev[-1].mnemonic == "bl" and self.kind[a] in "pat": self.noret_hits.add(int(prev[-1].op_str[1:], 0)); break
+                if self.kind.get(a): self.bad.append((a, f"flow into {self.kind[a]}")); break
+                x = next(CS.disasm(self.img.get(a, 4), a), None)
+                if x is None:
+                    h = struct.unpack("<H", self.img.get(a, 2))[0]
+                    self.bad.append((a, f"undecodable {self.img.get(a, 4).hex()}")); break
+                self.insn[a] = x; self.kind[a] = "c"
+                for k in range(2, x.size, 2): self.kind[a + k] = "C"
+                m = x.mnemonic.split(".")[0]; op = x.op_str; t = re.search(r"#(0x[0-9a-f]+|\d+)$", op)
+                q = re.search(r"\[pc, #-?(0x[0-9a-f]+|\d+)\]", op)
+                if q and m.startswith(("ldr", "ldrd", "vldr")):
+                    neg = "#-" in q[0]; lit = ((a + 4) & ~3) + (-1 if neg else 1) * int(q[1], 0); n = 8 if m == "ldrd" or "d" in op[:2] and m == "vldr" else 4
+                    if not (lit == (a + 4) & ~3 and "pc," in op[:3] and False): self.lits[a] = (lit, n)
+                    for k in range(0, n, 2):
+                        if self.kind.get(lit + k) in ("c", "C"): self.bad.append((a, f"literal in code {lit:#x}")); self.conf.add(lit + k)
+                        self.kind[lit + k] = "p"
+                if m == "adr" and self.addr_table(a, x, prev, st): prev.append(x); a += x.size; continue
+                if m == "adr" or (m in ("add", "addw", "sub", "subw") and re.search(r", pc, #", op)):
+                    self.bad.append((a, f"adr {x.mnemonic} {op}"))
+                if m in ("tbb", "tbh"): self.table(a, x, prev, st); break
+                if m == "bl" and t:
+                    v = int(t[1], 0); self.calls[a].add(v)
+                    if self.incode(v): todo.append(v); self.starts.add(v)
+                    if self.noret(v): break
+                elif t and (m in ("cbz", "cbnz") or re.fullmatch(f"b({COND})", m)): st.append((int(t[1], 0), a)); self.calls[a].add(int(t[1], 0))
+                elif m == "b" and t: self.calls[a].add(int(t[1], 0)); st.append((int(t[1], 0), a)); break
+                elif m in ("bx", "udf") or m.startswith("pop") and "pc" in op or m.startswith("ldm") and "pc}" in op or m.startswith("ldr") and op.startswith("pc,"):
+                    if not self.init_it(prev): break
+                elif m == "mov" and op.startswith("pc,"): self.bad.append((a, "mov pc")); break
+                prev.append(x); a += x.size
+
+    def init_it(self, prev):                               # inside an IT block: execution goes on
+        for n, x in enumerate(reversed(prev[-4:])):
+            if re.fullmatch(r"it[te]{0,3}", x.mnemonic): return len(x.mnemonic) - 1 > n
+        return False
+
+    NORET = {"mouse": set(), "dongle": set()}
+    def noret(self, v): return v in self.NORET[self.dev]
+
+    def addr_table(self, a, x, prev, st):
+        """`adr rT, table ; ldr.w pc, [rT, rI, lsl #2]`: a table of absolute (odd) code addresses behind it."""
+        rt, off = x.op_str.split(", #"); lo = ((a + 4) & ~3) + int(off, 0)
+        y = next(CS.disasm(self.img.get(a + x.size, 4), a + x.size), None)
+        if y is None or not y.mnemonic.startswith("ldr") or not re.match(rf"pc, \[{rt}, r\w+, lsl #2\]", y.op_str): return False
+        n = None
+        for z in reversed(prev[-10:]):
+            if z.mnemonic.startswith("cmp") and "#" in z.op_str: n = int(z.op_str.split("#")[1], 0) + 1; break
+        if n is None: self.bad.append((a, "address table without a bound")); return True
+        k = 0
+        while k < n:
+            v = self.w(lo + 4 * k)
+            if not v & 1 or not self.incode(v & ~1): self.bad.append((a, f"address table entry {k} of {n} is {v:#x}")); break
+            st.append((v & ~1, a)); self.kind[lo + 4 * k] = self.kind[lo + 4 * k + 2] = "a"; k += 1
+        self.atabs[a] = (lo, k)
+        return True
+
+    def table(self, a, x, prev, st):
+        z = 1 if x.mnemonic.startswith("tbb") else 2
+        lo, n = a + 4, None
+        for y in reversed(prev[-8:]):
+            if y.mnemonic.startswith("cmp") and "#" in y.op_str: n = int(y.op_str.split("#")[1], 0) + 1; break
+        if n is None: self.bad.append((a, "table without a bound")); return
+        # the bound of `cmp; bhi` is inclusive, of `bhs` / `blo` exclusive
+        bx = [y.mnemonic for y in prev[-8:] if y.mnemonic.startswith(("bhi", "bhs", "bls", "blo"))]
+        if bx and bx[-1].startswith(("bhs",)): n -= 1
+        ent = [int.from_bytes(self.img.get(lo + z * k, z), "little") for k in range(n)]
+        self.tabs[a] = (lo, z, n)
+        for k in range(0, (n * z + 1) // 2 * 2, 2): self.kind[lo + k] = "t"
+        for e in ent: st.append((lo + 2 * e, a))
+
+    def data_pointers(self):
+        """odd words in constants, .data and pools that point at code"""
+        out = set()
+        for a in [*range(self.base, self.rfl, 4), *range(self.rfl + self.rhi - self.rlo, self.end - 3, 4)]:
+            if self.kind.get(a) in ("c", "C", "t"): continue
+            v = struct.unpack("<I", self.img.buf[a - self.base:a - self.base + 4])[0]
+            if v & 1 and self.incode(v & ~1) and (a >= self.rodata() or self.kind.get(a) == "p"): out.add(v & ~1)
+        for a in range(self.rfl + self.rhi - self.rlo + 2, self.end - 3, 4):     # packed tables in .data: only a push is believed
+            v = struct.unpack("<I", self.img.buf[a - self.base:a - self.base + 4])[0]
+            if v & 1 and self.incode(v & ~1) and not self.kind.get((v & ~1) + 1) and (self.img.get(v & ~1, 2)[1] in (0xB4, 0xB5) or self.img.get(v & ~1, 2) == b"\x2d\xe9"): out.add(v & ~1)
+        for a in range(self.rlo, self.rhi, 4):
+            if self.kind.get(a) == "p" and self.w(a) & 1 and self.incode(self.w(a) & ~1): out.add(self.w(a) & ~1)
+        return out
+
+    extra = {"mouse": set(), "dongle": set()}
+
+    def unreached(self):
+        """functions nothing refers to: a gap in the code that begins with a push"""
+        out = set()
+        for lo, hi in ((self.base + 4 * VECT[self.dev], self.rodata()), (self.rlo, self.rhi)):
+            a = lo
+            while a < hi:
+                if not self.kind.get(a) and (a == lo or self.kind.get(a - 2) or self.img.get(a - 2, 2) in (b"\0\0", b"\0\xbf")):
+                    h = self.img.get(a, 2)
+                    if h[1] in (0xB4, 0xB5) or self.img.get(a, 4)[:2] == b"\x2d\xe9": out.add(a)
+                a += 2
+        return out
+
+    def rodata(self): return {"mouse": 0x0E084EB0, "dongle": 0x0E0C31F0}[self.dev]
+
+    def run(self):
+        self.starts |= self.seed() | self.extra[self.dev]; todo = self.starts
+        while todo:
+            self.walk(todo); new = {v for v in self.data_pointers() if v not in self.insn}; new = {v for v in new if not self.kind.get(v)}
+            self.starts |= new; todo = new
+        more = self.unreached()
+        if more - self.starts:
+            self.extra[self.dev] |= more; self.starts |= more; self.walk(more); return self.run()
+        # code that runs into a literal found later: the call in front of it does not return
+        for c in self.conf:
+            x = next((self.insn[c - k] for k in (0, 2) if c - k in self.insn), None)
+            b = x.address if x else c
+            for _ in range(6):                             # back over the wrongly decoded words to the call
+                pr = next((self.insn[b - k] for k in (2, 4) if b - k in self.insn and self.insn[b - k].size == k), None)
+                if pr is None: break
+                if pr.mnemonic == "bl": self.noret_hits.add(int(pr.op_str[1:], 0)); break
+                b = pr.address
+        if self.noret_hits - self.NORET[self.dev]:
+            self.NORET[self.dev] |= self.noret_hits; self.__init__(self.dev); return self.run()
+        return self
+
+
+def report(s):
+    n = collections.Counter(); gaps = []
+    for lo, hi in ((s.base + 4 * VECT[s.dev], s.rodata()), (s.rlo, s.rhi)):
+        a = lo
+        while a < hi:
+            k = s.kind.get(a)
+            if k: n["code" if k in "cC" else "pool" if k == "p" else "table"] += 2; a += 2; continue
+            b = a
+            while b < hi and not s.kind.get(b): b += 2
+            raw = s.img.get(a, b - a)
+            if b - a <= 2 and raw in (b"\x00\xbf", b"\0\0"): n["padding"] += b - a
+            else: n["unexplained"] += b - a; gaps.append((b - a, a))
+            a = b
+    print(s.dev, dict(n), "starts", len(s.starts), "problems", len(s.bad), collections.Counter(re.sub(r"0x\w+|[0-9a-f]{8}", "", w)[:24] for _, w in s.bad).most_common(8))
+    gaps.sort(reverse=True); print("  unexplained runs", len(gaps), [(hex(a), z) for z, a in gaps[:25]])
+    for x in s.bad[:12]: print("   ", hex(x[0]), x[1])
+    return gaps
+
+
+
+def units(s):
+    """[(lo, hi)] of the code regions: cut at every start, joined where something only a fixed distance can reach crosses a cut."""
+    out = []
+    for lo, hi in ((s.base + 4 * VECT[s.dev], s.rodata()), (s.rlo, s.rhi)):
+        cut = sorted({lo} | {x for x in s.starts if lo < x < hi and s.kind.get(x) == "c"}); par = list(range(len(cut)))
+        at = lambda a: bisect.bisect_right(cut, a) - 1
+        join = []
+        def tie(a, b):
+            if lo <= a < hi and lo <= b < hi and at(a) != at(b): join.append((min(at(a), at(b)), max(at(a), at(b))))
+            elif not (lo <= b < hi): s.bad.append((a, f"fixed reference leaves the region: {b:#x}"))
+        for a, x in s.insn.items():
+            if not lo <= a < hi: continue
+            m = x.mnemonic
+            for v in s.calls.get(a, ()):
+                if x.size == 2 or m.startswith("cb") or (x.size == 4 and not (m.startswith("bl") or m.startswith("b"))): tie(a, v)
+            if a in s.lits: tie(a, s.lits[a][0])
+            if a in s.tabs: tie(a, s.tabs[a][0]); [tie(a, e) for e in tabent(s, a)]
+            if a in s.atabs: tie(a, s.atabs[a][0])
+            nx = a + x.size                                 # fall through into the next unit
+            if at(nx) != at(a) and nx < hi and not ends(s, a): tie(a, nx)
+        keep = [True] * len(cut)
+        for i, j in join:
+            for k in range(i + 1, j + 1): keep[k] = False
+        c = [x for x, k in zip(cut, keep) if k] + [hi]
+        out += list(zip(c, c[1:]))
+    return out
+
+
+def tabent(s, a):
+    lo, z, n = s.tabs[a]
+    return [lo + 2 * int.from_bytes(s.img.get(lo + z * k, z), "little") for k in range(n)]
+
+
+def ends(s, a):
+    x = s.insn[a]; m = x.mnemonic.split(".")[0]
+    return m in ("b", "bx", "udf", "tbb", "tbh") or "pc}" in x.op_str or x.op_str.startswith("pc,") or m == "bl" and s.noret(int(x.op_str[1:], 0)) or s.kind.get(a + x.size) not in ("c", "C")
+
+
+def names(s):
+    n, used = {}, set()
+    def put(a, nm):
+        nm = re.sub(r"\W", "_", nm.split("|")[0]) or f"fn_{a:08x}"
+        while nm in used or re.fullmatch(r"r\d+|sp|lr|pc", nm): nm += f"_{a:08x}"
+        used.add(nm); n[a] = nm
+    for f in sd.FNS[s.dev]: put(f.addr, f.name)
+    for r in csv.DictReader(open(f"{Z}/class_{s.dev}.csv")):
+        a = s.img.run(int(r["addr"], 16))
+        if r["name"] and a not in n and s.kind.get(a) == "c": put(a, r["name"])
+    return n
+
+
+def emit(s, us, pad=0, order=None, drop=(), objs=None):
+    """(assembly, linker script): every unit its own section"""
+    nm = names(s); lab = {}
+    ulo = [u[0] for u in us]
+    def unit_of(a): k = bisect.bisect_right(ulo_s, a) - 1; return us_s[k]
+    us_s = sorted(us); ulo_s = [u[0] for u in us_s]
+    ro, dlo = s.rodata(), s.dfl; rlma = s.rfl; after = s.rfl + s.rhi - s.rlo
+    data_units = [("rodata", ro, rlma), ("databss", after, s.end)]       # constants; what lies behind the RAM code's load image (.data's image and the rest)
+    stat = collections.Counter(); targets = set()
+    def sym(v, odd):
+        """the symbolic form of address v (code: |1 handled by the caller), or None"""
+        if s.incode(v):
+            k = s.kind.get(v)
+            if k == "c" or (not odd and k): targets.add(v); return f"L_{v:08x}"
+            if not odd: targets.add(v); return f"L_{v:08x}" if v % 2 == 0 else None
+            return None
+        for name, lo, hi in data_units:
+            if lo <= v < hi or v == hi == s.end: return f"d_{name} + {v - lo}" if v != lo else f"d_{name}"
+        if v == rlma: return "__ramcode_lma"
+        return None
+    def word(a, v):
+        """a pointer-sized word at a"""
+        if s.base <= v < s.end and v < s.base + 4 * VECT[s.dev]: return None
+        if v == s.rhi: return None                          # (the end of the RAM code = the start of .data: RAM addresses stay)
+        if v & 1 and s.incode(v & ~1):
+            y = sym(v & ~1, True)
+            if y: stat["code pointers"] += 1; RELOCATED.add(a); return f".word {y} + 1"
+            stat["odd, not code"] += 1; return None
+        if s.incode(v) and v & 1 == 0:
+            if s.rlo <= v < s.rhi and v != s.rlo: stat["even RAM-code words left alone"] += 1; return None
+            if v == s.rlo: return None
+            y = sym(v, False); stat["even code addresses"] += 1; RELOCATED.add(a); log.append((a, v)); return f".word {y}" if y else None
+        y = sym(v, False)
+        if y: stat["data pointers"] += 1; RELOCATED.add(a); return f".word {y}"
+        return None
+    log = []; body = {}
+    def code_unit(lo, hi):
+        L, a = [], lo
+        while a < hi:
+            k = s.kind.get(a)
+            if k == "c":
+                x = s.insn[a]; m = x.mnemonic.split(".")[0]; v = next(iter(s.calls.get(a, ())), None)
+                if v is not None and not lo <= v < hi:
+                    cond = re.fullmatch(f"b({COND})", m)
+                    if x.size == 4 and (m in ("bl", "b") or cond):
+                        targets.add(v); L.append((a, f"{m}.w L_{v:08x}" if m != "bl" else f"bl L_{v:08x}", f"{x.mnemonic} {nm.get(v, hex(v))}")); stat["branches"] += 1; a += 4; continue
+                L.append((a, ".inst.w 0x%04x%04x" % struct.unpack("<HH", s.img.get(a, 4)) if x.size == 4 else ".inst.n 0x%04x" % struct.unpack("<H", s.img.get(a, 2)), f"{x.mnemonic} {x.op_str}")); a += x.size; continue
+            if k in ("p", "a") and a % 4 == 0 and s.kind.get(a + 2) == k and a + 4 <= hi:
+                w = word(a, s.w(a)); L.append((a, w or f".word {s.w(a):#x}", "")); a += 4; continue
+            L.append((a, ".short 0x%04x" % struct.unpack("<H", s.img.get(a, 2)), "" if k else "padding")); a += 2
+        return L
+    us = [u for u in us if u[0] not in drop]
+    for lo, hi in us: body[lo] = code_unit(lo, hi)
+    dbody = {}
+    for name, lo, hi in data_units:
+        L, a = [], lo
+        while a < hi:
+            if a % 4 == 2 and a + 4 <= hi:                  # packed tables: a code pointer on a halfword boundary
+                v = struct.unpack("<I", s.img.buf[a - s.base:a - s.base + 4])[0]
+                if v & 1 and v & ~1 in s.starts: targets.add(v & ~1); stat["code pointers, packed"] += 1; RELOCATED.add(a); L.append((a, f".4byte L_{v & ~1:08x} + 1", "")); a += 4; continue
+                L.append((a, ".short 0x%04x" % struct.unpack("<H", s.img.buf[a - s.base:a - s.base + 2]), "")); a += 2; continue
+            if a % 4 == 0 and a + 4 <= hi and name == "databss":
+                v = struct.unpack("<I", s.img.buf[a + 2 - s.base:a + 6 - s.base])[0] if a + 6 <= hi else 0
+                if v & 1 and v & ~1 in s.starts: L.append((a, ".short 0x%04x" % struct.unpack("<H", s.img.buf[a - s.base:a - s.base + 2]), "")); a += 2; continue
+            if a % 4 == 0 and a + 4 <= hi:
+                w0 = struct.unpack("<I", s.img.buf[a - s.base:a - s.base + 4])[0]; w = word(a, w0); L.append((a, w or f".word {w0:#x}", "")); a += 4
+            else: L.append((a, ".byte 0x%02x" % s.img.buf[a - s.base], "")); a += 1
+        dbody[name] = L
+    vec = []
+    for k in range(VECT[s.dev]):
+        v = s.w(s.base + 4 * k); w = word(s.base + 4 * k, v) if k else None; vec.append((s.base + 4 * k, w or f".word {v:#x}", ""))
+    out = ["\t.syntax unified", "\t.thumb", "\t.cpu cortex-m33", "\t.fpu fpv5-sp-d16", ""]
+    def section(n, L, al, align, addrs):
+        out.append(f'\t.section {n},"{al}",%progbits\n\t.balign {align}')
+        if al == "ax": out.append(f"\t.global U_{L[0][0]:08x}\nU_{L[0][0]:08x}:")
+        for a, t, c in L:
+            if a in targets or a in nm or a in s.starts and al == "ax":
+                fnc = a in s.starts and al == "ax"
+                out.append((f"\t.thumb_func\n" if fnc else "") + f"\t.global L_{a:08x}\nL_{a:08x}:" + (f"\n\t.thumb_func\n\t.global S_0x{a:08X}\nS_0x{a:08X}:" if fnc else "") + (f"\n\t.global {nm[a]}\n{nm[a]}:" if a in nm and a in addrs else ""))
+            out.append(f"\t{t}" + (f"\t@ {c}" if c else ""))
+        if pad and al == "ax" and not re.search(r"\.ram\.", n): out.extend(["\t.inst.n 0xde00"] * (pad // 2))
+    allc = {a for L in body.values() for a, _, _ in L}
+    # an address in the middle of nothing (a target that is not at an emitted boundary)
+    miss = {t for t in targets if t not in allc}
+    out.append("\t.global d_vectors"); section(".vectors", vec, "a", 4, set())
+    for lo, hi in us: section(f".text.{'ram' if lo >= 0x20000000 else 'fl'}.{lo:08x}", body[lo], "ax", 2, allc)
+    for name in dbody:
+        out.append(f'\t.global d_{name}'); out.append(f'\t.section .{name},"a",%progbits\n\t.balign 4\nd_{name}:'); out += [f"\t{t}" for _, t, _ in dbody[name]]
+    if order is not None:
+        import random
+        us = list(us); fu = [u for u in us if u[0] < 0x20000000]; ru = [u for u in us if u[0] >= 0x20000000 and u[0] != s.rlo]; first = [u for u in us if u[0] == s.rlo]
+        r = random.Random(order); r.shuffle(fu); r.shuffle(ru); ru.sort(key=lambda u: u[0] % 4); us = fu + first + ru      # (RAM code: the 4-aligned first, so nothing grows)
+    fl = [u for u in us if u[0] < 0x20000000]; rm = [u for u in us if u[0] >= 0x20000000]
+    k1, k2 = ("", "") if objs else ("KEEP(", ")")          # (with C: what nothing refers to any more goes)
+    al = lambda lo: ". = ALIGN(4); " if lo % 4 == 0 else ""
+    ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : SUBALIGN(2) { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) SUBALIGN(2) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); }" + (f"\n  ASSERT(SIZEOF(.ramcode) <= {s.rhi - s.rlo}, \"the RAM code does not fit\")\n  .pad : {{ }}" if objs else ""),
+          "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }", "}"]
+    return "\n".join(out) + "\n", "\n".join(ld) + "\n", stat, miss, log
+
+
+SDK = "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
+
+
+def c_replacements(dev, only=None):
+    """The motion path's C (fw/motion): {"objs": [object], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}"""
+    import cbuild
+    src = os.path.join(ROOT, "fw", "motion", f"{dev}_motion.c")
+    o = cbuild.compile_gcc([src], defines=["MOTION_IMAGE=1", "SRC_TREE=1"], incs=[os.path.dirname(src)])
+    byname = {f.name: f.addr for f in sd.FNS[dev]}
+    fl = lambda n: n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or byname.get(n, 0x23000000) < 0x20000000
+    sec = [x for x in cbuild.sections(o[0]) if x.startswith(".text.")]
+    return dict(objs=o, names=byname, sections=dict(flash=[x for x in sec if fl(x[6:])], ram=[x for x in sec if not fl(x[6:])]))
+
+
+def build(s, pad=0, order=None, c=None):
+    import tempfile
+    us = units(s); t = tempfile.mkdtemp(prefix="relink_"); objs, drop = [f"{t}/a.o"], set()
+    if c:
+        lo = {u[0]: u for u in us}
+        for n, a in c["names"].items():
+            assert a in lo, f"{n}: {a:#x} is not a unit of its own"
+            inner = [x for x in s.starts if lo[a][0] < x < lo[a][1]]
+            assert not inner, f"{n}: other functions in its unit: {[hex(x) for x in inner]}"
+            drop.add(a)
+    asm, ld, stat, miss, log = emit(s, us, pad, order, drop, c and c["sections"])
+    if c:
+        for n, a in c["names"].items(): asm = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", n, asm)
+    open(f"{t}/a.s", "w").write(asm); open(f"{t}/l.ld", "w").write(ld)
+    def run(*k):
+        r = subprocess.run(k, capture_output=True, text=True)
+        if r.returncode: raise SystemExit(f"{os.path.basename(k[0])}: {r.stderr[:3000]}")
+        return r.stdout
+    run(SDK + "as", "-mthumb", "-o", f"{t}/a.o", f"{t}/a.s")
+    if c:
+        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()]
+        for k, o in enumerate(c["objs"]):
+            run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
+    run(SDK + "ld", "-T", f"{t}/l.ld", *(["--gc-sections", "-e", "0"] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
+    run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", f"{t}/a.elf", f"{t}/a.bin")
+    return open(f"{t}/a.bin", "rb").read(), us, stat, miss, log, t
+
+
+class Moved:
+    """A built (moved) image with the map stock address -> its address; what chain.Dev takes as an image."""
+    def __init__(self, dev, pad=0, order=None, c=None):
+        s = Split(dev).run(); b, us, *_, t = build(s, pad, order, c); self.t = t; self.c = c; self.s, self.dev = s, dev
+        r = subprocess.run([SDK + "nm", f"{t}/a.elf"], capture_output=True, text=True).stdout
+        self.u = {int(m[2], 16): int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w U_([0-9a-f]{8})$", r, re.M)}
+        self.sym = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (d_\w+|__ramcode_lma)$", r, re.M)}
+        g = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
+        self.cf = {a: g[n] & ~1 for n, a in (c or {}).get("names", {}).items() if n in g}
+        self.ulo = sorted(self.u); self.base, self.buf = s.base, b; self.lma = self.sym["__ramcode_lma"]
+
+    def get(self, a, n):                                   # (as motion_patch.Img.get: the RAM block from its load image)
+        o = (a - self.s.rlo + self.lma if a >= 0x20000000 else a) - self.base
+        return bytes(self.buf[o:o + n])
+
+    def A(self, a):
+        if not self.s.base <= a < self.s.end and not self.s.rlo <= a < self.s.rhi: return a
+        if a < self.s.base + 4 * VECT[self.dev]: return a
+        if a >= 0x20000000 or a < self.s.rodata():
+            if a in self.cf: return self.cf[a]
+            lo = self.ulo[bisect.bisect_right(self.ulo, a) - 1]; return self.u[lo] + a - lo
+        return self.sym["d_rodata"] + a - self.s.rodata() if a < self.s.rfl else self.sym["d_databss"] + a - (self.s.rfl + self.s.rhi - self.s.rlo)
+
+
+def audit(s):
+    """What could still hold an absolute code / constant address without a relocation: raw words, movw / movt pairs, unaligned words in data."""
+    us = units(s); out = collections.defaultdict(list); rel = RELOCATED
+    emit(s, us)
+    rng = lambda v: s.base + 4 * VECT[s.dev] <= (v & ~1) < s.end or s.rlo <= (v & ~1) < s.rhi
+    for k in range(0, len(s.img.buf) - 3, 2):
+        f_ = s.base + k; a = f_ if f_ >= s.rfl + s.rhi - s.rlo else s.img.run(f_); v = struct.unpack_from("<I", s.img.buf, k)[0]
+        if not rng(v) or a in rel or s.kind.get(a) in ("c", "C") or s.kind.get(a + 2) in ("c", "C") or a - 2 in rel or a + 2 in rel: continue
+        out["words (aligned)" if a % 4 == 0 else "words (unaligned)"].append((a, v))
+    ins = sorted(s.insn)
+    for i, a in enumerate(ins):
+        x = s.insn[a]
+        if x.mnemonic == "movw":
+            rd, lo = x.op_str.split(", #")
+            for b in ins[i + 1:i + 8]:
+                y = s.insn[b]
+                if y.mnemonic == "movt" and y.op_str.split(", #")[0] == rd:
+                    v = int(y.op_str.split("#")[1], 0) << 16 | int(lo, 0)
+                    if rng(v): out["movw/movt"].append((a, v))
+    return out
+
+
+RELOCATED = set()
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=("split", "build", "audit")); ap.add_argument("dev", choices=RAMCODE); ap.add_argument("--c", action="store_true", help="the motion path from fw/motion instead of stock's"); ap.add_argument("--shift", type=int, default=0); ap.add_argument("--order", type=int); ap.add_argument("--out", help="write a hex"); ap.add_argument("--asm", help="keep the generated assembly here"); a = ap.parse_args()
+    s = Split(a.dev).run()
+    if a.cmd == "split": report(s)
+    elif a.cmd == "audit":
+        for k, v in audit(s).items(): print(a.dev, k, len(v), [(hex(x), hex(y)) for x, y in v[:30]])
+    else:
+        b, us, stat, miss, log, t = build(s, a.shift, a.order, c_replacements(a.dev) if a.c else None); ref = bytes(s.img.buf)
+        print(a.dev, len(us), "units", dict(stat), "missing targets", [hex(x) for x in sorted(miss)][:10], "even code addresses", [(hex(x), hex(y)) for x, y in log][:20], t)
+        if a.out: import ko1_flash; ko1_flash.write_hex(a.out, s.base, b); print("wrote", a.out)
+        if a.asm: import shutil; shutil.copy(f"{t}/a.s", a.asm); shutil.copy(f"{t}/l.ld", a.asm + ".ld")
+        if not a.shift and a.order is None and not a.c:
+            d = [k for k in range(min(len(b), len(ref))) if b[k] != ref[k]]
+            print("size", len(b), len(ref), "differing bytes", len(d), [hex(s.img.run(s.base + k)) for k in d[:10]]); sys.exit(bool(d) or len(b) != len(ref))
+        print("size", len(b), "stock", len(ref))

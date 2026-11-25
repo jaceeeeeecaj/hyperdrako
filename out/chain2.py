@@ -162,6 +162,8 @@ class Cpu(chain.Dev):
     """One device: its core (jobs, levels, local time) and its peripherals."""
     def __init__(self, dev, sim, image=None):
         super().__init__(dev, sim, image)
+        self.image = image
+        self.A = getattr(image, "A", lambda a: a)           # (a moved image, work/relink.py: where a stock address is now)
         self.unicorn_fix()
         self.t, self.timed, self.jobs, self.runq, self.pend, self.limit = 0.0, False, [], [], {}, 0.0
         self.timers, self.radio, self.lines, self.sub, self.out, self.edge = {}, None, [], [], None, set()
@@ -176,6 +178,8 @@ class Cpu(chain.Dev):
     def now(self): return self.t if self.timed and self.running else self.sim.now
 
     running = False
+
+    def call(self, entry, *args): return super().call(self.A(entry), *args)
 
     def itset(self):
         if not hasattr(self, "_it"):
@@ -329,7 +333,7 @@ class Cpu(chain.Dev):
             for i in range(13): uc.reg_write(C[f"R{i}"], 0)
             for i, v in enumerate(j.args): uc.reg_write(C[f"R{i}"], v)
             uc.reg_write(C["SP"], (below - 0x80) & ~7); uc.reg_write(C["LR"], sd.RET | 1); uc.reg_write(C["BASEPRI"], 0); uc.reg_write(C["PRIMASK"], 0); uc.reg_write(C["APSR"], 0)
-            pc = j.entry; self.done = False
+            pc = j.entry = self.A(j.entry) if not getattr(j, 'moved', False) and j.line is None else j.entry; self.done = False
         else:
             for k in REGS: uc.reg_write(C[k], j.regs[k])
             pc = j.regs["PC"]; j.regs = None
@@ -357,11 +361,12 @@ class Sim2:
         self.subs = []; self.soft = []; self.trace, self.host, self.reads, self.stage, self.frames, self.rxlog = [], [], [], [], [], []
         # the link's state in RAM: the zero-time loop's start state (chain.Sim), taken over
         slot = {125: 125, 250: 125, 500: 250, 1000: 500}[period]; code = {125: 0x80, 250: 0x40, 500: 0x20, 1000: 0x10}[period]      # (the images' own rate set-up, below)
-        base = chain.Sim(mimg, dimg, period=slot, seed=seed, hop=hop, cap=cap or 8)
+        base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
         for a, b in ((base.m, m), (base.d, d)):
             b.uc.mem_write(0x23000000, bytes(a.uc.mem_read(0x23000000, 0x40000)))
             for p in (TMR, RAD, RDT, SOFT, SPI, DPPI): b.uc.mem_write(p, bytes(a.uc.mem_read(p, 0x1000)))
+            if hasattr(b.image, "A"): b.uc.mem_write(b.ram, b.image.get(b.ram, b.image.s.rhi - b.image.s.rlo))
             b.unicorn_fix()
         del base
         m.w(0x2300B39A, bytes([code])); m.call(0x230023D0); d.call(0x23001700, code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions
@@ -378,17 +383,17 @@ class Sim2:
         d.timers[SOFT] = Timer(d, SOFT, 4); d.w32(SOFT + 0x200, 8)
         m.w32(TMR + 0x300, 0x480000)
         # mouse: driver up, read path
-        m.w(0x2300BD2D, b"\1"); m.w(0x2300A8F4, bytes(4)); m.w(0x2300BD2C, b"\0"); m.w(0x2300BD22, b"\xB7\0"); m.w(0x2300AE8A, b"\1\0"); m.w32(0x23009D28, 0x0E086454); m.w32(0x2300A868, 0x0E0705F9)
+        m.w(0x2300BD2D, b"\1"); m.w(0x2300A8F4, bytes(4)); m.w(0x2300BD2C, b"\0"); m.w(0x2300BD22, b"\xB7\0"); m.w(0x2300AE8A, b"\1\0"); m.w32(0x23009D28, m.A(0x0E086454)); m.w32(0x2300A868, m.A(0x0E0705F8) | 1)
         m.w(0x2300AAC6, bytes([6, 0, 1])); m.w32(0x230084CC, 1); m.w32(0x230084C4, sd.OUTB); m.w32(0x230084C8, sd.OUTB + 0x40); m.w32(0x23003B4C, SPI); m.w(0x2300AACC, b"\0"); m.w(0x2300AAC9, b"\0")
         for a in (SPI + 0x108, RDT + 0x140): m.w32(a, 0)
-        m.w32(RDT + 0x540, m.r8(0x0E06C24C) if period == 125 else period); m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
+        m.w32(RDT + 0x540, m.r8(m.A(0x0E06C24C)) if period == 125 else period); m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
         self.read = m.r32(RDT + 0x540)
         m.w32(RAD + 0x400, 0x40000); m.chen = 0; d.chen = 2; m.w32(RAD + 0xED0, 0x2300B354); d.w32(RAD + 0xED0, sd.H + 0x149)
         vec = lambda x, q: x.r32((0x0E067000 if x is m else 0x0E0B1000) + 4 * (16 + q)) & ~1      # the image's own vectors (a module's wrapper is in its place)
         m.lines = [("slot", 0, vec(m, 40), (), m.timers[TMR].line, T["irq"]), ("radio", 1, vec(m, 44), (), m.radio.line, T["irq"]),
                    ("read", read_level, vec(m, 418), (), m.timers[RDT].line, T["irq_zephyr"] if read_level > 4 else T["irq"]), ("spi", read_level, vec(m, 421), (), lambda: bool(m.r32(SPI + 0x108)), T["irq"])]
         d.lines = [("slot", 0, vec(d, 40), (), d.timers[TMR].line, T["irq"]), ("radio", 1, vec(d, 44), (), d.radio.line, T["irq"]),
-                   ("sof", 4, 0x23001908, (), lambda: "sof" in d.edge, T["irq_zephyr"]), ("usb", 4, None, (), lambda: "usb" in d.edge, T["usb_isr"]), ("egu", 6, 0x23000E6C, (0,), lambda: "egu" in d.edge, T["irq_zephyr"])]
+                   ("sof", 4, d.A(0x23001908), (), lambda: "sof" in d.edge, T["irq_zephyr"]), ("usb", 4, None, (), lambda: "usb" in d.edge, T["usb_isr"]), ("egu", 6, d.A(0x23000E6C), (0,), lambda: "egu" in d.edge, T["irq_zephyr"])]
         self.direct = direct
         # TIMER021 / 022 and GPIOTE130 (modules: click-irq, eager-wake, crashlog): vector, or the software ISR table's entry when the vector is the common wrapper
         for q, b in ((41, 0x53029000), (42, 0x5302A000)):
@@ -411,6 +416,8 @@ class Sim2:
         d.stubs = {0x0E0BCFE8: alloc, 0x0E0C29CE: append, 0x0E0BBC6C: qget, 0x0E0C3064: lambda x: 0, 0x0E0BFF3C: self.submit, 0x0E0C2692: self.wait_us, 0x23001098: lambda x: self.lost("dongle"), 0x23001570: lambda x: 0,
                    0x0E0B4A74: lambda x: 0, 0x0E0B1DCC: lambda x: 0}
         self.rxq, self.pending, self.rx_last, self.armed_at, self.sub = collections.deque(), None, 0.0, 1e18, None
+        for x in (m, d): x.stubs = {x.A(k): v for k, v in x.stubs.items()}
+        d.w32(0x23006E0C, d.A(0x23000CD4) | 1)
         if tweak: tweak(self)
         for x in (m, d): x.timed = True
         # start: the grids, the sensor, the host
@@ -424,8 +431,8 @@ class Sim2:
 
     def handler(self, x, entry, q):
         """(entry, args) of an interrupt: its vector, or {arg, isr} of the software table behind the common wrapper"""
-        if entry != 0x0E073960: return entry, ()
-        arg, isr = struct.unpack("<II", x.uc.mem_read(0x0E08A6A0 + 8 * q, 8))
+        if entry != x.A(0x0E073960): return entry, ()
+        arg, isr = struct.unpack("<II", x.uc.mem_read(x.A(0x0E08A6A0) + 8 * q, 8))
         return isr & ~1, (arg,)
 
     # ---- GPIOTE130 (the mouse's MOTION pin P0.09: low while the sensor holds motion)
@@ -449,6 +456,8 @@ class Sim2:
             cfg = m.r32(0x5F934510 + 4 * c)
             if cfg & 3 == 1 and cfg >> 4 & 0x1FF == 9 and (cfg >> 16 & 3) in ((2, 3) if low else (1, 3)): m.w32(0x5F934100 + 4 * c, 1); self.stat["MOTION edges seen by the GPIOTE"] += 1
         m.irqs()
+
+    def unA(self, x, a): return 0x0E0705F8 if a == x.A(0x0E0705F8) else a
 
     def lost(self, who): raise RuntimeError(f"{who}: link lost at {self.now:.0f} us")
 
@@ -488,7 +497,7 @@ class Sim2:
         m.w32(SPI + 0x108, 1); rec[4] = self.now; m.irqs()
 
     def sem_give(self, x):
-        if x.reg("r0") == 0x23005C34 and not any(j.name == "motion thread" for j in x.runq): x.runq.append(Job("motion thread", None, x.r32(0x2300A868) & ~1, (0x2300A966,), spin=T["switch"]))
+        if x.reg("r0") == 0x23005C34 and not any(j.name == "motion thread" for j in x.runq): x.runq.append(Job("motion thread", None, self.unA(x, x.r32(0x2300A868) & ~1), (0x2300A966,), spin=T["switch"]))
         return 0
 
     # ---- air
