@@ -30,7 +30,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
 
 
 @pytest.mark.parametrize("on,opts", [(("debounce-fixed",), {}), (("debounce-fixed",), {"debounce-fixed.pre": "stock", "debounce-fixed.post": "12", "debounce-fixed.plock": "3"}),
-                                     (("motion-queue",), {}), (("fps-fixed", "xtal", "path", "motion-queue"), {"motion-queue": "3", "motion-queue.read": "125"}),
+                                     (("motion-queue",), {}), (("path", "queuestat"), {}), (("path", "queuestat", "motion-queue", "click-core"), {"click-core.impl": "asm", "motion-queue": "8"}), (("fps-fixed", "xtal", "path", "motion-queue"), {"motion-queue": "3", "motion-queue.read": "125"}),
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
                                      (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
@@ -262,3 +262,32 @@ def test_clicklog_cuts_a_contact_that_never_closes():
     rows, _ = clg.tune(rec)
     assert all(r["ghosts_fast"] == 0 for r in rows if r["T"] != "safe" and r["T"] >= 250)
     assert clg.cut_open_tail(tl, 1) == tl[:3] and clg.cut_open_tail(tl, 0) == tl
+
+
+def test_queuestat_host_side():
+    import ko1_cfg as kc
+    raw = [100, 65530, 3, 0, 0, 0, 0, 0, 9, 4, 50]
+
+    class L:
+        def xfer(self, p):
+            assert p[3] == 15 and p[5] == 0x96
+            b = b"".join(bytes([v & 255, v >> 8]) for v in raw) + bytes([8, 0])
+            n = bytearray(64)
+            n[3], n[6], n[7] = 16, 0x51, p[7]
+            n[8:20] = b[12 * p[7]:12 * p[7] + 12]
+            return n
+
+    class M:
+        l, t, profile, _xtag = L(), 0, 0, 0
+    a = kc.queuestat_read(M)
+    assert a == {"fill": raw[:9], "refused": 4, "motion": 50, "cap": 8}
+    raw[1], raw[8], raw[9], raw[10] = 10, 100, 10, 150     # (one counter wrapped)
+    d = kc.queuestat_diff(a, kc.queuestat_read(M))
+    assert d["fill"] == [0, 16, 0, 0, 0, 0, 0, 0, 91] and (d["refused"], d["motion"]) == (6, 100)
+    t = "\n".join(kc.queuestat_text(kc.queuestat_sum([d, d]), 1.0))
+    assert "mean 6.95 waiting = 869 us" in t and "6.00 %" in t, t
+
+    class Old(M):
+        class l:
+            xfer = staticmethod(lambda p: bytes([0, 0, 0, 1] + [0] * 60))
+    assert kc.queuestat_read(Old) is None

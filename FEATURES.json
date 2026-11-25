@@ -242,6 +242,43 @@
      "module_cost_declared": "+0 (one immediate in the queue's set-up; motion-queue.read: one in the read period's)"
     },
     {
+     "id": "queuestat",
+     "title": "Motion queue fill (diagnostic)",
+     "group": "Diagnostics",
+     "status": "experimental",
+     "family": "module",
+     "kind": "fixed",
+     "what": "Counts, at every sensor read, how many reports wait in the radio's motion queue (0..8) and how many reads it refused. Read with `ko1 cfg queuestat`.",
+     "selectable": true,
+     "in_main_build": false,
+     "needs": [
+      "path"
+     ],
+     "conflicts": [
+      "lock",
+      "db",
+      "track",
+      "click",
+      "rx",
+      "abslite"
+     ],
+     "cost": {
+      "SPI end": "about +30 per read",
+      "elsewhere": "+0"
+     },
+     "options": {},
+     "settings": [],
+     "commands": [
+      "ko1 cfg queuestat [--seconds N]"
+     ],
+     "replaces": [],
+     "replaced_by": [],
+     "notes": [
+      "Needs path; not with eager-wake, eager-busy, pin-poll (the same hook), plock or clicklog (the same RAM)."
+     ],
+     "module_cost_declared": "about 30 instructions per read (SPI end interrupt)"
+    },
+    {
      "id": "plock",
      "title": "Phase lock (plock)",
      "group": "Timing",

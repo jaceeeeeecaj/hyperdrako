@@ -49,8 +49,8 @@ import crash_log_patch as crl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "motion-queue", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "buttons", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog", "crashlog", "probe", "spaceprobe")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "motion-queue": "MQ", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL", "click-irq": "CIRQ", "btn-resync": "BRSY", "clicklog": "CLOG", "crashlog": "CRSH", "buttons": "BTN"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "motion-queue", "plock", "xtal", "rlock", "path", "queuestat", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "buttons", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog", "crashlog", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "motion-queue": "MQ", "queuestat": "QST", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL", "click-irq": "CIRQ", "btn-resync": "BRSY", "clicklog": "CLOG", "crashlog": "CRSH", "buttons": "BTN"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -517,7 +517,7 @@ class Path(Module):
     mutations = ("wired",)
 
     def functions(self, ctx, addrs):
-        cnt = ("WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS") if {"eager-wake", "eager-busy", "pin-poll"} & set(ctx.on) else None
+        cnt = ("WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS" if "pin-poll" in ctx.on else "WQST") if {"eager-wake", "eager-busy", "pin-poll", "queuestat"} & set(ctx.on) else None
         if _impl(ctx, "path") == "c":
             syms = {"stock_sem_give": sp.LAT_SEM_GIVE | 1, "stock_transport": sp.LAT_TRANSPORT | 1}
             if cnt:
@@ -528,8 +528,8 @@ class Path(Module):
         L = pp.wpth()
         if ctx.broken == "wired":                           # no transport test: wired would take the direct path too
             L = [x for x in L if x not in ("cmp r0, #1", "bne.w ppop")]
-        if {"eager-wake", "eager-busy", "pin-poll"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's / pin-poll's per-read hook
-            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS"
+        if {"eager-wake", "eager-busy", "pin-poll", "queuestat"} & set(ctx.on):      # the same path, keeping the callback in r4 (one load instead of two), then eager-wake's / eager-busy's / pin-poll's per-read hook
+            cnt = "WEWI" if "eager-wake" in ctx.on else "WEBI" if "eager-busy" in ctx.on else "WPPS" if "pin-poll" in ctx.on else "WQST"
             L = (_a("r2", sp.LAT_CBPTR) + ["ldr r3, [r2]", "cmp r3, #0", "beq.w pgv", "push {r0, r4, r5, lr}", "mov r4, r3", f"bl #{sp.LAT_TRANSPORT:#x}",
                  "cmp r0, #1", "bne.w ppop"] + _a("r0", sp.LAT_SAMPLE) + ["blx r4", f"bl #{addrs.get(cnt, sp.TAIL):#x}", "pop {r0, r4, r5, pc}",
                  "ppop:", "pop {r0, r4, r5, lr}", "pgv:", f"b.w #{sp.LAT_SEM_GIVE:#x}"])
@@ -565,6 +565,71 @@ class Path(Module):
                 if hit != want or e.faults:
                     F(f"path: callback {bool(cb)} transport {tr}: {hit} {e.faults[:1]}, want {want}")
                 n += 1
+        return n
+
+
+QS_OFF = 8                                               # STATS offset of queuestat's counters (22 bytes; plock's and clicklog's otherwise)
+QS_GATE = {"SPI end interrupt": 40, "sample to queue (thread hop)": 40}      # instructions a read may grow with queuestat
+
+
+def qs_defines():
+    return dict(QS=sp.STATS + QS_OFF, QS_Q=0x2300B73D, QS_SAMPLE=0x2300A966, QS_ACC=0x2300A94C)
+
+
+class QueueStat(Module):
+    """DIAGNOSTIC (plan/24 step 2): how full the radio's motion queue is, measured on the mouse at every read. fw/features/queue_stat.c."""
+    name, cave = "queuestat", True
+    what = "DIAGNOSTIC: the motion queue's fill level at every sensor read, refused reads (`ko1 cfg queuestat`); needs path"
+    cost = "about 30 instructions per read (SPI end interrupt)"
+    mutations = ("count", "refused")
+
+    def functions(self, ctx, addrs):
+        return c_functions(os.path.join("features", "queue_stat.c"), _cdef(qs_defines(), ctx.broken, ("count", "refused")), {"WQST": ".text.queue_stat"}, {}, addrs)
+
+    def hooks(self, ctx, addrs):
+        return []
+
+    def check(self, ctx, img, F):
+        """WQST on the image: random queue states, samples and accumulators against a model; nothing but its counters written. Then the reader, through S-CMD."""
+        import random
+        rng, n, Q = random.Random(15), 0, 0x2300B73D
+        e = pp.Emu(bytes(img))
+        e.allowed.append((sp.STATS + QS_OFF, sp.STATS + QS_OFF + 22))
+        want = [rng.getrandbits(16) for _ in range(11)]
+        e.uc.mem_write(sp.STATS + QS_OFF, struct.pack("<11H", *want))
+        for k in range(300):
+            cap = rng.choice((1, 2, 3, 8))
+            m = rng.randrange(cap + 1)
+            t = rng.randrange(cap)
+            e.uc.mem_write(Q, bytes([m == cap, m == 0, (t + m) % cap, t, cap]))
+            s, x, y = rng.randrange(2), rng.choice((0, 0, 1, 0xFFFF)), rng.choice((0, 0, 1, 0x8000))
+            e.uc.mem_write(0x2300A966, bytes([s]))
+            e.uc.mem_write(0x2300A94C, struct.pack("<HH", y, x))
+            e.stray.clear()
+            e.run(ctx.addrs["WQST"], {})
+            want[m] = (want[m] + 1) & 0xFFFF
+            if s:
+                want[10] = (want[10] + 1) & 0xFFFF
+                want[9] = (want[9] + bool(x or y)) & 0xFFFF
+            got = list(struct.unpack("<11H", bytes(e.uc.mem_read(sp.STATS + QS_OFF, 22))))
+            if got != want or e.stray or e.faults:
+                F(f"queuestat: {m} of {cap} waiting, sample {s}, accumulators {x} {y}: counters {got}, want {want}; stray {e.stray[:2]} {e.faults[:1]}")
+                return n
+            n += 1
+        import unicorn.arm_const as C
+        from unicorn import UC_HOOK_CODE
+        raw = struct.pack("<11H", *want) + bytes([e.uc.mem_read(Q + 4, 1)[0], 0])
+        for page in (0, 1):
+            PKT = 0x23020000
+            e.uc.mem_write(PKT, bytes([0, 0, 0, 15, 1, 0x96, 0, page]) + bytes(56))
+            h = e.uc.hook_add(UC_HOOK_CODE, lambda uc, a_, s_, _: uc.emu_stop(), begin=pp.REPLY_DONE, end=pp.REPLY_DONE)
+            e.allowed.append((PKT, PKT + 64))
+            e.run(pp.GET_SITE, {"r4": PKT}, limit=4000)
+            e.uc.hook_del(h)
+            r = bytes(e.uc.mem_read(PKT, 24))
+            if e.uc.reg_read(C.UC_ARM_REG_R3) != 16 or r[6] != 0x51 or r[7] != page or r[8:20] != raw[12 * page:12 * page + 12]:
+                F(f"queuestat: the reader's page {page}: length {e.uc.reg_read(C.UC_ARM_REG_R3)}, {r[6:20].hex()}, want {raw[12 * page:12 * page + 12].hex()}")
+            n += 1
         return n
 
 
@@ -3729,7 +3794,7 @@ def scmd_clients(on, opts=None):
     return cl + [(p, m, "C:" + f) for p, m, f, _ in cc] if SCMD_DISPATCH and (len(cl) >= 2 or cc) else []
 
 
-C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c", "bt_stats_get": "features/bt_stats.c"}
+C_CLIENT_SRC = {"ew_stats_get": "features/ew_stats.c", "bt_stats_get": "features/bt_stats.c", "queue_stat_get": "features/queue_stat.c"}
 BT_DIAG_OFF = 84                                         # buttons.stats=on: the hang readout's two u8 counters (STATS + 84..85; motion-edge's otherwise)
 BT_DIAG2_OFF = 80                                        # and its page 9 counters, reads / reads with motion (u16 x 2, STATS + 80..83; plock's otherwise)
 
@@ -3738,6 +3803,8 @@ def ew_stats_defines(on=(), ck_own=()):
     """-D for fw/features/ew_stats.c (the RAM it reads: eager-wake's; with click-core its counters, states and contacts: page 2)."""
     d = dict(EW_STATS=sp.STATS, EW_IDLE=EW_IDLE, EW_CH=EW_CH, EW_NEDGE=EW_NEDGE, EW_SC=EW_SC, EW_GPIOTE=EW_GPIOTE, EW_INTENSET=EW_INTENSET,
              EW_SAVED=EW_SAVED, EW_EAGER_OFF=EW_EAGER, EW_QFULL=CK_QFULL_OFF)
+    if "queuestat" in set(on):
+        d.update(qs_defines(), QS_READER=1)
     if "click-core" in set(on):
         d.update(EW_MASK_A=BTN_MASK_A, EW_MASK_B=BTN_MASK_B, EW_SENT=BTN_SENT, EW_TRANSPORT=BTN_TRANSPORT, EW_LINK=BTN_LINK,
                  EW_PROFILE=0x2300AE77, EW_PROFTAB=0x2300AA21, EW_OWN=sum(1 << k for k in ck_own), EW_SPY=sp.STATS + CK_SPY_OFF)
@@ -3759,6 +3826,8 @@ def scmd_c_clients(on, opts):
     out = []
     if "eager-wake" in set(on) and ew_stats_on(opts):
         out.append((40, "eager-wake", "ew_stats_get", "features/ew_stats.c"))
+    if "queuestat" in set(on):
+        out.append((42, "queuestat", "queue_stat_get", "features/queue_stat.c"))
     if "buttons" in set(on) and bt_stats_on(opts):
         out.append((41, "buttons", "bt_stats_get", "features/bt_stats.c"))
     return out
@@ -3941,7 +4010,7 @@ def scmd_check(ctx, img, F):
                 calls, bool(stop), e.faults[:1], e.uc.reg_read(C.UC_ARM_REG_SP))
     n = 0
     cases = [(ln, code, page) for ln in range(0, 21) for code, page in ((0, 0), (1, 0), (0xFA, 0), (0xDE, 0), (0x94, 0), (0xFF, 0), (6, 2), (7, 3), (5, 5))]
-    c_lens = {14} if scmd_c_clients(ctx.on, ctx.opts) else set()        # (a C client's own requests: its module's check; no legacy chain had them)
+    c_lens = ({14} if {"eager-wake", "buttons"} & set(ctx.on) else set()) | ({15} if "queuestat" in ctx.on else set()) if scmd_c_clients(ctx.on, ctx.opts) else set()        # (a C client's own requests: its module's check; no legacy chain had them)
     for ln, code, page in cases:
         if ln in c_lens:
             continue
@@ -4595,7 +4664,7 @@ class Buttons(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), MotionQueue(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), ClickIrq(), BtnResync(), ClickLog(), CrashLog(), Probe(), Rlock(), SpaceProbe(), MotionEdge(), Buttons())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), MotionQueue(), Plock(), Xtal(), Path(), QueueStat(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), ClickIrq(), BtnResync(), ClickLog(), CrashLog(), Probe(), Rlock(), SpaceProbe(), MotionEdge(), Buttons())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
@@ -4611,6 +4680,7 @@ def _ram_decl(ctx):
         "plock": [(pp.D_H1, pp.D_LEN), (pp.P_EXP, pp.P_SKIP + 1), (pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8), (pp.P_OFF, pp.P_END)],
         "motion-edge": [(rl.ME_DM, rl.ME_PHI + 2)],
         "clicklog": [(0, 82)],
+        "queuestat": [(QS_OFF, QS_OFF + 22)],
         "xtal": [] if "plock" in on else [(pp.P_XTL, pp.P_XTL + 1), (pp.CLI, pp.XSPEC + 8)],     # (with plock, its declaration holds both: the same state)
         "click-irq": [(86, 91)],
         "buttons": [(BT_OFF, BT_OFF + 11), (BT2_OFF, BT2_OFF + 6)] + ([(BT_DIAG2_OFF, BT_DIAG_OFF + 2)] if bt_stats_on(ctx.opts) else []) + ([(BT_SET_OFF, BT_SET_OFF + 6)] if "fast" in Buttons().modes(ctx) else []) + ([(CK_STATS_OFF, CK_STATS_OFF + 8)] if "eager-wake" in on and ew_stats_on(ctx.opts) else []),
@@ -4736,6 +4806,8 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
     if "motion-queue" in on:
         MODULES["motion-queue"].depth(Ctx(stock, on, opts)); MODULES["motion-queue"].read(Ctx(stock, on, opts))
+    if "queuestat" in on and ("path" not in on or {"eager-wake", "eager-busy", "pin-poll", "motion-edge"} & set(on)):
+        raise ValueError("queuestat needs path, whose per-read hook it uses, and not eager-wake, eager-busy or pin-poll, which use the same one")
     dc = derived_conflicts(stock, on, opts)
     if dc:
         raise ValueError("resource conflict: " + "; ".join(dc))
@@ -4892,6 +4964,22 @@ def ledger_gate(stock, on, opts, img, F):
             if d > g_ or dp != 0:
                 F(f"eager-wake.stats: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against stats off (gate {g_})")
         _, st = ledger_gate(stock, on, o2, noimg, F)
+        return rows, st
+    if "queuestat" in on:                                  # the diagnostic: its own gate against the selection without it; every other gate on that
+        o2 = [m for m in on if m != "queuestat"]
+        noimg = compose(stock, o2, opts)[0]
+        with tempfile.TemporaryDirectory() as t:
+            p, q = os.path.join(t, "p.hex"), os.path.join(t, "q.hex")
+            ko1_flash.write_hex(p, IMAGE_BASE, img)
+            ko1_flash.write_hex(q, IMAGE_BASE, noimg)
+            rows, nos = hl.mouse_rows(p), hl.mouse_rows(q)
+        for k in rows:
+            d, dp = rows[k]["total"] - nos[k]["total"], rows[k].get("periph", 0) - nos[k].get("periph", 0)
+            if rows[k].get("missing") or rows[k].get("fault") or rows[k].get("hit_limit"):
+                F(f"ledger row {k!r}: {rows[k].get('missing')} {rows[k].get('fault')}")
+            if d > QS_GATE.get(k, 0) or dp != 0:
+                F(f"queuestat: {k!r} {d:+d} instructions, {dp:+d} peripheral accesses against the selection without it (gate {QS_GATE.get(k, 0)})")
+        _, st = ledger_gate(stock, o2, opts, noimg, F)
         return rows, st
     c_mods = sorted(set(k[:-5] for k, v in (opts or {}).items() if k.endswith(".impl") and v == "c")
                     | {m for m in IMPL_C_DEFAULT if m in on and (opts or {}).get(f"{m}.impl", "c") == "c"})

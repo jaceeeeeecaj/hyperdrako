@@ -127,6 +127,48 @@ def eagerstat_stats(m):
     return d
 
 
+def queuestat_read(m):
+    """queuestat (GET 0x96 length 15, reply 'Q'): {"fill": [9 counters], "refused", "motion", "cap"}, or None when the build has no such reader."""
+    raw = b""
+    for page in (0, 1):
+        m._xtag = 0
+        for _ in range(10):                                # (over the receiver a reply can be the previous request's)
+            n = m.l.xfer(pkt(m.t, 15, 1, 0x96, m.profile, page))
+            if n[3] == 16 and n[6] == 0x51 and n[7] == page:
+                raw += bytes(n[8:20])
+                break
+            if n[3] == 1:
+                return None
+        else:
+            return None
+    w = [raw[k] | raw[k + 1] << 8 for k in range(0, 22, 2)]
+    return {"fill": w[:9], "refused": w[9], "motion": w[10], "cap": raw[22]}
+
+
+def queuestat_diff(a, b):
+    d = lambda x, y: (y - x) & 0xFFFF
+    return {"fill": [d(x, y) for x, y in zip(a["fill"], b["fill"])], "refused": d(a["refused"], b["refused"]), "motion": d(a["motion"], b["motion"]), "cap": b["cap"]}
+
+
+def queuestat_sum(parts):
+    """Differences of readings a few seconds apart, added up (the counters are 16 bits: 8 s at 8 kHz)."""
+    return {"fill": [sum(p["fill"][k] for p in parts) for k in range(9)], "refused": sum(p["refused"] for p in parts), "motion": sum(p["motion"] for p in parts), "cap": parts[-1]["cap"]}
+
+
+def queuestat_text(d, secs, slot_us=125):
+    n = sum(d["fill"])
+    if not n:
+        return ["no reads counted: is the mouse wireless and awake?"]
+    mean = sum(k * v for k, v in enumerate(d["fill"])) / n
+    out = [f"  {n} reads in {secs:.1f} s ({n / secs:.0f}/s), {d['motion']} with motion; the queue holds {d['cap']}"]
+    for k, v in enumerate(d["fill"][:d["cap"] + 1]):
+        out.append(f"  {k} waiting  {100 * v / n:6.2f} %  {'#' * round(50 * v / n)}")
+    out.append(f"  mean {mean:.2f} waiting = {mean * slot_us:.0f} us at one report per {slot_us} us slot (8 kHz)")
+    if d["motion"]:
+        out.append(f"  refused (merged into the next read): {d['refused']} of {d['motion']} reads with motion, {100 * d['refused'] / d['motion']:.2f} %")
+    return out
+
+
 def hangstat_read(m):
     """buttons.stats=on (GET 0x96 length 14, page 8, reply 'B'): the hang readout's 12 bytes decoded, or None. Clears its counters."""
     m._xtag = 0
@@ -3862,6 +3904,8 @@ def build_parser():
                                            "handled, eager reads requested / run / bursts / decodes (stats build); --seconds N: what changed over N seconds "
                                            "(hold still, then move, a few times)")
     ewp.add_argument("--seconds", type=float, default=0)
+    qsp = sub.add_parser("queuestat", help="the radio motion queue's fill level at every read (mouse build with `queuestat`): move the mouse steadily while it runs")
+    qsp.add_argument("--seconds", type=float, default=10.0)
     hsp = sub.add_parser("hangstat", help="the hang readout (mouse build with buttons.stats=on): reads finishing and button interrupts since the "
                                           "last readout, the sensor driver's state, the anti-slam window; run it while the mouse is stuck (over the cable)")
     hsp.add_argument("--seconds", type=float, default=1.0, help="the window the counters cover (default 1 s)")
@@ -4310,6 +4354,22 @@ def main(argv=None):
             if a.raw:
                 save_json(a.raw, run)
                 print(f"saved {a.raw}")
+        elif a.cmd == "queuestat":
+            prev = queuestat_read(m)
+            if prev is None:
+                raise CfgError("no reply from the queue counters: the mouse build needs the module queuestat")
+            print(f"  (move the mouse steadily for the next {a.seconds:g} s)")
+            t0, last, parts = time.time(), time.time(), []
+            while last - t0 < a.seconds:
+                time.sleep(min(2.0, max(0.05, a.seconds - (last - t0))))
+                cur = queuestat_read(m)
+                if cur is None:
+                    raise CfgError("the queue counters stopped answering")
+                last = time.time()
+                parts.append(queuestat_diff(prev, cur))
+                prev = cur
+            for line in queuestat_text(queuestat_sum(parts), last - t0):
+                print(line)
         elif a.cmd == "hangstat":
             if hangstat_read(m) is None:
                 raise CfgError("no reply from the hang readout: the mouse build needs buttons.stats=on")

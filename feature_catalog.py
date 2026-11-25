@@ -72,6 +72,10 @@ MOUSE = {
                          cost={"hot path": "+0", "where": "one immediate in the queue set-up"},
                          options={"motion-queue": "entries, 1..8 (default 2; 1 loses reports when a read is late)", "motion-queue.read": "8 kHz read period in us: 115 (stock, default) or 125 (one read a slot; wants xtal)"},
                          notes=["Depth 2 ran on a mouse 2026-11-25: no more missed ticks than depth 8 from about 1.8 counts a tick up; below, ticks with no counts show (6.9 against 3.2 % at 1.0..1.2). The latency gain is simulated, not measured.", "`ko1 install mouse ... --motion-queue 2 [--motion-queue.read 125]`."]),
+    "queuestat": dict(title="Motion queue fill (diagnostic)", group="Diagnostics", status="experimental", family="module", kind="fixed",
+                      what="Counts, at every sensor read, how many reports wait in the radio's motion queue (0..8) and how many reads it refused. Read with `ko1 cfg queuestat`.",
+                      cost={"SPI end": "about +30 per read", "elsewhere": "+0"}, commands=["ko1 cfg queuestat [--seconds N]"],
+                      notes=["Needs path; not with eager-wake, eager-busy, pin-poll (the same hook), plock or clicklog (the same RAM)."]),
     "plock": dict(title="Phase lock (plock)", group="Timing", status="experimental", family="module", kind="live",
                   what="Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, "
                        "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "
