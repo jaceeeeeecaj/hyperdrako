@@ -581,14 +581,16 @@ BUILDS = {
 
 def catalog():
     import ko1_features as kf
+    import option_specs
     sys.path.insert(0, os.path.join(HERE, "out"))
     try:
         import modbuild
         mod_opts = {n: m.options for n, m in modbuild.MODULES.items()}
         mod_cost = {n: m.cost for n, m in modbuild.MODULES.items()}
+        impls = option_specs.impl_specs(modbuild.IMPL_C_DEFAULT, modbuild.IMPL_ASM_DEFAULT)
     except Exception:  # noqa: BLE001  (frozen exe without the generator's assembler: the catalogue still lists everything)
-        mod_opts, mod_cost = {}, {}
-    out = {"version": CATALOG_VERSION, "updated": UPDATED, "rules": RULES, "statuses": {
+        mod_opts, mod_cost, impls = {}, {}, {}
+    out = {"version": CATALOG_VERSION, "option_schema": {"version": option_specs.SCHEMA_VERSION, "min_reader": option_specs.MIN_READER}, "updated": UPDATED, "rules": RULES, "statuses": {
         "current": "use it", "experimental": "use it, not yet confirmed on the mouse", "legacy": "main build / comparison only; use replaced_by",
         "diagnostic": "measurement builds only", "planned": "not built yet; not selectable", "rejected": "tried and rejected; reference only"},
         "devices": {}}
@@ -604,6 +606,12 @@ def catalog():
                  "replaces": e.get("replaces", []), "replaced_by": e.get("replaced_by", []), "notes": e.get("notes", [])}
             if dev == "mouse" and fid in mod_opts:
                 f["module_cost_declared"] = mod_cost[fid]
+            sp = option_specs.specs(dev)
+            for k, (m, spec, words) in impls.items():         # `<module>.impl`: an option of every module built from both C and assembly
+                if m == fid and dev == "mouse":
+                    f["options"] = {**f["options"], k: words}
+                    sp[k] = spec
+            f["option_specs"] = [dict(sp[k], feature=fid, help=t) for k, t in f["options"].items() if k in sp]
             feats.append(f)
         if dev == "mouse":
             feats += [{"id": pid, **p, "status": "planned", "family": "module", "selectable": False, "kind": "", "needs": [], "conflicts": [],
@@ -662,6 +670,10 @@ def main(argv=None):
     ap.add_argument("--write", action="store_true", help="write FEATURES.json and FEATURES.md next to this file")
     a = ap.parse_args(argv)
     c = catalog()
+    import option_specs
+    bad = option_specs.check(c)
+    if bad:
+        sys.exit("option specs out of step with the options:\n  " + "\n  ".join(bad))
     if a.write:
         with open(os.path.join(HERE, "FEATURES.json"), "w") as f:
             json.dump(c, f, indent=1)

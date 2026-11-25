@@ -25,7 +25,8 @@ def test_catalog_covers_everything_and_copies_the_rules():
     mouse = {f["id"]: f for f in c["devices"]["mouse"]["features"]}
     for m in modbuild.MODULES:                                   # every module is selectable and has its options listed under the module's own keys
         assert mouse[m]["family"] == "module" and (mouse[m]["selectable"] or mouse[m]["status"] == "rejected"), m      # (rejected: kept buildable for reference, not offered)
-        assert set(mouse[m]["options"]) == set(modbuild.MODULES[m].options), m
+        impl = {f"{m}.impl"} if m in modbuild.IMPL_C_DEFAULT + modbuild.IMPL_ASM_DEFAULT else set()   # (the C / assembly choice: modbuild.impl_of)
+        assert set(mouse[m]["options"]) == set(modbuild.MODULES[m].options) | impl, m
     for f in mouse.values():                                    # legacy features are never offered, and always say what replaces them
         if f["status"] == "legacy":
             assert f["replaced_by"] and not f["selectable"], f["id"]
@@ -47,3 +48,18 @@ def test_generated_files_are_current():
     c = fc.catalog()
     assert json.load(open(os.path.join(ROOT, "FEATURES.json"))) == json.loads(json.dumps(c)), "run: python feature_catalog.py --write"
     assert open(os.path.join(ROOT, "FEATURES.md")).read() == fc.markdown(c)
+
+
+def test_option_specs():
+    """Every option of every offered feature has exactly one structured spec (option_specs.py), with a valid default; the schema is versioned."""
+    import feature_catalog as fc
+    import option_specs
+    c = fc.catalog()
+    assert option_specs.check(c) == []
+    assert c["option_schema"] == {"version": option_specs.SCHEMA_VERSION, "min_reader": option_specs.MIN_READER}
+    assert option_specs.MIN_READER <= option_specs.SCHEMA_VERSION
+    for d in c["devices"].values():
+        for f in d["features"]:
+            for sp in f.get("option_specs", []):
+                assert sp["type"] in ("choice", "int", "bool") and sp["level"] in ("basic", "advanced") and sp["feature"] == f["id"], sp["key"]
+
