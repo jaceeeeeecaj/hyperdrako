@@ -273,7 +273,7 @@ def ramexpr(dev, v):
         if lo <= v <= hi: return name, v - (lo & ~1)
 
 
-def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0):
+def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
     """(assembly, linker script): every unit its own section"""
     nm = names(s); lab = {}
     ulo = [u[0] for u in us]
@@ -360,6 +360,7 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0):
             if a in targets or a in nm or a in s.starts and al == "ax":
                 fnc = a in s.starts and al == "ax"
                 out.append((f"\t.thumb_func\n" if fnc else "") + f"\t.global L_{a:08x}\nL_{a:08x}:" + (f"\n\t.thumb_func\n\t.global S_0x{a:08X}\nS_0x{a:08X}:" if fnc else "") + (f"\n\t.global {nm[a]}\n{nm[a]}:" if a in nm and a in addrs else ""))
+            if mods is not None and a in mods["calls"] and al == "ax": mods.setdefault("marks", {})[a] = len(out)
             out.append(f"\t{t}" + (f"\t@ {c}" if c else ""))
         if pad and al == "ax" and ".fl." in n: out.extend(["\t.inst.n 0xde00"] * (pad // 2))
     allc = {a for L in body.values() for a, _, _ in L}
@@ -388,15 +389,19 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0):
     ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : SUBALIGN(2) { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*a.o(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) SUBALIGN(2) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); __ramcode_used = .; . = (. > {S_}) ? {S_} + ((. - {S_} + 63) & ~63) : {S_}; ".replace("{S_}", str(S_)) + "__ramcode_end = .; }", *ramsyms,
           "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }",
           f"  .cdata (r_data + {sz['data']:#x}) : AT(LOADADDR(.databss) + SIZEOF(.databss)) {{ *(.data .data.*) . = ALIGN(8); }}", f"  .tail (LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) : AT(LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) {{ KEEP(*(.tail)) }}",
-          "  .ext (ADDR(.tail) + SIZEOF(.tail)) : AT(ADDR(.tail) + SIZEOF(.tail)) SUBALIGN(2) {" + " ".join(f"{al(lo)}KEEP(*(.text.ext.{lo:08x}))" for lo, _ in ex) + " }",
+          "  .ext (ADDR(.tail) + SIZEOF(.tail)) : AT(ADDR(.tail) + SIZEOF(.tail)) SUBALIGN(2) {" + " ".join(f"{al(lo)}KEEP(*(.text.ext.{lo:08x}))" for lo, _ in ex) + (" . = ALIGN(4); *(.text.mod .text.mod.*) " if mods else "") + " }",
           f"  .cbss (r_bss + {sz['bss']:#x}) (NOLOAD) : {{ *(.bss .bss.*) . = ALIGN(8); }}", "}"]
+    if mods is not None:                                   # (entries of `out` hold several lines)
+        cnt, pos = 0, []
+        for x in out: pos.append(cnt); cnt += x.count("\n") + 1
+        mods["lines"] = {a: pos[k] for a, k in mods.get("marks", {}).items()}
     return "\n".join(out) + "\n", "\n".join(ld) + "\n", stat, miss, log
 
 
 SDK = "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
 
 
-def c_replacements(dev, only=None, extra=()):
+def c_replacements(dev, only=None, extra=(), defines=()):
     """The motion path's C (fw/motion): {"objs": [object], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}"""
     import cbuild
     src = os.path.join(ROOT, "fw", "motion", f"{dev}_motion.c")
@@ -406,14 +411,34 @@ def c_replacements(dev, only=None, extra=()):
         r = ramexpr(dev, int(m[1], 16)); return f"RAMA({r[0]}, {r[1]})" if r else m[0]
     if text.count("0x23"): text = "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
     open(p, "w").write(text)
-    o = cbuild.compile_gcc([p, *extra], defines=["MOTION_IMAGE=1", "SRC_TREE=1"], incs=[os.path.dirname(src)])
+    o = cbuild.compile_gcc([p, *extra], defines=["MOTION_IMAGE=1", "SRC_TREE=1", *defines], incs=[os.path.dirname(src)])
     byname = {f.name: f.addr for f in sd.FNS[dev]}
     fl = lambda n: n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or byname.get(n, 0x23000000) < 0x20000000
     sec = [x for k in o for x in cbuild.sections(k) if x.startswith(".text.")]
     return dict(objs=o, names=byname, sections=dict(flash=[x for x in sec if fl(x[6:])], ram=[x for x in sec if not fl(x[6:])]))
 
 
-def build(s, pad=0, order=None, c=None, ramdelta=0):
+def apply_mods(s, asm, mods):
+    """The modules' edits of the stock source: a call site calls ours; every reference to a wrapped function goes to ours, which can call the original."""
+    L = asm.split("\n")
+    for a, sy in mods["wraps"].items():
+        n = 0
+        for i, x in enumerate(L):
+            if re.search(rf"\b(L_{a:08x}|S_0x{a:08X})\b", x) and not x.endswith(":") and ".global" not in x: L[i] = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", sy, x); n += 1
+        for i, x in enumerate(L):
+            if x == f"L_{a:08x}:": L[i] = f"\t.thumb_func\n\t.global orig_{a:08x}\norig_{a:08x}:\nL_{a:08x}:"; break
+        else: raise SystemExit(f"wrap {a:#x}: not a function")
+        assert n, f"wrap {a:#x}: nothing refers to it"
+    at = mods.get("at", {})
+    for a, sy in mods["calls"].items():
+        if a not in mods["lines"]: continue                 # (inside a function our C replaces: the call is in the C)
+        x = s.insn.get(a); assert x is not None and x.size == 4 and x.mnemonic.split(".")[0] in ("bl", "b"), f"call site {a:#x}"
+        i = mods["lines"][a]; L[i] = f"\t{'bl' if x.mnemonic == 'bl' else 'b.w'} {sy}\t@ module"
+    return "\n".join(L)
+
+
+def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
+    """mods: {'objs': [(object, {symbol: stock address | ('orig', address)})], 'calls': {site: symbol}, 'wraps': {stock address: symbol}} (src/modules.py)"""
     import tempfile
     us = units(s); t = tempfile.mkdtemp(prefix="relink_"); objs, drop, skip = [f"{t}/a.o"], set(), set()
     if c and s.path:                                       # a module build: what a module edits stays the module's
@@ -425,7 +450,8 @@ def build(s, pad=0, order=None, c=None, ramdelta=0):
             inner = [x for x in s.starts if lo[a][0] < x < lo[a][1]]
             assert not inner, f"{n}: other functions in its unit: {[hex(x) for x in inner]}"
             drop.add(a)
-    asm, ld, stat, miss, log = emit(s, us, pad, order, drop, c and c["sections"], ramdelta)
+    asm, ld, stat, miss, log = emit(s, us, pad, order, drop, (c and c["sections"]) or (mods and dict(flash=[], ram=[])), ramdelta, mods=mods)
+    if mods: asm = apply_mods(s, asm, mods)
     if c:
         for n, a in c["names"].items(): asm = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", n, asm)
     open(f"{t}/a.s", "w").write(asm); open(f"{t}/l.ld", "w").write(ld)
@@ -438,15 +464,22 @@ def build(s, pad=0, order=None, c=None, ramdelta=0):
         red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym={n}=unused_{n}" for n in skip]
         for k, o in enumerate(c["objs"]):
             run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
-    run(SDK + "ld", "-T", f"{t}/l.ld", *(["--gc-sections", "-e", "0", *[f"--undefined={k}" for k in c.get("keep", ())]] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
+    for k, (o, sy) in enumerate((mods or {}).get("objs", ())):
+        red = []
+        for n, v in sy.items():
+            a = v[1] if isinstance(v, tuple) else v & ~1
+            nm = next((x for x, y in (c or {"names": {}})["names"].items() if y == a), None) if not isinstance(v, tuple) else None
+            red.append(f"--redefine-sym={n}=" + (f"orig_{a:08x}" if isinstance(v, tuple) else mods["wraps"].get(a) or nm or f"S_0x{a:08X}"))
+        run(SDK + "objcopy", *red, o, f"{t}/m{k}.o"); objs.append(f"{t}/m{k}.o")
+    run(SDK + "ld", "-T", f"{t}/l.ld", *(["--no-enum-size-warning", "--no-wchar-size-warning"] if mods else []), *(["--gc-sections", "-e", "0", *[f"--undefined={k}" for k in c.get("keep", ())]] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
     run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", "-j", ".cdata", "-j", ".tail", "-j", ".ext", f"{t}/a.elf", f"{t}/a.bin")
     return open(f"{t}/a.bin", "rb").read(), us, stat, miss, log, t
 
 
 class Moved:
     """A built (moved) image with the map stock address -> its address; what chain.Dev takes as an image."""
-    def __init__(self, dev, pad=0, order=None, c=None, ramdelta=0, path=None):
-        s = Split(dev, path).run(); b, us, *_, t = build(s, pad, order, c, ramdelta); self.t = t; self.c = c;  self.s, self.dev = s, dev
+    def __init__(self, dev, pad=0, order=None, c=None, ramdelta=0, path=None, mods=None):
+        s = Split(dev, path).run(); b, us, *_, t = build(s, pad, order, c, ramdelta, mods); self.t = t; self.c = c;  self.s, self.dev = s, dev
         r = subprocess.run([SDK + "nm", f"{t}/a.elf"], capture_output=True, text=True).stdout
         self.u = {int(m[2], 16): int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w U_([0-9a-f]{8})$", r, re.M)}
         self.sym = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (d_\w+|__ramcode_lma)$", r, re.M)}

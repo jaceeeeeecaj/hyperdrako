@@ -75,3 +75,22 @@ def test_module_builds_as_source(dev, h):
     a = trace(*two(relink.Moved(dev, 0, None, relink.c_replacements(dev), 0x100000, h)))
     assert len(a[0]) == len(ref[0]) and a[1] == ref[1]         # (our C starts the read a third of a microsecond earlier: now and then it catches another sensor frame; no count is lost: trace())
     assert sum(x == y for x, y in zip(a[0], ref[0])) > .9 * len(ref[0])
+
+
+sys.path[:0] = [os.path.join(ROOT, "src")]
+
+
+def test_modules_from_source():
+    """path, xtal, click-core, anti-slam linked as C (src/): every hooked entry equals the patched build on random states."""
+    import native_check
+    assert not native_check.check(150, True)
+
+
+def test_a_wrong_module_is_seen():
+    import native_check
+    assert native_check.check(80, True, {"click-core.left": "fast"})
+
+
+def test_source_build_in_the_chain():
+    import native_chain
+    for pad, order, (conserved, reports, stray), ref, equal, *_ in native_chain.main(): assert conserved and reports == ref and not stray and equal

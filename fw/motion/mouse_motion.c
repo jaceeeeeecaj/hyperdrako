@@ -95,6 +95,9 @@ __attribute__((used)) void spi_end_isr(void)
     EXT(0x0E073384, void (*)(void))();                     /* z_arm_exc_exit */
 }
 
+#ifdef MOD_PATH
+extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
+#endif
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
 {
@@ -111,7 +114,11 @@ __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
     *(volatile u16 *)(s + 2) = *(const volatile u16 *)(b + 2);
     *(volatile u16 *)(s + 4) = *(const volatile u16 *)(b + 4);
     if (R32(0x2300A868))
+#ifdef MOD_PATH                                            /* module path: the callback at once when wireless */
+        path_wpth((void *)(uintptr_t)0x23005C34);
+#else
         EXT(0x0E07B370, void (*)(u32))(0x23005C34);
+#endif
 }
 
 /* ---- 0x23002834: 3 = radio off, else 7 + link state */
@@ -924,6 +931,9 @@ __attribute__((used)) int spi_burst(u32 reg, u32 n)
     return 1;
 }
 
+#ifdef MOD_CLICK
+extern u32 ck_poll(u32 reg, u32 n, u32 c, u32 d);
+#endif
 __attribute__((used)) void paw_tick(void)
 {
     if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C))
@@ -945,7 +955,11 @@ __attribute__((used)) void paw_tick(void)
         return;
     }
     a_set(0x2300A8F8, 1);
+#ifdef MOD_CLICK                                           /* module click-core: the buttons at every read tick, then the burst */
+    if (ck_poll(0x16, 6, 0, 0)) {
+#else
     if (spi_burst(0x16, 6)) {
+#endif
         R8(0x2300BD1F) = 0;
         return;
     }

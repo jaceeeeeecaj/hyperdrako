@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""build.py -- a mouse image linked from source (plan/26): stock as relocatable units, our motion path in C, the modules as C; values the modules only change (sensor
+scripts, debounce, queue depth, options) are composed into the units first.   build.py [--out HEX] [--no-c] [module ...] [--opt k=v ...]   (default: the user's selection)"""
+import argparse, os, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
+import ko1_flash, modbuild as mb, modules, relink  # noqa: E402
+
+
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0):
+    vals = [m for m in on if m not in modules.NATIVE]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
+    b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
+    mods = modules.build(on, opts); b = bytearray(b)
+    for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
+    f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
+    M = relink.Moved("mouse", pad, order, relink.c_replacements("mouse", defines=mods["defines"]) if c else None, ramdelta, f, mods)
+    M.mods = mods
+    return M
+
+
+if __name__ == "__main__":
+    import queue_build as qb
+    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out")
+    a = ap.parse_args(); on, opts = (a.modules, dict(x.split("=") for x in a.opt)) if a.modules else (qb.YOURS[0] + ["motion-queue"], qb.YOURS[1])
+    M = moved(on, opts, not a.no_c); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
+    if a.out: ko1_flash.write_hex(a.out, M.base, M.buf); print("wrote", a.out)
