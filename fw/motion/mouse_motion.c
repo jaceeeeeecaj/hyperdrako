@@ -897,3 +897,101 @@ __attribute__((used)) void radio_irq(void)
         r[0x20C / 4] = 0;
     }
 }
+
+/* ---- the read chain: 0x0E06C0A8 (vector 418), 0x0E07CC84 (the driver's tick op), 0x0E06BF3C (burst start). The dispatcher 0x0E0709B4 is part of the
+   interrupt here; with no driver up its own fallback (stock) runs. */
+__attribute__((used)) int spi_burst(u32 reg, u32 n)
+{
+    if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC))
+        return 0;
+    R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
+    a_set(0x230084CC, 0);
+    u32 k = irq_lock();
+    R8(0x2300AAC7) = 1;
+    R8(0x2300AAC6) = (u8)n;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    tx[0] = (u8)(reg & 0x7F);
+    clear(tx + 1, n);
+    volatile u32 *s = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    u32 rx = R32(0x230084C4);
+    s[0x73C / 4] = (u32)(uintptr_t)tx;
+    s[0x740 / 4] = n + 1;
+    s[0x704 / 4] = rx;
+    s[0x708 / 4] = n + 1;
+    s[0x108 / 4] = 0;
+    s[0] = 1;
+    irq_unlock(k);
+    return 1;
+}
+
+__attribute__((used)) void paw_tick(void)
+{
+    if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C))
+        return;
+    if (R8(0x2300BD23) == 1 || (R8(0x2300BD22) & 0xF7) != 0xB7) {          /* the last burst looked wrong: four in a row restart the driver */
+        u32 c = (u16)(R16(0x2300A964) + 1);
+        if (c <= 3) {
+            R16(0x2300A964) = (u16)c;
+            return;
+        }
+        R16(0x2300A964) = 0;
+        u32 f = R32(0x2300A860);
+        if (f)
+            ((void (*)(void))(uintptr_t)f)();
+        R8(0x2300BD2C) = 1;
+        a_set(0x2300A8F8, 0);
+        EXT(0x0E07CC54, void (*)(void))();
+        R8(0x2300BD2D) = 0;
+        return;
+    }
+    a_set(0x2300A8F8, 1);
+    if (spi_burst(0x16, 6)) {
+        R8(0x2300BD1F) = 0;
+        return;
+    }
+    u32 c = (u8)(R8(0x2300BD1F) + 1);
+    if (c <= 1) {
+        R8(0x2300BD1F) = (u8)c;
+        return;
+    }
+    R8(0x2300BD1F) = 0;                                    /* two refused starts in a row: abort */
+    ((void (*)(void))(uintptr_t)R32(0x2300A864))();
+    a_set(0x2300A8F8, 0);
+}
+
+__attribute__((used)) void read_isr(void)
+{
+    if (R32(0x5F9A2140) == 1) {
+        R32(0x5F9A2140) = 0;
+        u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
+        if (op) {
+            u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
+            R8(0x2300AE8B) = (u8)c;
+            if (c >= d && d) {
+                R8(0x2300AE8B) = 0;
+                ((void (*)(void))(uintptr_t)op)();
+            }
+        } else {
+            EXT(0x0E0709B4, void (*)(void))();
+        }
+        u32 w = (u8)(R8(0x2300AACC) + 1), lim = R8(0x2300AACB), go = 1;
+        R8(0x2300AACC) = (u8)w;
+        volatile u8 *prof = (volatile u8 *)0x230064F0;
+        BASE(prof);
+        u32 sub = prof[0xD6u * prof[4] + 0x17];
+        if (lim > w) {
+            go = sub == 0;
+        } else {
+            R8(0x2300AACC) = 0;
+            if (sub) {
+                u32 v = (u8)(R8(0x2300AAC9) + 1);
+                go = v >= sub;
+                R8(0x2300AAC9) = go ? 0 : (u8)v;
+            }
+        }
+        if (go)
+            EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
+    }
+    EXT(0x0E073844, void (*)(void))();
+    EXT(0x0E073384, void (*)(void))();
+}

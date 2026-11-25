@@ -29,7 +29,7 @@ EXT = {
     "mouse": {0x0E07B370: (["r0"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
               0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
               0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
-              0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
+              0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
     "dongle": {0x0E0BCFE8: (["r0"], [0, 0x2301C000, 0x2301C000, 0x2301C000]), 0x0E0C29CE: (["r0", "r1"], None),
                0x0E0B22FC: (["r0", "r1"], None), 0x230007EC: (["r0", "m@1"], None), 0x0E0B1DCC: ([], None), 0x0E0BFF3C: (["r0", "r1", "r2", "m8@2"], [0, 0, 5]),
                0x23001700: (["r0"], None), 0x23000E90: ([], None), 0x0E0C2692: (["r0"], None), 0x0E0B4A74: ([], None), 0x23001098: ([], None), 0x23001570: ([], None)},
@@ -138,6 +138,18 @@ def m_irq(r, put):
     put(0x2300B202, r.randbytes(1)); put(0x2300B173, r.randbytes(1)); put(0x2300B1B4, r.randbytes(6)); put(0x23009E64, u32(r.choice([0, 0x2301B101]))); put(0x2300A958, r.randbytes(6)); put(0x2300A962, u16(r.choice([125, 250, 1000])))
     put(0x23009E00, u32(0)); put(0x23009E08, u32(r.choice([0, 1]))); put(0x23009E0C, u32(0)); put(0x23009E14, u32(5)); put(0x23009E90, r.randbytes(8)); put(0x5302C400, r.randbytes(4)); put(0x5302C70C, r.randbytes(4)); put(0x5302854C, u32(r.randrange(100, 2000))); return []
 
+def m_read(r, put):
+    put(0x5F9A2140, u32(r.choice([0, 1, 1, 1, 1]))); put(0x23009D28, u32(r.choice([0, OUTB + 0x100, OUTB + 0x100, OUTB + 0x100]))); put(OUTB + 0x140, u32(r.choice([0, 0x2301B301, 0x2301B301])))
+    put(0x2300AE8A, u8(r.choice([0, 1, 1, 2, 255])) + u8(r.choice([0, 0, 1, 254, 255]))); put(0x2300AACB, u8(r.choice([0, 1, 2, 8])) + u8(r.choice([0, 1, 6, 7, 255]))); put(0x2300AAC9, u8(r.choice([0, 1, 4, 255])))
+    p = r.randrange(5); put(0x230064F4, u8(p)); put(0x230064F0 + 0xD6 * p + 0x17, u8(r.choice([0, 0, 1, 2, 5]))); m_mcb(r, put); return []
+def spi_st(r, put):
+    put(0x2300AAC8, u8(r.choice([0, 1, 1, 1, 1]))); put(0x2300AAC7, u8(r.choice([0, 0, 0, 1]))); put(0x2300AAC6, r.randbytes(1)); put(0x230084CC, u32(r.choice([0, 1, 1, 1]))); put(0x230084C8, u32(OUTB + 0x200)); put(0x230084C4, u32(OUTB + 0x300)); put(OUTB + 0x200, r.randbytes(32))
+    put(0x23003B4C, u32(0x5F9A5000)); put(0x5F938408, u32(0))
+def m_burst(r, put): spi_st(r, put); return [r.choice([0x16, 0x96, 2]), r.choice([0, 6, 6, 6, 1, 13])]
+def m_tick(r, put):
+    spi_st(r, put); put(0x2300BD2D, u8(r.choice([0, 1, 1, 1, 1, 1]))); put(0x2300A8F4, u32(r.choice([0, 0, 0, 0, 1]))); put(0x2300BD2C, u8(r.choice([0, 0, 0, 0, 1]))); put(0x2300BD23, u8(r.choice([0, 0, 0, 1, 2])))
+    put(0x2300BD22, u8(r.choice([0xB7, 0xB7, 0xBF, 0xBF, 0, 0xB6]))); put(0x2300A964, u16(r.choice([0, 2, 3, 65535]))); put(0x2300A860, u32(r.choice([0, 0x2301B101]))); put(0x2300A864, u32(0x2301B201)); put(0x2300BD1F, u8(r.choice([0, 1, 255]))); put(0x2300A8F8, r.randbytes(4)); return []
+
 
 def d_put(r, put):
     for i in range(5): ring(r, put, 0x23005DDC + 0x280 * i, 0x280, 24, 25, 12, None, size=25)
@@ -202,7 +214,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("radio_state", 0x23002834, 0x12, m_state, 1), Fn("radio_send", 0x230028BC, 0x6A, m_send, 1), Fn("motion_cb", 0x0E0705F8, 0x1D2, m_mcb),
                  Fn("frame_build", 0x23002BC4, 0x11C, m_fb, 1), Fn("slot_timer", 0x23003230, 0xE2, m_slot),
                  Fn("slot_start", 0x23002D10, 0x4E8, m_start),
-                 Fn("slot_boundary", 0x23002954, 0x20C, m_bound), Fn("radio_irq", 0x23001E58, 0x4D6, m_irq)],
+                 Fn("slot_boundary", 0x23002954, 0x20C, m_bound), Fn("radio_irq", 0x23001E58, 0x4D6, m_irq),
+                 Fn("spi_burst", 0x0E06BF3C, 0xA2, m_burst, 1), Fn("paw_tick", 0x0E07CC84, 0x9E, m_tick), Fn("read_isr", 0x0E06C0A8, 0x7A, m_read)],
        "dongle": [Fn("ring_put", 0x23000B74, 0x8C, d_put, 1), Fn("ring_peek", 0x23000C04, 0x44, d_peek, 1), Fn("ring_pop", 0x23000C4C, 0x38, d_pop, 1),
                   Fn("ring_take", 0x0E0B4D50, 0x8C, d_take, 1), Fn("push_msg", 0x230007A0, 0x48, d_push, 1), Fn("frame_get", 0x230016C8, 0x34, d_get, 1),
                   Fn("rx_dispatch", 0x23000CD4, 0x17A, d_disp, 1), Fn("report_build", 0x23000898, 0x100, d_rb, 1), Fn("report_submit", 0x23000C88, 0x42, d_sub, 1),
@@ -225,10 +238,7 @@ class Machine:
         uc.mem_map(0x23000000, 0x40000); uc.mem_map(0x50000000, 0x10000000)
         fl, self.ram, self.n = IMG[dev]
         uc.mem_write(self.ram, buf[fl - base:fl - base + self.n])
-        if dev == "dongle":                                # (Unicorn drops instructions behind this pair of IT blocks, depending on its translation cache: the same
-            assert bytes(uc.mem_read(0x23002352, 2)) == b"\x3f\xbf" and bytes(uc.mem_read(0x23002360, 2)) == b"\x3c\xbf"   # run differs with a trace hook on)
-            uc.mem_write(0x23002352, b"\x09\xd2")          # itttt lo -> bhs 0x23002368: the same instructions, now behind a branch
-            uc.mem_write(0x23002360, b"\x00\xbf")          # itt lo -> nop
+        assert self.unicorn_fix() or dev != "dongle"
         uc.mem_write(RET, b"\x00\xbf\x00\xbf")
         self.snap = uc.mem_read(0x23000000, 0x40000)
         self.uc_hook = uc.hook_add(UC_HOOK_CODE, self._code)
@@ -272,6 +282,15 @@ class Machine:
             return
         self.steps += 1
         self.seen.add(a)
+
+    def unicorn_fix(self):
+        """Stock's slot_next: Unicorn drops instructions behind its pair of IT blocks, depending on its translation cache (the same run differs with a trace hook on)."""
+        uc = self.uc
+        if self.dev == "dongle" and bytes(uc.mem_read(0x23002352, 2)) == b"\x3f\xbf" and bytes(uc.mem_read(0x23002360, 2)) == b"\x3c\xbf":
+            uc.mem_write(0x23002352, b"\x09\xd2")          # itttt lo -> bhs 0x23002368: the same instructions, now behind a branch
+            uc.mem_write(0x23002360, b"\x00\xbf")          # itt lo -> nop
+            return True
+
 
     def run(self, entry, seed, args, mem):
         uc, C = self.uc, self.C
