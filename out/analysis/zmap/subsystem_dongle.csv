@@ -1,0 +1,249 @@
+addr,code_bytes,class,subsystem,named_calls,peripherals,first_note
+0x0e0bcffc,6,unread,isr:hardfault,,,
+0x0e0c6298,56,noted,isr:radio_isr,,,out/analysis/usb_submit_phase_background.md:381: 23001eac  bl       #0x2300257c           
+0x0e0c62d4,48,unread,isr:radio_isr,,,
+0x0e0c6268,44,noted,isr:radio_isr,memcpy,,"out/analysis/abs_position.md:93: otherwise, if the dongle's downlink queue 1 has data, it "
+0x0e0c52c0,18,noted,isr:radio_isr,,,out/analysis/usb_submit_phase_background.md:478: 23001f74  bl       #0x230015a4           
+0x0e0c4da4,12,noted,isr:radio_isr,,,out/analysis/usb_submit_phase_background.md:445: 23001f2c  bl       #0x23001088           
+0x0e0c6308,12,noted,isr:radio_isr,,,out/analysis/usb_submit_phase_background.md:405: 23001ee0  bl       #0x230025ec           
+0x0e0c4cec,24,noted,isr:radio_isr + isr:slot_timer_isr,,RADIO,out/analysis/chain_sync_static.md:381: is set through `0x23000FD0` (the same set-frequency
+0x0e0c31e8,154,noted,isr:radio_isr + thread:keep_cpu_alive + thread:thread_unnamed,,,out/analysis/chain_sync_static.md:36: | dongle `0x0E0C3F24` | DPPIC130 | `0x20` | `0x1F` |
+0x0e0bd63c,52,unread,isr:radio_isr + thread:main_thread,,,
+0x0e0c4bac,286,noted,isr:radio_isr + thread:main_thread + thread:rf_rx_recv,,,out/analysis/hop_static.md:32: 5-channel set (static or scanned) is a **dongle-only** chan
+0x0e0c4508,72,noted,isr:rx_put_isr,block_alloc k_queue_append memcpy memset,,out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr
+0x0e0bcfe8,12,unread,isr:rx_put_isr,z_alloc_helper,,
+0x0e0b22fc,10,unread,isr:rx_put_isr,memcpy,,
+0x0e0bd008,10,unread,isr:rx_put_isr + thread:thread_unnamed + thread:usbd,z_thread_alloc_helper,,
+0x0e0c528c,38,noted,isr:slot_timer_isr,,,"out/analysis/chain_sync_static.md:83: * **Dongle** (slot-timer interrupt, `0x23002220` -> "
+0x0e0c519c,196,noted,isr:slot_timer_isr + thread:main_thread,,,"out/analysis/chain_sync_static.md:69: | `0x23003344` | IRQ 434 context, callers `0x2300120"
+0x0e0c4d30,108,noted,isr:slot_timer_isr + thread:main_thread + thread:protocol_cmd,arm_irq_disable,RADIO TIMER020,out/analysis/link_telemetry.md:30: (link teardown). Dongle `0x0E0B39CC` (rf_test thread's 
+0x0e0c4db4,50,noted,isr:slot_timer_isr + thread:main_thread + thread:protocol_cmd,,,"out/analysis/chain_sync_static.md:84: `[rf_cb_table + 4] >> 1` (a halfword set per link, v"
+0x0e0c4d14,22,unread,isr:slot_timer_isr + thread:main_thread + thread:protocol_cmd,,P53022000,
+0x0e0c00c2,8,unread,isr:usbhs_isr + thread:thread_unnamed,k_queue_get,,
+0x0e0c3014,6,unread,isr:usbhs_isr + thread:thread_unnamed,k_event_post_internal,,
+0x0e0c0840,4,unread,isr:usbhs_isr + thread:thread_unnamed,k_event_post_internal,,
+0x0e0c63dc,310,noted,not reached,,,README_latency.md:22: | 4 | **Wait for the radio** | Frames are built only at the slot-end
+0x0e0b2a3c,132,unread,not reached,block_alloc k_queue_append z_impl_k_thread_create,,
+0x0e0b48b0,78,unread,not reached,arm_irq_disable,EGU020,
+0x0e0b4904,60,unread,not reached,,RADIO,
+0x0e0b454c,48,unread,not reached,,P5300e000 P5302e000,
+0x0e0b5cb8,30,noted,not reached,,,"out/analysis/dongle_flow.md:37: **Corrected 2026-11-24 (V, raw vector words):** IRQ 40, 44"
+0x0e0b4d10,20,unread,not reached,,,
+0x0e0b3880,16,unread,not reached,,,
+0x0e0c2640,8,unread,not reached,sys_reboot,,
+0x0e0c3026,8,unread,not reached,,,
+0x0e0b4df8,6,unread,not reached,,,
+0x0e0c3022,4,unread,not reached,k_event_post_internal,,
+0x0e0c3072,2,unread,not reached,,,
+0x0e0c3074,2,unread,not reached,,,
+0x0e0b17a0,50,unread,shared by 5,__udivmoddi4,,
+0x0e0bd670,14,unread,shared by 5,,,
+0x0e0c3064,14,unread,shared by 5,k_heap_free,,
+0x0e0bd6a6,10,unread,shared by 5,,,
+0x0e0bd636,6,unread,shared by 5,,,
+0x0e0b2168,82,unread,thread:T_cpurad_ipc,ipc_service_open_instance ipc_service_register_endpoint k_sem_take z_impl_k_msgq_get,,
+0x0e0be0da,50,unread,thread:T_cpurad_ipc,,,
+0x0e0b223c,66,unread,thread:hid_msg_consumer,,,
+0x0e0bd50e,16,noted,thread:hid_msg_consumer,,,out/analysis/dongle_flow.md:54: * `0x0E0C4554` pops ring queue 2 of the array at `0x23005D
+0x0e0bff3c,6,noted,thread:hid_msg_consumer,,,out/analysis/dongle_flow.md:54: * `0x0E0C4554` pops ring queue 2 of the array at `0x23005D
+0x0e0b1dcc,36,unread,thread:hid_msg_consumer + thread:spi_update_long,,,
+0x0e0b1db4,20,unread,thread:hid_msg_consumer + thread:spi_update_long,k_work_reschedule_for_queue,,
+0x0e0b4e8c,528,unread,thread:main_thread,,,
+0x0e0b45e8,490,noted,thread:main_thread,arm_irq_disable arm_irq_enable irq_connect,RADIO,out/analysis/dongle_flow.md:44: | 44 | RADIO | ? | set in `0x0E0B45E8` | Handler not read 
+0x0e0b3578,294,unread,thread:main_thread,hid_device_register usbd_add_configuration usbd_add_descriptor usbd_can_detect_vbus usbd_caps_speed usbd_device_set_code_triple usbd_init usbd_msg_register_cb,,
+0x0e0b4b40,198,noted,thread:main_thread,ptr_0e0c519c sof_timer_init z_impl_k_thread_resume,,out/analysis/radio_link_capabilities.md:59: clusters of three) that plan/04 assumed; that 
+0x0e0bdeca,166,unread,thread:main_thread,,,
+0x0e0b2000,154,unread,thread:main_thread,,,
+0x0e0b1ed8,122,unread,thread:main_thread,z_impl_k_thread_create z_impl_k_thread_suspend,,
+0x0e0b4458,122,noted,thread:main_thread,memset,,out/analysis/chain_sync_static.md:282: 2000 (`0x7D0`) in the config block that `0x0E0B4458
+0x0e0b3944,110,unread,thread:main_thread,memcpy nrf_mram_read,,
+0x0e0b20a0,108,unread,thread:main_thread,z_impl_hwinfo_clear_reset_cause z_impl_hwinfo_get_reset_cause z_impl_k_sleep,P53013000,
+0x0e0b1e64,92,unread,thread:main_thread,z_impl_k_thread_create z_impl_k_timer_start z_impl_k_timer_stop,,
+0x0e0b4584,90,noted,thread:main_thread,arm_irq_disable arm_irq_enable irq_connect,TIMER020,out/analysis/dongle_flow.md:42: | 40 | Timer020 (slot timer) | 0 (highest) | `0x0E0BA84C` 
+0x0e0b4814,86,noted,thread:main_thread,,P53022000 RADIO TIMER020,out/analysis/chain_sync_static.md:333: channel-2 subscription is set up by `0x0E0B4814` (H
+0x0e0b49a8,86,unread,thread:main_thread,k_work_queue_init k_work_queue_start z_impl_k_thread_create z_impl_k_thread_suspend,,
+0x0e0b4a18,76,noted,thread:main_thread,memset,,out/analysis/chain_sync_static.md:282: 2000 (`0x7D0`) in the config block that `0x0E0B4458
+0x0e0b1f74,62,unread,thread:main_thread,ptr_0e0c1df8,P5300e000 P5301e000,
+0x0e0b21d0,62,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e0b22ac,62,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e0b4408,62,noted,thread:main_thread,z_impl_k_thread_create,,out/analysis/dongle_flow.md:28: `Keep CPU alive Thread` is created at `0x0E0B4454`.
+0x0e0bde06,56,unread,thread:main_thread,,,
+0x0e0bd5f2,54,unread,thread:main_thread,,,
+0x0e0b38a4,50,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e0b4510,50,unread,thread:main_thread,,P5300e000 P5302e000,
+0x0e0b42c8,44,noted,thread:main_thread,k_sem_give,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0bde5e,44,unread,thread:main_thread,,,
+0x0e0b4e04,42,unread,thread:main_thread,__l_vfprintf memset,,
+0x0e0c1dce,42,unread,thread:main_thread,,,
+0x0e0b1e34,38,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e0b4880,38,noted,thread:main_thread,irq_connect nrfx_egu_init nrfx_egu_int_enable,,out/analysis/dongle_flow.md:19: | 1 | Radio receives a mouse frame | RADIO + Timer020 `0x5
+0x0e0be058,34,unread,thread:main_thread,,,
+0x0e0c1df8,34,unread,thread:main_thread,,,
+0x0e0b1fc0,32,unread,thread:main_thread,,P53013000,
+0x0e0bde3e,32,unread,thread:main_thread,,,
+0x0e0be07a,26,unread,thread:main_thread,,,
+0x0e0b1fe4,20,unread,thread:main_thread,,P53013000,
+0x0e0b1da4,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0b3850,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0b3860,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0b3870,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0b3894,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0b4de0,8,unread,thread:main_thread,,,
+0x0e0bd018,6,unread,thread:main_thread,printk,,
+0x0e0bd506,4,unread,thread:main_thread,,,
+0x0e0bd51e,4,unread,thread:main_thread,,,
+0x0e0b4d2c,30,unread,thread:main_thread + thread:protocol_cmd,,,
+0x0e0b2220,24,unread,thread:main_thread + thread:protocol_cmd,,,
+0x0e0bd68e,24,unread,thread:main_thread + thread:protocol_cmd,,,
+0x0e0bd522,18,noted,thread:main_thread + thread:protocol_cmd,,,"out/analysis/dongle_ram.md:9: * The queue init loop (`0x0E0BD522`) counts to 6 (`cmp r4, #"
+0x0e0b2358,1470,unread,thread:protocol_cmd,flash_area_read flash_area_write k_msgq_put memcpy,,
+0x0e0b2ad8,524,noted,thread:protocol_cmd,flash_area_write k_msgq_put k_work_reschedule_for_queue memcpy memset ptr_0e0c519c sys_arch_reboot,,"README_ko1_flash.md:152: `0xA55AA55A` to `0x2FC0FFFC` (RAM that survives the reset), waits"
+0x0e0c5330,118,unread,thread:protocol_cmd,memcpy memset,,
+0x0e0c610c,92,unread,thread:protocol_cmd,memcpy,,
+0x0e0b38e0,86,unread,thread:protocol_cmd,k_work_reschedule_for_queue,,
+0x0e0b5654,68,unread,thread:protocol_cmd,z_impl_device_is_ready,,
+0x0e0c53a6,56,noted,thread:protocol_cmd,,,out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr
+0x0e0b4954,36,unread,thread:protocol_cmd,,,
+0x0e0b4c40,24,unread,thread:protocol_cmd,,,
+0x0e0b4988,22,unread,thread:protocol_cmd,,,
+0x0e0b3714,16,unread,thread:protocol_cmd,k_work_reschedule_for_queue,,
+0x0e0bd534,4,unread,thread:protocol_cmd,z_impl_k_sleep,,
+0x0e0c4f60,280,noted,thread:rf_rx_recv,arm_irq_enable,P53022000 RADIO TIMER020,out/analysis/chain_sync_static.md:363: DPPIC020 CHENSET bit 2 is written by `rf_rx_recv` a
+0x0e0bd67e,16,unread,thread:rf_rx_recv,,,
+0x0e0b3fe4,352,noted,thread:rf_test,endpoints_clear nrfx_gppi_channel_check nrfx_gppi_channel_endpoints_setup nrfx_gppi_channels_disable nrfx_gppi_channels_enable nrfx_timer_disable nrfx_timer_extended_compare nrfx_timer_us_to_ticks,EGU020 RADIO TIMER020,"out/analysis/dongle_ram.md:47: * The index passed at the three call sites (`0x0E0B3D86`, `"
+0x0e0b3b20,274,unread,thread:rf_test,,RADIO,
+0x0e0b3ee0,104,unread,thread:rf_test,radio_channel_set,RADIO,
+0x0e0b41c0,98,unread,thread:rf_test,arm_irq_enable irq_connect nrfx_gppi_channel_alloc nrfx_timer_init,,
+0x0e0b3dec,84,noted,thread:rf_test,radio_channel_set radio_ppi_config,RADIO,"plan/04-channel-health.md:35: * The dongle function `0x0E0B3CA0(mode, ch)` (callers `0x0E0"
+0x0e0b3ac0,80,unread,thread:rf_test,nrfx_timer_disable z_impl_k_timer_start,TIMER020,
+0x0e0b3c4c,76,unread,thread:rf_test,memset z_impl_sys_rand_get,RADIO,
+0x0e0b4174,58,unread,thread:rf_test,endpoints_clear nrfx_gppi_channel_check nrfx_gppi_channels_disable nrfx_timer_disable z_impl_k_timer_stop,,
+0x0e0bd538,50,unread,thread:rf_test,,,
+0x0e0b39cc,48,noted,thread:rf_test,,RADIO,out/analysis/link_telemetry.md:30: (link teardown). Dongle `0x0E0B39CC` (rf_test thread's 
+0x0e0c2586,18,unread,thread:rf_test,,,
+0x0e0b2e48,12,unread,thread:rf_test,,,
+0x0e0bebf4,2,unread,thread:rf_test,,,
+0x0e0c010e,8,unread,thread:thread_unnamed,,,
+0x0e0c31a8,6,noted,thread:usbd,,,out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr
+0x0e0c4138,782,noted,through a pointer,,,out/analysis/eager_wake.md:132: `out/emu_images/dock_rad.json` maps the dongle RAM code fr
+0x0e0b32cc,560,unread,through a pointer,k_msgq_put ptr_0e0c53a6 usbd_disable usbd_enable z_impl_k_sleep z_impl_k_timer_start z_impl_k_timer_stop,,
+0x0e0b8bc8,236,unread,through a pointer,k_timer_init nrfs_clock_init,,
+0x0e0b1b60,154,unread,through a pointer,k_msgq_put ptr_0e0c53a6 z_impl_k_sleep z_impl_k_timer_start,,
+0x0e0b3a1c,146,unread,through a pointer,,RADIO,
+0x0e0b3f58,128,unread,through a pointer,radio_rx,,
+0x0e0b1c54,126,unread,through a pointer,ring_peek ring_pop,,
+0x0e0b8848,124,noted,through a pointer,k_sem_take k_work_init k_work_init_delayable z_impl_k_sem_init,,"plan/11-power-and-clocks.md:13: * **Global HSFLL is driven once, to the lowest setting.** "
+0x0e0b4388,118,noted,through a pointer,ptr_0e0c53a6,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0c1c14,118,unread,through a pointer,,,
+0x0e0b89a4,106,unread,through a pointer,ptr_0e0c1df8 ptr_0e0c1e1a,,
+0x0e0b3254,100,unread,through a pointer,ptr_0e0c53a6 z_impl_k_timer_start,,
+0x0e0bdfc0,98,unread,through a pointer,,,
+0x0e0b59bc,96,unread,through a pointer,SystemInit z_prep_c,,
+0x0e0b8948,88,noted,through a pointer,soc_lrcconf_poweron_release soc_lrcconf_poweron_request,P5301e000,"out/analysis/lean_lock.md:252: requested only by the fll16m driver (`0x0E0B897A`), so noth"
+0x0e0b8b6c,88,unread,through a pointer,,,
+0x0e0b3744,84,unread,through a pointer,,,
+0x0e0b37a4,82,unread,through a pointer,,,
+0x0e0b4300,82,noted,through a pointer,k_msgq_put z_impl_k_sleep,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0b1ce0,80,unread,through a pointer,memset push_msg,,
+0x0e0b1b04,76,unread,through a pointer,k_msgq_put z_impl_k_sleep,,
+0x0e0b3808,72,unread,through a pointer,k_work_init_delayable,,
+0x0e0b4244,72,noted,through a pointer,,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0bdf78,72,unread,through a pointer,,,
+0x0e0b8cd0,70,unread,through a pointer,z_impl_k_timer_start,,
+0x0e0b31a8,68,unread,through a pointer,ptr_0e0c53a6,,
+0x0e0b8af4,68,unread,through a pointer,k_timer_init,,
+0x0e0b88dc,66,unread,through a pointer,k_work_init,,
+0x0e0c1cbc,66,unread,through a pointer,,,
+0x0e0b8d1c,62,unread,through a pointer,,,
+0x0e0b211c,60,unread,through a pointer,ptr_0e0c53a6,,
+0x0e0c1b40,60,unread,through a pointer,,,
+0x0e0c1bd8,60,unread,through a pointer,,,
+0x0e0b880c,56,unread,through a pointer,,,
+0x0e0b8a84,54,unread,through a pointer,soc_lrcconf_poweron_request,P5301e000,
+0x0e0be022,54,unread,through a pointer,sys_slist_find_and_remove,,
+0x0e0b4e34,52,unread,through a pointer,printk z_impl_k_thread_abort,,
+0x0e0b8a1c,52,unread,through a pointer,,,
+0x0e0b1d3c,48,unread,through a pointer,,,
+0x0e0c1b7c,48,unread,through a pointer,,,
+0x0e0b4cac,46,unread,through a pointer,,,
+0x0e0b8ac0,46,unread,through a pointer,soc_lrcconf_poweron_release,P5301e000,
+0x0e0c1e38,46,unread,through a pointer,,,
+0x0e0b1c20,44,unread,through a pointer,k_msgq_put z_impl_k_sleep,,
+0x0e0b31f8,44,unread,through a pointer,cfg_set_report,,
+0x0e0b8a54,44,unread,through a pointer,,,
+0x0e0c1bac,44,unread,through a pointer,,,
+0x0e0b3228,40,unread,through a pointer,cfg_get_report,,
+0x0e0b8d68,40,unread,through a pointer,,,
+0x0e0bb1c4,40,unread,through a pointer,nrfs_backend_send,,
+0x0e0c1a50,40,unread,through a pointer,,,
+0x0e0c1a9c,40,unread,through a pointer,,,
+0x0e0c1ac4,40,unread,through a pointer,,,
+0x0e0c1cfe,40,unread,through a pointer,,,
+0x0e0c1d26,40,unread,through a pointer,,,
+0x0e0c1e66,40,unread,through a pointer,,,
+0x0e0c1ebe,40,unread,through a pointer,,,
+0x0e0bdea4,38,unread,through a pointer,memset,,
+0x0e0c1e8e,38,unread,through a pointer,,,
+0x0e0c1f20,38,unread,through a pointer,z_impl_k_timer_stop,,
+0x0e0b4360,36,noted,through a pointer,,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0b4ce4,36,unread,through a pointer,,,
+0x0e0c19f0,36,unread,through a pointer,k_work_busy_get,,
+0x0e0c1a2c,36,unread,through a pointer,k_work_cancel_delayable,,
+0x0e0c1a78,36,unread,through a pointer,,,
+0x0e0b8b44,34,unread,through a pointer,,,
+0x0e0bec52,34,unread,through a pointer,,,
+0x0e0c1c9a,34,unread,through a pointer,,,
+0x0e0c1dac,34,unread,through a pointer,z_impl_k_timer_start,,
+0x0e0b4c5c,32,unread,through a pointer,,,
+0x0e0b4c84,32,unread,through a pointer,,,
+0x0e0b1d7c,30,unread,through a pointer,,,
+0x0e0bd024,30,unread,through a pointer,k_work_queue_start,,
+0x0e0bd574,30,noted,through a pointer,hid_get_obj,,"out/analysis/dongle_flow.md:60: * The accessors `0x0E0BD575` (set ready flags), `0x0E0BD59"
+0x0e0c1b22,30,unread,through a pointer,,,
+0x0e0c1e1a,30,unread,through a pointer,,,
+0x0e0b4290,28,noted,through a pointer,z_impl_k_sem_reset,,out/analysis/dongle_flow.md:21: | 3 | The callback is the dispatcher | flash `0x0E0C49F0` 
+0x0e0b8924,28,unread,through a pointer,,,
+0x0e0bd5d6,28,unread,through a pointer,,,
+0x0e0b36f0,26,unread,through a pointer,,,
+0x0e0bd5b4,26,noted,through a pointer,hid_get_obj,,"out/analysis/dongle_flow.md:52: Two small stubs, `0x0E0BD5CE` (b.w to the routine at `0x0E"
+0x0e0bde8a,26,unread,through a pointer,,,
+0x0e0c1b02,26,unread,through a pointer,,,
+0x0e0c1d64,26,unread,through a pointer,,,
+0x0e0c1efc,26,unread,through a pointer,,,
+0x0e0b3a00,24,unread,through a pointer,,,
+0x0e0b3728,22,unread,through a pointer,nrf_mram_write,,
+0x0e0c1aec,22,unread,through a pointer,,,
+0x0e0c1d4e,22,unread,through a pointer,,,
+0x0e0c1d96,22,unread,through a pointer,,,
+0x0e0c1ee6,22,unread,through a pointer,,,
+0x0e0bd592,18,noted,through a pointer,hid_get_obj,,"out/analysis/dongle_flow.md:52: Two small stubs, `0x0E0BD5CE` (b.w to the routine at `0x0E"
+0x0e0b3560,16,unread,through a pointer,usbd_wakeup_request,,
+0x0e0bd5a4,16,noted,through a pointer,hid_get_obj,,"out/analysis/dongle_flow.md:52: Two small stubs, `0x0E0BD5CE` (b.w to the routine at `0x0E"
+0x0e0c1a1e,14,unread,through a pointer,k_sem_give,,
+0x0e0c1d7e,14,unread,through a pointer,,,
+0x0e0ba84c,10,noted,through a pointer,,,"out/analysis/dongle_flow.md:37: **Corrected 2026-11-24 (V, raw vector words):** IRQ 40, 44"
+0x0e0c1a14,10,unread,through a pointer,,,
+0x0e0c1c90,10,unread,through a pointer,,,
+0x0e0c1d8c,10,unread,through a pointer,,,
+0x0e0c1eb4,10,unread,through a pointer,,,
+0x0e0c1f16,10,unread,through a pointer,,,
+0x0e0b5648,8,unread,through a pointer,,,
+0x0e0be110,8,unread,through a pointer,icmsg_close,,
+0x0e0be130,8,unread,through a pointer,icmsg_send,,
+0x0e0c301a,8,unread,through a pointer,k_event_post_internal,,
+0x0e0b215c,6,unread,through a pointer,k_sem_give,,
+0x0e0b4dec,6,unread,through a pointer,,,
+0x0e0c1b1c,6,unread,through a pointer,,,
+0x0e0c1c8a,6,unread,through a pointer,,,
+0x0e0c2092,6,unread,through a pointer,,,
+0x0e0bd50a,4,unread,through a pointer,,,
+0x0e0bd5ce,4,noted,through a pointer,hid_sof_cb,,"out/analysis/dongle_flow.md:52: Two small stubs, `0x0E0BD5CE` (b.w to the routine at `0x0E"
+0x0e0bd5d2,4,noted,through a pointer,hid_in_complete,,"out/analysis/dongle_flow.md:52: Two small stubs, `0x0E0BD5CE` (b.w to the routine at `0x0E"
+0x0e0bd62a,4,unread,through a pointer,,,
+0x0e0bd62e,4,unread,through a pointer,,,
+0x0e0bd632,4,unread,through a pointer,,,
+0x0e0be10c,4,unread,through a pointer,,,
+0x0e0c208e,4,unread,through a pointer,,,
+0x0e0c20f6,4,unread,through a pointer,,,
+0x0e0c20fa,4,unread,through a pointer,,,
+0x0e0bd628,2,unread,through a pointer,,,

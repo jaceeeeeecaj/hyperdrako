@@ -150,9 +150,10 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
 1. Still unnamed inside the Zephyr area, with a close reference: `dwc2_tx_fifo_write` (0x0E07563C, 0.67), `pinctrl_configure_pins`
    (0x0E077AC8, 0.80), `pm_device_runtime_get` (0x0E073118, 0.83), `uarte_135_init` (0x0E077F44, 0.84): different options, not accepted.
    IPC / icmsg and nrfs are partly named; the vendor's settings storage has no reference yet.
-2. Resource map: first version done (`resources_<dev>.md`). **Not complete:** DPPI / PPIB channel by channel use is only listed as register
-   writers, not decoded (radio_window.md, chain_sync_static.md have the decoded part); accesses through driver objects are not resolved
-   (SPI130, GPIOTE, GPIO on the dongle); RAM ownership lists only words with several vendor writers, not all objects. fwir's own contexts are
+2. Resource map (`resources_<dev>.md`, `dppi_<dev>.md` (every DPPIC020 channel, the set-up functions executed), `ram_<dev>.csv`, `threads_<dev>.csv` (all 20 / 11 threads: entry,
+   name, priority), `subsystem_<dev>.csv` (each unread vendor function by the threads / interrupts that reach it: 892 B of 53 KB mouse, 724 B of 17 KB dongle reached by none)).
+   **Not complete:** accesses through driver objects are not resolved
+   (SPI130, GPIOTE, GPIO on the dongle); RAM objects are those addressed statically. fwir's own contexts are
    limited by its root list (`slot_timer_isr` now points at the direct vector entry on both; on the dongle `thread:rf_test` is a root).
 3. Move the motion path into our C. Mouse: SPI-end handler, frame build / resend, ACK grid correction. Dongle: radio RX + ACK, dispatcher
    motion entry, USB arm / complete, SOF servo. Each goes in behind the stock entry points, with differential tests against stock.

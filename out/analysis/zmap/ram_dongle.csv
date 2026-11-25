@@ -1,0 +1,136 @@
+first,last,owner,writers,readers,writer_contexts
+0x23002848,0x23002848,Zephyr,nrfx_grtc_init (0x0e0ba4c8),nrfx_grtc_init (0x0e0ba4c8),
+0x2300284c,0x2300284c,read only: Zephyr,,syscounter_check (0x0e0ba43c),
+0x23002850,0x23002850,Zephyr,cc_channel_prepare (0x0e0ba3fc),cc_channel_prepare (0x0e0ba3fc),isr:hardfault isr:reset isr:rx_put_isr isr:svc isr:usbhs_isr thread:hid_msg_consumer
+0x2300296c,0x23002970,vendor,- (0x0e0b3578),hid_get_obj (0x0e0b3178); - (0x0e0b3578); report_submit (0x0e0c49a4),
+0x230029c6,0x230029c6,read only: vendor,,- (0x0e0b32cc),
+0x230029c8,0x230029c8,read only: vendor,,- (0x0e0b223c); hid_get_obj (0x0e0b3178); - (0x0e0b3578),
+0x23002a22,0x23002a22,read only: vendor,,- (0x0e0b32cc),
+0x23002a24,0x23002a24,read only: vendor,,hid_get_obj (0x0e0b3178); - (0x0e0b31f8); - (0x0e0b3228); - (0x0e0b3578),
+0x23002a7e,0x23002a7e,read only: vendor,,- (0x0e0b32cc),
+0x23002a80,0x23002a80,vendor,- (0x0e0c4bac),,isr:radio_isr thread:rf_rx_recv
+0x23002a84,0x23002a84,vendor,- (0x0e0b4df8),- (0x0e0b4dec),
+0x23002bdc,0x23002bdc,read only: vendor,,- (0x0e0b5654),
+0x23002be2,0x23002be2,Zephyr,- (0x0e0b60d8),- (0x0e0b60d8),
+0x23002dc4,0x23002dc4,read only: Zephyr,,arch_busy_wait (0x0e0b63d4),
+0x23002de8,0x23002dec,read only: Zephyr,,ipc_channel_init (0x0e0bb598),
+0x23002e1c,0x23002e1c,read only: Zephyr,,thread_is_sliceable (0x0e0bca6c); z_reset_time_slice (0x0e0bcaa8),
+0x23002e20,0x23002e20,read only: Zephyr,,first (0x0e0bcb94),
+0x23002e24,0x23002e24,read only: Zephyr,,remove_timeout (0x0e0bcbb8),
+0x23002e34,0x23002e3a,vendor,- (0x0e0b8bc8),,
+0x23002e3e,0x23002e46,vendor,- (0x0e0b2168),,
+0x23002ea7,0x23002ea9,vendor,- (0x0e0b4b40); - (0x0e0c519c); radio_irq (0x0e0c56f4),- (0x0e0c4bac),isr:radio_isr isr:slot_timer_isr
+0x2300402c,0x2300402c,read only: Zephyr,,ipc_sysctrl_ept_bound (0x0e0bb4a0),
+0x230040dc,0x230040dc,read only: vendor,,- (0x0e0b4290); - (0x0e0b42c8),
+0x230042e0,0x230042e0,vendor,- (0x0e0b2358),- (0x0e0b2358),thread:protocol_cmd
+0x23004ae0,0x23004ae0,vendor,- (0x0e0b37a4),- (0x0e0b3944),
+0x23004ae2,0x23004ae2,vendor,- (0x0e0b2358),- (0x0e0b2358),thread:protocol_cmd
+0x23004ae3,0x23004ae3,vendor,cfg_group6 (0x0e0b29b0),cfg_group6 (0x0e0b29b0),thread:protocol_cmd
+0x23004ae4,0x23004ae4,vendor,- (0x0e0b37a4); - (0x0e0b3808),- (0x0e0b3944),
+0x23004af0,0x23004af0,vendor,- (0x0e0b3744),- (0x0e0b3944),
+0x23004af2,0x23004af4,vendor,- (0x0e0b2ad8),- (0x0e0b2ad8); - (0x0e0b4458),thread:protocol_cmd
+0x23004b38,0x23004b3e,vendor,- (0x0e0b2ad8); - (0x0e0b4244),- (0x0e0b2ad8),thread:protocol_cmd
+0x23004b40,0x23004b40,vendor,- (0x0e0b3744),- (0x0e0b3944),
+0x23005b28,0x23005b34,Zephyr,sys_clock_timeout_handler (0x0e0b97a4); sys_clock_driver_init (0x0e0b97e4),,
+0x23005bd4,0x23005bd4,Zephyr,bg_thread_main (0x0e0bb680),bg_thread_main (0x0e0bb680),
+0x23005bd5,0x23005bd5,Zephyr,z_cstart (0x0e0bb7c8),z_cstart (0x0e0bb7c8),isr:reset
+0x23005d00,0x23005d04,Zephyr,sys_clock_announce (0x0e0bcd14),,
+0x23005db8,0x23005dbd,vendor,- (0x0e0b1c54); hid_msg_consumer (0x0e0c46b4),,thread:hid_msg_consumer
+0x23005dc8,0x23005dc8,read only: vendor,,hid_in_complete (0x0e0c4554); hid_msg_consumer (0x0e0c46b4),
+0x23005dd0,0x23005dd0,vendor,- (0x0e0b2358); cfg_group6 (0x0e0b29b0); - (0x0e0b2ad8),,thread:protocol_cmd
+0x23006cdc,0x23006ce0,vendor,- (0x0e0b2358),- (0x0e0b2358),thread:protocol_cmd
+0x23006ce8,0x23006cf0,vendor,rf_test (0x0e0b2e58),,thread:rf_test
+0x23006cfc,0x23006d1a,vendor,- (0x0e0b2358); cfg_group6 (0x0e0b29b0); - (0x0e0b2ad8); protocol_cmd (0x0e0b2d94),- (0x0e0b2358); cfg_group6 (0x0e0b29b0); - (0x0e0b2ad8); protocol_cmd (0x0e0b2d94),thread:protocol_cmd
+0x23006d50,0x23006d50,vendor,- (0x0e0b3578),- (0x0e0b32cc); - (0x0e0b3560),
+0x23006d60,0x23006d64,vendor,- (0x0e0b41c0),- (0x0e0b3a00); - (0x0e0b3f58),thread:rf_test
+0x23006d6c,0x23006d70,both,- (0x0e0b3a1c); radio_rx (0x0e0b3e50); - (0x0e0b3ee0),- (0x0e0b3a1c),thread:rf_test
+0x23006d79,0x23006db0,vendor,- (0x0e0b4458),,
+0x23006db4,0x23006db4,vendor,- (0x0e0b4b40); - (0x0e0c4bac),- (0x0e0c4bac),isr:radio_isr thread:rf_rx_recv
+0x23006ddd,0x23006ddd,read only: vendor,,- (0x0e0b4b40),
+0x23006de0,0x23006de0,read only: vendor,,- (0x0e0c528c),
+0x23006de2,0x23006dec,vendor,radio_irq (0x0e0c56f4),- (0x0e0b45e8); - (0x0e0b4b40); - (0x0e0b4c5c); - (0x0e0b4c84); - (0x0e0b4cac); - (0x0e0c4bac) +4,isr:radio_isr
+0x23006df4,0x23006df8,read only: vendor,,rf_rx_recv (0x0e0c50b4),
+0x23006dfc,0x23006dfc,read only: vendor,,- (0x0e0c4f60); - (0x0e0c519c),
+0x23006e00,0x23006e00,read only: vendor,,rf_rx_recv (0x0e0c50b4),
+0x23006e04,0x23006e08,read only: vendor,,- (0x0e0c519c),
+0x23006e0c,0x23006e0c,read only: vendor,,rx_put_isr (0x0e0c4b88),
+0x23006e1c,0x23006e1d,vendor,- (0x0e0c4da4); - (0x0e0c4db4); - (0x0e0c519c); radio_irq (0x0e0c56f4),slot_miss (0x0e0c4df4); radio_irq (0x0e0c56f4),isr:radio_isr isr:slot_timer_isr thread:protocol_cmd
+0x23006e1e,0x23006e1e,vendor,- (0x0e0c4f60),- (0x0e0c4f60),thread:rf_rx_recv
+0x23006e1f,0x23006e1f,vendor,- (0x0e0c4da4),,isr:radio_isr
+0x23006e20,0x23006e29,vendor,- (0x0e0c519c); - (0x0e0c52c0); radio_irq (0x0e0c56f4),slot_miss (0x0e0c4df4); - (0x0e0c4f60); - (0x0e0c528c); radio_irq (0x0e0c56f4),isr:radio_isr isr:slot_timer_isr
+0x23006e60,0x23006e6a,read only: vendor,,radio_irq (0x0e0c56f4),
+0x23006ea1,0x23006eab,vendor,radio_irq (0x0e0c56f4),radio_irq (0x0e0c56f4),isr:radio_isr
+0x23006f21,0x23006f23,read only: vendor,,radio_irq (0x0e0c56f4),
+0x23006f60,0x23006f62,vendor,radio_irq (0x0e0c56f4),radio_irq (0x0e0c56f4),isr:radio_isr
+0x23006fa1,0x23006fa8,vendor,- (0x0e0b4b40); - (0x0e0c4db4); slot_miss (0x0e0c4df4); - (0x0e0c4f60); link_set_rate (0x0e0c541c); radio_irq (0x0e0c56f4),slot_miss (0x0e0c4df4); radio_irq (0x0e0c56f4),isr:radio_isr isr:slot_timer_isr thread:protocol_cmd thread:rf_rx_recv
+0x23006fc0,0x23006fc0,vendor,- (0x0e0c519c); - (0x0e0c528c); - (0x0e0c52c0),- (0x0e0c528c),isr:radio_isr isr:slot_timer_isr
+0x2300774c,0x2300774c,Zephyr,- (0x0e0b5ab8); arch_switch_to_main_thread (0x0e0b5c4c),- (0x0e0c31a8),isr:pendsv isr:reset
+0x23007764,0x23007764,Zephyr,- (0x0e0b60d8),- (0x0e0b60c8),
+0x23007778,0x23007778,Zephyr,soc_lrcconf_poweron_request (0x0e0b641c); soc_lrcconf_poweron_release (0x0e0b649c),,isr:reset
+0x23007798,0x23007798,Zephyr,dmm_init (0x0e0b6508),,isr:reset
+0x2300779c,0x230077a0,Zephyr,msg_work_handler (0x0e0b72d8); usbd_msg_pub (0x0e0b7368),msg_work_handler (0x0e0b72d8); usbd_msg_pub (0x0e0b7368),thread:usbd
+0x23007b08,0x23007b14,Zephyr,entropy_prng_init (0x0e0b8de4); entropy_prng_get_entropy (0x0e0b8e18),entropy_prng_get_entropy (0x0e0b8e18),thread:rf_test
+0x23007c70,0x23007c70,Zephyr,sys_clock_driver_init (0x0e0b97e4),,
+0x23007df8,0x23007dfc,read only: Zephyr,,- (0x0e0c24ba),
+0x23007f84,0x23007f88,Zephyr,nrfs_clock_init (0x0e0bb1ac),nrfs_clock_service_notify (0x0e0bb168); nrfs_clock_init (0x0e0bb1ac); - (0x0e0bb1c4),
+0x23007f8c,0x23007f90,Zephyr,- (0x0e0bb228); - (0x0e0bb240),nrfs_gdfs_service_notify (0x0e0bb1f0); - (0x0e0bb228); - (0x0e0bb24c),
+0x23007f94,0x23007f98,Zephyr,- (0x0e0bb27c),- (0x0e0bb27c); nrfs_gdpwr_service_notify (0x0e0bb294); nrfs_gdpwr_power_request (0x0e0bb2c0),
+0x23007f9c,0x23007fa0,read only: Zephyr,,nrfs_swext_service_notify (0x0e0bb2f4),
+0x23007fa4,0x23007fa8,read only: Zephyr,,nrfs_temp_service_notify (0x0e0bb32c),
+0x23007fac,0x23007fb0,Zephyr,nrfs_usb_init (0x0e0bb3c4); - (0x0e0bb3dc),nrfs_usb_service_notify (0x0e0bb378); nrfs_usb_init (0x0e0bb3c4); - (0x0e0bb3e8); - (0x0e0bb414),
+0x23007fb4,0x23007fb4,read only: Zephyr,,ipc_sysctrl_ept_bound (0x0e0bb4a0),
+0x23007fd4,0x23007fe8,Zephyr,- (0x0e0b5ab8); arch_switch_to_main_thread (0x0e0b5c4c); z_cstart (0x0e0bb7c8); z_dummy_thread_init (0x0e0bc228); ready_thread (0x0e0bc27c); unready_thread (0x0e0bc300) +7,- (0x0e0b5704); z_impl_k_thread_abort (0x0e0b5a8c); - (0x0e0b5ab8); z_fatal_error (0x0e0bb620); k_mem_slab_alloc (0x0e0bb904); z_impl_k_msgq_put (0x0e0bb960) +25,isr:hardfault isr:pendsv isr:reset isr:rx_put_isr isr:svc isr:usbhs_isr thread:hid_msg_consumer thread:protocol_cmd
+0x23007fec,0x23007ff0,Zephyr,work_queue_main (0x0e0bbdf8),work_queue_main (0x0e0bbdf8),thread:sysworkq
+0x23007ff4,0x23007ff4,Zephyr,z_pend_curr (0x0e0bc4f0); z_tick_sleep (0x0e0bc7c8); z_time_slice (0x0e0bcaf8),z_time_slice (0x0e0bcaf8),isr:usbhs_isr thread:hid_msg_consumer thread:protocol_cmd thread:rf_rx_recv thread:rf_test thread:spi_update_long thread:sysworkq thread:thread_unnamed
+0x23007ff8,0x23007ff8,read only: Zephyr,,thread_is_sliceable (0x0e0bca6c),
+0x23007ffc,0x23007ffc,Zephyr,sys_clock_announce (0x0e0bcd14),elapsed (0x0e0bcba4); z_add_timeout (0x0e0bcbf0); sys_clock_announce (0x0e0bcd14),
+0x23008000,0x23008000,vendor,- (0x0e0b3b20),- (0x0e0b3fe4),thread:rf_test
+0x23008002,0x23008002,vendor,- (0x0e0b4510); - (0x0e0b454c),- (0x0e0b4510); - (0x0e0b454c),
+0x23008004,0x23008004,vendor,sof_sm_start (0x0e0b4a74); hid_sof (0x0e0c5624),hid_sof (0x0e0c5624),isr:radio_isr
+0x23008006,0x23008006,vendor,radio_irq (0x0e0c56f4),radio_irq (0x0e0c56f4),isr:radio_isr
+0x23008008,0x2300800c,vendor,- (0x0e0b4b40); slot_miss (0x0e0c4df4); radio_irq (0x0e0c56f4),- (0x0e0b4b40); slot_miss (0x0e0c4df4),isr:radio_isr isr:slot_timer_isr
+0x2300800e,0x23008014,vendor,link_set_rate (0x0e0c541c); radio_irq (0x0e0c56f4); slot_next (0x0e0c5f3c),radio_irq (0x0e0c56f4); slot_next (0x0e0c5f3c),isr:radio_isr isr:slot_timer_isr
+0x23008016,0x23008016,vendor,- (0x0e0c4f60),- (0x0e0c4f60),thread:rf_rx_recv
+0x23008018,0x2300801a,vendor,link_set_rate (0x0e0c541c),link_set_rate (0x0e0c541c); radio_irq (0x0e0c56f4); slot_next (0x0e0c5f3c),isr:radio_isr
+0x2300801c,0x2300801d,vendor,timer130_isr (0x0e0b1aa4),timer130_isr (0x0e0b1aa4),isr:timer130_isr
+0x23008020,0x23008026,read only: vendor,,- (0x0e0b1c54),
+0x2300803b,0x2300803f,read only: vendor,,hid_in_complete (0x0e0c4554),
+0x23008052,0x23008058,read only: vendor,,hid_msg_consumer (0x0e0c46b4),
+0x23008069,0x23008069,vendor,hid_msg_consumer (0x0e0c46b4),- (0x0e0b1b04); - (0x0e0b32cc),thread:hid_msg_consumer
+0x2300806a,0x23008078,vendor,- (0x0e0b1b60),- (0x0e0b1b60),
+0x230080b4,0x230080b4,vendor,- (0x0e0b1ce0); hid_in_complete (0x0e0c4554); hid_msg_consumer (0x0e0c46b4),- (0x0e0b1ce0),thread:hid_msg_consumer
+0x230080b5,0x230080b9,vendor,- (0x0e0b1b60); - (0x0e0b32cc); hid_msg_consumer (0x0e0c46b4),- (0x0e0b1b60); - (0x0e0b3254); - (0x0e0b32cc),thread:hid_msg_consumer
+0x230080ba,0x230080ba,vendor,- (0x0e0b20a0),,
+0x230080bb,0x230080c0,vendor,- (0x0e0b211c),,
+0x230080fc,0x230080fc,vendor,- (0x0e0b1b04); - (0x0e0b1b60); - (0x0e0b1c20); - (0x0e0b32cc); - (0x0e0b4300); hid_msg_consumer (0x0e0c46b4),,thread:hid_msg_consumer
+0x230080fd,0x230080fd,vendor,- (0x0e0b2358),- (0x0e0b2358),thread:protocol_cmd
+0x230080fe,0x230080fe,vendor,rf_test (0x0e0b2e58),rf_test (0x0e0b2e58),thread:rf_test
+0x230080ff,0x230080ff,vendor,- (0x0e0b2358),- (0x0e0b2358),thread:protocol_cmd
+0x23008100,0x23008100,vendor,cfg_set_report (0x0e0b230c); protocol_cmd (0x0e0b2d94),cfg_set_report (0x0e0b230c),thread:protocol_cmd
+0x23008101,0x2300810f,vendor,- (0x0e0b31a8); - (0x0e0b3254); - (0x0e0b32cc),- (0x0e0b31a8); - (0x0e0b3254); - (0x0e0b32cc),
+0x2300814b,0x2300814e,vendor,- (0x0e0b3254); - (0x0e0b32cc); hid_msg_consumer (0x0e0c46b4),- (0x0e0b3254); - (0x0e0b32cc); - (0x0e0b3560); hid_msg_consumer (0x0e0c46b4),thread:hid_msg_consumer
+0x2300814f,0x2300814f,vendor,- (0x0e0b2ad8),- (0x0e0b2ad8),thread:protocol_cmd
+0x23008150,0x23008150,read only: vendor,,- (0x0e0b3744),
+0x23008151,0x23008151,vendor,- (0x0e0b2ad8),- (0x0e0b37a4),thread:protocol_cmd
+0x23008152,0x23008152,vendor,- (0x0e0b32cc),- (0x0e0b1b04); - (0x0e0b31a8); rx_dispatch (0x0e0c49f0),
+0x23008153,0x23008155,vendor,- (0x0e0b3ac0); - (0x0e0b3f58); - (0x0e0b4174),endpoints_clear (0x0e0b3cd0); radio_ppi_config (0x0e0b3d74); - (0x0e0b3dec); radio_rx (0x0e0b3e50); - (0x0e0b3f58); - (0x0e0b3fe4) +1,thread:rf_test
+0x23008256,0x23008256,vendor,- (0x0e0b3c4c),,thread:rf_test
+0x23008356,0x2300835d,vendor,- (0x0e0b4388),- (0x0e0b4388),
+0x2300835e,0x23008360,vendor,rx_dispatch (0x0e0c49f0),rx_dispatch (0x0e0c49f0),isr:rx_put_isr
+0x230083a5,0x230083b9,vendor,- (0x0e0b4458),,
+0x230083bd,0x230083bd,vendor,keep_cpu_alive (0x0e0b42b4),- (0x0e0b4290); - (0x0e0b42c8),thread:keep_cpu_alive
+0x230083be,0x230083be,vendor,sof_sm_start (0x0e0b4a74),,isr:radio_isr
+0x230083bf,0x230083ca,vendor,sof_sm_start (0x0e0b4a74); sof_timer_init (0x0e0b4b00); hid_sof (0x0e0c5624); radio_irq (0x0e0c56f4),sof_sm_start (0x0e0b4a74); sof_timer_stop (0x0e0b4acc); hid_sof (0x0e0c5624); radio_irq (0x0e0c56f4),isr:radio_isr
+0x230083cb,0x230083cd,vendor,- (0x0e0c4f60); radio_irq (0x0e0c56f4); slot_next (0x0e0c5f3c),rx_put_isr (0x0e0c4b88); radio_irq (0x0e0c56f4); slot_next (0x0e0c5f3c),isr:radio_isr isr:slot_timer_isr thread:rf_rx_recv
+0x2300840d,0x2300841d,vendor,- (0x0e0b45e8); - (0x0e0b4904); - (0x0e0b4954); - (0x0e0b4a18); - (0x0e0b4b40); slot_miss (0x0e0c4df4) +3,- (0x0e0b4ce4); slot_miss (0x0e0c4df4); - (0x0e0c4f60); ack_payload (0x0e0c52e0); radio_irq (0x0e0c56f4),isr:radio_isr isr:slot_timer_isr thread:protocol_cmd thread:rf_rx_recv
+0x2300841e,0x2300841e,vendor,link_set_rate (0x0e0c541c),,isr:radio_isr
+0x2300841f,0x2300841f,vendor,slot_miss (0x0e0c4df4),slot_miss (0x0e0c4df4),isr:slot_timer_isr
+0x23008420,0x23008420,vendor,radio_irq (0x0e0c56f4),radio_irq (0x0e0c56f4),isr:radio_isr
+0x23008421,0x23008421,vendor,- (0x0e0c519c); - (0x0e0c52c0),- (0x0e0b4d10),isr:radio_isr isr:slot_timer_isr
+0x23008422,0x23008423,vendor,- (0x0e0b4b40); slot_miss (0x0e0c4df4); radio_irq (0x0e0c56f4),slot_miss (0x0e0c4df4); radio_irq (0x0e0c56f4),isr:radio_isr isr:slot_timer_isr
+0x23008424,0x23008424,vendor,- (0x0e0c4f60),- (0x0e0c4f60),thread:rf_rx_recv
+0x23008425,0x23008425,vendor,- (0x0e0b4de0),,
+0x23008426,0x23008426,Zephyr,backend_init (0x0e0b50bc),backend_init (0x0e0b50bc),
+0x23008427,0x23008427,Zephyr,arm_core_mpu_configure_static_mpu_regions (0x0e0b5ee0); z_arm_mpu_init (0x0e0b5fac),arm_core_mpu_configure_static_mpu_regions (0x0e0b5ee0); arm_core_mpu_mark_areas_for_dynamic_regions (0x0e0b5ef4); z_arm_mpu_init (0x0e0b5fac),isr:reset
+0x23008432,0x23008432,Zephyr,manager_event_handler (0x0e0b95d8),manager_set_domain_locked (0x0e0b95ec),
+0x23008433,0x23008433,Zephyr,bg_thread_main (0x0e0bb680),manager_unlock (0x0e0b9624); manager_init (0x0e0b9650); domain_init (0x0e0b96bc); uarte_nrfx_poll_out (0x0e0b96f0),

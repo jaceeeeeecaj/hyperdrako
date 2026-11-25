@@ -1,0 +1,223 @@
+first,last,owner,writers,readers,writer_contexts
+0x23000bb0,0x23000bb0,read only: Zephyr,,SEGGER_RTT_Write (0x0e07abac),
+0x2300388c,0x2300388c,read only: Zephyr,,init_saadc (0x0e076890),
+0x230038a4,0x230038ac,Zephyr,adc_context_start_sampling.constprop.0 (0x0e0768dc); event_handler (0x0e07691c); adc_context_on_timer_expired (0x0e076ac0); adc_nrfx_read (0x0e076ae4),event_handler (0x0e07691c); adc_nrfx_read (0x0e076ae4),
+0x230038ba,0x230038ba,read only: Zephyr,,adc_context_start_sampling.constprop.0 (0x0e0768dc),
+0x230038bc,0x230038d8,Zephyr,adc_nrfx_channel_setup (0x0e07677c); event_handler (0x0e07691c); adc_nrfx_read (0x0e076ae4),adc_nrfx_channel_setup (0x0e07677c); event_handler (0x0e07691c); adc_nrfx_read (0x0e076ae4),
+0x23003918,0x23003918,Zephyr,adc_nrfx_read (0x0e076ae4),event_handler (0x0e07691c); adc_nrfx_read (0x0e076ae4),
+0x23003a28,0x23003a28,Zephyr,nrfx_grtc_init (0x0e078d34),nrfx_grtc_init (0x0e078d34),
+0x23003a2c,0x23003a2c,read only: Zephyr,,syscounter_check (0x0e078ca8),
+0x23003a30,0x23003a30,Zephyr,cc_channel_prepare (0x0e078c68),cc_channel_prepare (0x0e078c68),isr:hardfault isr:irq421 isr:rdtimer_isr isr:reset isr:svc isr:usbhs_isr
+0x23003aac,0x23003aac,vendor,- (0x0e0681a0),,
+0x23003ab0,0x23003ab0,vendor,- (0x0e06834c),,
+0x23003ab8,0x23003ab8,vendor,- (0x0e0681a0),,
+0x23003b4c,0x23003b4e,read only: vendor,,spi_end_isr (0x0e06ba8c); - (0x0e06bb0c); spi_abort (0x0e06bc70); - (0x0e06bcd4); - (0x0e06bd78); spi_burst (0x0e06bf3c),
+0x23003bdc,0x23003be0,vendor,usbd_app (0x0e070c1c),- (0x0e06d080); - (0x0e070b90); usbd_app (0x0e070c1c),thread:usbd_app
+0x23003c36,0x23003c36,read only: vendor,,- (0x0e070d90),
+0x23003c38,0x23003c38,read only: vendor,,- (0x0e06d0e4); - (0x0e070b90); usbd_app (0x0e070c1c),
+0x23003c92,0x23003c92,read only: vendor,,- (0x0e070d90),
+0x23003c94,0x23003c94,read only: vendor,,- (0x0e070b90); - (0x0e070bc0); - (0x0e070bf0); usbd_app (0x0e070c1c),
+0x23003cee,0x23003cee,read only: vendor,,- (0x0e070d90),
+0x23003cf0,0x23003cf0,vendor,- (0x0e0726c4),- (0x0e0726b8),
+0x23003d50,0x23003d50,Zephyr,- (0x0e072eb4),- (0x0e072eb4),
+0x23003d56,0x23003d56,Zephyr,- (0x0e073d94),- (0x0e073d94),
+0x230042e0,0x230042e0,read only: Zephyr,,arch_busy_wait (0x0e074090),
+0x23004308,0x2300430c,read only: Zephyr,,ipc_channel_init (0x0e07aa64),
+0x2300433c,0x2300433c,read only: Zephyr,,thread_is_sliceable (0x0e07c10c); z_reset_time_slice (0x0e07c148),
+0x23004340,0x23004340,read only: Zephyr,,first (0x0e07c234),
+0x23004344,0x23004344,read only: Zephyr,,remove_timeout (0x0e07c258),
+0x230044f2,0x230044f2,read only: vendor,,- (0x0e0681f8); - (0x0e0682c0),
+0x23004506,0x23004506,read only: vendor,,- (0x0e0681f8); - (0x0e0682c0),
+0x23004508,0x2300450a,vendor,- (0x0e06b104),- (0x0e06b104),
+0x23004518,0x2300451e,vendor,- (0x0e077144),,
+0x23004520,0x23004520,vendor,- (0x0e06834c),,
+0x2300452b,0x2300452c,vendor,- (0x0e0696b0); - (0x0e087324),- (0x0e068d8c); - (0x0e068dd8); - (0x0e087324); - (0x0e087644),isr:irq434
+0x23004532,0x23004539,read only: vendor,,- (0x0e069b04),
+0x2300453c,0x2300453d,read only: vendor,,- (0x0e069518),
+0x23004540,0x23004540,read only: vendor,,- (0x0e069b04),
+0x23004541,0x23004541,read only: vendor,,- (0x0e06a93c),
+0x23004547,0x23004547,read only: vendor,,- (0x0e069b04),
+0x23004548,0x23004548,read only: vendor,,- (0x0e06a93c),
+0x2300454e,0x23004563,read only: vendor,,- (0x0e069b04),
+0x23004564,0x23004564,read only: vendor,,- (0x0e06a93c),
+0x2300456a,0x23004571,read only: vendor,,- (0x0e069b04),
+0x23004576,0x23004576,read only: vendor,,- (0x0e0697ec); - (0x0e069874); - (0x0e0699cc),
+0x23004579,0x23004579,read only: vendor,,- (0x0e06a9c4),
+0x2300457d,0x2300457d,read only: vendor,,- (0x0e0697ec); - (0x0e069874); - (0x0e0699cc),
+0x23004580,0x23004580,read only: vendor,,- (0x0e06a9c4),
+0x23004581,0x23004581,vendor,- (0x0e06b104),- (0x0e06b104),
+0x2300473b,0x2300473d,vendor,- (0x0e06834c); - (0x0e06e2c4),- (0x0e06834c); - (0x0e06b104); - (0x0e06e2c4); - (0x0e06e608); - (0x0e06f810); - (0x0e06fc50),
+0x2300473e,0x2300473f,vendor,- (0x0e06e454); - (0x0e06e4c0); - (0x0e06e518); - (0x0e06e56c),- (0x0e06e454); - (0x0e06e4c0); - (0x0e06e518),
+0x23004767,0x23004767,vendor,- (0x0e072360); - (0x0e0724dc); - (0x0e087c58); - (0x0e087c94),,isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr
+0x23004768,0x2300476b,vendor,- (0x0e0723c4),,
+0x23005b94,0x23005b94,read only: Zephyr,,ipc_sysctrl_ept_bound (0x0e07a96c),
+0x23005bec,0x23005bec,read only: vendor,,- (0x0e06ac88); - (0x0e06acb4),
+0x23005c6c,0x23005c6c,read only: vendor,,- (0x0e071db0),
+0x23005e70,0x23005e84,vendor,- (0x0e06d2cc); - (0x0e06d5f8); - (0x0e06d7bc),- (0x0e06d2cc); - (0x0e06d5f8); - (0x0e06d778); - (0x0e06d7bc),
+0x23005e88,0x23005e88,read only: vendor,,- (0x0e06db14),
+0x230063da,0x230063da,vendor,- (0x0e06d2cc); - (0x0e06d6ac); - (0x0e06d7bc); - (0x0e071070); - (0x0e0710c0),- (0x0e06d2cc); - (0x0e071220),
+0x230064f0,0x230064f5,vendor,- (0x0e06cb54); - (0x0e06fc50); - (0x0e071008),button_liftoff (0x0e068a00); - (0x0e068b64); - (0x0e069b04); - (0x0e069de4); button_main (0x0e069f78); - (0x0e06a7c8) +27,
+0x23006778,0x23006780,vendor,- (0x0e070fa4); - (0x0e071008); - (0x0e071070),- (0x0e071220),
+0x23006799,0x23006799,read only: vendor,,- (0x0e069b04); - (0x0e06e608),
+0x230067c4,0x230067c4,vendor,- (0x0e071bac),,
+0x230067c6,0x230067c6,vendor,- (0x0e070fa4),- (0x0e071220),
+0x23007f58,0x23007f64,Zephyr,sys_clock_timeout_handler (0x0e077fe4); sys_clock_driver_init (0x0e078024),,
+0x23008004,0x23008004,Zephyr,bg_thread_main (0x0e07acd4),bg_thread_main (0x0e07acd4),
+0x23008005,0x23008005,Zephyr,z_cstart (0x0e07ae30),z_cstart (0x0e07ae30),isr:reset
+0x23008130,0x23008134,Zephyr,sys_clock_announce (0x0e07c3b4),,
+0x23008314,0x23008330,vendor,- (0x0e069228),,
+0x23008334,0x23008340,vendor,- (0x0e06912c),,
+0x23008344,0x23008344,vendor,- (0x0e068980),,
+0x2300834c,0x2300834c,vendor,- (0x0e068910),,
+0x23008354,0x23008354,vendor,- (0x0e0688a8),,
+0x2300835c,0x2300835c,vendor,- (0x0e06886c),,
+0x23008370,0x230083bc,vendor,- (0x0e069b04),- (0x0e0687a0); - (0x0e0687cc); - (0x0e06886c); - (0x0e0688a8); - (0x0e068910); - (0x0e068980) +24,
+0x230083cc,0x230083d0,vendor,- (0x0e0695d4); - (0x0e0697ec); - (0x0e06996c); - (0x0e0699cc); - (0x0e069aac),,
+0x2300845c,0x23008464,vendor,- (0x0e06ae68); - (0x0e06af38); - (0x0e06b098); - (0x0e06b0cc),- (0x0e06ae68); - (0x0e06afbc),
+0x23008475,0x23008475,read only: vendor,,- (0x0e06b104),
+0x23008481,0x23008481,read only: vendor,,- (0x0e06b104),
+0x2300848d,0x2300848d,read only: vendor,,- (0x0e06b104),
+0x23008499,0x2300849c,vendor,- (0x0e06ae68),- (0x0e06b104),
+0x230084c4,0x230084c8,vendor,- (0x0e06bb0c),spi_end_isr (0x0e06ba8c); - (0x0e06bdb8); - (0x0e06be28); - (0x0e06beb0); spi_burst (0x0e06bf3c),
+0x230087e0,0x230087e4,vendor,- (0x0e06c348),- (0x0e06c348),
+0x23009460,0x23009464,vendor,- (0x0e06d8c4),,
+0x23009c60,0x23009c62,vendor,- (0x0e06db14),,thread:macro_main
+0x23009cbc,0x23009cc4,vendor,- (0x0e0702c4),,
+0x23009ce4,0x23009cf3,vendor,- (0x0e06ee3c); - (0x0e06f690); - (0x0e06f810); - (0x0e06fa38); - (0x0e0701f8),- (0x0e06ee3c); - (0x0e06f690); - (0x0e06f810); - (0x0e06fa38); - (0x0e06fc50); - (0x0e0701f8),
+0x23009d24,0x23009d28,vendor,- (0x0e06b884); - (0x0e070808); - (0x0e070944),- (0x0e069de4); button_main (0x0e069f78); - (0x0e06b884); spi_end_isr (0x0e06ba8c); - (0x0e06c834); - (0x0e06c8a8) +9,
+0x23009d34,0x23009d34,vendor,usbd_app (0x0e070c1c),- (0x0e070d90); - (0x0e070ec0),thread:usbd_app
+0x23009d3c,0x23009d3c,vendor,- (0x0e06a93c),,
+0x23009d44,0x23009d44,vendor,button_main (0x0e069f78),button_main (0x0e069f78),thread:button_main
+0x23009d48,0x23009d4c,vendor,- (0x0e071b28),- (0x0e071368); - (0x0e0718c0),
+0x23009d54,0x23009d58,both,- (0x0e071384); radio_rx (0x0e0717b8); - (0x0e071848),- (0x0e071384),
+0x23009d70,0x23009d78,vendor,- (0x0e071c9c),- (0x0e087644),
+0x23009d98,0x23009d9c,vendor,- (0x0e071c9c),,
+0x23009d9d,0x23009d9d,read only: vendor,,- (0x0e087774),
+0x23009d9e,0x23009ddc,vendor,- (0x0e071c9c),,
+0x23009e2a,0x23009e2b,vendor,radio_irq (0x0e087cb4),- (0x0e0723c4); - (0x0e0725a4),isr:irq44 isr:radio_ack
+0x23009e2e,0x23009e2e,read only: vendor,,- (0x0e087c58),
+0x23009e30,0x23009e38,read only: vendor,,- (0x0e071ea4); - (0x0e087c10),
+0x23009e3c,0x23009e3c,read only: vendor,,- (0x0e0723c4),
+0x23009e44,0x23009e48,read only: vendor,,rf_rx_recv (0x0e088570),
+0x23009e4c,0x23009e4c,read only: vendor,,- (0x0e088364),
+0x23009e50,0x23009e54,read only: vendor,,rf_rx_recv (0x0e088570),
+0x23009e58,0x23009e58,read only: vendor,,- (0x0e087ab8),
+0x23009e5c,0x23009e5c,read only: vendor,,- (0x0e087acc),
+0x23009e60,0x23009e60,read only: vendor,,- (0x0e087ae0),
+0x23009e64,0x23009e64,read only: vendor,,radio_irq (0x0e087cb4),
+0x23009e68,0x23009e6c,read only: vendor,,slot_timer (0x0e08908c),
+0x23009e84,0x23009e88,vendor,- (0x0e071c10); slot_boundary (0x0e0887b0),slot_boundary (0x0e0887b0),isr:slot_end isr:slot_timer_isr
+0x23009e8c,0x23009e90,vendor,radio_irq (0x0e087cb4); - (0x0e08822c); slot_start (0x0e088b6c); - (0x0e0891a0),slot_start (0x0e088b6c); - (0x0e0891a0),isr:irq434 isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr thread:rf_rx_recv
+0x23009e94,0x23009e94,vendor,- (0x0e072360); - (0x0e0724dc); - (0x0e087c58); - (0x0e087c94),- (0x0e087c58),isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr
+0x23009e98,0x23009ea0,Zephyr,pm_system_resume (0x0e072d28); pm_system_suspend (0x0e072d64),pm_state_notify (0x0e072ce4); pm_system_resume (0x0e072d28); pm_system_suspend (0x0e072d64),isr:irq421 isr:irq434 isr:rdtimer_isr
+0x23009eac,0x23009eac,read only: Zephyr,,pm_policy_next_event_ticks (0x0e072e40),
+0x23009eb0,0x23009eb4,Zephyr,pm_policy_latency_changed_subscribe (0x0e072e80),pm_policy_latency_changed_subscribe (0x0e072e80),
+0x23009ec8,0x23009ec8,Zephyr,- (0x0e073744); - (0x0e0738f4),- (0x0e084de8),isr:pendsv isr:reset
+0x23009ee0,0x23009ee0,Zephyr,- (0x0e073d94),- (0x0e073d84),
+0x23009ef4,0x23009ef4,Zephyr,soc_lrcconf_poweron_request (0x0e074394); soc_lrcconf_poweron_release (0x0e074414),,isr:reset
+0x23009f48,0x23009f4c,Zephyr,msg_work_handler (0x0e075288); usbd_msg_pub (0x0e075318),msg_work_handler (0x0e075288); usbd_msg_pub (0x0e075318),thread:usbd
+0x2300a2b4,0x2300a2c0,Zephyr,entropy_prng_init (0x0e0773d4); entropy_prng_get_entropy (0x0e077408),entropy_prng_get_entropy (0x0e077408),
+0x2300a448,0x2300a448,Zephyr,sys_clock_driver_init (0x0e078024),,
+0x2300a5b8,0x2300a5c4,Zephyr,nrfx_pwm_130_irq_handler (0x0e07919c),nrfx_pwm_130_irq_handler (0x0e07919c),isr:nrfx_pwm_130_irq_handler
+0x2300a5cc,0x2300a5e8,Zephyr,saadc_generic_mode_set (0x0e079414); nrfx_saadc_init (0x0e0794d8); nrfx_saadc_buffer_set (0x0e0796ec); nrfx_saadc_mode_trigger (0x0e07977c); nrfx_saadc_offset_calibrate (0x0e0798f0); nrfx_saadc_irq_handler (0x0e0799c0),saadc_pre_calibration_state_restore (0x0e079268); nrfx_saadc_buffer_set (0x0e0796ec); nrfx_saadc_mode_trigger (0x0e07977c); nrfx_saadc_irq_handler (0x0e0799c0),isr:nrfx_saadc_irq_handler
+0x2300a62c,0x2300a62d,Zephyr,saadc_pre_calibration_state_restore (0x0e079268); nrfx_saadc_init (0x0e0794d8); nrfx_saadc_simple_mode_set (0x0e0795d8); nrfx_saadc_advanced_mode_set (0x0e079638); nrfx_saadc_mode_trigger (0x0e07977c); nrfx_saadc_offset_calibrate (0x0e0798f0) +1,saadc_busy_check (0x0e07924c); saadc_pre_calibration_state_restore (0x0e079268); nrfx_saadc_init (0x0e0794d8); nrfx_saadc_buffer_set (0x0e0796ec); nrfx_saadc_mode_trigger (0x0e07977c); nrfx_saadc_offset_calibrate (0x0e0798f0) +1,isr:nrfx_saadc_irq_handler
+0x2300a62e,0x2300a62e,Zephyr,saadc_channels_deconfig (0x0e0792cc); saadc_channel_config (0x0e07939c),saadc_channel_count_get (0x0e079214); saadc_channels_deconfig (0x0e0792cc); saadc_channel_config (0x0e07939c); - (0x0e0795cc),
+0x2300a62f,0x2300a62f,Zephyr,saadc_generic_mode_set (0x0e079414),,
+0x2300a630,0x2300a630,Zephyr,nrfx_saadc_simple_mode_set (0x0e0795d8); nrfx_saadc_advanced_mode_set (0x0e079638),nrfx_saadc_buffer_set (0x0e0796ec); nrfx_saadc_mode_trigger (0x0e07977c),
+0x2300a631,0x2300a632,Zephyr,saadc_generic_mode_set (0x0e079414),saadc_pre_calibration_state_restore (0x0e079268),
+0x2300a633,0x2300a634,Zephyr,nrfx_saadc_advanced_mode_set (0x0e079638),nrfx_saadc_mode_trigger (0x0e07977c); nrfx_saadc_irq_handler (0x0e0799c0),
+0x2300a7dc,0x2300a7e0,Zephyr,nrfs_clock_init (0x0e07a678),nrfs_clock_service_notify (0x0e07a634); nrfs_clock_init (0x0e07a678); - (0x0e07a690),
+0x2300a7e4,0x2300a7e8,Zephyr,- (0x0e07a6f4); - (0x0e07a70c),nrfs_gdfs_service_notify (0x0e07a6bc); - (0x0e07a6f4); - (0x0e07a718),
+0x2300a7ec,0x2300a7f0,Zephyr,- (0x0e07a748),- (0x0e07a748); nrfs_gdpwr_service_notify (0x0e07a760); nrfs_gdpwr_power_request (0x0e07a78c),
+0x2300a7f4,0x2300a7f8,read only: Zephyr,,nrfs_swext_service_notify (0x0e07a7c0),
+0x2300a7fc,0x2300a800,read only: Zephyr,,nrfs_temp_service_notify (0x0e07a7f8),
+0x2300a804,0x2300a808,Zephyr,nrfs_usb_init (0x0e07a890); - (0x0e07a8a8),nrfs_usb_service_notify (0x0e07a844); nrfs_usb_init (0x0e07a890); - (0x0e07a8b4); - (0x0e07a8e0),
+0x2300a80c,0x2300a80c,read only: Zephyr,,ipc_sysctrl_ept_bound (0x0e07a96c),
+0x2300a830,0x2300a838,Zephyr,- (0x0e073744); - (0x0e0738f4); z_dummy_thread_init (0x0e07b8c8),z_arm_exc_exit (0x0e073384); z_impl_k_thread_abort (0x0e073718); - (0x0e073744); z_fatal_error (0x0e07ac74); k_mem_slab_alloc (0x0e07af6c); z_impl_k_msgq_put (0x0e07b000) +25,isr:hardfault isr:pendsv isr:reset isr:svc
+0x2300a83c,0x2300a83c,Zephyr,_arch_isr_direct_pm (0x0e073844); _isr_wrapper (0x0e073960); idle (0x0e07afc8),_arch_isr_direct_pm (0x0e073844); _isr_wrapper (0x0e073960),isr:irq421 isr:irq434 isr:rdtimer_isr
+0x2300a840,0x2300a848,Zephyr,z_cstart (0x0e07ae30); ready_thread (0x0e07b91c); unready_thread (0x0e07b9a0); move_thread_to_end_of_prio_q (0x0e07ba10); z_impl_k_thread_suspend (0x0e07baa0); z_thread_prio_set (0x0e07bbd4) +4,z_arm_exc_exit (0x0e073384); - (0x0e073744); ready_thread (0x0e07b91c); unready_thread (0x0e07b9a0); move_thread_to_end_of_prio_q (0x0e07ba10); z_impl_k_thread_suspend (0x0e07baa0) +6,isr:hardfault isr:irq421 isr:rdtimer_isr isr:reset isr:svc isr:usbhs_isr thread:button_liftoff thread:paw_main
+0x2300a84c,0x2300a850,Zephyr,work_queue_main (0x0e07b498),work_queue_main (0x0e07b498),thread:sysworkq
+0x2300a854,0x2300a854,Zephyr,z_pend_curr (0x0e07bb90); z_tick_sleep (0x0e07be68); z_time_slice (0x0e07c198),z_time_slice (0x0e07c198),isr:hardfault isr:rdtimer_isr isr:reset isr:svc isr:usbhs_isr thread:button_liftoff thread:paw_main thread:rf_rx_recv
+0x2300a858,0x2300a858,read only: Zephyr,,thread_is_sliceable (0x0e07c10c),
+0x2300a85c,0x2300a85c,Zephyr,sys_clock_announce (0x0e07c3b4),elapsed (0x0e07c244); z_add_timeout (0x0e07c290); sys_clock_announce (0x0e07c3b4),
+0x2300a860,0x2300a868,vendor,paw_register_cbs (0x0e07cbf8); paw_register_cbs2 (0x0e07cdc8),paw_poll_done (0x0e07c9d8); paw_decode (0x0e07ca04); paw_register_cbs (0x0e07cbf8); paw_tick_op (0x0e07cc84); paw_register_cbs2 (0x0e07cdc8); paw_main (0x0e07ceac),
+0x2300a8f8,0x2300a8f8,vendor,- (0x0e07ca74),,
+0x2300a91e,0x2300a91e,vendor,- (0x0e087508),- (0x0e087508),isr:rdtimer_isr
+0x2300a920,0x2300a922,vendor,- (0x0e06a9c4); - (0x0e06bffc),- (0x0e06a9c4); - (0x0e06bffc),isr:rdtimer_isr
+0x2300a924,0x2300a924,vendor,- (0x0e06a93c),- (0x0e06a7c8); - (0x0e06a93c),
+0x2300a926,0x2300a934,vendor,- (0x0e06af88),- (0x0e06af88),
+0x2300a936,0x2300a93c,vendor,- (0x0e06b104); - (0x0e06f810),- (0x0e06b104),
+0x2300a93e,0x2300a940,vendor,- (0x0e06811c); - (0x0e06834c); button_main (0x0e069f78); - (0x0e06bffc); - (0x0e06ee3c); - (0x0e06fc50) +4,- (0x0e06bffc),thread:button_main thread:paw_main thread:rf_rx_recv
+0x2300a942,0x2300a942,vendor,- (0x0e06d430); - (0x0e06d4ac),- (0x0e06d190); - (0x0e06d430); - (0x0e06d4ac),thread:macro_main
+0x2300a944,0x2300a946,vendor,- (0x0e06db14),- (0x0e06db14); motion_cb (0x0e0705f8),thread:macro_main
+0x2300a948,0x2300a94a,read only: vendor,,- (0x0e07c970),
+0x2300a94c,0x2300a94e,vendor,motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),isr:rdtimer_isr thread:paw_poll_done
+0x2300a950,0x2300a950,vendor,- (0x0e071488),- (0x0e07194c),
+0x2300a952,0x2300a952,vendor,- (0x0e071dd0); - (0x0e071e0c),- (0x0e071dd0); - (0x0e071e0c),
+0x2300a954,0x2300a962,vendor,radio_irq (0x0e087cb4); - (0x0e08822c); slot_boundary (0x0e0887b0); slot_start (0x0e088b6c),radio_irq (0x0e087cb4); - (0x0e088364); slot_boundary (0x0e0887b0); slot_start (0x0e088b6c); - (0x0e0891a0),isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr thread:rf_rx_recv
+0x2300a964,0x2300a964,vendor,paw_tick_op (0x0e07cc84),paw_tick_op (0x0e07cc84),isr:rdtimer_isr
+0x2300a966,0x2300a96a,vendor,paw_decode (0x0e07ca04),,isr:irq421
+0x2300a96c,0x2300a96e,vendor,- (0x0e07c934); paw_main (0x0e07ceac),- (0x0e07ce1c); paw_main (0x0e07ceac),thread:paw_main
+0x2300a970,0x2300a974,vendor,- (0x0e06811c); - (0x0e068154); - (0x0e06834c),- (0x0e068154); - (0x0e06834c); - (0x0e06e608); - (0x0e06fc50),
+0x2300a975,0x2300a975,vendor,- (0x0e069328); - (0x0e069374),,
+0x2300a976,0x2300a976,read only: vendor,,- (0x0e0693f4); - (0x0e069568); - (0x0e0696b0),
+0x2300a9cb,0x2300a9cc,vendor,- (0x0e06a9c4),- (0x0e06a9c4); - (0x0e06bffc),isr:rdtimer_isr
+0x2300aa91,0x2300aa95,vendor,- (0x0e069de4); - (0x0e06a7c8); - (0x0e06a93c),- (0x0e069de4); - (0x0e06a7c8),isr:rdtimer_isr
+0x2300aa97,0x2300aa9c,vendor,- (0x0e06a86c); - (0x0e06a8a8),- (0x0e06a89c); - (0x0e06a8b4); - (0x0e06a8c0); - (0x0e06a8cc),thread:button_liftoff
+0x2300aa9d,0x2300aa9e,vendor,- (0x0e06abbc); - (0x0e06ac54); - (0x0e06ac88); - (0x0e06acb4),- (0x0e06abbc); - (0x0e06ac54); - (0x0e06ac88); - (0x0e06acb4),
+0x2300aa9f,0x2300aa9f,vendor,- (0x0e06b104),- (0x0e06b104),
+0x2300aaa0,0x2300aaa9,vendor,- (0x0e06ae68); - (0x0e06af38); - (0x0e06b038); - (0x0e06b098); - (0x0e06b0cc),- (0x0e06ae68); - (0x0e06afbc),
+0x2300aaaa,0x2300aac5,vendor,- (0x0e06af2c); - (0x0e06afbc); - (0x0e06b104); - (0x0e06b620); - (0x0e06b654); - (0x0e06f810),- (0x0e06b104); - (0x0e06b5d8),
+0x2300aac6,0x2300aac8,vendor,spi_end_isr (0x0e06ba8c); - (0x0e06bb0c); - (0x0e06bcd4); spi_burst (0x0e06bf3c),spi_end_isr (0x0e06ba8c); spi_abort (0x0e06bc70); - (0x0e06bcd4); - (0x0e06bdb8); - (0x0e06be28); - (0x0e06beb0) +1,isr:irq421 isr:rdtimer_isr
+0x2300aac9,0x2300aac9,vendor,rdtimer_isr (0x0e06c0a8),rdtimer_isr (0x0e06c0a8),isr:rdtimer_isr
+0x2300aaca,0x2300aaca,vendor,- (0x0e06c138); - (0x0e06c1e0),,
+0x2300aacb,0x2300aacc,vendor,rdtimer_isr (0x0e06c0a8); - (0x0e06c240),rdtimer_isr (0x0e06c0a8),isr:rdtimer_isr
+0x2300aacd,0x2300aacd,vendor,- (0x0e06c138),,
+0x2300aace,0x2300aace,vendor,- (0x0e06811c); - (0x0e06834c); button_main (0x0e069f78); - (0x0e06bffc); - (0x0e06ee3c); - (0x0e06fc50) +4,- (0x0e06bffc),isr:slot_end isr:slot_timer_isr thread:button_main thread:rf_rx_recv
+0x2300aacf,0x2300aacf,vendor,- (0x0e06c2c4); - (0x0e06c348),- (0x0e06c348),isr:rdtimer_isr
+0x2300aad0,0x2300aad5,vendor,- (0x0e06c5f4); - (0x0e06c6d8),,
+0x2300aae0,0x2300aae4,vendor,- (0x0e06c348); - (0x0e06c6a0),,
+0x2300aae8,0x2300aae8,vendor,- (0x0e06cddc),,
+0x2300ab7f,0x2300ab83,vendor,- (0x0e06d2cc),,
+0x2300ab84,0x2300ab84,vendor,- (0x0e06db14); motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),isr:rdtimer_isr thread:macro_main thread:paw_poll_done
+0x2300ae41,0x2300ae47,vendor,- (0x0e069de4); button_main (0x0e069f78); - (0x0e06e608); - (0x0e06ea9c); - (0x0e06ee3c); - (0x0e071220),- (0x0e069de4); button_main (0x0e069f78); - (0x0e06e608); - (0x0e06ea9c); - (0x0e06ee3c),thread:button_main
+0x2300ae66,0x2300ae66,vendor,- (0x0e0702c4),- (0x0e0702c4),
+0x2300ae67,0x2300ae67,vendor,- (0x0e0701f8); - (0x0e087734),- (0x0e087734),
+0x2300ae68,0x2300ae6f,vendor,motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),,isr:rdtimer_isr thread:paw_poll_done
+0x2300ae70,0x2300ae70,vendor,- (0x0e070808); - (0x0e070944),,
+0x2300ae71,0x2300ae73,vendor,- (0x0e070d90),- (0x0e06d080); - (0x0e06d0e4); - (0x0e070d90); - (0x0e070ec0),
+0x2300ae77,0x2300ae77,read only: vendor,,- (0x0e06a9c4); click_edge (0x0e086c6c); - (0x0e086d98); - (0x0e087064); - (0x0e087324),
+0x2300ae78,0x2300ae78,vendor,- (0x0e06fc50),- (0x0e06fc50),
+0x2300ae79,0x2300ae79,read only: vendor,,- (0x0e070fa4),
+0x2300ae7a,0x2300ae7a,vendor,- (0x0e06fc50),- (0x0e071008),
+0x2300ae7b,0x2300ae7c,vendor,- (0x0e06b6c0); - (0x0e06b884); - (0x0e06b9e4),- (0x0e06b6c0); - (0x0e06b884); - (0x0e06ba20),
+0x2300ae7d,0x2300ae84,vendor,- (0x0e06834c); - (0x0e06e2c4); - (0x0e06e56c),- (0x0e0681f8); - (0x0e06834c); - (0x0e069de4); - (0x0e06b104); - (0x0e06b6c0); - (0x0e06b884) +12,
+0x2300ae85,0x2300ae87,vendor,- (0x0e06a9c4),- (0x0e06a9c4),isr:rdtimer_isr
+0x2300ae88,0x2300ae88,vendor,button_main (0x0e069f78); motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),button_main (0x0e069f78); motion_cb (0x0e0705f8); rdtimer_tick (0x0e0709b4),isr:rdtimer_isr thread:button_main thread:paw_poll_done
+0x2300ae89,0x2300ae8b,vendor,- (0x0e06e920); - (0x0e070808); - (0x0e070944); rdtimer_tick (0x0e0709b4),- (0x0e06e920); rdtimer_tick (0x0e0709b4),isr:rdtimer_isr
+0x2300ae8c,0x2300ae94,vendor,- (0x0e06db14),- (0x0e06db14); - (0x0e06ea40),thread:macro_main
+0x2300aedd,0x2300aedf,vendor,- (0x0e071428); - (0x0e0718c0); - (0x0e071adc),endpoints_clear (0x0e071638); radio_ppi_config (0x0e0716dc); - (0x0e071754); radio_rx (0x0e0717b8); - (0x0e0718c0); - (0x0e07194c) +1,
+0x2300afe0,0x2300afe0,vendor,- (0x0e0715b4),,
+0x2300b0e4,0x2300b0e9,vendor,- (0x0e087774),- (0x0e087774),
+0x2300b12d,0x2300b12d,vendor,- (0x0e087774),- (0x0e087774),
+0x2300b172,0x2300b174,vendor,radio_irq (0x0e087cb4); slot_boundary (0x0e0887b0); slot_start (0x0e088b6c); slot_timer (0x0e08908c),slot_boundary (0x0e0887b0); slot_start (0x0e088b6c),isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr
+0x2300b1b4,0x2300b1b9,vendor,radio_irq (0x0e087cb4),- (0x0e087ae0),isr:irq44 isr:radio_ack
+0x2300b1f4,0x2300b214,vendor,- (0x0e071ea4); - (0x0e072150); - (0x0e0722d4); - (0x0e072360); - (0x0e0723c4); - (0x0e0724dc) +14,- (0x0e072150); - (0x0e0722d4); - (0x0e0723c4); - (0x0e07254c); - (0x0e072594); - (0x0e0725a4) +13,isr:irq434 isr:irq44 isr:radio_ack isr:rdtimer_isr isr:slot_end isr:slot_timer_isr thread:macro_main thread:paw_poll_done
+0x2300b254,0x2300b25b,read only: vendor,,radio_irq (0x0e087cb4),
+0x2300b294,0x2300b294,read only: vendor,,radio_irq (0x0e087cb4),
+0x2300b2d4,0x2300b2d7,vendor,slot_start (0x0e088b6c); - (0x0e0891a0),radio_irq (0x0e087cb4); slot_start (0x0e088b6c); - (0x0e0891a0),isr:irq434 isr:slot_end isr:slot_timer_isr
+0x2300b355,0x2300b35a,read only: vendor,,radio_irq (0x0e087cb4),
+0x2300b394,0x2300b3a6,vendor,- (0x0e0723c4); - (0x0e07254c); - (0x0e087bc0); radio_irq (0x0e087cb4); - (0x0e08822c); - (0x0e088364) +4,- (0x0e06e608); - (0x0e087c10); radio_irq (0x0e087cb4); - (0x0e08822c); - (0x0e088364); slot_boundary (0x0e0887b0) +3,isr:irq434 isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr thread:rf_rx_recv
+0x2300b741,0x2300b741,vendor,- (0x0e0725c0),,
+0x2300bd0f,0x2300bd0f,vendor,- (0x0e0726ac),,
+0x2300bd10,0x2300bd10,Zephyr,arm_core_mpu_configure_static_mpu_regions (0x0e073b9c); z_arm_mpu_init (0x0e073c68),arm_core_mpu_configure_static_mpu_regions (0x0e073b9c); arm_core_mpu_mark_areas_for_dynamic_regions (0x0e073bb0); z_arm_mpu_init (0x0e073c68),isr:reset
+0x2300bd11,0x2300bd11,Zephyr,rtt_console_out (0x0e077328),rtt_console_out (0x0e077328),
+0x2300bd1c,0x2300bd1c,Zephyr,- (0x0e077cd0),manager_set_domain_locked (0x0e077ce4),
+0x2300bd1d,0x2300bd1d,Zephyr,bg_thread_main (0x0e07acd4),- (0x0e073008); - (0x0e073118); - (0x0e073234); - (0x0e077d28); manager_init (0x0e077d54); manager_set_domain (0x0e077dc0) +2,
+0x2300bd1f,0x2300bd1f,vendor,paw_tick_op (0x0e07cc84),paw_tick_op (0x0e07cc84),isr:rdtimer_isr
+0x2300bd20,0x2300bd20,vendor,paw_main (0x0e07ceac),paw_main (0x0e07ceac),thread:paw_main
+0x2300bd21,0x2300bd21,read only: vendor,,- (0x0e06ee3c),
+0x2300bd22,0x2300bd2d,vendor,- (0x0e07c6fc); - (0x0e07c718); - (0x0e07c970); paw_decode (0x0e07ca04); paw_register_cbs (0x0e07cbf8); paw_tick_op (0x0e07cc84) +4,- (0x0e07c6e4); - (0x0e07c6fc); - (0x0e07c718); - (0x0e07c7e4); - (0x0e07c814); - (0x0e07c844) +13,isr:irq421 isr:rdtimer_isr thread:paw_main
+0x2301b380,0x2301b39c,vendor,- (0x0e084df4),- (0x0e084e44),
+0x2301b6a0,0x2301b6b0,Zephyr,- (0x0e0741a4),- (0x0e0741a4),
+0x2301b6e4,0x2301b700,Zephyr,- (0x0e0741a4),- (0x0e0741a4),

@@ -31,6 +31,14 @@ with tempfile.TemporaryDirectory() as t:
     subprocess.run([sys.executable, f"{HERE}/fwir.py", "build", img, "-o", f"{t}/i", "--symbols", sp, *(["--ram-block", f"{fl:#x}:{ram:#x}:{n:#x}"] if dev == "dongle" else [])], check=True, stdout=subprocess.DEVNULL)
     ir = fwir.IR(f"{t}/i")
 starts = sorted(notes)
+import motion_patch  # noqa: E402
+_img = motion_patch.Img(dev); _img.entries = {f.addr for f in stockdiff.FNS[dev]}
+inside = set()
+for f in stockdiff.FNS[dev]:                               # a 'start' inside a converted function is not one (decoded data)
+    e = motion_patch.extent(_img, f.addr)
+    inside |= {canon(x) for x in e if x != f.addr}
+for s_ in [x for x in starts if x in inside or any(canon(f.addr) < x < canon(f.addr) + f.size for f in stockdiff.FNS[dev])]:
+    starts.remove(s_)
 import bisect
 code, ctx, per = collections.Counter(), collections.defaultdict(set), collections.defaultdict(set)
 seen = {}

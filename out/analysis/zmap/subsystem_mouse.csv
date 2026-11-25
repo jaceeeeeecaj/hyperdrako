@@ -1,0 +1,549 @@
+addr,code_bytes,class,subsystem,named_calls,peripherals,first_note
+0x0e07c69c,6,unread,isr:hardfault,,,
+0x0e07e6f0,30,unread,isr:hardfault + thread:main_thread,,,
+0x0e07e6de,12,unread,isr:hardfault + thread:main_thread,,,
+0x0e08224c,2,unread,isr:irq421 + isr:irq434 + isr:rdtimer_isr,,,
+0x0e08334e,14,unread,isr:irq421 + isr:rdtimer_isr + thread:paw_main,,,
+0x0e087324,422,noted,isr:irq434,ptr_0e06a89c ptr_0e06ad34 ptr_0e06ad40,P5f9b2000,"out/analysis/button_path.md:52: * `0x230012B6`, `0x23001582`, `0x23001604` also read the p"
+0x0e0891a0,218,noted,isr:irq434,memcpy,P53022000 RADIO TIMER020,out/analysis/abs_position.md:130: * **H:** the correction happens where a received frame i
+0x0e0693c0,42,unread,isr:irq434,_arch_isr_direct_pm ptr_0e087324,P5f9b2000,
+0x0e06ad34,8,unread,isr:irq434,,EGU020,
+0x0e06ad40,8,unread,isr:irq434,,EGU020,
+0x0e06a89c,6,noted,isr:irq434,,,README_debounce.md:224: * **Hooks:** the four stock getters (`0x0E06A89C/B4/C0/CC`) become
+0x0e068664,26,noted,isr:irq434 + thread:T_Sleep_Wakeup_check + thread:main_thread,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e072530,24,noted,isr:irq44,radio_ack,,out/analysis/mouse_flow.md:12: | 44 | RADIO `0x5302C000` | ? | connected at `0x0E071F58` (
+0x0e087b98,18,noted,isr:irq44 + isr:radio_ack,,P53022000 RADIO,out/analysis/abs_position.md:146: the setup after a link loss / channel change (`0x0E087B2
+0x0e087c94,18,noted,isr:irq44 + isr:radio_ack,,,out/analysis/sof_servo.md:69: | special frame | never evaluates | `0x23001E48` |
+0x0e087bb0,12,unread,isr:irq44 + isr:radio_ack,,,
+0x0e0894f8,12,noted,isr:irq44 + isr:radio_ack,,,"out/analysis/hop_static.md:54: * **anything else**: unless `0x2300369C` says busy, flip th"
+0x0e06a9c4,450,noted,isr:rdtimer_isr,,P5f938000,"out/analysis/sensor_phase.md:15: | P1 `IN`, P6 `IN` | `0x0E06A9C4`, `0x0E068144` | Single "
+0x0e087508,298,noted,isr:rdtimer_isr,k_msgq_put ptr_0e06a7c8 send z_impl_k_msgq_purge,,README_click.md:40: reports through the firmware's own click report function `0x230016AC` 
+0x0e06a7c8,100,unread,isr:rdtimer_isr,k_work_reschedule_for_queue,,
+0x0e06d038,48,unread,isr:rdtimer_isr,,,
+0x0e06c2c4,44,unread,isr:rdtimer_isr,z_impl_k_thread_suspend,,
+0x0e07cc54,42,noted,isr:rdtimer_isr,,,"out/analysis/eager_wake.md:359: low, posts message 10 to the sensor thread's queue `0x2300"
+0x0e06a7ac,24,unread,isr:rdtimer_isr,k_work_cancel_delayable,,
+0x0e07d772,6,unread,isr:rdtimer_isr,,,
+0x0e06d080,82,unread,isr:rdtimer_isr + thread:T_SPI_Prepare_Thread,memcpy,,
+0x0e07d852,24,unread,isr:rdtimer_isr + thread:main_thread + thread:paw_main,nrf_gpio_pin_port_decode___,,
+0x0e07d938,16,noted,isr:rdtimer_isr + thread:paw_poll_done,,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e07d932,6,noted,isr:rdtimer_isr + thread:paw_poll_done,,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e0724dc,58,unread,isr:slot_end + isr:slot_timer_isr,,,
+0x0e087c58,42,noted,isr:slot_end + isr:slot_timer_isr,,,out/analysis/sof_servo.md:70: | crc bad | never evaluates | `0x23001E08` |
+0x0e08878c,32,noted,isr:slot_end + isr:slot_timer_isr,,,"README_e2e_polling.md:32: 7. **Radio slot** (RAM `0x23002950` state machine, frame build R"
+0x0e088b60,12,noted,isr:slot_end + isr:slot_timer_isr,,,"out/analysis/hop_static.md:107: * a **keep-alive** `0xA8` (`0x23002D04`, sent from `0x2300"
+0x0e087b20,112,noted,isr:slot_end + isr:slot_timer_isr + thread:T_system_mode,arm_irq_disable ptr_0e0720a8,RADIO TIMER020,out/analysis/abs_position.md:144: Every write to `+0x540..+0x558` in the RAM-code block wa
+0x0e087bc0,58,noted,isr:slot_end + isr:slot_timer_isr + thread:T_system_mode,,,README_click.md:185: its result. Every frame repeats the last button byte popped from queu
+0x0e072360,56,noted,isr:slot_end + isr:slot_timer_isr + thread:T_system_mode,,,README_click.md:186: re-init `0x0E072360` clears them. So:
+0x0e0720a8,34,noted,isr:slot_end + isr:slot_timer_isr + thread:T_system_mode,,P53022000,out/analysis/radio_window.md:19: All five channels are cleared by `0x0E0720A8` / `0x0E071E
+0x0e07c5f4,88,unread,isr:usbhs_isr + thread:thread_unnamed,z_reschedule z_sched_waitq_walk z_sched_wake_thread,,
+0x0e07fcee,8,unread,isr:usbhs_isr + thread:thread_unnamed,k_queue_get,,
+0x0e0832a8,6,unread,isr:usbhs_isr + thread:thread_unnamed,,,
+0x0e0832c2,6,unread,isr:usbhs_isr + thread:thread_unnamed,k_event_wait_internal,,
+0x0e08046c,4,unread,isr:usbhs_isr + thread:thread_unnamed,,,
+0x0e07333c,6,noted,isr:z_arm_nmi,,,"out/analysis/sensor_paced.md:41: (`0x0E07333C`, `0x0E0740xx..76`) are the fatal halt and P"
+0x0e06fb98,158,unread,not reached,k_queue_append z_impl_k_thread_create,,
+0x0e06d430,110,unread,not reached,z_impl_k_timer_start,,
+0x0e06ec8c,92,unread,not reached,memcpy memset,,
+0x0e06ecec,76,unread,not reached,memcpy,,
+0x0e084df4,76,unread,not reached,,,
+0x0e069aac,70,noted,not reached,,,"out/analysis/button_path.md:110: **Speed Click (V for what it touches, U for what it does)"
+0x0e06d520,68,unread,not reached,,,
+0x0e06d3fc,46,unread,not reached,,,
+0x0e07e132,40,unread,not reached,,,
+0x0e074480,36,unread,not reached,,,
+0x0e07e116,28,unread,not reached,,,
+0x0e06edb4,26,unread,not reached,,,
+0x0e071144,16,unread,not reached,,,
+0x0e07d8ca,10,unread,not reached,,,
+0x0e082700,8,unread,not reached,sys_reboot,,
+0x0e0832ba,8,unread,not reached,,,
+0x0e070f28,6,unread,not reached,,,
+0x0e0726c4,6,unread,not reached,,,
+0x0e0832b6,4,unread,not reached,,,
+0x0e07e70e,2,unread,not reached,,,
+0x0e07e710,2,unread,not reached,,,
+0x0e083306,2,unread,not reached,,,
+0x0e083308,2,unread,not reached,,,
+0x0e067d88,50,noted,shared by 15,__udivmoddi4,,"plan/01-click-path.md:41: User report: with Speed Click off, clicks do not work; with it o"
+0x0e087b04,24,noted,shared by 4,,RADIO,out/analysis/abs_position.md:107: | 2 | **Hop counter** (`0x23009E90` against limit `0x230
+0x0e07d73e,14,unread,shared by 4,,,
+0x0e07d89a,14,unread,shared by 4,,,
+0x0e0832f8,14,unread,shared by 4,k_heap_free,,
+0x0e07da96,10,unread,shared by 4,,,
+0x0e07c7d8,8,noted,shared by 4,k_msgq_put,,plan/18-sensor-paced-handoff.md:85: k_msgq_put(0x2300A86C) via 0x0E07C7D8 with purge-and-r
+0x0e07c7cc,6,unread,shared by 4,z_impl_k_msgq_purge,,
+0x0e07d6e2,6,noted,shared by 4,,,"plan/01-click-path.md:41: User report: with Speed Click off, clicks do not work; with it o"
+0x0e07da58,6,unread,shared by 4,,,
+0x0e072608,122,unread,shared by 5,memcpy,,
+0x0e0886a8,112,noted,shared by 5,memcpy ptr_0e072608,,out/analysis/abs_position.md:70: fragmenter `0x0E0886A8` (5 data bytes per frame; status m
+0x0e06c2f8,70,noted,shared by 5,k_queue_append memcpy,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e07c688,12,noted,shared by 5,z_alloc_helper,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e06cc88,10,unread,shared by 5,,P53013000,
+0x0e084ea8,1850,noted,shared by 6,,,README_e2e_polling.md:5: (RAM `0x23000C58..0x23003820` is loaded from flash `0x0E086AB4`).
+0x0e06b964,74,noted,shared by 6,,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e06b810,20,unread,shared by 6,k_work_reschedule_for_queue,,
+0x0e07da5e,14,unread,shared by 6,,,
+0x0e06b688,52,unread,shared by 7,k_work_reschedule_for_queue,,
+0x0e07c650,46,unread,shared by 7,k_is_in_isr z_alloc_helper,,
+0x0e07c6a8,10,unread,shared by 7,,,
+0x0e06e448,6,noted,shared by 7,,,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e07d826,6,unread,shared by 8,,,
+0x0e06abbc,56,unread,thread:T_Keep_CPU_alive,k_sem_give k_sem_take,,
+0x0e06b104,794,unread,thread:T_LED_effect,nrf_gpio_pin_port_decode__ z_impl_k_sleep,,
+0x0e068070,156,unread,thread:T_LED_effect,,,
+0x0e06ae68,128,unread,thread:T_LED_effect,,,
+0x0e06afbc,112,unread,thread:T_LED_effect,,,
+0x0e06b5d8,56,unread,thread:T_LED_effect,,,
+0x0e06b0cc,38,unread,thread:T_LED_effect,,,
+0x0e06b098,34,unread,thread:T_LED_effect,,,
+0x0e06b5b4,32,unread,thread:T_LED_effect,z_impl_device_is_ready,,
+0x0e06b654,12,unread,thread:T_LED_effect,,,
+0x0e06af00,38,unread,thread:T_LED_effect + thread:main_thread,nrf_gpio_pin_port_decode__,,
+0x0e07d7ea,24,unread,thread:T_LED_effect + thread:main_thread,nrf_gpio_pin_port_decode__,,
+0x0e06ee3c,1952,noted,thread:T_Protocol_cmd,ptr_0e07c6e4,,"README_lod.md:26: | Protocol gate (stock) | group 1 cmd `0x08`, `0x0E06F2DA` | Accepts onl"
+0x0e06fc50,1088,noted,thread:T_Protocol_cmd,k_work_reschedule_for_queue memcpy,,README_ko1_flash.md:153: mouse `0x0E06FDA0`). The app core has no such handler; the reques
+0x0e06f810,500,unread,thread:T_Protocol_cmd,,,
+0x0e06f690,372,noted,thread:T_Protocol_cmd,memcpy,,out/analysis/settings_store.md:19: * the panel's button-binding write `0x0E06F710` reaches
+0x0e06fa38,318,unread,thread:T_Protocol_cmd,,,
+0x0e06d8c4,264,unread,thread:T_Protocol_cmd,memcpy nrf_mram_write,,
+0x0e06d7bc,256,unread,thread:T_Protocol_cmd,memset,,
+0x0e06d5f8,176,unread,thread:T_Protocol_cmd,memset,,
+0x0e0701f8,160,unread,thread:T_Protocol_cmd,k_sem_take memcpy send z_impl_k_mutex_lock z_impl_k_mutex_unlock,,
+0x0e06d6ac,104,unread,thread:T_Protocol_cmd,memcpy memset,,
+0x0e06da38,104,unread,thread:T_Protocol_cmd,,,
+0x0e06d718,90,unread,thread:T_Protocol_cmd,memcpy,,
+0x0e06d9d8,88,unread,thread:T_Protocol_cmd,nrf_mram_read,,
+0x0e06d148,68,unread,thread:T_Protocol_cmd,memcpy,,
+0x0e06d778,62,unread,thread:T_Protocol_cmd,,,
+0x0e06dad8,56,unread,thread:T_Protocol_cmd,,,
+0x0e06daa4,48,unread,thread:T_Protocol_cmd,,,
+0x0e06d3c8,46,unread,thread:T_Protocol_cmd,,,
+0x0e07cd4c,42,unread,thread:T_Protocol_cmd,,,
+0x0e07d8d4,28,unread,thread:T_Protocol_cmd,,,
+0x0e06e410,20,unread,thread:T_Protocol_cmd,k_work_reschedule_for_queue,,
+0x0e07c6e4,16,unread,thread:T_Protocol_cmd,,,
+0x0e06e608,664,noted,thread:T_Protocol_cmd + thread:T_battery_adc_thread,send,,README_performance_ce_hyper_modes_analysis.md:121: `+0x57` is also copied into a state rep
+0x0e06e288,42,unread,thread:T_Protocol_cmd + thread:T_system_mode,k_work_reschedule_for_queue,,
+0x0e06d1d0,236,unread,thread:T_Protocol_cmd + thread:main_thread,memcpy nrf_mram_write,,
+0x0e0711a4,112,noted,thread:T_Protocol_cmd + thread:main_thread,k_work_reschedule_for_queue,,"README_debounce.md:235: Sets call the firmware's own save scheduler `0x0E0711A4(8, 0)`."
+0x0e06b038,80,unread,thread:T_Protocol_cmd + thread:main_thread,,,
+0x0e06af38,60,unread,thread:T_Protocol_cmd + thread:main_thread,,,
+0x0e07da14,54,noted,thread:T_Protocol_cmd + thread:main_thread,,,out/analysis/settings_store.md:9: | CRC | CRC16-CCITT (`0x0E07DA14`) over the first `0xA2`
+0x0e06af88,46,unread,thread:T_Protocol_cmd + thread:main_thread,,,
+0x0e06e428,26,unread,thread:T_Protocol_cmd + thread:main_thread,,,
+0x0e070f58,16,noted,thread:T_Protocol_cmd + thread:main_thread,k_work_reschedule_for_queue,,"out/analysis/settings_store.md:10: | Save | `0x0E071008`: sets the length and CRC, writes "
+0x0e07c934,48,noted,thread:T_Protocol_cmd + thread:main_thread + thread:paw_main,,,"out/analysis/selection_logic.md:143: (`set_dpi 0x0E07C934` -> enqueues cmd 2), six config "
+0x0e07c8a4,42,noted,thread:T_Protocol_cmd + thread:main_thread + thread:paw_main,,,"plan/07-mouse-software-path.md:20: Angle snap, ripple and motion sync are each a 48-byte w"
+0x0e07c8d4,42,unread,thread:T_Protocol_cmd + thread:main_thread + thread:paw_main,,,
+0x0e07c970,86,noted,thread:T_Protocol_cmd + thread:paw_main,,,README_performance_ce_hyper_modes_analysis.md:75: 1. A handler calls `0x0E07C970` (ops+`0x
+0x0e087774,404,noted,thread:T_RF_RX_DECODE_Thread,k_sem_take memcpy z_impl_k_mutex_lock z_impl_k_mutex_unlock,,"out/analysis/eager_wake.md:72: Radio interrupt `0x230019D8` (flash `0x0E0C56F4`), state `["
+0x0e089484,110,unread,thread:T_RF_RX_DECODE_Thread,memcpy,,
+0x0e0876e8,68,unread,thread:T_RF_RX_DECODE_Thread,k_msgq_put z_impl_k_msgq_purge,,
+0x0e087734,50,noted,thread:T_RF_RX_DECODE_Thread,k_sem_give memcpy memset,,README_e2e_polling.md:72: 1000-tick cycle (RAM `0x230018F0`). The mouse's radio follows th
+0x0e0881f8,48,unread,thread:T_RF_RX_DECODE_Thread,,,
+0x0e0702c4,746,noted,thread:T_RF_test_Thread,k_queue_get memset,RADIO,"out/analysis/mouse_flow.md:68: | `Button liftoff Thread`, `RF_test_Thread` | `0x0E068A00`,"
+0x0e07194c,352,unread,thread:T_RF_test_Thread,endpoints_clear nrfx_gppi_channel_check nrfx_gppi_channel_endpoints_setup nrfx_gppi_channels_disable nrfx_gppi_channels_enable nrfx_timer_disable nrfx_timer_extended_compare nrfx_timer_us_to_ticks,EGU020 RADIO TIMER020,
+0x0e071488,274,unread,thread:T_RF_test_Thread,,RADIO,
+0x0e071848,104,unread,thread:T_RF_test_Thread,radio_channel_set,RADIO,
+0x0e071b28,98,unread,thread:T_RF_test_Thread,arm_irq_enable irq_connect nrfx_gppi_channel_alloc nrfx_timer_init,,
+0x0e071754,84,unread,thread:T_RF_test_Thread,radio_channel_set radio_ppi_config,RADIO,
+0x0e071428,80,unread,thread:T_RF_test_Thread,nrfx_timer_disable z_impl_k_timer_start,TIMER020,
+0x0e0715b4,76,unread,thread:T_RF_test_Thread,memset z_impl_sys_rand_get,RADIO,
+0x0e071adc,58,unread,thread:T_RF_test_Thread,endpoints_clear nrfx_gppi_channel_check nrfx_gppi_channels_disable nrfx_timer_disable z_impl_k_timer_stop,,
+0x0e07d8f2,50,unread,thread:T_RF_test_Thread,,,
+0x0e071334,48,noted,thread:T_RF_test_Thread,,RADIO,"out/analysis/link_telemetry.md:29: * **Absolute 0, stop / teardown only.** Mouse `0x0E0713"
+0x0e07e73e,28,unread,thread:T_RF_test_Thread,irq_connect z_isr_install,,
+0x0e0702b4,12,unread,thread:T_RF_test_Thread,,,
+0x0e07e712,2,unread,thread:T_RF_test_Thread,,,
+0x0e06c348,646,unread,thread:T_SPI_Prepare_Thread,memcpy memset,,
+0x0e06cf08,142,unread,thread:T_SPI_Prepare_Thread,memcpy,,
+0x0e06c6d8,124,unread,thread:T_SPI_Prepare_Thread,,,
+0x0e06c760,84,noted,thread:T_SPI_Prepare_Thread,k_queue_get,,README_performance_ce_hyper_modes_analysis.md:112: ### 4d. Action table (Hyper ids `0x6B/0
+0x0e06d0e4,84,unread,thread:T_SPI_Prepare_Thread,memcpy,,
+0x0e06cf9c,68,unread,thread:T_SPI_Prepare_Thread,memcpy,,
+0x0e06c6a0,46,unread,thread:T_SPI_Prepare_Thread,,,
+0x0e06d06c,14,unread,thread:T_SPI_Prepare_Thread,,,
+0x0e06b6c0,178,noted,thread:T_Sleep_Wakeup_check,sys_arch_reboot z_impl_k_sleep,P5f938000,out/analysis/eager_wake.md:176: **Code (V):** the only stock read of P0 bit 9 is `0x0E06B6
+0x0e069518,72,noted,thread:T_Sleep_Wakeup_check,nrf_gpio_pin_port_decode,,out/analysis/eager_wake.md:176: **Code (V):** the only stock read of P0 bit 9 is `0x0E06B6
+0x0e070ec0,16,unread,thread:T_Sleep_Wakeup_check,usbd_wakeup_request,,
+0x0e07d82c,14,noted,thread:T_Sleep_Wakeup_check + thread:T_battery_adc_thread,,,out/analysis/eager_wake.md:177: and when bit 9 is **low** sets the flag `0x230084B8` (atom
+0x0e07d6e8,26,unread,thread:T_Sleep_Wakeup_check + thread:main_thread,nrf_gpio_pin_port_decode,,
+0x0e06834c,538,noted,thread:T_battery_adc_thread,k_sem_take z_impl_k_sleep z_impl_k_timer_start z_impl_k_timer_stop,,"out/analysis/battery_path.md:10: | Battery thread | `0x0E06834C`, loop with `k_sleep(0x7A1"
+0x0e0681f8,178,noted,thread:T_battery_adc_thread,memmove,,out/analysis/battery_path.md:12: | Window | 16 raw samples at `0x23004348`; average = sum 
+0x0e0682c0,130,noted,thread:T_battery_adc_thread,,,out/analysis/battery_path.md:12: | Window | 16 raw samples at `0x23004348`; average = sum 
+0x0e0681a0,72,unread,thread:T_battery_adc_thread,adc_nrfx_channel_setup z_impl_device_is_ready,,
+0x0e06b9c0,30,unread,thread:T_battery_adc_thread,,,
+0x0e068144,10,noted,thread:T_battery_adc_thread,,P5f938000,"out/analysis/sensor_phase.md:15: | P1 `IN`, P6 `IN` | `0x0E06A9C4`, `0x0E068144` | Single "
+0x0e06818c,10,noted,thread:T_battery_adc_thread,adc_nrfx_read,,out/analysis/battery_path.md:11: | ADC read | `0x0E06818C` (driver call); completion callb
+0x0e081598,4,unread,thread:T_battery_adc_thread,k_sem_give,,
+0x0e087690,76,noted,thread:T_rf_voice_ctrl_cmd,z_impl_k_msgq_get,,plan/08-code-space-and-safety.md:24: An automatic scan of the mouse image (854 functions) 
+0x0e071ea4,454,noted,thread:T_system_mode,arm_irq_disable arm_irq_enable irq_connect,RADIO,out/analysis/mouse_flow.md:12: | 44 | RADIO `0x5302C000` | ? | connected at `0x0E071F58` (
+0x0e072150,248,noted,thread:T_system_mode,z_impl_k_thread_suspend,P53022000 RADIO TIMER020,"out/analysis/chain_sync_static.md:66: | `0x23001CC4` | slot-end interrupt, and `0x0E072150"
+0x0e06e2c4,240,noted,thread:T_system_mode,nvic_init_prios z_impl_k_msgq_get,,"plan/02-absolute-positions.md:18: * **Cable**: plugging in (`0x0E06E2C4`, transport -> 0) "
+0x0e0723c4,230,noted,thread:T_system_mode,z_impl_k_thread_resume,,plan/04-channel-health.md:10: * Stock: the hop list is **4 channels chosen from a 39-entry
+0x0e071c9c,126,noted,thread:T_system_mode,,,README_performance_ce_hyper_modes_analysis.md:121: `+0x57` is also copied into a state rep
+0x0e0720d0,106,noted,thread:T_system_mode,ptr_0e0720a8,P53022000 RADIO TIMER020,README_latency.md:23: | 5 | Air | Timer020 → DPPI → radio. Slot boundary (CC3) → RADIO STA
+0x0e0722d4,94,unread,thread:T_system_mode,memcpy memset,,
+0x0e071e44,88,noted,thread:T_system_mode,arm_irq_disable irq_connect,TIMER020,"out/analysis/chain_sync_static.md:60: TIMER020: PRESCALER 5 (1 us ticks), BITMODE 0 (16 bi"
+0x0e07226c,84,unread,thread:T_system_mode,z_impl_k_thread_create z_impl_k_thread_suspend,,
+0x0e0725c0,68,noted,thread:T_system_mode,,,"README_e2e_polling.md:30: 6. **TX queue 2** (RAM `0x23003458` push, `0x230034CC` pop; init"
+0x0e071dd0,50,unread,thread:T_system_mode,,P5300e000 P5302e000,
+0x0e071e0c,48,unread,thread:T_system_mode,,P5300e000 P5302e000,
+0x0e072688,32,unread,thread:T_system_mode,,,
+0x0e06b85c,26,unread,thread:T_system_mode,k_work_cancel_delayable,,
+0x0e07da7c,26,unread,thread:T_system_mode,,,
+0x0e072594,10,unread,thread:T_system_mode,,,
+0x0e0726ac,8,unread,thread:T_system_mode,,,
+0x0e073344,52,unread,thread:T_system_mode + thread:main_thread,memcpy memset,,
+0x0e086abc,360,noted,thread:button_liftoff,k_work_reschedule_for_queue,,README_debounce.md:180: * **Timer conversion:** all nine button-timer conversions (five in
+0x0e06a8a8,6,noted,thread:button_liftoff,,,"out/analysis/anti_slam.md:35: | 5 | thread ""Button liftoff"", **priority 5** (`k_thread_cre"
+0x0e06a86c,38,noted,thread:button_liftoff + thread:main_thread,,,"out/analysis/anti_slam.md:35: | 5 | thread ""Button liftoff"", **priority 5** (`k_thread_cre"
+0x0e06db14,1632,unread,thread:macro_main,send,,
+0x0e06d4ac,108,unread,thread:macro_main,memset,,
+0x0e06ea40,86,unread,thread:macro_main,,,
+0x0e06d5bc,48,unread,thread:macro_main,nrf_mram_read,,
+0x0e07d8ba,16,unread,thread:macro_main,,,
+0x0e069b04,556,noted,thread:main_thread,memset z_impl_k_thread_create,,"out/analysis/anti_slam.md:35: | 5 | thread ""Button liftoff"", **priority 5** (`k_thread_cre"
+0x0e072758,528,unread,thread:main_thread,,,
+0x0e06bb0c,306,unread,thread:main_thread,arm_irq_enable irq_connect nrf_gpio_pin_clock_set nrf_gpio_pin_set,,
+0x0e070808,280,noted,thread:main_thread,paw_register_cbs,,"README_lod.md:27: | Re-applied | boot `0x0E0708C2`, profile apply `0x0E06EB24`, sensor re-"
+0x0e06cddc,244,noted,thread:main_thread,k_sem_give k_sem_take z_impl_hwinfo_clear_reset_cause z_impl_hwinfo_get_reset_cause z_impl_k_sleep,P53013000 P5301e000,README_click.md:60: * **No run-time cost.** A boot hook (the one call of the firmware's se
+0x0e071220,240,noted,thread:main_thread,memcpy memset,,out/analysis/settings_store.md:11: | Boot load | `0x0E071220`: reads all 656 bytes from `0
+0x0e06d2cc,234,unread,thread:main_thread,memcpy memset,,
+0x0e069228,208,noted,thread:main_thread,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
+0x0e0699cc,188,noted,thread:main_thread,arm_irq_enable irq_connect,,out/analysis/eager_wake.md:279: entries. Stock code: `0x0E0699CC` sets 308's priority (`0x
+0x0e07df4a,166,unread,thread:main_thread,,,
+0x0e0693f4,164,unread,thread:main_thread,arm_irq_disable arm_irq_enable irq_connect nrfx_gpiote_out_task_address_get nrfx_gppi_channel_alloc nrfx_gppi_channel_endpoints_setup nrfx_gppi_channels_enable,P5f9b2000,
+0x0e06912c,156,noted,thread:main_thread,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
+0x0e06b4a8,146,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06c138,144,noted,thread:main_thread,arm_irq_disable arm_irq_enable irq_connect z_impl_k_timer_start,RDTIMER,"out/analysis/lean_lock.md:46: * Only four functions reference the timer (literal scan, no "
+0x0e06ebf0,140,unread,thread:main_thread,memset nrf_mram_read,,
+0x0e07ca74,124,noted,thread:main_thread,z_impl_k_thread_create,,out/analysis/mouse_flow.md:61: | **`PAW3950 Poll done Thread`** | `0x0E07C9D8` | **6** (re
+0x0e06a93c,106,unread,thread:main_thread,memcpy,,
+0x0e07d948,102,noted,thread:main_thread,,,"out/analysis/sensor_phase.md:16: | P2 `OUTSET`/`OUTCLR` | `0x0E0705E4`, `0x0E0707F4`, on p"
+0x0e07d790,90,unread,thread:main_thread,nrf_gpio_pin_clear nrf_gpio_pin_port_decode_,,
+0x0e068910,88,unread,thread:main_thread,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,
+0x0e06e598,86,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06996c,78,noted,thread:main_thread,,,"out/analysis/button_path.md:110: **Speed Click (V for what it touches, U for what it does)"
+0x0e0685c8,76,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e069798,74,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e06a8d8,74,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06cb74,74,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e069734,72,unread,thread:main_thread,,,
+0x0e06e518,70,unread,thread:main_thread,k_msgq_put,,
+0x0e06edd8,68,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e071d58,68,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06c270,66,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06acdc,64,noted,thread:main_thread,arm_irq_enable irq_connect nrfx_egu_init nrfx_egu_int_enable,,out/analysis/mouse_flow.md:10: | 37 | EGU020 `0x53025000` | 2 (dongle: 3) | `0x0E0781EC` s
+0x0e070ed8,64,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06ac04,62,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e06b7a4,62,unread,thread:main_thread,z_impl_k_thread_create z_impl_k_thread_suspend,,
+0x0e06cbd8,62,noted,thread:main_thread,ptr_0e081a28,P5300e000 P5301e000,out/analysis/lean_lock.md:239: * **Automatic xtal.** The start-up sequence's one call of t
+0x0e06e238,62,unread,thread:main_thread,z_impl_k_thread_create,,
+0x0e069328,60,unread,thread:main_thread,nrfx_gpiote_out_task_enable nrfx_gpiote_output_configure,,
+0x0e070944,58,noted,thread:main_thread,paw_register_cbs2,,out/analysis/mouse_flow.md:28: | motion callback | `0x0E0705F8` | pointers at `0x0E07080A`
+0x0e07cd7c,58,unread,thread:main_thread,,,
+0x0e0691e8,56,noted,thread:main_thread,,,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
+0x0e07de86,56,unread,thread:main_thread,,,
+0x0e068764,54,unread,thread:main_thread,nrf_gpio_pin_port_decode,,
+0x0e0690ec,54,noted,thread:main_thread,,,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
+0x0e071168,50,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e06b620,46,unread,thread:main_thread,,,
+0x0e06ba58,46,unread,thread:main_thread,nrf_gpio_pin_port_decode___,,
+0x0e06886c,44,unread,thread:main_thread,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,
+0x0e07dede,44,unread,thread:main_thread,,,
+0x0e06b828,42,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e06e3dc,42,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e0726d0,42,unread,thread:main_thread,__l_vfprintf memset,,
+0x0e0819fe,42,unread,thread:main_thread,,,
+0x0e0687cc,40,unread,thread:main_thread,,,
+0x0e06a83c,38,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e06ad90,38,unread,thread:main_thread,nrf_gpio_pin_port_decode_,,
+0x0e06adbc,38,unread,thread:main_thread,nrf_gpio_pin_port_decode_,,
+0x0e06ed84,38,unread,thread:main_thread,k_work_queue_init k_work_queue_start,,
+0x0e08330c,36,unread,thread:main_thread,,,
+0x0e0687a0,34,unread,thread:main_thread,,,
+0x0e06b570,34,unread,thread:main_thread,,,
+0x0e07e0d8,34,unread,thread:main_thread,,,
+0x0e081a28,34,unread,thread:main_thread,,,
+0x0e06cc64,32,unread,thread:main_thread,,P53013000,
+0x0e06e56c,32,unread,thread:main_thread,,,
+0x0e07debe,32,unread,thread:main_thread,,,
+0x0e078b30,28,noted,thread:main_thread,nrfx_flag32_alloc,,out/analysis/eager_wake.md:198: nrfx allocator `0x0E078B30(instance 0x23003B44 = {0x5F9340
+0x0e06ebc8,26,unread,thread:main_thread,nrf_mram_write,,
+0x0e07e0fa,26,unread,thread:main_thread,,,
+0x0e06ceec,24,unread,thread:main_thread,,,
+0x0e070f6c,22,unread,thread:main_thread,nrf_mram_read,,
+0x0e06b59c,20,unread,thread:main_thread,,,
+0x0e06cc9c,20,unread,thread:main_thread,,P53013000,
+0x0e07d702,20,unread,thread:main_thread,,,
+0x0e07d716,20,unread,thread:main_thread,,,
+0x0e07d8a8,18,unread,thread:main_thread,,,
+0x0e0709a0,16,unread,thread:main_thread,ptr_0e08330c,,
+0x0e0705e4,14,noted,thread:main_thread,,P5f938000,"out/analysis/sensor_phase.md:16: | P2 `OUTSET`/`OUTCLR` | `0x0E0705E4`, `0x0E0707F4`, on p"
+0x0e0707f4,14,noted,thread:main_thread,,P5f938000,"out/analysis/sensor_phase.md:16: | P2 `OUTSET`/`OUTCLR` | `0x0E0705E4`, `0x0E0707F4`, on p"
+0x0e0687fc,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06880c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06881c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06882c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06883c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06884c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06885c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e0688f0,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e068900,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e069788,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06a79c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06b800,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06e3cc,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06ed3c,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e071114,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e071124,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e071134,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e071158,8,unread,thread:main_thread,k_work_init_delayable,,
+0x0e06e2b8,6,unread,thread:main_thread,z_impl_k_msgq_purge,,
+0x0e07d92e,4,unread,thread:main_thread,,,
+0x0e08335c,1526,noted,thread:main_thread + thread:paw_main,,,out/analysis/selection_logic.md:26: | `startup` | `0x0E08335C-0x0E083952` | 169 | `0x03` (
+0x0e07cb1c,214,noted,thread:main_thread + thread:paw_main,z_impl_k_sleep,,"out/analysis/selection_logic.md:142: probe (`0x0E07CB1C`, which calls `startup`), set `sen"
+0x0e06be28,118,noted,thread:main_thread + thread:paw_main,nrf_gpio_pin_set,,"out/analysis/selection_logic.md:11: | `sensor_read_reg` | `0x0E06BE28` | `(r0 = reg, r1 = "
+0x0e06bdb8,94,noted,thread:main_thread + thread:paw_main,nrf_gpio_pin_set,,"out/analysis/selection_logic.md:10: | `sensor_write_reg` | `0x0E06BDB8` | `(r0 = reg, r1 ="
+0x0e06bd78,54,unread,thread:main_thread + thread:paw_main,k_sem_take,,
+0x0e07c814,42,unread,thread:main_thread + thread:paw_main,,,
+0x0e07c844,42,unread,thread:main_thread + thread:paw_main,,,
+0x0e07c874,42,noted,thread:main_thread + thread:paw_main,,,"plan/07-mouse-software-path.md:20: Angle snap, ripple and motion sync are each a 48-byte w"
+0x0e07c904,42,noted,thread:main_thread + thread:paw_main,,,"plan/07-mouse-software-path.md:20: Angle snap, ripple and motion sync are each a 48-byte w"
+0x0e083f4e,982,noted,thread:paw_main,,,"README_click.md:86: * **CE mode is removed.** Its sensor script (`0x0E083F4E..0x0E084324`,"
+0x0e08464c,812,noted,thread:paw_main,,,out/analysis/selection_logic.md:30: | `copy1` | `0x0E084324-0x0E08464C` | 84 | `0x03` (12k
+0x0e084978,812,noted,thread:paw_main,,,out/analysis/selection_logic.md:31: | `copy2` | `0x0E08464C-0x0E084978` | 84 | `0x03` (12k
+0x0e084324,808,noted,thread:paw_main,,,"README_click.md:86: * **CE mode is removed.** Its sensor script (`0x0E083F4E..0x0E084324`,"
+0x0e083952,766,noted,thread:paw_main,,,out/analysis/selection_logic.md:26: | `startup` | `0x0E08335C-0x0E083952` | 169 | `0x03` (
+0x0e083c50,766,noted,thread:paw_main,,,out/analysis/selection_logic.md:27: | `B`  | `0x0E083952-0x0E083C50` | 82  | `0x03` (12k) 
+0x0e07ce1c,94,noted,thread:paw_main,,,"README_e2e_polling.md:135: (`0x0E07CE1C`), which re-applies DPI, LOD, the other settings a"
+0x0e068b64,44,noted,thread:paw_poll_done,k_sem_give,,README_lod.md:74: | Lift flag | `0x0E068B64` → `Button liftoff Thread` | Swaps one button 
+0x0e068b9c,32,noted,thread:paw_poll_done,k_sem_give,,"out/analysis/anti_slam.md:32: | 3 | the callback, every path ends at `0x0E070662` | `[samp"
+0x0e088364,426,noted,thread:rf_rx_recv,arm_irq_enable memcpy,P53022000 RADIO TIMER020,README_e2e_polling.md:63: `0x230007A0..0x230026C0` loaded from `0x0E0C44AC`.
+0x0e08822c,260,noted,thread:rf_rx_recv,,,README_e2e_polling.md:33: entry per frame. Radio timer `0x53028000` period from RAM `0x230
+0x0e087c10,64,noted,thread:rf_rx_recv,,,"out/analysis/phase_alignment_sim.md:36: | ""The sawtooth ... RX about 34 us after the arriv"
+0x0e07da6c,16,unread,thread:rf_rx_recv,,,
+0x0e07fd3a,8,unread,thread:thread_unnamed,,,
+0x0e084de8,6,unread,thread:usbd,,,
+0x0e069de4,368,unread,through a pointer,,,
+0x0e081e70,318,unread,through a pointer,cache_data_flush_range nrfx_pwm_simple_playback nrfx_pwm_stop,,
+0x0e06ea9c,276,noted,through a pointer,memcpy,,"README_lod.md:27: | Re-applied | boot `0x0E0708C2`, profile apply `0x0E06EB24`, sensor re-"
+0x0e086d98,268,noted,through a pointer,ptr_0e06a8c0 ptr_0e06a8cc,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e070d90,264,unread,through a pointer,usbd_disable usbd_enable,,
+0x0e06e920,262,noted,through a pointer,ptr_0e07c6e4 ptr_0e08330a,,"README_e2e_polling.md:13: 1. **Polling re-apply** `0x0E06E920`: reads profile `+0x53`, the"
+0x0e0871a4,256,unread,through a pointer,,,
+0x0e082150,252,unread,through a pointer,pinctrl_apply_state,,
+0x0e087064,252,noted,through a pointer,click_edge ptr_0e06a89c,,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
+0x0e077144,236,unread,through a pointer,k_timer_init nrfs_clock_init,,
+0x0e086eb4,210,noted,through a pointer,click_edge,,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
+0x0e086f8c,210,noted,through a pointer,click_edge,,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
+0x0e06a604,206,noted,through a pointer,k_msgq_put send z_impl_k_msgq_purge,,out/analysis/button_path.md:36: Reported changes go to `0x230016AC` (binding dispatch) → `
+0x0e068bc4,204,noted,through a pointer,click_edge ptr_0e086d98,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
+0x0e068ca8,204,noted,through a pointer,click_edge ptr_0e086d98,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
+0x0e068e24,202,unread,through a pointer,click_edge ptr_0e086d98,,
+0x0e068f04,202,unread,through a pointer,click_edge ptr_0e086d98,,
+0x0e069874,196,unread,through a pointer,k_work_cancel_delayable nrf_gpio_pin_port_decode,,
+0x0e06b884,192,noted,through a pointer,ptr_0e07c6fc ptr_0e07c718 spi_abort,,out/analysis/lean_lock.md:240: at 30 ppm); the power-down path's one call of the HFXO rele
+0x0e0695d4,184,unread,through a pointer,,,
+0x0e06a6e0,180,noted,through a pointer,z_impl_k_timer_start z_impl_k_timer_stop,,plan/01-click-path.md:22: * the stock **speed click** (on in the user's config) and the st
+0x0e07c718,172,unread,through a pointer,,,
+0x0e06c5f4,164,unread,through a pointer,,,
+0x0e077f44,156,unread,through a pointer,arm_irq_enable irq_connect pinctrl_apply_state pm_device_driver_init,,
+0x0e081fcc,152,unread,through a pointer,nrfx_pwm_stop pinctrl_apply_state_isra_0,,
+0x0e06bcd4,150,unread,through a pointer,arm_irq_disable nrf_gpio_pin_clock_set nrf_gpio_pin_set,,
+0x0e06bffc,148,noted,through a pointer,,,out/analysis/battery_path.md:22: the dirty flag (the next 500-tick poll of `0x0E06BFFC` th
+0x0e071384,146,unread,through a pointer,,RADIO,
+0x0e0718c0,128,unread,through a pointer,radio_rx,,
+0x0e076dc4,124,noted,through a pointer,k_sem_take k_work_init k_work_init_delayable z_impl_k_sem_init,,"plan/11-power-and-clocks.md:13: * **Global HSFLL is driven once, to the lowest setting.** "
+0x0e06beb0,122,unread,through a pointer,memcpy memset nrf_gpio_pin_set,,
+0x0e07ddb8,122,unread,through a pointer,free_list_add memset,,
+0x0e0820b8,122,unread,through a pointer,,,
+0x0e0697ec,118,noted,through a pointer,arm_irq_disable,,out/analysis/eager_wake.md:279: entries. Stock code: `0x0E0699CC` sets 308's priority (`0x
+0x0e06ca70,118,unread,through a pointer,,,
+0x0e081844,118,unread,through a pointer,,,
+0x0e07363c,108,unread,through a pointer,SystemInit z_prep_c,,
+0x0e06c834,106,noted,through a pointer,ptr_0e07c6e4,,README_performance_ce_hyper_modes_analysis.md:112: ### 4d. Action table (Hyper ids `0x6B/0
+0x0e076f20,106,unread,through a pointer,ptr_0e081a28 ptr_0e081a4a,,
+0x0e068980,104,unread,through a pointer,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,
+0x0e0696b0,100,unread,through a pointer,nrfx_gpiote_out_task_address_get nrfx_gppi_channel_endpoints_clear nrfx_gppi_channel_free nrfx_gppi_channels_disable,,
+0x0e08941c,100,unread,through a pointer,memcpy,,
+0x0e07e040,98,unread,through a pointer,,,
+0x0e06ade8,90,unread,through a pointer,nrf_gpio_pin_port_decode_,,
+0x0e076ec4,88,unread,through a pointer,soc_lrcconf_poweron_release soc_lrcconf_poweron_request,P5301e000,
+0x0e0770e8,88,unread,through a pointer,,,
+0x0e06e454,86,unread,through a pointer,k_msgq_put,,
+0x0e070fa4,86,unread,through a pointer,,,
+0x0e071008,86,noted,through a pointer,,,"out/analysis/settings_store.md:10: | Save | `0x0E071008`: sets the length and CRC, writes "
+0x0e069568,84,unread,through a pointer,nrfx_gpiote_out_task_address_get nrfx_gppi_channel_endpoints_clear nrfx_gppi_channel_free nrfx_gppi_channels_disable,,
+0x0e071070,80,unread,through a pointer,memcpy,,
+0x0e06c1e0,78,noted,through a pointer,arm_irq_disable z_impl_k_timer_stop,RDTIMER,"out/analysis/chain_sync_static.md:167: (`0x0E06C1E0` -> WRSP), GET 0x96. Code 1084 bytes i"
+0x0e06cfe4,78,unread,through a pointer,,,
+0x0e06d568,78,unread,through a pointer,memset,,
+0x0e068fe4,76,noted,through a pointer,click_edge ptr_0e086d98,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e06903c,76,noted,through a pointer,click_edge ptr_0e086d98,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e069094,76,noted,through a pointer,click_edge ptr_0e086d98,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e0710c0,76,unread,through a pointer,,,
+0x0e084e44,74,unread,through a pointer,,,
+0x0e06e4c0,72,unread,through a pointer,k_msgq_put,,
+0x0e07dff8,72,unread,through a pointer,,,
+0x0e07724c,70,unread,through a pointer,z_impl_k_timer_start,,
+0x0e077070,68,unread,through a pointer,k_timer_init,,
+0x0e0694b4,66,unread,through a pointer,arm_irq_disable,P5f9b2000,
+0x0e076e58,66,unread,through a pointer,k_work_init,,
+0x0e0818ec,66,noted,through a pointer,,,"out/analysis/lean_lock.md:224: {frequency 0, accuracy 30 ppm, precision 0} at STATS + 128 "
+0x0e069374,64,unread,through a pointer,nrfx_gpiote_out_task_disable,,
+0x0e06c9a4,64,unread,through a pointer,,,
+0x0e0872dc,64,noted,through a pointer,click_edge,,out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr
+0x0e077298,62,unread,through a pointer,,,
+0x0e081770,60,unread,through a pointer,,,
+0x0e081808,60,unread,through a pointer,,,
+0x0e068d8c,58,noted,through a pointer,click_edge ptr_0e086d98,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
+0x0e068dd8,58,noted,through a pointer,click_edge ptr_0e086d98,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e071c10,58,unread,through a pointer,,,
+0x0e06c8a8,56,unread,through a pointer,,,
+0x0e06c928,56,unread,through a pointer,,,
+0x0e076d88,56,unread,through a pointer,,,
+0x0e0688a8,54,unread,through a pointer,nrfx_gpiote_input_configure nrfx_gpiote_trigger_enable,,
+0x0e077000,54,unread,through a pointer,soc_lrcconf_poweron_request,P5301e000,
+0x0e07e0a2,54,unread,through a pointer,sys_slist_find_and_remove,,
+0x0e068684,52,noted,through a pointer,k_work_reschedule_for_queue,,out/analysis/anti_slam.md:151: start `0x23000C60` hands left / right to the alternate star
+0x0e0686bc,52,noted,through a pointer,k_work_reschedule_for_queue,,out/analysis/anti_slam.md:151: start `0x23000C60` hands left / right to the alternate star
+0x0e0686f4,52,unread,through a pointer,k_work_reschedule_for_queue,,
+0x0e06872c,52,unread,through a pointer,k_work_reschedule_for_queue,,
+0x0e06ed4c,52,unread,through a pointer,k_work_reschedule_for_queue,,
+0x0e072700,52,unread,through a pointer,arch_cpu_idle printk z_impl_k_thread_abort,,
+0x0e076f98,52,unread,through a pointer,,,
+0x0e06c968,50,unread,through a pointer,,,
+0x0e06cc24,50,noted,through a pointer,ptr_0e081a4a,P5300e000 P5301e000,out/analysis/lean_lock.md:240: at 30 ppm); the power-down path's one call of the HFXO rele
+0x0e06d190,50,unread,through a pointer,k_sem_give z_impl_k_timer_start z_impl_k_timer_stop,,
+0x0e07e15a,50,unread,through a pointer,,,
+0x0e087644,50,unread,through a pointer,,,
+0x0e071c60,48,unread,through a pointer,,,
+0x0e0817ac,48,unread,through a pointer,,,
+0x0e071bac,46,unread,through a pointer,,,
+0x0e07703c,46,unread,through a pointer,soc_lrcconf_poweron_release,P5301e000,
+0x0e081a68,46,unread,through a pointer,,,
+0x0e068154,44,noted,through a pointer,k_sem_give,,out/analysis/battery_path.md:11: | ADC read | `0x0E06818C` (driver call); completion callb
+0x0e06cb24,44,unread,through a pointer,,,
+0x0e070b90,44,unread,through a pointer,,,
+0x0e070bc0,44,unread,through a pointer,,,
+0x0e076fd0,44,unread,through a pointer,,,
+0x0e0817dc,44,unread,through a pointer,,,
+0x0e06b9e4,42,unread,through a pointer,,,
+0x0e0740e0,42,unread,through a pointer,,P5301e000,
+0x0e07c7e4,42,unread,through a pointer,,,
+0x0e06c240,40,noted,through a pointer,,RDTIMER,"README_e2e_polling.md:14: * report timer period `0x0E06C240(period_us)`: 1000 (≤1 kHz), 50"
+0x0e070bf0,40,unread,through a pointer,,,
+0x0e0772e4,40,unread,through a pointer,,,
+0x0e07a690,40,unread,through a pointer,nrfs_backend_send,,
+0x0e081680,40,unread,through a pointer,,,
+0x0e0816cc,40,unread,through a pointer,,,
+0x0e0816f4,40,unread,through a pointer,,,
+0x0e08192e,40,unread,through a pointer,,,
+0x0e081956,40,unread,through a pointer,,,
+0x0e081a96,40,unread,through a pointer,,,
+0x0e081aee,40,unread,through a pointer,,,
+0x0e07df24,38,unread,through a pointer,memset,,
+0x0e081abe,38,unread,through a pointer,,,
+0x0e081b50,38,unread,through a pointer,z_impl_k_timer_stop,,
+0x0e081dc8,38,unread,through a pointer,nrf_gpio_pin_port_decode____,,
+0x0e082072,38,unread,through a pointer,,,
+0x0e06ac54,36,unread,through a pointer,k_sem_take z_impl_k_sem_reset,,
+0x0e07d802,36,unread,through a pointer,,,
+0x0e081620,36,unread,through a pointer,k_work_busy_get,,
+0x0e08165c,36,unread,through a pointer,k_work_cancel_delayable,,
+0x0e0816a8,36,unread,through a pointer,,,
+0x0e0740b4,34,noted,through a pointer,cache_data_disable cache_instr_disable soc_lrcconf_poweron_release,P53012000,plan/11-power-and-clocks.md:12: * **Idle is a bare WFI.** The idle thread (`0x0E072734`) l
+0x0e0770c0,34,unread,through a pointer,,,
+0x0e07d74c,34,noted,through a pointer,,,README_e2e_polling.md:17: * scan timer `0x0E07D74C(n)` → `0x0E069500`: period 500 / 200 / 
+0x0e0818ca,34,unread,through a pointer,,,
+0x0e0819dc,34,unread,through a pointer,z_impl_k_timer_start,,
+0x0e082098,32,unread,through a pointer,,,
+0x0e06ac88,30,unread,through a pointer,k_sem_give,,
+0x0e07c6b8,30,unread,through a pointer,k_work_queue_start,,
+0x0e07d9ae,30,unread,through a pointer,,,
+0x0e081752,30,unread,through a pointer,,,
+0x0e081a4a,30,unread,through a pointer,,,
+0x0e083330,30,unread,through a pointer,,,
+0x0e06acb4,28,unread,through a pointer,z_impl_k_sem_reset,,
+0x0e06cb54,28,unread,through a pointer,,,
+0x0e071bf0,28,unread,through a pointer,,,
+0x0e076ea0,28,unread,through a pointer,,,
+0x0e06811c,26,noted,through a pointer,,,"out/analysis/battery_path.md:17: | Change path | `0x0E068462..0x0E0684C2`: publish, then `"
+0x0e070f34,26,unread,through a pointer,,,
+0x0e07254c,26,noted,through a pointer,,,README_e2e_polling.md:18: * radio: `0x0E07254C(code)` stores the code for the radio core s
+0x0e07d9ee,26,unread,through a pointer,,,
+0x0e07df0a,26,unread,through a pointer,,,
+0x0e081732,26,unread,through a pointer,,,
+0x0e081994,26,unread,through a pointer,,,
+0x0e081b2c,26,unread,through a pointer,,,
+0x0e087ae0,26,unread,through a pointer,,,
+0x0e071368,24,unread,through a pointer,,,
+0x0e070f88,22,noted,through a pointer,nrf_mram_write,,README_click.md:63: * **Writes** go through the firmware's own storage driver (`0x0E070F88
+0x0e071db0,22,unread,through a pointer,z_impl_k_sem_reset z_impl_k_thread_suspend,,
+0x0e07c6fc,22,unread,through a pointer,,,
+0x0e08171c,22,unread,through a pointer,,,
+0x0e08197e,22,unread,through a pointer,,,
+0x0e0819c6,22,unread,through a pointer,,,
+0x0e081b16,22,unread,through a pointer,,,
+0x0e069500,20,noted,through a pointer,,P5f9b2000,README_e2e_polling.md:17: * scan timer `0x0E07D74C(n)` → `0x0E069500`: period 500 / 200 / 
+0x0e0725a4,20,unread,through a pointer,,,
+0x0e07d72a,20,unread,through a pointer,,,
+0x0e068628,18,unread,through a pointer,z_impl_k_thread_suspend,,
+0x0e06b554,18,unread,through a pointer,z_impl_k_thread_suspend,,
+0x0e07d9cc,18,unread,through a pointer,,,
+0x0e06ba20,16,unread,through a pointer,,,
+0x0e07d9de,16,unread,through a pointer,,,
+0x0e08164e,14,unread,through a pointer,k_sem_give,,
+0x0e0819ae,14,unread,through a pointer,,,
+0x0e082064,14,unread,through a pointer,,,
+0x0e087ab8,14,unread,through a pointer,,,
+0x0e087acc,14,unread,through a pointer,,,
+0x0e071be0,12,unread,through a pointer,k_sem_give,,
+0x0e07da4c,12,unread,through a pointer,,,
+0x0e081e64,12,unread,through a pointer,,,
+0x0e06cdcc,10,unread,through a pointer,k_sem_take,,
+0x0e079cfc,10,noted,through a pointer,irq_handler_constprop_0,,out/analysis/mouse_flow.md:11: | 40 | Timer020 `0x53028000` (radio slot timer) | 0 | `0x0E
+0x0e07d890,10,unread,through a pointer,,,
+0x0e081644,10,unread,through a pointer,,,
+0x0e0818c0,10,unread,through a pointer,,,
+0x0e0819bc,10,unread,through a pointer,,,
+0x0e081ae4,10,unread,through a pointer,,,
+0x0e081b46,10,unread,through a pointer,,,
+0x0e06ad4c,8,unread,through a pointer,,EGU020,
+0x0e06ad58,8,unread,through a pointer,,EGU020,
+0x0e06ad64,8,unread,through a pointer,,EGU020,
+0x0e06ee30,8,unread,through a pointer,memcpy,,
+0x0e07e190,8,unread,through a pointer,icmsg_close,,
+0x0e07e1b0,8,unread,through a pointer,icmsg_send,,
+0x0e07e720,8,unread,through a pointer,z_arm_fatal_error,,
+0x0e07e736,8,noted,through a pointer,z_arm_fatal_error,,out/analysis/chain_sync_static.md:56: software-ISR-table entry 41 (`0x0E08A6A0 + 8 * 41`) 
+0x0e0832ae,8,unread,through a pointer,,,
+0x0e06a8b4,6,noted,through a pointer,,,out/analysis/button_path.md:27: | release defer | `AA96[2]` | `0x0E06A8B4` | `+8` | the sa
+0x0e06a8c0,6,noted,through a pointer,,,out/analysis/button_path.md:28: | press lockout | `AA96[3]` | `0x0E06A8C0` | `+9` | after 
+0x0e06a8cc,6,noted,through a pointer,,,out/analysis/button_path.md:29: | release lockout | `AA96[4]` | `0x0E06A8CC` | `+0xA` | th
+0x0e06ad28,6,unread,through a pointer,nrfx_egu_uninit,,
+0x0e06af2c,6,unread,through a pointer,,,
+0x0e06b7f4,6,unread,through a pointer,z_impl_k_thread_resume,,
+0x0e0726b8,6,unread,through a pointer,,,
+0x0e07e6ea,6,unread,through a pointer,,,
+0x0e08174c,6,unread,through a pointer,,,
+0x0e0818ba,6,unread,through a pointer,,,
+0x0e081d36,6,unread,through a pointer,,,
+0x0e07da0c,4,unread,through a pointer,,,
+0x0e07da10,4,unread,through a pointer,,,
+0x0e07de32,4,unread,through a pointer,,,
+0x0e07e18c,4,unread,through a pointer,,,
+0x0e081d32,4,unread,through a pointer,,,
+0x0e081d74,4,unread,through a pointer,,,
+0x0e081d9a,4,unread,through a pointer,,,
+0x0e081d9e,4,unread,through a pointer,,,
+0x0e07d8f0,2,unread,through a pointer,,,
+0x0e07da08,2,unread,through a pointer,,,
+0x0e07da0a,2,unread,through a pointer,,,
+0x0e07da4a,2,unread,through a pointer,,,
+0x0e081e62,2,unread,through a pointer,,,
+0x0e0822a0,2,noted,through a pointer,,,"out/analysis/eager_wake.md:329: * **V:** the stock software ISR table (`0x0E08A6A0`, copie"
+0x0e08330a,2,unread,through a pointer,,,

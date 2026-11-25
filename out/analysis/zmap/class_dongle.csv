@@ -936,7 +936,6 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e0c632c,0,data,,,,,out/analysis/usb_submit_phase_background.md:458: 23001f4c  bl       #0x23002610           
 0x0e0c6334,0,data,,,,,
 0x0e0c633c,0,data,,,,,
-0x0e0c6344,0,data,,,,,out/analysis/usb_submit_phase_background.md:446: 23001f30  bl       #0x23002628           
 0x0e0c634c,0,data,,,,,out/analysis/usb_submit_phase_background.md:330: 23001e34  bl       #0x23002630           
 0x0e0c6354,0,data,,,,,
 0x0e0c635c,0,data,,,,,

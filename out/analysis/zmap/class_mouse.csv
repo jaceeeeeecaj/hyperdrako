@@ -1279,11 +1279,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e0887b0,524,in_c,slot_boundary,isr:slot_end isr:slot_timer_isr,TIMER020,slot_end,README_lod.md:75: | Wireless | RAM `0x230028BC` / `0x23002954` | Motion is kept and retrie
 0x0e088a20,284,in_c,frame_build,isr:slot_end isr:slot_timer_isr,,slot_start_tx,"README_e2e_polling.md:32: 7. **Radio slot** (RAM `0x23002950` state machine, frame build R"
 0x0e088b60,12,noted,,isr:slot_end isr:slot_timer_isr,,f23003000 f23003004 f2300300e slot_start_tx,"out/analysis/hop_static.md:107: * a **keep-alive** `0xA8` (`0x23002D04`, sent from `0x2300"
-0x0e088b6c,718,in_c,slot_start,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,slot_end,README_latency.md:22: | 4 | **Wait for the radio** | Frames are built only at the slot-end
-0x0e088e5c,4,unread,,,,,
-0x0e088e60,10,unread,,,,,
-0x0e088e6a,482,noted,,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,,"out/analysis/hop_static.md:107: * a **keep-alive** `0xA8` (`0x23002D04`, sent from `0x2300"
-0x0e08905e,44,unread,,,,,
+0x0e088b6c,1258,in_c,slot_start,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,slot_end,README_latency.md:22: | 4 | **Wait for the radio** | Frames are built only at the slot-end
 0x0e08908c,226,in_c,slot_timer,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,slot_timer_isr,"out/analysis/abs_position.md:125: * The radio timer ISR (`0x23003231`, flash `0x0E08908C`)"
 0x0e0891a0,218,noted,,isr:irq434,P53022000 RADIO TIMER020,f23001208 f230014c8,out/analysis/abs_position.md:130: * **H:** the correction happens where a received frame i
 0x0e0892b4,112,in_c,q_put,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,send,"README_e2e_polling.md:30: 6. **TX queue 2** (RAM `0x23003458` push, `0x230034CC` pop; init"
