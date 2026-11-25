@@ -18,6 +18,8 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int16_t 
 #define R16(a) (*(volatile u16 *)(uintptr_t)(a))
 #define R8(a)  (*(volatile u8 *)(uintptr_t)(a))
 #ifdef SRC_TREE                                            /* plan/26: built with the stock sources: a function by its symbol, wherever the linker puts it */
+extern char r_data[], r_bss[], r_noinit[];                /* where the linker put stock's RAM */
+#define RAMA(s, o) ((u32)(uintptr_t)(r_##s + (o)))
 #define EXT(a, t) ({ extern void S_##a(void); (t)S_##a; })
 #else
 #define EXT(a, t) ((t)(uintptr_t)((a) | 1u))               /* a stock function, by address */

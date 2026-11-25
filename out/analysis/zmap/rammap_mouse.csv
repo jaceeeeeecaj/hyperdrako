@@ -745,4 +745,8 @@ first,end,bytes,section,kind,owner
 0x2301b704,0x2301c304,3072,noinit,Zephyr / nrfx,through 0x23005b9c: usbd_event_carrier; usbd_thread
 0x2301c304,0x2301c384,128,noinit,Zephyr / nrfx,through 0x23005b30: init_mem_slab_obj_core_list; msg_work_handler; usbd_msg_pub
 0x2301c384,0x2301e784,9216,noinit,Zephyr / nrfx,constant 0xe085e74: dmm_init
-0x2301e784,0x2301e788,4,noinit,Zephyr / nrfx,constant 0xe085f18 held by 0xe085f10
+0x2301e784,0x23020b84,9216,noinit,Zephyr / nrfx,constant 0xe085f18 held by 0xe085f10
+0x23020b84,0x23022f84,9216,noinit,Zephyr / nrfx,constant 0xe085f44 held by 0xe085f3c
+0x23022f84,0x23023884,2304,noinit,Zephyr / nrfx,"buffer of the .data object at 0x23005d60 (list head (points to itself), part of the .data object behind 0x23005d40: udc_ep_buf_alloc)"
+0x23023884,0x230239a4,288,noinit,Zephyr / nrfx,through 0x23005b74: ipc_sysctrl_ept_bound; nrfs_backend_send_ex; nrfs_backend_send_work; statics_init
+0x230239a4,0x230239a8,4,noinit,Zephyr / nrfx,through 0x23005b74: ipc_sysctrl_ept_bound; nrfs_backend_send_ex; nrfs_backend_send_work; statics_init

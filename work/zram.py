@@ -29,7 +29,7 @@ lit = set()
 for a in [*range(*RO, 4), *range(*DF, 4)]:
     v = W(a)
     if 0x23000800 <= v < top and not v & 3 and cls[fn(a)]["class"] in ("data", "position", "unread", "noted", "named"): ptr[v].add(a)
-END = max([v for v in loads if 0x23000000 <= v < 0x23020000 and not v & 3] + [v for v in ptr if v < 0x23020000])
+END = max([v for v in loads if 0x23000000 <= v < 0x23024000 and not v & 3] + [v for v in ptr if v < 0x23024000])
 rows = []
 add = lambda lo, hi, kind, own: rows.append((lo, hi, kind, own))
 th = [r for r in csv.DictReader(open(f"{Z}/threads_{dev}.csv")) if int(r["stack_size"], 0)]

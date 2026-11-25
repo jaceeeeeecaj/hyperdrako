@@ -13,6 +13,8 @@ DATA = {"mouse": (0x0E08967C, 0x2648), "dongle": (0x0E0C63FC, 0x1BF8)}        # 
 VECT = {"mouse": 16 + 471, "dongle": 16 + 471}
 COND = "eq|ne|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|cs|cc"
 INS = {}
+RAMS = {"mouse": dict(data=(0x23003820, 0x23005E68), bss=(0x23005E70, 0x2300BD30), noinit=(0x2300BD31, 0x23024000)), "dongle": dict(data=(0x230026E0, 0x230042D8), bss=(0x230042E0, 0x23008438), noinit=(0x23008439, 0x23020000))}
+MPU = {"mouse": (0x0E085E4C, 0x23000C60), "dongle": (0x0E0C3BDC, 0x230007A0)}      # the MPU's RAM-code region: the word with its size, its start
 
 
 class Split:
@@ -246,14 +248,19 @@ def names(s):
     return n
 
 
-def emit(s, us, pad=0, order=None, drop=(), objs=None):
+def ramexpr(dev, v):
+    for name, (lo, hi) in RAMS[dev].items():
+        if lo <= v <= hi: return name, v - (lo & ~1)
+
+
+def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0):
     """(assembly, linker script): every unit its own section"""
     nm = names(s); lab = {}
     ulo = [u[0] for u in us]
     def unit_of(a): k = bisect.bisect_right(ulo_s, a) - 1; return us_s[k]
     us_s = sorted(us); ulo_s = [u[0] for u in us_s]
     ro, dlo = s.rodata(), s.dfl; rlma = s.rfl; after = s.rfl + s.rhi - s.rlo
-    data_units = [("rodata", ro, rlma), ("databss", after, s.end)]       # constants; what lies behind the RAM code's load image (.data's image and the rest)
+    data_units = [("rodata", ro, rlma), ("databss", after, s.dfl + s.dn), ("tail", s.dfl + s.dn, s.end)]       # constants; what lies behind the RAM code's load image (.data's image and the rest)
     stat = collections.Counter(); targets = set()
     def sym(v, odd):
         """the symbolic form of address v (code: |1 handled by the caller), or None"""
@@ -269,7 +276,11 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None):
     def word(a, v):
         """a pointer-sized word at a"""
         if s.base <= v < s.end and v < s.base + 4 * VECT[s.dev]: return None
-        if v == s.rhi: return None                          # (the end of the RAM code = the start of .data: RAM addresses stay)
+        if a == MPU[s.dev][0]: stat["MPU size"] += 1; return f".word r_data - {MPU[s.dev][1]:#x}"
+        for name, (lo, hi) in RAMS[s.dev].items():          # RAM objects: the section's place + the offset (the order inside a section stays)
+            if lo <= v <= hi:
+                if v == hi and name != "noinit": RELOCATED.add(a); return f".word r_{name}_end"
+                b = lo & ~1; stat[f"RAM {name}"] += 1; RELOCATED.add(a); return f".word r_{name} + {v - b}"
         if v & 1 and s.incode(v & ~1):
             y = sym(v & ~1, True)
             if y: stat["code pointers"] += 1; RELOCATED.add(a); return f".word {y} + 1"
@@ -316,7 +327,7 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None):
         dbody[name] = L
     vec = []
     for k in range(VECT[s.dev]):
-        v = s.w(s.base + 4 * k); w = word(s.base + 4 * k, v) if k else None; vec.append((s.base + 4 * k, w or f".word {v:#x}", ""))
+        v = s.w(s.base + 4 * k); w = word(s.base + 4 * k, v); vec.append((s.base + 4 * k, w or f".word {v:#x}", ""))
     out = ["\t.syntax unified", "\t.thumb", "\t.cpu cortex-m33", "\t.fpu fpv5-sp-d16", ""]
     def section(n, L, al, align, addrs):
         out.append(f'\t.section {n},"{al}",%progbits\n\t.balign {align}')
@@ -339,28 +350,43 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None):
         us = list(us); fu = [u for u in us if u[0] < 0x20000000]; ru = [u for u in us if u[0] >= 0x20000000 and u[0] != s.rlo]; first = [u for u in us if u[0] == s.rlo]
         r = random.Random(order); r.shuffle(fu); r.shuffle(ru); ru.sort(key=lambda u: u[0] % 4); us = fu + first + ru      # (RAM code: the 4-aligned first, so nothing grows)
     fl = [u for u in us if u[0] < 0x20000000]; rm = [u for u in us if u[0] >= 0x20000000]
+    if objs: objs = dict(objs, flash=[*objs["flash"], ".rodata .rodata.*"])
     k1, k2 = ("", "") if objs else ("KEEP(", ")")          # (with C: what nothing refers to any more goes)
     al = lambda lo: ". = ALIGN(4); " if lo % 4 == 0 else ""
-    ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : SUBALIGN(2) { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) SUBALIGN(2) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); }" + (f"\n  ASSERT(SIZEOF(.ramcode) <= {s.rhi - s.rlo}, \"the RAM code does not fit\")\n  .pad : {{ }}" if objs else ""),
-          "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }", "}"]
+    rd = RAMS[s.dev]; D = f"{ramdelta:#x}"
+    D = f"({D} + __ramcode_end - {s.rhi:#x})"      # the RAM code grew: everything behind it moves by a multiple of 64 (the stacks' alignment)
+    S_ = s.rhi - s.rlo
+    sz = {n: hi - (lo & ~1) for n, (lo, hi) in rd.items()}
+    ramsyms = [f"  r_data = {rd['data'][0]:#x} + {D}; r_data_end = r_data + {sz['data']:#x} + SIZEOF(.cdata);", f"  r_bss = {rd['bss'][0]:#x} + {D} + ((SIZEOF(.cdata) + 63) & ~63); r_bss_end = r_bss + {sz['bss']:#x} + SIZEOF(.cbss);",
+               f"  r_noinit = {rd['noinit'][0] & ~1:#x} + {D} + ((SIZEOF(.cdata) + 63) & ~63) + ((SIZEOF(.cbss) + 63) & ~63);"]
+    ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : SUBALIGN(2) { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*a.o(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) SUBALIGN(2) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); __ramcode_used = .; . = (. > {S_}) ? {S_} + ((. - {S_} + 63) & ~63) : {S_}; ".replace("{S_}", str(S_)) + "__ramcode_end = .; }", *ramsyms,
+          "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }",
+          f"  .cdata (r_data + {sz['data']:#x}) : AT(LOADADDR(.databss) + SIZEOF(.databss)) {{ *(.data .data.*) . = ALIGN(8); }}", f"  .tail (LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) : AT(LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) {{ KEEP(*(.tail)) }}",
+          f"  .cbss (r_bss + {sz['bss']:#x}) (NOLOAD) : {{ *(.bss .bss.*) . = ALIGN(8); }}", "}"]
     return "\n".join(out) + "\n", "\n".join(ld) + "\n", stat, miss, log
 
 
 SDK = "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
 
 
-def c_replacements(dev, only=None):
+def c_replacements(dev, only=None, extra=()):
     """The motion path's C (fw/motion): {"objs": [object], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}"""
     import cbuild
     src = os.path.join(ROOT, "fw", "motion", f"{dev}_motion.c")
-    o = cbuild.compile_gcc([src], defines=["MOTION_IMAGE=1", "SRC_TREE=1"], incs=[os.path.dirname(src)])
+    import tempfile
+    t = tempfile.mkdtemp(prefix="relink_c_"); text = open(src).read(); p = os.path.join(t, os.path.basename(src))      # RAM addresses become symbol + offset: they follow the RAM's layout
+    def ram(m):
+        r = ramexpr(dev, int(m[1], 16)); return f"RAMA({r[0]}, {r[1]})" if r else m[0]
+    if text.count("0x23"): text = "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
+    open(p, "w").write(text)
+    o = cbuild.compile_gcc([p, *extra], defines=["MOTION_IMAGE=1", "SRC_TREE=1"], incs=[os.path.dirname(src)])
     byname = {f.name: f.addr for f in sd.FNS[dev]}
     fl = lambda n: n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or byname.get(n, 0x23000000) < 0x20000000
-    sec = [x for x in cbuild.sections(o[0]) if x.startswith(".text.")]
+    sec = [x for k in o for x in cbuild.sections(k) if x.startswith(".text.")]
     return dict(objs=o, names=byname, sections=dict(flash=[x for x in sec if fl(x[6:])], ram=[x for x in sec if not fl(x[6:])]))
 
 
-def build(s, pad=0, order=None, c=None):
+def build(s, pad=0, order=None, c=None, ramdelta=0):
     import tempfile
     us = units(s); t = tempfile.mkdtemp(prefix="relink_"); objs, drop = [f"{t}/a.o"], set()
     if c:
@@ -370,7 +396,7 @@ def build(s, pad=0, order=None, c=None):
             inner = [x for x in s.starts if lo[a][0] < x < lo[a][1]]
             assert not inner, f"{n}: other functions in its unit: {[hex(x) for x in inner]}"
             drop.add(a)
-    asm, ld, stat, miss, log = emit(s, us, pad, order, drop, c and c["sections"])
+    asm, ld, stat, miss, log = emit(s, us, pad, order, drop, c and c["sections"], ramdelta)
     if c:
         for n, a in c["names"].items(): asm = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", n, asm)
     open(f"{t}/a.s", "w").write(asm); open(f"{t}/l.ld", "w").write(ld)
@@ -383,15 +409,15 @@ def build(s, pad=0, order=None, c=None):
         red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()]
         for k, o in enumerate(c["objs"]):
             run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
-    run(SDK + "ld", "-T", f"{t}/l.ld", *(["--gc-sections", "-e", "0"] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
-    run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", f"{t}/a.elf", f"{t}/a.bin")
+    run(SDK + "ld", "-T", f"{t}/l.ld", *(["--gc-sections", "-e", "0", *[f"--undefined={k}" for k in c.get("keep", ())]] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
+    run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", "-j", ".cdata", "-j", ".tail", f"{t}/a.elf", f"{t}/a.bin")
     return open(f"{t}/a.bin", "rb").read(), us, stat, miss, log, t
 
 
 class Moved:
     """A built (moved) image with the map stock address -> its address; what chain.Dev takes as an image."""
-    def __init__(self, dev, pad=0, order=None, c=None):
-        s = Split(dev).run(); b, us, *_, t = build(s, pad, order, c); self.t = t; self.c = c; self.s, self.dev = s, dev
+    def __init__(self, dev, pad=0, order=None, c=None, ramdelta=0):
+        s = Split(dev).run(); b, us, *_, t = build(s, pad, order, c, ramdelta); self.t = t; self.c = c; self.ramdelta = ramdelta; self.s, self.dev = s, dev
         r = subprocess.run([SDK + "nm", f"{t}/a.elf"], capture_output=True, text=True).stdout
         self.u = {int(m[2], 16): int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w U_([0-9a-f]{8})$", r, re.M)}
         self.sym = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (d_\w+|__ramcode_lma)$", r, re.M)}
@@ -409,7 +435,7 @@ class Moved:
         if a >= 0x20000000 or a < self.s.rodata():
             if a in self.cf: return self.cf[a]
             lo = self.ulo[bisect.bisect_right(self.ulo, a) - 1]; return self.u[lo] + a - lo
-        return self.sym["d_rodata"] + a - self.s.rodata() if a < self.s.rfl else self.sym["d_databss"] + a - (self.s.rfl + self.s.rhi - self.s.rlo)
+        return self.sym["d_rodata"] + a - self.s.rodata() if a < self.s.rfl else self.sym["d_databss"] + a - (self.s.rfl + self.s.rhi - self.s.rlo) if a < self.s.dfl + self.s.dn else self.sym["d_tail"] + a - (self.s.dfl + self.s.dn)
 
 
 def audit(s):

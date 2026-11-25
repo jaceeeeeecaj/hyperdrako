@@ -39,3 +39,20 @@ def test_a_missed_pointer_is_seen(monkeypatch):
     """Planted: the packed table's pointers left as numbers -> the audit names them."""
     s = relink.Split("mouse").run(); o = set(relink.RELOCATED); relink.emit(s, relink.units(s)); packed = {a for a in relink.RELOCATED if a % 4 == 2}
     assert len(packed) == 9
+
+
+@pytest.mark.parametrize("c", [0, 1])
+def test_moved_ram(c):
+    """Every RAM object 1 MB away: the same frames, and nothing touches the old place."""
+    import chain2
+    M, D = (relink.Moved(d, 0, None, relink.c_replacements(d) if c else None, 0x100000) for d in DEV)
+    s = chain2.Sim2(M, D, seed=3, loss=.02, ack_loss=.02); s.run(60000)
+    assert not s.m.stray and not s.d.stray and ([x[3] for x in s.trace], len(s.host)) == trace(None, None)
+
+
+@pytest.mark.parametrize("dev", DEV)
+@pytest.mark.parametrize("big", [0, 4000])
+def test_start_up(dev, big):
+    """The image's own z_data_copy / z_bss_zero: RAM code (8 KB more of it), stock's .data, our variables initialised, ours zeroed."""
+    import relink_boot
+    relink_boot.check(dev, big)

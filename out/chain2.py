@@ -158,12 +158,28 @@ class Radio:
 def d_stat(d): return d.sim.stat
 
 
+class MovedRam:
+    """The emulator as the harness sees it when an image's RAM is somewhere else (work/relink.py, ramdelta): stock's addresses in the moved range go to the new place."""
+    def __init__(self, uc, lo, hi, d): self._uc, self._r = uc, (lo, hi, d)
+    def _t(self, a): lo, hi, d = self._r; return a + d if lo <= a < hi else a
+    def mem_read(self, a, n): return self._uc.mem_read(self._t(a), n)
+    def mem_write(self, a, b): return self._uc.mem_write(self._t(a), b)
+    def __getattr__(self, k): return getattr(self._uc, k)
+
+
 class Cpu(chain.Dev):
     """One device: its core (jobs, levels, local time) and its peripherals."""
     def __init__(self, dev, sim, image=None):
         super().__init__(dev, sim, image)
         self.image = image
         self.A = getattr(image, "A", lambda a: a)           # (a moved image, work/relink.py: where a stock address is now)
+        self.R, self.stray = (lambda v: v), []
+        if getattr(image, "ramdelta", 0):                   # the image's RAM is elsewhere: what still goes to the old place is a missed address
+            from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+            lo, hi = image.s.rhi, 0x23024000 if dev == "mouse" else 0x23020000; D = image.ramdelta
+            self.uc.mem_map(0x23000000 + D, 0x40000); raw = self.uc
+            raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _: self.timed and self.stray.append((hex(self.reg("pc")), hex(a))), begin=lo, end=hi - 1)
+            self.uc = MovedRam(raw, lo, hi, D); self.R = lambda v: v + D if lo <= v < hi else v
         self.unicorn_fix()
         self.t, self.timed, self.jobs, self.runq, self.pend, self.limit = 0.0, False, [], [], {}, 0.0
         self.timers, self.radio, self.lines, self.sub, self.out, self.edge = {}, None, [], [], None, set()
@@ -364,7 +380,13 @@ class Sim2:
         base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
         for a, b in ((base.m, m), (base.d, d)):
-            b.uc.mem_write(0x23000000, bytes(a.uc.mem_read(0x23000000, 0x40000)))
+            ram = bytearray(a.uc.mem_read(0x23000000, 0x40000))
+            if b.R(0x23010000) != 0x23010000:
+                for k in range(0, len(ram), 4):             # pointers to RAM in the start state
+                    v = struct.unpack_from("<I", ram, k)[0]
+                    if b.R(v) != v: struct.pack_into("<I", ram, k, b.R(v))
+                lo, hi, D = b.uc._r; b.uc._uc.mem_write(0x23000000, bytes(ram)); b.uc._uc.mem_write(lo + D, bytes(ram[lo - 0x23000000:hi - 0x23000000]))
+            else: b.uc.mem_write(0x23000000, bytes(ram))
             for p in (TMR, RAD, RDT, SOFT, SPI, DPPI): b.uc.mem_write(p, bytes(a.uc.mem_read(p, 0x1000)))
             if hasattr(b.image, "A"): b.uc.mem_write(b.ram, b.image.get(b.ram, b.image.s.rhi - b.image.s.rlo))
             b.unicorn_fix()
@@ -384,11 +406,11 @@ class Sim2:
         m.w32(TMR + 0x300, 0x480000)
         # mouse: driver up, read path
         m.w(0x2300BD2D, b"\1"); m.w(0x2300A8F4, bytes(4)); m.w(0x2300BD2C, b"\0"); m.w(0x2300BD22, b"\xB7\0"); m.w(0x2300AE8A, b"\1\0"); m.w32(0x23009D28, m.A(0x0E086454)); m.w32(0x2300A868, m.A(0x0E0705F8) | 1)
-        m.w(0x2300AAC6, bytes([6, 0, 1])); m.w32(0x230084CC, 1); m.w32(0x230084C4, sd.OUTB); m.w32(0x230084C8, sd.OUTB + 0x40); m.w32(0x23003B4C, SPI); m.w(0x2300AACC, b"\0"); m.w(0x2300AAC9, b"\0")
+        m.w(0x2300AAC6, bytes([6, 0, 1])); m.w32(0x230084CC, 1); m.w32(0x230084C4, m.R(sd.OUTB)); m.w32(0x230084C8, m.R(sd.OUTB) + 0x40); m.w32(0x23003B4C, SPI); m.w(0x2300AACC, b"\0"); m.w(0x2300AAC9, b"\0")
         for a in (SPI + 0x108, RDT + 0x140): m.w32(a, 0)
         m.w32(RDT + 0x540, m.r8(m.A(0x0E06C24C)) if period == 125 else period); m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
         self.read = m.r32(RDT + 0x540)
-        m.w32(RAD + 0x400, 0x40000); m.chen = 0; d.chen = 2; m.w32(RAD + 0xED0, 0x2300B354); d.w32(RAD + 0xED0, sd.H + 0x149)
+        m.w32(RAD + 0x400, 0x40000); m.chen = 0; d.chen = 2; m.w32(RAD + 0xED0, m.R(0x2300B354)); d.w32(RAD + 0xED0, d.R(sd.H + 0x149))
         vec = lambda x, q: x.r32((0x0E067000 if x is m else 0x0E0B1000) + 4 * (16 + q)) & ~1      # the image's own vectors (a module's wrapper is in its place)
         m.lines = [("slot", 0, vec(m, 40), (), m.timers[TMR].line, T["irq"]), ("radio", 1, vec(m, 44), (), m.radio.line, T["irq"]),
                    ("read", read_level, vec(m, 418), (), m.timers[RDT].line, T["irq_zephyr"] if read_level > 4 else T["irq"]), ("spi", read_level, vec(m, 421), (), lambda: bool(m.r32(SPI + 0x108)), T["irq"])]
@@ -407,7 +429,7 @@ class Sim2:
         m.stubs = {0x0E07B370: self.sem_give, 0x0E073844: lambda x: 0, 0x0E073384: lambda x: 0, 0x0E06E448: lambda x: 1, 0x0E068B64: lambda x: 0, 0x0E068B9C: lambda x: 0, 0x0E06B964: lambda x: 0, 0x0E06A9C4: lambda x: 0,
                    0x23001D64: lambda x: self.lost("mouse"), 0x23001DFC: lambda x: 0, 0x0E07CC54: lambda x: 0, 0x2301B300: lambda x: 0}
         m.stubs.update(m.stubs_extra)
-        def alloc(x): x.heap = (x.heap + 1) % 64; return 0x2301C000 + 32 * x.heap
+        def alloc(x): x.heap = (x.heap + 1) % 64; return x.R(0x2301C000 + 32 * x.heap)
         def append(x):
             x.msgs.append(x.reg("r1"))
             if x.r8(x.reg("r1") + 5) == 2: self.rxq.append(self.rx_last)
@@ -497,7 +519,7 @@ class Sim2:
         m.w32(SPI + 0x108, 1); rec[4] = self.now; m.irqs()
 
     def sem_give(self, x):
-        if x.reg("r0") == 0x23005C34 and not any(j.name == "motion thread" for j in x.runq): x.runq.append(Job("motion thread", None, self.unA(x, x.r32(0x2300A868) & ~1), (0x2300A966,), spin=T["switch"]))
+        if x.reg("r0") == x.R(0x23005C34) and not any(j.name == "motion thread" for j in x.runq): x.runq.append(Job("motion thread", None, self.unA(x, x.r32(0x2300A868) & ~1), (x.R(0x2300A966),), spin=T["switch"]))
         return 0
 
     # ---- air

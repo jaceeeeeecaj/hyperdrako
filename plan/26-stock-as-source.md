@@ -15,8 +15,9 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
 * **C replaces stock by linking:** the 17 + 16 motion functions from `fw/motion`, no trampolines, no freed bytes, no fixed addresses; also in shuffled images. Never run on hardware.
 
 ## Not done, in order
-1. **RAM is still at fixed addresses** (.data, .bss, stacks): RAM code cannot grow past its block (asserted), variables cannot be added except at free addresses. Next: RAM symbols
-   (from `rammap_<dev>.csv`), then .data / .bss as units.
+1. **RAM: done 2026-11-25 (S).** .data, .bss and the rest (stacks, heaps) are symbols; they move when RAM code or our variables grow (by 64, the stacks' alignment); the MPU's RAM-code region follows.
+   Our C has its own .data / .bss, set up by the image's start-up code (run in emulation). Everything moved by 1 MB in the simulator: same frames, no access to the old place. Inside a section the
+   order stays stock's (objects are not separate yet). The mouse's RAM map was cut at 0x23020000; it reaches 0x230239A4 (USB / dmm heaps), corrected.
 2. **The modules build on byte edits.** Each becomes source: an edit site becomes C or an edited unit. Order: the ones in the user's build.
 3. **Reading and naming the vendor code** (mouse 403 unread + 145 partly noted functions, 53 KB; dongle 199 + 49, 17 KB), each checked first against NCS samples and libraries: real sources replace units.
 4. **Zephyr / nrfx from source** instead of units (named functions: 603 / 544), where the rebuilt reference matches; the rest stays as units.
