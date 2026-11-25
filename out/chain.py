@@ -18,6 +18,9 @@ import motion_patch as mp, motion_rows as mr, stockdiff as sd  # noqa: E402
 TMR, RAD = 0x53028000, 0x5302C000
 
 
+def AIR(f): return (6 + 8 * f[0] + 8 + 16) / 4            # us from ADDRESS to END at 4 Mbps (radio_link_capabilities.md: 6 bits length, the payload, 16 CRC; H: + 8 bits header)
+
+
 class Dev(sd.Machine):
     def __init__(self, dev, sim, image=None):
         super().__init__(dev, b"")
@@ -77,12 +80,13 @@ STOP = object()
 
 
 class Sim:
-    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40):
+    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40, speed=None, cap=8, jitter=0.0):
         self.now, self.sof0, self.egu, self.dongle_tx, self.period, self.read = 0.0, 0.0, False, False, period, read
         self.cost = collections.defaultdict(list)
         self.rng, self.mrng = random.Random(seed), random.Random(seed + 1)
         self.loss, self.ack_loss, self.trace, self.sens, self.host = loss, ack_loss, [], [], []
         self.m, self.d = Dev("mouse", self, mimg), Dev("dongle", self, dimg)
+        self.speed, self.jitter, self.nread = speed, jitter, 0
         self.drift, self.hdrift, self.bursts, self.outage, self.badch = 1 + drift * 1e-6, 1 + hdrift * 1e-6, bursts, outage, badch    # ppm of the mouse's / the host's clock against the dongle's
         self.brng = random.Random(seed + 2); self.active, self.next_b, self.bad, self.next_o, self.out = True, 0.0, None, 0.0, False
         self.heap, self.stat = [], collections.Counter()
@@ -94,7 +98,7 @@ class Sim:
         m.w(0x2300A95C, b"\0"); d.w(0x2300800A, b"\0"); d.w(0x23008423, hops[:1])
         n = hop
         m.w32(0x23009E8C, n); m.w32(0x23009E90, 0); d.w32(0x23006FA4, n); d.w32(0x23006FA8, 0)
-        for i in range(7): m.w(0x2300B4E9 + 0x12A * i, bytes([0, 1, 0, 0, 8 if i == 2 else 24, 12]))
+        for i in range(7): m.w(0x2300B4E9 + 0x12A * i, bytes([0, 1, 0, 0, cap if i == 2 else 24, 12]))
         m.w(0x2300B207, b"\1"); d.w(0x23008417, b"\1")
         p = period
         m.w(0x2300A962, struct.pack("<H", p))
@@ -143,6 +147,11 @@ class Sim:
         m = self.m
         k = self.mrng.random()
         dx, dy = (0, 0) if k < .3 else (self.mrng.randint(-40, 40), self.mrng.randint(-40, 40))
+        if self.speed is not None:                         # a steady hand: `speed` counts a 125 us on average, whole counts (the sensor's own accumulation)
+            import math
+            a = self.now / 1e6 * 5.5 * 2 * math.pi; v = self.speed * (self.read / 125) * (1 + .5 * math.cos(2 * a))
+            self.fx = getattr(self, "fx", 0.0) + v * math.cos(a) + self.mrng.gauss(0, .3); self.fy = getattr(self, "fy", 0.0) + v * math.sin(a) + self.mrng.gauss(0, .3)
+            dx, dy = int(self.fx), int(self.fy); self.fx -= dx; self.fy -= dy
         if self.bursts:                                    # motion for 5..60 ms, then rest for 5..120 ms
             if self.now >= self.next_b:
                 self.active = not self.active; self.next_b = self.now + self.brng.uniform(5e3, 6e4 if self.active else 1.2e5)
@@ -154,7 +163,9 @@ class Sim:
         m.call(0x0E06BA8C)
         m.call(0x0E0705F8, 0x2300A966)
         if moved: self.sens.append((self.now, dx, dy))
-        self.at(self.now + self.read * self.drift, self.sensor)
+        self.nread += 1                                    # the read's hand-over is late by up to `jitter` us (uniform; 1 in 100 up to 4x that), the grid itself is not
+        late = self.brng.uniform(0, self.jitter) * (4 if self.jitter and self.brng.random() < .01 else 1)
+        self.at(max(self.now, (self.read / 2 + self.nread * self.read) * self.drift + late), self.sensor)
 
     def sof(self):
         d = self.d
@@ -213,7 +224,7 @@ class Sim:
             m.w32(TMR + 0x14C, 1); m.call(0x23003230)
             if frame is not None:
                 self.trace.append(("air", self.now, ch, frame)); self.stat["frames"] += 1
-                self.at(self.now + 14 + 2 * len(frame) + 2, self.mouse_txend)
+                self.at(self.now + 14 + AIR(frame), self.mouse_txend)
                 ok = self.rng.random() >= self.lossnow(ch, self.loss)
                 if ok: self.at(self.now + 14, self.d_address, ch, frame)
 
@@ -229,7 +240,7 @@ class Sim:
             return
         d.w32(RAD + 0x20C, 1); d.call(0x230019D8)
         self.dfix()
-        self.at(self.now + 2 * len(frame), self.d_end, frame)
+        self.at(self.now + AIR(frame), self.d_end, frame)
 
     def dfix(self):
         """a handler moved the dongle's slot: its compares are ahead again"""
@@ -251,7 +262,7 @@ class Sim:
             n = d.r8(sd.H + 0x149)
             ack = bytes(d.uc.mem_read(sd.H + 0x149, n + 2))
             self.trace.append(("ack", self.now, ack)); self.stat["acks"] += 1
-            t = self.now + 20 + 14 + 2 * len(ack)
+            t = self.now + 20 + 14 + AIR(ack)
             self.at(t, self.d_acked)
             if self.rng.random() >= self.lossnow(d.r32(RAD + 0x708), self.ack_loss): self.at(t + 2, self.m_ack, ack, d.r32(RAD + 0x708))
 
@@ -348,9 +359,9 @@ def compare(us, **kw):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    for n, t, v in (("us", float, 100000), ("loss", float, .05), ("ack-loss", float, .05), ("period", int, 125), ("read", int, 125), ("seed", int, 1), ("drift", float, 0), ("hdrift", float, 0), ("outage", float, 0), ("badch", float, 0), ("hop", int, 40)): ap.add_argument("--" + n, type=t, default=v)
+    for n, t, v in (("us", float, 100000), ("loss", float, .05), ("ack-loss", float, .05), ("period", int, 125), ("read", int, 125), ("seed", int, 1), ("drift", float, 0), ("hdrift", float, 0), ("outage", float, 0), ("badch", float, 0), ("hop", int, 40), ("speed", float, None), ("cap", int, 8)): ap.add_argument("--" + n, type=t, default=v)
     ap.add_argument("--bursts", action="store_true"); ap.add_argument("--compare", action="store_true"); ap.add_argument("--mouse", default="stock"); ap.add_argument("--dongle", default="stock"); ap.add_argument("--trace", type=int, default=0)
-    a = ap.parse_args(); kw = dict(period=a.period, read=a.read, loss=a.loss, ack_loss=a.ack_loss, seed=a.seed, drift=a.drift, hdrift=a.hdrift, bursts=a.bursts, outage=a.outage, badch=a.badch, hop=a.hop)
+    a = ap.parse_args(); kw = dict(period=a.period, read=a.read, loss=a.loss, ack_loss=a.ack_loss, seed=a.seed, drift=a.drift, hdrift=a.hdrift, bursts=a.bursts, outage=a.outage, badch=a.badch, hop=a.hop, speed=a.speed, cap=a.cap)
     if a.compare:
         bad, res, n, _ = compare(a.us, **kw)
         print(f"{n} trace events", res); print("\n".join(bad) or "all four combinations equal"); sys.exit(bool(bad))

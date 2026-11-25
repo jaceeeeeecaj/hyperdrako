@@ -65,6 +65,13 @@ MOUSE = {
                       what="A frame-rate preset chosen when building: the five frame registers' immediates in scripts B, C, D and copy2.",
                       cost={"hot path": "+0", "where": "sensor scripts"},
                       options={"fps-fixed": "a preset name (`ko1 cfg fps-list` explains them; default 20k)"}),
+    "motion-queue": dict(title="Shorter motion queue", group="Timing", status="experimental", family="module", kind="fixed",
+                         what="Stock reads the sensor every 115 us at 8 kHz but sends a report every 125, so while the mouse moves its 8-entry radio queue is always full: "
+                              "about 1 ms of latency, and the surplus reads merge into double-size reports. This makes the queue shorter (default 2 entries). Motion that does "
+                              "not fit waits in stock's accumulators; none is lost. At 4 kHz and below the queue is normally empty and nothing changes.",
+                         cost={"hot path": "+0", "where": "one immediate in the queue set-up"},
+                         options={"motion-queue": "entries, 1..8 (default 2; 1 loses reports when a read is late)", "motion-queue.read": "8 kHz read period in us: 115 (stock, default) or 125 (one read a slot; wants xtal)"},
+                         notes=["Simulated and checked in emulation 2026-11-25 (work/queue_fix.py), not yet run on a mouse. The full queue itself is measured (work/merge_spectrum.py)."]),
     "plock": dict(title="Phase lock (plock)", group="Timing", status="experimental", family="module", kind="live",
                   what="Times the sensor read a lead before the radio frame build. The read period moves to timer compare 1 and the phase is held by a timer clear, "
                        "at most once per 65 radio-timer interrupts, idle and moving alike (so idle tracking is included). Lead and on/off are live and not saved "

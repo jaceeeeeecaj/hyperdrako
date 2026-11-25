@@ -49,8 +49,8 @@ import crash_log_patch as crl  # noqa: E402
 
 IMAGE_BASE = sp.IMAGE_BASE
 STOCK_PATH = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "buttons", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog", "crashlog", "probe", "spaceprobe")
-CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL", "click-irq": "CIRQ", "btn-resync": "BRSY", "clicklog": "CLOG", "crashlog": "CRSH", "buttons": "BTN"}
+ORDER = ("fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "motion-queue", "plock", "xtal", "rlock", "path", "eager-wake", "motion-edge", "abs", "live-delta", "eager-busy", "pin-poll", "buttons", "click-core", "anti-slam", "click-irq", "btn-resync", "clicklog", "crashlog", "probe", "spaceprobe")
+CODE = {"fix-a": "A", "fix-b": "B", "lod": "LOD", "sds": "SDS", "debounce-fixed": "DBF", "fps-fixed": "FPSF", "motion-queue": "MQ", "plock": "PLOCK", "xtal": "XTL", "ce-static": "CES", "path": "PATH", "abs": "ABS", "click-core": "CLK", "anti-slam": "ASLAM", "eager-wake": "EW", "probe": "PRB", "rlock": "RLOCK", "spaceprobe": "SPC", "motion-edge": "MEDG", "live-delta": "LIVE", "eager-busy": "EBSY", "pin-poll": "PPOL", "click-irq": "CIRQ", "btn-resync": "BRSY", "clicklog": "CLOG", "crashlog": "CRSH", "buttons": "BTN"}
 CAVE_RANGES = ((pp.CAVE, pp.CAVE_END),)            # the copy1 body, retired with the cave modules
 
 
@@ -281,6 +281,103 @@ class Fps(Module):
                         F(f"fps: script {script} writes page {page} reg {reg:#x} = {v:#x}, want {vals[(page, reg)]:#x}")
                 elif x != y:
                     F(f"fps: script {script} write {y} differs from stock {x}")
+        return n
+
+
+class MotionQueue(Module):
+    """8 kHz: stock reads the sensor every 115 us and sends a slot every 125, so in motion the 8-entry radio queue 2 is always full (about 1 ms of age) and
+    the surplus reads merge (double-size reports at 696 Hz, seen on hardware 2026-11-25: work/merge_spectrum.py). A shallower queue is the same stream,
+    younger: work/queue_fix.py (closed loop): age 1080 us at depth 8, 330 at 2; depth 1 loses ticks to late reads. Refused motion stays in stock's accumulators."""
+    name = "motion-queue"
+    what = "the radio's motion queue holds fewer reports (stock 8): at 8 kHz a full queue is about 1 ms of latency"
+    cost = "+0 (one immediate in the queue's set-up; motion-queue.read: one in the read period's)"
+    options = {"motion-queue": "entries, 1..8 (default 2; 1 loses reports to late reads)", "motion-queue.read": "8 kHz read period: 115 (stock, default) or 125 us (one read a slot; without xtal the two clocks drift)"}
+    mutations = ("value", "read")
+    SITE, RSITE = 0x0E0725E4, 0x0E06C24C                  # `movs r2, #8` (eq: queue 2), `movs r1, #0x73` (eq: 125 us asked), both inside IT blocks
+
+    def depth(self, ctx):
+        v = str(ctx.opts.get("motion-queue", "2"))
+        if not v.isdigit() or not 1 <= int(v) <= 8:
+            raise ValueError("motion-queue: 1..8 entries")
+        return int(v)
+
+    def read(self, ctx):
+        v = str(ctx.opts.get("motion-queue.read", "115"))
+        if v not in ("115", "125"):
+            raise ValueError("motion-queue.read: 115 or 125")
+        if v == "125" and {"plock", "rlock"} & ctx.on:
+            raise ValueError("motion-queue.read=125: plock and rlock own the read period")
+        return int(v)
+
+    def edits(self, ctx):
+        if ctx.old(self.SITE, 2) != b"\x08\x22":
+            sys.exit("motion-queue: the queue's set-up is not stock")
+        if ctx.old(self.RSITE, 2) != b"\x73\x21":
+            sys.exit("motion-queue: the read period's set-up is not stock")
+        d, r = self.depth(ctx) + (1 if ctx.broken == "value" else 0), self.read(ctx)
+        if ctx.broken == "read":
+            r = 120
+        E = []
+        if d != 8:
+            E.append((self.SITE, b"\x08\x22", bytes([d, 0x22]), "MQ:depth", f"radio queue 2 (motion): {d} entries instead of 8", False))
+        if r != 115:
+            E.append((self.RSITE, b"\x73\x21", bytes([r, 0x21]), "MQ:read", f"8 kHz: a read every {r} us instead of 115", False))
+        return E
+
+    def check(self, ctx, img, F):
+        """The queue set-up (0x0E0725C0) and the read period (0x0E06C240) run on the image and on stock: the same writes but for queue 2's capacity and the 8 kHz
+        period; then the queue's own put / get on the image's capacity, against a model (fill, refuse at the depth, drain in order)."""
+        def run(im, entry, r0, mem=()):
+            e = pp.Emu(im)
+            for a, d in mem:
+                e.uc.mem_write(a, d)
+            e.run(entry, {"r0": r0})
+            return e
+        n, depth, read = 0, self.depth(ctx), self.read(ctx)
+        for q in range(7):
+            base = 0x2300B4E9 + 0x12A * q
+            a, b = (bytes(run(im, 0x0E0725C0, q, [(base, b"\xAA" * 0x12A)]).uc.mem_read(0x2300B4E9, 7 * 0x12A)) for im in (bytes(ctx.stock), bytes(img)))
+            want = bytearray(a)
+            if q == 2:
+                if want[2 * 0x12A + 4] != 8:
+                    F("motion-queue: stock's queue 2 does not hold 8")
+                want[2 * 0x12A + 4] = depth
+            if bytes(want) != b:
+                F(f"motion-queue: queue {q} is set up differently from stock beyond the depth")
+            n += 1
+        if not {"plock", "rlock"} & ctx.on:
+            for per in (1000, 500, 250, 125):
+                a, b = (run(im, 0x0E06C240, per).periph for im in (bytes(ctx.stock), bytes(img)))
+                want = [(x, read if per == 125 and x == sp.REPORT_TIMER + 0x540 else v) for x, v in a]
+                if b != want:
+                    F(f"motion-queue: set-period({per}) writes {b}, want {want}")
+                n += 1
+        # the image's own put (0x23003458) and get (0x230034CC) on that capacity
+        import random
+        rng, e, model = random.Random(8), pp.Emu(bytes(img)), []
+        e.allowed.append((0x2300B4E9, 0x2300B4E9 + 7 * 0x12A))
+        e.run(0x0E0725C0, {"r0": 2})
+        for k in range(120):
+            d = rng.randbytes(4)
+            if rng.random() < .6:
+                e.uc.mem_write(0x23020000, d)
+                r = e.run(0x23003458, {"r0": 2, "r1": 0x23020000, "r2": 4})
+                import unicorn.arm_const as C
+                ok = e.uc.reg_read(C.UC_ARM_REG_R0)
+                if ok != (len(model) < depth):
+                    F(f"motion-queue: put with {len(model)} of {depth} entries returned {ok}")
+                if len(model) < depth:
+                    model.append(d)
+            else:
+                e.uc.mem_write(0x23020010, bytes(4))
+                e.run(0x230034CC, {"r0": 2, "r1": 0x23020010, "r2": 4})
+                import unicorn.arm_const as C
+                ok, got = e.uc.reg_read(C.UC_ARM_REG_R0), bytes(e.uc.mem_read(0x23020010, 4))
+                if ok != bool(model) or (model and got != model[0]):
+                    F(f"motion-queue: get returned {ok} {got.hex()}, want {model[:1]}")
+                if model:
+                    model.pop(0)
+            n += 1
         return n
 
 
@@ -4023,7 +4120,7 @@ def bt_sim(ctx, img, events, t_end, tick_us=250, queue_full=(), edges=True, prof
     return reports, sends, e
 
 
-def fast_model(events, b, fus, rel, settle=None):
+def bt_fast_model(events, b, fus, rel, settle=None):
     """The fast button's reference (s_btn.c latch / stamp) on contact events [(t_us, contact, level)] (contact 2b = NC, 2b + 1 = NO; level 1 =
     open), edges all delivered: -> [(t_us, b, state)]. Press: NC open fus continuously (0: at the break) or NO's make; release: NC's make once
     NO was seen, else NC closed rel continuously; settle after a release: only NO presses until NC has stayed closed `settle`."""
@@ -4198,7 +4295,7 @@ def bt_check(ctx, img, F):
             want_ = []
             for b_ in (0, 1):
                 if modes[b_] == "fast":
-                    want_ += fast_model(events, b_, fus_b[b_], rel)
+                    want_ += bt_fast_model(events, b_, fus_b[b_], rel)
                 else:
                     want_ += [w_ for w_ in want if w_[1] == b_]
             scen[name] = (events, t_end, sorted(want_), kw)
@@ -4213,7 +4310,7 @@ def bt_check(ctx, img, F):
             [(5000, nc_, 1), (6000 + f_, nc_, 0)], 30000, None, {})
         for k_ in ("fast: break bounces after the fast press never release it", "fast: a 1 ms top-contact glitch, NO never: one click, released after fast-release-ms"):
             ev_ = scen[k_][0]
-            w_ = fast_model(ev_, fb_, f_, rel)
+            w_ = bt_fast_model(ev_, fb_, f_, rel)
             if [v for _, _, v in w_] != [1, 0]:            # (the rules themselves: exactly one click, whatever the model says)
                 F(f"buttons, {k_}: the reference gives {w_}, want exactly one press and one release")
                 return n
@@ -4498,7 +4595,7 @@ class Buttons(Module):
 
 
 MODULES = {m.name: m for m in (SpecModule("fix-a", "A", "DPI downshift fix A (sensor scripts)"), SpecModule("fix-b", "B", "DPI downshift fix B (sensor register 0x0544 = 0x45)"),
-                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), ClickIrq(), BtnResync(), ClickLog(), CrashLog(), Probe(), Rlock(), SpaceProbe(), MotionEdge(), Buttons())}
+                               SpecModule("lod", "LOD", "lift-off distance control: raw LOD codes, presets, sensor poke/peek"), Sds(), CeStatic(), Debounce(), Fps(), MotionQueue(), Plock(), Xtal(), Path(), EagerWake(), Abs(), LiveDelta(), EagerBusy(), PinPoll(), ClickCore(), AntiSlam(), ClickIrq(), BtnResync(), ClickLog(), CrashLog(), Probe(), Rlock(), SpaceProbe(), MotionEdge(), Buttons())}
 
 
 # ------------------------------------------------------------------------------------------------ composition
@@ -4588,7 +4685,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "buttons.fast-release-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "motion-queue", "motion-queue.read", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "buttons.fast-release-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:
@@ -4637,6 +4734,8 @@ def compose(stock, on, opts=None, broken=None):
         raise ValueError("eager-wake's re-time moves the read timer's CC0, which plock holds as its read position: give eager-wake.mode=request with plock")
     if "eager-wake" in on and "path" not in on:
         raise ValueError("eager-wake needs path (its arming runs in the direct path, and the thread path can overwrite a sample)")
+    if "motion-queue" in on:
+        MODULES["motion-queue"].depth(Ctx(stock, on, opts)); MODULES["motion-queue"].read(Ctx(stock, on, opts))
     dc = derived_conflicts(stock, on, opts)
     if dc:
         raise ValueError("resource conflict: " + "; ".join(dc))

@@ -137,6 +137,15 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
 * Not converted: the mouse's tick op / SPI burst, wheel, long messages (0x2300284C), link teardown (0x23001D64); the dongle's rate set-up
   (0x23001700), hop list (0x23000E90), link-lost (0x23001098, 0x23001570), long-message builder (0x230007EC); USB (Zephyr, stays).
 
+## 8 kHz: the motion queue is always full (2026-11-25)
+* V (code): set-period turns 125 us into a read every 115 us (0x0E06C24C); one slot every 125 us; radio queue 2 holds 8 (0x0E0725E4). 695 reads a second too
+  many: in motion the queue fills in about 12 ms and stays full, each report about 8 slots (1 ms) old; surplus reads are refused and merge.
+* M (hardware, mouse 0.4.2 with path + xtal, dongle 0.4.5): merging shows as size modulation at 696 Hz and its harmonics, 65..90x noise, controls at 640 / 760 Hz
+  flat (`work/merge_spectrum.py`, the two 2026-11-25 traces). That is the surplus merging, so a full queue (H: the only place stock merges); the **1 ms itself is not measured**.
+* Closed loop (S): age p50 1080 us stock, 330 at depth 2, 207 at 1; with late reads (up to 30 us) depth 1 loses 1.5 % of the ticks, depth 2 none. 125 us reads alone
+  do not help (a backlog never drains). The user's selection: 1059 -> 311 us (`work/queue_build.py`). 4 kHz: no change.
+* Module `motion-queue` (modbuild; depth 2 by default, `.read=125` optional), `work/queue_hex.py` for one byte of a finished hex. **Not run on a mouse.**
+
 ## Open
 1. Still unnamed inside the Zephyr area, with a close reference: `dwc2_tx_fifo_write` (0x0E07563C, 0.67), `pinctrl_configure_pins`
    (0x0E077AC8, 0.80), `pm_device_runtime_get` (0x0E073118, 0.83), `uarte_135_init` (0x0E077F44, 0.84): different options, not accepted.

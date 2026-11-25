@@ -30,6 +30,7 @@ def test_composer_reproduces_the_shipped_builds(mb, stock):
 
 
 @pytest.mark.parametrize("on,opts", [(("debounce-fixed",), {}), (("debounce-fixed",), {"debounce-fixed.pre": "stock", "debounce-fixed.post": "12", "debounce-fixed.plock": "3"}),
+                                     (("motion-queue",), {}), (("fps-fixed", "xtal", "path", "motion-queue"), {"motion-queue": "3", "motion-queue.read": "125"}),
                                      (("fps-fixed",), {"fps-fixed": "13.3k-b"}), (("sds",), {}), (("path",), {}), (("plock",), {}),
                                      (("lod", "debounce-fixed", "fps-fixed", "path"), {"fps-fixed": "8k", "debounce-fixed.post": "6"}),
                                      (("click-core",), {"click-core.right": "fast"}), (("fix-a", "fix-b", "lod", "sds", "plock", "path", "click-core"), {}),
