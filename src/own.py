@@ -2,8 +2,9 @@
 import json, os
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 SCRIPTS = {"startup": 0x0E08335C, "mode_b": 0x0E083952, "mode_c": 0x0E083C50, "mode_d": 0x0E083F4E, "copy1": 0x0E084324, "copy2": 0x0E08464C, "copy3": 0x0E084978}
-MOUSE = [("fw/mouse/queues.c", {"radio_queue_init": 0x0E0725C0}), ("fw/mouse/debounce.c", {"button_timing_load": 0x0E06A86C}), ("fw/sensor/scripts.c", {f"sensor_{n}": a for n, a in SCRIPTS.items()})]
-VALUES = ("fix-a", "fix-b", "sds", "ce-static", "fps-fixed", "debounce-fixed", "motion-queue")      # modules that are values in this C
+MOUSE = [("fw/mouse/queues.c", {"radio_queue_init": 0x0E0725C0}), ("fw/mouse/debounce.c", {"button_timing_load": 0x0E06A86C}), ("fw/sensor/scripts.c", {f"sensor_{n}": a for n, a in SCRIPTS.items()}), ("fw/sensor/paw_main.c", {"paw_main": 0x0E07CEAC}), ("fw/mouse/settings_cmd.c", {"settings_command": 0x0E06EE3C})]
+VALUES_C = None
+VALUES = ("fix-a", "fix-b", "sds", "ce-static", "fps-fixed", "debounce-fixed", "motion-queue", "lod")      # modules that are values in this C
 DB_DEFAULT = None
 
 

@@ -11,7 +11,7 @@ class M(sd.Machine):
     def __init__(self, img, A, ab=None):
         super().__init__("mouse", b""); self.inv = {A(a): (a, s) for a, s in KERN.items()}; self.A = A
         self.uc.mem_map(0, 0x10000); self.uc.mem_map(0xE000E000, 0x1000); self.uc.mem_write(img.base, bytes(img.buf)); n = 0x23003820 - 0x23000C58; self.uc.mem_write(0x23000C58, img.get(0x23000C58, n))
-        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E08967C) - img.base; self.uc.mem_write(0x23003820, bytes(img.buf[o:o + 0x2648])); self.uc.mem_write(0x2301B300, b"\x70\x47\x70\x47"); self.snap = self.uc.mem_read(0x23000000, 0x40000)
+        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E08967C) - img.base; self.uc.mem_write(0x23003820, bytes(img.buf[o:o + 0x2648])); self.uc.mem_write(0x2301B300, b"\x70\x47" * 64); self.snap = self.uc.mem_read(0x23000000, 0x40000)
     def stock(self, v):                                    # (a constant's address as stock has it)
         return next((x for x in (0x0E085108,) if self.A(x) == v), v)
     def _code(self, uc, a, size, _):

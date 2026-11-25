@@ -20,7 +20,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0):
         def val(m):
             k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
-    C = relink.c_replacements("mouse", defines=mods["defines"] + own.defines(on, opts), more=own.MOUSE, edit=edit) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts), more=own.MOUSE, edit=edit) if c else None
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M

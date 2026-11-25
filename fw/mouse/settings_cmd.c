@@ -1,0 +1,294 @@
+/* settings_cmd.c -- 0x0E06EE3C: vendor command group 1, the mouse's settings (protocol thread). The packet (0x23009CE4): +0 status, +3 length, +5 command (bit 7: read),
+   +6 profile 1.., +7.. data. A profile is 0xD6 bytes from 0x230064F0; byte 4 of the first is the active one's index. Field offsets as stock uses them:
+   35/37 CPI now, 39/3B second pair, 3D stage count, 3E stage, 3F.. five stages (x, y), 53 rate, 54 LED / angle .. 5C flags. */
+#include "../motion/m33.h"
+typedef volatile u8 *bytes;
+#define PKT   ((bytes)0x23009CE4)
+#define BLOCK ((bytes)0x230064F0)
+#define ACTIVE (BLOCK[4])
+#define PROF(i) (BLOCK + 0xD6u * (i))
+#define SENSOR R8(0x23009D24)                              /* 2 or 3: which sensor */
+#define DRV    R32(0x23009D28)                             /* the sensor driver's functions */
+extern void S_0x0E0711A4(u32, u32);                        /* save the settings later */
+extern void S_0x0E06E410(u32);
+extern u32 S_0x0E06E428(u32 rate);
+extern u32 S_0x0E06E448(void);                             /* transport: 1 wireless */
+extern void S_0x0E06E608(u32);
+extern void S_0x0E07CD4C(void);                            /* read the surface quality (register 7) */
+extern void S_0x0E07C8D4(u32);                             /* LOD command to the sensor thread */
+extern const char d_rodata[];                              /* stock's constants */
+#define HOLD_2 (*(const u16 *)(d_rodata + (0x0E0864A4 - 0x0E084EB0)))      /* 0x0E0864A4 */
+
+static u16 get16(bytes p) { return ((volatile struct un16 *)(uintptr_t)p)->v; }
+static void put16(bytes p, u32 v) { ((volatile struct un16 *)(uintptr_t)p)->v = (u16)v; }
+static u32 drv(u32 off) { u32 d = DRV; return d ? R32(d + off) : 0; }
+static void call1(u32 off, u32 arg)                        /* a driver function, if there is one */
+{
+    u32 f = drv(off);
+    if (f)
+        ((void (*)(u32))(uintptr_t)f)(arg);
+}
+static void fail(u32 code) { PKT[0] = (u8)code; }
+static void reply(u32 len) { PKT[3] = (u8)len; }
+static void save(void) { S_0x0E0711A4(8, 0); }
+static void saved(void) { save(); reply(2); }
+static void woke(u32 hold) { R8(0x2300AACE) = 1; R16(0x2300A940) = (u16)hold; }
+
+/* the active profile's stage table into the working copy, its CPI to the sensor; `beep`: after a driver call */
+static void use_stages(u32 beep)
+{
+    bytes src = PROF(ACTIVE) + 0x3D, w = (bytes)0x2300AE46;
+    for (u32 k = 0; k < 0x20; k += 4)
+        ((volatile struct un32 *)(uintptr_t)(w + k))->v = ((volatile struct un32 *)(uintptr_t)(src + k))->v;
+    bytes s = w + 4u * w[1], p = PROF(ACTIVE);
+    u32 x = get16(s + 2), y = get16(s + 4);
+    put16(p + 0x35, x);
+    R16(0x2300AE42) = (u16)x;
+    put16(p + 0x37, y);
+    R16(0x2300AE44) = (u16)y;
+    u32 f = drv(0x10);
+    if (f) {
+        ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+        if (beep)
+            S_0x0E06E608(1);
+    }
+    p = PROF(ACTIVE);
+    if (p[0x5C])
+        p[0x5C] = 0;
+}
+
+static void set_rate(void)
+{
+    if (!PKT[6] || !PKT[7])
+        return fail(0xA2);
+    if (R8(0x2300AE84) || S_0x0E06E448() == 1) {
+        PROF(PKT[6] - 1u)[0x53] = PKT[7];
+        for (u32 k = 0; k < 3; k++)
+            R8(0x2300AE74 + k) = (u8)S_0x0E06E428(PROF(k)[0x53]);
+        save();
+        S_0x0E06E410(5);
+        reply(2);
+    }
+    woke(0);
+}
+
+static void set_stages(u32 i)
+{
+    bytes p = PROF(i);
+    woke(0x32);
+    u32 n = PKT[7];
+    p[0x3D] = (u8)(n >= 5 ? 5 : n);
+    for (u32 k = 0; k < n; k++) {                          /* (stock does not bound it either) */
+        bytes e = PKT + 8 + 4 * k;
+        u32 x = (u32)e[0] << 8 | e[1];
+        put16(p + 0x3F + 4 * k, x);
+        x = (u32)e[2] << 8 | e[3];
+        put16(p + 0x41 + 4 * k, x);
+    }
+    if (i == ACTIVE) {
+        use_stages(0);
+        save();
+    }
+}
+
+static void get_stages(u32 i)
+{
+    PKT[7] = PROF(i)[0x3D];
+    u32 k = 0;
+    for (; PKT[7] > (u8)k; k++) {
+        bytes e = PKT + 8 + 4u * (u8)k;
+        e[0] = (u8)(get16(PROF(PKT[6] - 1u) + 0x3F + 4u * (u8)k) >> 8);
+        e[1] = (u8)get16(PROF(PKT[6] - 1u) + 0x3F + 4u * (u8)k);
+        e[2] = (u8)(get16(PROF(PKT[6] - 1u) + 0x41 + 4u * (u8)k) >> 8);
+        e[3] = (u8)get16(PROF(PKT[6] - 1u) + 0x41 + 4u * (u8)k);
+    }
+    reply(PKT[7] * 4u + 2);
+}
+
+static void set_cpi(u32 i)
+{
+    bytes p = PROF(i);
+    woke(0x32);
+    u32 x = __builtin_bswap16(get16(PKT + 7)), y = __builtin_bswap16(get16(PKT + 9));
+    put16(p + 0x35, x);
+    put16(p + 0x37, y);
+    u32 s = SENSOR, lim = s == 2 ? 26000 : s == 3 ? 30000 : 0;
+    if (lim) {
+        put16(p + 0x35, x >= lim ? lim : x);
+        if (y > lim)
+            put16(p + 0x37, lim);
+    }
+    if (i == ACTIVE) {
+        x = get16(p + 0x35);
+        R16(0x2300AE42) = (u16)x;
+        y = get16(p + 0x37);
+        R16(0x2300AE44) = (u16)y;
+        u32 f = R32(DRV + 0x10);
+        if (f)
+            ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+    }
+    save();
+}
+
+static void set_lod(u32 i)
+{
+    u32 s = SENSOR;
+#ifdef MOD_LOD                                             /* module lod: length 4 = write (page, reg, value), 3 = choose the register to read, else the raw code */
+    if (s == 3) {
+        if (PKT[3] == 4) {
+            S_0x0E07C8D4((u32)PKT[7] << 16 | (u32)PKT[8] << 8 | PKT[9]);
+            return reply(2);
+        }
+        if (PKT[3] == 3) {
+            R8(0x2300BD2E) = (u8)(PKT[7] - 7);
+            return reply(2);
+        }
+        u32 v = PKT[7];
+#else
+    if (s == 2) {
+        u32 v = PKT[7];
+        if (v != 1 && v != 2)
+            return fail(0xA2);
+        PROF(i)[0x59] = (u8)v;
+        if (i == ACTIVE)
+            call1(0x18, PROF(i)[0x59]);
+    } else if (s == 3) {
+        u32 v = PKT[7], m = v & 0x7F;
+        if (m != 1 && m != 2 && m != 7)
+            return fail(0xA2);
+#endif
+        PROF(i)[0x59] = (u8)v;
+        if (i == ACTIVE)
+            call1(0x18, v);
+    }
+    saved();
+}
+
+static void drv_mode(u32 want)                             /* driver: mode now? (+8); another one wanted: set it (+0xC) */
+{
+    u32 f = drv(8);
+    if (!f || ((u32 (*)(void))(uintptr_t)f)() == want)
+        return;
+    f = R32(DRV + 0xC);
+    if (f)
+        ((void (*)(u32))(uintptr_t)f)(want);
+}
+
+static void set_57(u32 i)
+{
+    bytes p = PROF(i);
+    u32 on = PKT[7] != 0;
+    p[0x57] = (u8)on;
+    if ((on || p[0x53] <= 0x1F) && i == ACTIVE && DRV && R32(DRV + 0xC)) {
+        if (!p[0x5B])
+            ((void (*)(u32))(uintptr_t)R32(DRV + 0xC))(4);
+        else if (((u32 (*)(void))(uintptr_t)R32(DRV + 8))() != 5)
+            ((void (*)(u32))(uintptr_t)R32(DRV + 0xC))(5);
+    }
+    saved();
+}
+
+static void set_5b(u32 i)
+{
+    u32 v = PKT[7];
+    if (v == 1 && SENSOR == 2)
+        return fail(0xA3);
+    PROF(i)[0x5B] = v != 0;
+    woke(0);
+    S_0x0E06E608(0xD);
+    i = PKT[6] - 1u;
+    if (i == ACTIVE)
+        drv_mode(PROF(i)[0x5B] ? 5 : PROF(i)[0x53] <= 0x10 ? 2 : 4);
+    saved();
+}
+
+static void set_flag(u32 i, u32 off, u32 fn)
+{
+    u32 v = PKT[7] != 0;
+    PROF(i)[off] = (u8)v;
+    if (fn && i == ACTIVE)
+        call1(fn, v);
+    saved();
+}
+
+__attribute__((used)) void settings_command(void)
+{
+    u32 cmd = PKT[5], i = PKT[6] - 1u;
+    switch (cmd) {                                         /* these take no profile, or look at it themselves */
+    case 0x00: return set_rate();
+    case 0x82:
+        if (PKT[6]) {
+            PKT[7] = (u8)(PROF(i)[0x3E] + 1);
+            reply(2);
+        }
+        return;
+    case 0x8F:
+        if (SENSOR == 2 || SENSOR == 3)
+            PKT[6] = SENSOR == 2 ? 1 : 2;
+        return;
+    case 0x96:
+        S_0x0E07CD4C();
+        PKT[6] = R8(0x2300BD21);
+        return reply(1);
+    case 0x01: case 0x02: case 0x03: case 0x04: case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0D: case 0x13: case 0x14:
+    case 0x80: case 0x81: case 0x83: case 0x84: case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8D: case 0x93: case 0x94: case 0x97:
+        break;
+    default:
+        return fail(0xA3);
+    }
+    if (!PKT[6])
+        return fail(0xA2);
+    bytes p = PROF(i);
+    switch (cmd) {
+    case 0x01: return set_stages(i);
+    case 0x02: {
+        woke(HOLD_2 - 5u);
+        u32 v = PKT[7];
+        p[0x3E] = (u8)((v >= 5 ? 5 : v) - 1);
+        if (i == ACTIVE)
+            use_stages(1);
+        return save();
+    }
+    case 0x03: return set_cpi(i);
+    case 0x04:
+        p[0x55] = PKT[7] != 0;
+        if (i == ACTIVE)
+            call1(0x1C, p[0x55]);
+        return save();
+    case 0x08: return set_lod(i);
+    case 0x09: woke(0); return set_flag(i, 0x54, 0x14);
+    case 0x0A: return set_flag(i, 0x56, 0x20);
+    case 0x0B: return set_57(i);
+    case 0x0D: return set_flag(i, 0x58, 0);
+    case 0x13: return set_5b(i);
+    case 0x14:
+        p[0x5A] = PKT[7];
+        if (i == ACTIVE)
+            call1(0x24, p[0x5A]);
+        return saved();
+    case 0x81: return get_stages(i);
+    case 0x83:
+        PKT[7] = (u8)(get16(p + 0x35) >> 8);
+        PKT[8] = (u8)get16(p + 0x35);
+        PKT[9] = (u8)(get16(p + 0x37) >> 8);
+        PKT[10] = (u8)get16(p + 0x37);
+        return reply(5);
+    case 0x97:
+        PKT[7] = (u8)(get16(p + 0x39) >> 8);
+        PKT[8] = (u8)get16(p + 0x39);
+        PKT[9] = (u8)(get16(p + 0x3B) >> 8);
+        PKT[10] = (u8)get16(p + 0x3B);
+        PKT[11] = p[0x5C];
+        return reply(6);
+    case 0x80: PKT[7] = p[0x53]; break;
+    case 0x84: PKT[7] = p[0x55]; break;
+    case 0x88: PKT[7] = p[0x59]; break;
+    case 0x89: PKT[7] = p[0x54]; break;
+    case 0x8A: PKT[7] = p[0x56]; break;
+    case 0x8B: PKT[7] = p[0x57]; break;
+    case 0x8D: PKT[7] = p[0x58]; break;
+    case 0x93: PKT[7] = p[0x5B]; break;
+    case 0x94: PKT[7] = p[0x5A]; break;
+    }
+    reply(2);
+}
