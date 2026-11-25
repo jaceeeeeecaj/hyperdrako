@@ -565,7 +565,7 @@ def cmd_dump(a):
             if why:
                 extra = bytearray()
                 print(f"  WARNING: {mcu.key}: {why}. This backup stops at the stock length: if a patched image was on the device, its added code is not in it.")
-            data = (bytes(out) + bytes(extra)).rstrip(b"\xff")
+            data = bytes(out[:length]) if why else (bytes(out) + bytes(extra)).rstrip(b"\xff")
             if len(data) <= length:
                 data = bytes(out[:length])
             else:
