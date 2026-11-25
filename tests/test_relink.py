@@ -56,3 +56,22 @@ def test_start_up(dev, big):
     """The image's own z_data_copy / z_bss_zero: RAM code (8 KB more of it), stock's .data, our variables initialised, ours zeroed."""
     import relink_boot
     relink_boot.check(dev, big)
+
+
+BUILDS = [("mouse", os.path.join(ROOT, "queue2.hex")), ("mouse", os.path.join(os.path.dirname(ROOT), "hyperdrako-buildB", "patched_ABLODSDSCESDBFFPSFXTLPATHEWCLKASLAMCIRQCRSH_378097_G128_Q4.hex")),
+          ("dongle", os.path.join(ROOT, "patched_RXSOFSERVO_RAD_K_C_T_D_X_G128.hex"))]
+
+
+@pytest.mark.parametrize("dev,h", BUILDS)
+def test_module_builds_as_source(dev, h):
+    """A module build: byte-identical from source (one byte of padding behind an odd length); shuffled with its RAM moved, and with our C in it, the same frames as the build."""
+    if not os.path.exists(h): pytest.skip("the build is not here")
+    import chain2
+    s = relink.Split(dev, h).run(); b = relink.build(s)[0]
+    assert b[:len(s.img.buf)] == bytes(s.img.buf) and len(b) - len(s.img.buf) <= 1
+    two = lambda m: (m, None) if dev == "mouse" else (None, m)
+    ref = trace(*two(chain2.load(dev, h)))
+    assert trace(*two(relink.Moved(dev, 6, 7, None, 0x100000, h))) == ref
+    a = trace(*two(relink.Moved(dev, 0, None, relink.c_replacements(dev), 0x100000, h)))
+    assert len(a[0]) == len(ref[0]) and a[1] == ref[1]         # (our C starts the read a third of a microsecond earlier: now and then it catches another sensor frame; no count is lost: trace())
+    assert sum(x == y for x, y in zip(a[0], ref[0])) > .9 * len(ref[0])
