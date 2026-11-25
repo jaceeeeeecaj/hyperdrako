@@ -1,0 +1,74 @@
+kind,name,address,peripherals,api_functions,used_by
+device,slow-main,0x0e0c3348,,,
+device,slow-active,0x0e0c3368,,,
+device,fast-main,0x0e0c3388,,,
+device,fast-active-1,0x0e0c33a8,,,
+device,fast-active-0,0x0e0c33c8,,,
+device,lfclk,0x0e0c3428,,unread (0x0e0c1c8a); unread (0x0e0c1c8a); unread (0x0e0c1eb4); unread (0x0e0c1efc); unread (0x0e0c1ee6); unread (0x0e0c1ebe); unread (0x0e0b8d68); unread (0x0e0b8d1c),
+device,gpio@938400,0x0e0c3448,"GPIOTE130 0x5f934000, GPIO P0/P1/P2/P6 0x5f938400",gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_port_get_raw (0x0e0c1ff4); gpio_nrfx_port_set_masked_raw (0x0e0c2000); position (0x0e0c2014); position (0x0e0c201e); gpio_nrfx_port_toggle_bits (0x0e0c2028); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4); gpio_nrfx_manage_callback (0x0e0c203c),position (0x0e0b901c)
+device,gpio@938200,0x0e0c3468,"GPIOTE130 0x5f934000, GPIO P0/P1/P2/P6 0x5f938200",gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_port_get_raw (0x0e0c1ff4); gpio_nrfx_port_set_masked_raw (0x0e0c2000); position (0x0e0c2014); position (0x0e0c201e); gpio_nrfx_port_toggle_bits (0x0e0c2028); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4); gpio_nrfx_manage_callback (0x0e0c203c),position (0x0e0b901c)
+device,pad-group,0x0e0c3488,GPIO P9 0x5f939200,,
+device,pad-group,0x0e0c34a8,GPIO P0/P1/P2/P6 0x5f938e00,,
+device,pad-group,0x0e0c34c8,GPIO P0/P1/P2/P6 0x5f938c00,,
+device,pad-group,0x0e0c34e8,GPIO P0/P1/P2/P6 0x5f938400,,
+device,pad-group,0x0e0c3508,GPIO P0/P1/P2/P6 0x5f938200,,
+device,pad-group,0x0e0c3528,GPIO P0/P1/P2/P6 0x5f938000,,
+device,uart@9c6000,0x0e0c3568,UARTE135 0x5f9c6000,uarte_nrfx_poll_in (0x0e0c2164); uarte_nrfx_poll_out (0x0e0b96f0); uarte_nrfx_err_check (0x0e0c2156),uart_console_init (0x0e0b8d94); console_out (0x0e0b8dbc)
+device,mailbox@8c8000,0x0e0c3588,mailbox VEVIF 0x5f8c8000,vevif_task_tx_send (0x0e0c2098); unread (0x0e0c208e); unread (0x0e0c2092),
+device,mailbox@9b000,0x0e0c35a8,,bellboard_rx_register_callback (0x0e0b932c); position (0x0e0c20d0); bellboard_rx_set_enabled (0x0e0b9350),position (0x0e0b6598); bellboard_rx_isr (0x0e0b92b0)
+device,mailbox@9a000,0x0e0c35c8,mailbox 0x5f09a000,bellboard_tx_send (0x0e0c20d4); unread (0x0e0c20f6); unread (0x0e0c20fa),
+device,mailbox@99000,0x0e0c35e8,mailbox 0x5f099000,bellboard_tx_send (0x0e0c20d4); unread (0x0e0c20f6); unread (0x0e0c20fa),
+device,hid_dev_2,0x0e0c3668,,hid_dev_submit_report (0x0e0bfea8); hid_dev_register (0x0e0bfe0c),
+device,hid_dev_1,0x0e0c3688,,hid_dev_submit_report (0x0e0bfea8); hid_dev_register (0x0e0bfe0c),
+device,hid_dev_0,0x0e0c36a8,,hid_dev_submit_report (0x0e0bfea8); hid_dev_register (0x0e0bfe0c),
+device,usbhs@86000,0x0e0c36c8,,udc_dwc2_device_speed (0x0e0c07f0); udc_dwc2_ep_enqueue (0x0e0c0a8e); udc_dwc2_ep_dequeue (0x0e0c13ae); udc_dwc2_ep_set_halt (0x0e0c1378); udc_dwc2_ep_clear_halt (0x0e0c09f2); udc_dwc2_ep_activate (0x0e0b7a34); udc_dwc2_ep_deactivate (0x0e0c12b4); udc_dwc2_host_wakeup (0x0e0c099c),
+device,mram@e000000,0x0e0c36e8,,nrf_mram_read (0x0e0c1f98); nrf_mram_write (0x0e0c1fbe); nrf_mram_erase (0x0e0c1f66); position (0x0e0b8e7c); nrf_mram_get_size (0x0e0c1f58); nrf_mram_page_layout (0x0e0b8e84),unread (0x0e0b3728); unread (0x0e0b3944)
+device,hsfll120,0x0e0c3708,,unread (0x0e0c1c8a); unread (0x0e0c1c8a); unread (0x0e0c1b02); unread (0x0e0c1aec); unread (0x0e0c1ac4); unread (0x0e0c1a78),data (0x0e0c632c)
+object,,0x0e0c3870,GPIO P0/P1/P2/P6 0x5f938000,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c3874,GPIO P0/P1/P2/P6 0x5f938200,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c3878,GPIO P0/P1/P2/P6 0x5f938400,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c387c,GPIO P0/P1/P2/P6 0x5f938c00,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c3880,GPIO P0/P1/P2/P6 0x5f938e00,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c3884,GPIO P9 0x5f939200,,latch_pending_read_and_check (0x0e0b9a60)
+object,,0x0e0c3974,TIMER020 0x53028000,,radio test: sweep timer (0x0e0b3ac0); radio test: start (0x0e0b3fe4); unread (0x0e0b4174); unread (0x0e0b41c0)
+object,,0x0e0c397c,EGU020 0x53025000,,noted (0x0e0b4880)
+object,,0x0e0c3db0,GPIO P0/P1/P2/P6 0x5f938000,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+object,,0x0e0c3db4,GPIO P0/P1/P2/P6 0x5f938200,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+object,,0x0e0c3db8,GPIO P0/P1/P2/P6 0x5f938400,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+object,,0x0e0c3dc8,GPIO P0/P1/P2/P6 0x5f938c00,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+object,,0x0e0c3dcc,GPIO P0/P1/P2/P6 0x5f938e00,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+object,,0x0e0c3dd4,GPIO P9 0x5f939200,,gpio_nrfx_pin_configure (0x0e0b8e94); gpio_nrfx_pin_interrupt_configure (0x0e0b90b4)
+config of,gpio@938400,0x0e0c3ddc,GPIO P0/P1/P2/P6 0x5f938400,,
+config of,gpio@938400,0x0e0c3de8,GPIOTE130 0x5f934000,,
+config of,gpio@938200,0x0e0c3df8,GPIO P0/P1/P2/P6 0x5f938200,,
+config of,gpio@938200,0x0e0c3e04,GPIOTE130 0x5f934000,,
+config of,mailbox@8c8000,0x0e0c3e10,mailbox VEVIF 0x5f8c8000,,
+config of,mailbox@9a000,0x0e0c3e2c,mailbox 0x5f09a000,,
+config of,mailbox@99000,0x0e0c3e30,mailbox 0x5f099000,,
+object,,0x0e0c3e34,GPIO P0/P1/P2/P6 0x5f938000,,nrf_gpio_pin_port_decode (0x0e0b9468)
+object,,0x0e0c3e38,GPIO P0/P1/P2/P6 0x5f938200,,nrf_gpio_pin_port_decode (0x0e0b9468)
+object,,0x0e0c3e3c,GPIO P0/P1/P2/P6 0x5f938400,,nrf_gpio_pin_port_decode (0x0e0b9468)
+object,,0x0e0c3e4c,GPIO P0/P1/P2/P6 0x5f938c00,,nrf_gpio_pin_port_decode (0x0e0b9468)
+object,,0x0e0c3e50,GPIO P0/P1/P2/P6 0x5f938e00,,nrf_gpio_pin_port_decode (0x0e0b9468)
+object,,0x0e0c3e58,GPIO P9 0x5f939200,,nrf_gpio_pin_port_decode (0x0e0b9468)
+config of,pad-group,0x0e0c3e70,GPIO P9 0x5f939200,,
+config of,pad-group,0x0e0c3e78,GPIO P0/P1/P2/P6 0x5f938e00,,
+config of,pad-group,0x0e0c3e80,GPIO P0/P1/P2/P6 0x5f938c00,,
+config of,pad-group,0x0e0c3e88,GPIO P0/P1/P2/P6 0x5f938400,,
+config of,pad-group,0x0e0c3e90,GPIO P0/P1/P2/P6 0x5f938200,,
+config of,pad-group,0x0e0c3e98,GPIO P0/P1/P2/P6 0x5f938000,,
+config of,uart@9c6000,0x0e0c3ea0,UARTE135 0x5f9c6000,,
+object,,0x0e0c3ecc,UARTE135 0x5f9c6000,,noted (0x0e0c31e8)
+object,,0x0e0c3ee4,GPIO P0/P1/P2/P6 0x5f938000,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3ee8,GPIO P0/P1/P2/P6 0x5f938200,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3eec,GPIO P0/P1/P2/P6 0x5f938400,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3efc,GPIO P0/P1/P2/P6 0x5f938c00,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3f00,GPIO P0/P1/P2/P6 0x5f938e00,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3f08,GPIO P9 0x5f939200,,nrf_gpio_pin_port_decode (0x0e0b99b8)
+object,,0x0e0c3f24,DPPIC130 0x5f922000,,position (0x0e0bb090); nrfx_interconnect_apb_get (0x0e0bb098); nrf_apb_interconnect_by_idx_global_get (0x0e0bb0f8)
+object,,0x0e0c3f3c,DPPIC132 0x5f991000,,position (0x0e0bb090); nrfx_interconnect_apb_get (0x0e0bb098); nrf_apb_interconnect_by_idx_global_get (0x0e0bb0f8)
+object,,0x0e0c3f54,DPPIC020 0x53022000,,nrfx_interconnect_apb_get (0x0e0bb098)
+object,,0x0e0c3f64,PPIB020 0x53023000,,nrfx_interconnect_apb_get (0x0e0bb098)
+object,,0x0e0c3f6c,IPCT130 0x5f921000,,nrfx_interconnect_ipct_get (0x0e0bb110)
+object,,0x0e0c3f7c,IPCT (radio) 0x53024000,,nrfx_interconnect_ipct_get (0x0e0bb110)
+literal,,0x23000fe8,RADIO 0x5302c000,,noted (0x0e0c4cec)

@@ -169,3 +169,18 @@ instruction reached** (RAM, register accesses in order, calls out with arguments
    motion entry, USB arm / complete, SOF servo. Each goes in behind the stock entry points, with differential tests against stock.
    Started: see above. Next: the cost; the chain simulator.
 4. The whole-chain simulator (plan/24 step 1): first version, `out/chain.py`. Next: CPU time and preemption in it, calibration on the hardware.
+
+## Ownership (plan/25 step 0, complete 2026-11-25)
+
+* `owners_<dev>.csv` / `devices_<dev>.csv` (`work/zdevices.py`): every peripheral the radio core touches, with the Zephyr device (its config struct), nrfx object, and
+  every function that reaches it directly or through an object. Mouse 34, dongle 29 peripherals, none without an owner. The 46 vendor accessors that had no name are read
+  (list `HAND` in the tool): half are Nordic's radio test sample, the rest WDT, constant latency, TIMER132 one-shot, SPI130 set-up.
+* `rammap_<dev>.csv` (`work/zram.py`): the RAM from the RAM code to the last object. Every byte range carries its owner (functions that load it, or the device / list /
+  buffer it belongs to), stacks by thread. Nothing unowned: vendor 30 kB mouse / 20 kB dongle, Zephyr / nrfx 46 / 58 kB, stacks 35 / 30 kB. Granularity: an object, up to
+  the next address anything refers to; the fields inside vendor structures are in `ram_<dev>.csv` only where they were read.
+* `claims_<dev>.csv`, `claims.md` (`work/zclaims.py`): which stock functions and objects each module edits, its declared hardware and RAM, and what they share.
+* Dongle USB (0.5): the arm and the complete are Zephyr's own (`udc_dwc2` driver: `udc_dwc2_isr_handler` 0x0E0B8034, `udc_dwc2_thread_0` 0x0E0C13DC, `udc_dwc2_ep_enqueue`
+  0x0E0C0A8E; the stack `usbd` thread 0x0E0B7078, `hid_dev_submit_report` 0x0E0BFEA8). Source in the reference tree, matched; left as they are. Ours are the functions
+  on both sides: `report_submit`, `hid_in_complete`, `hid_sof` (all in C).
+* C onto a module build (0.6): `out/motion_patch.py DEV --on BUILD.hex`; what a module edits stays the module's (and, for lack of room, the fewest more).
+  `tests/test_motion_on_modules.py`.

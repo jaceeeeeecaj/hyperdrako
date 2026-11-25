@@ -1,0 +1,748 @@
+first,end,bytes,section,kind,owner
+0x23000c58,0x23003820,11208,code,RAM code,RAM code: 90 functions (copied by z_data_copy)
+0x230007a0,0x230007b0,16,below,Zephyr / nrfx,_DoInit
+0x230007b0,0x23000bb0,1024,below,Zephyr / nrfx,_DoInit
+0x23000bb0,0x23000c58,168,below,Zephyr / nrfx,SEGGER_RTT_Init; SEGGER_RTT_Write; SEGGER_RTT_WriteNoLock; _DoInit
+0x23003820,0x23003850,48,data,shared,radio_rx; vendor 0xe071384; vendor 0xe07c1f8
+0x23003850,0x23003880,48,data,Zephyr / nrfx,usbd_msg_pub
+0x23003880,0x23003884,4,data,Zephyr / nrfx,adc_context_on_timer_expired; adc_context_start_sampling.constprop.0; adc_nrfx_channel_setup; adc_nrfx_read; event_handler; init_saadc
+0x23003884,0x23003894,16,data,Zephyr / nrfx,adc_nrfx_read
+0x23003894,0x230038a8,20,data,Zephyr / nrfx,adc_nrfx_read; event_handler
+0x230038a8,0x230038e0,56,data,Zephyr / nrfx,adc_nrfx_read; event_handler
+0x230038e0,0x23003920,64,data,Zephyr / nrfx,event_handler; init_saadc
+0x23003920,0x23003a28,264,data,Zephyr / nrfx,device hsfll120
+0x23003a28,0x23003a2c,4,data,Zephyr / nrfx,cc_channel_prepare; nrfx_grtc_init; nrfx_grtc_irq_handler; syscounter_check
+0x23003a2c,0x23003aa0,116,data,vendor,vendor 0xe078d28
+0x23003aa0,0x23003aa8,8,data,Zephyr / nrfx,nrfx_grtc_syscounter_cc_absolute_set
+0x23003aa8,0x23003abc,20,data,vendor,vendor 0xe06818c; vendor 0xe0681a0; vendor 0xe06834c
+0x23003abc,0x23003acc,16,data,vendor,through 0x23003aa8: vendor 0xe06818c; vendor 0xe0681a0; vendor 0xe06834c
+0x23003acc,0x23003ad8,12,data,vendor,vendor 0xe069228
+0x23003ad8,0x23003ae4,12,data,vendor,vendor 0xe069228
+0x23003ae4,0x23003af0,12,data,vendor,vendor 0xe069228
+0x23003af0,0x23003afc,12,data,vendor,vendor 0xe069228
+0x23003afc,0x23003b08,12,data,vendor,vendor 0xe06912c
+0x23003b08,0x23003b14,12,data,vendor,vendor 0xe06912c
+0x23003b14,0x23003b20,12,data,vendor,vendor 0xe068980
+0x23003b20,0x23003b2c,12,data,vendor,vendor 0xe068910
+0x23003b2c,0x23003b38,12,data,vendor,vendor 0xe0688a8
+0x23003b38,0x23003b44,12,data,vendor,vendor 0xe06886c
+0x23003b44,0x23003b4c,8,data,vendor,vendor 0xe069b04
+0x23003b4c,0x23003b54,8,data,vendor,vendor 0xe06bb0c; vendor 0xe06bcd4; vendor 0xe06bd78; vendor spi_abort 0xe06bc70; vendor spi_burst 0xe06bf3c; vendor spi_end_isr 0xe06ba8c
+0x23003b54,0x23003b68,20,data,vendor,vendor usbd_app 0xe070c1c
+0x23003b68,0x23003b7c,20,data,vendor,vendor usbd_app 0xe070c1c
+0x23003b7c,0x23003b94,24,data,vendor,vendor usbd_app 0xe070c1c
+0x23003b94,0x23003bac,24,data,vendor,vendor usbd_app 0xe070c1c
+0x23003bac,0x23003bc4,24,data,vendor,vendor usbd_app 0xe070c1c
+0x23003bc4,0x23003bdc,24,data,vendor,vendor usbd_app 0xe070c1c
+0x23003bdc,0x23003cf0,276,data,vendor,vendor 0xe06d080; vendor 0xe06d0e4; vendor 0xe070b90; vendor 0xe070bc0; vendor 0xe070bf0; vendor 0xe070d90 +1
+0x23003cf0,0x23003cf4,4,data,vendor,vendor 0xe0726b8; vendor 0xe0726c4
+0x23003cf4,0x23003d34,64,data,Zephyr / nrfx,constant 0xe085450 held by 0xe08a164: ipc_channel_init
+0x23003d34,0x23003d40,12,data,Zephyr / nrfx,constant 0xe085450 held by 0xe08a164: ipc_channel_init
+0x23003d40,0x23003d4c,12,data,Zephyr / nrfx,constant 0xe085450 held by 0xe08a164: ipc_channel_init
+0x23003d4c,0x23003d50,4,data,Zephyr / nrfx,pm_policy_state_any_active
+0x23003d50,0x23003d54,4,data,shared,pm_policy_state_any_active; vendor 0xe072eb4; vendor 0xe072ef8
+0x23003d54,0x23003d64,16,data,vendor,vendor 0xe073d94
+0x23003d64,0x23003d94,48,data,Zephyr / nrfx,constant 0xe085e6c: z_arm_mpu_init
+0x23003d94,0x23003da8,20,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x23003da8,0x23003dbc,20,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x23003dbc,0x23003dd0,20,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x23003dd0,0x23003de4,20,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x23003de4,0x23003df8,20,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x23003df8,0x23003e0c,20,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x23003e0c,0x23003e20,20,data,Zephyr / nrfx,device hid_dev_0 (its config / data)
+0x23003e20,0x23003e34,20,data,Zephyr / nrfx,device hid_dev_0 (its config / data)
+0x23003e34,0x23003e48,20,data,Zephyr / nrfx,device hid_dev_0 (its config / data)
+0x23003e48,0x23003e7c,52,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x23003e7c,0x23003f00,132,data,Zephyr / nrfx,device usbhs@86000
+0x23003f00,0x23003f2c,44,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003e7c: device usbhs@86000"
+0x23003f2c,0x23003f44,24,data,Zephyr / nrfx,device gpio@939200
+0x23003f44,0x23003f54,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003f2c: device gpio@939200"
+0x23003f54,0x23003f60,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003f44: list head (points to itself), part of the .data object behind 0x23003f2c: device gpio@939200"
+0x23003f60,0x23003f78,24,data,Zephyr / nrfx,device gpio@938c00
+0x23003f78,0x23003f88,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003f60: device gpio@938c00"
+0x23003f88,0x23003f94,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003f78: list head (points to itself), part of the .data object behind 0x23003f60: device gpio@938c00"
+0x23003f94,0x23003fac,24,data,Zephyr / nrfx,device gpio@938400
+0x23003fac,0x23003fbc,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003f94: device gpio@938400"
+0x23003fbc,0x23003fc8,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003fac: list head (points to itself), part of the .data object behind 0x23003f94: device gpio@938400"
+0x23003fc8,0x23003fe0,24,data,Zephyr / nrfx,device gpio@938200
+0x23003fe0,0x23003ff0,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003fc8: device gpio@938200"
+0x23003ff0,0x23003ffc,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003fe0: list head (points to itself), part of the .data object behind 0x23003fc8: device gpio@938200"
+0x23003ffc,0x23004014,24,data,Zephyr / nrfx,device gpio@938000
+0x23004014,0x23004024,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23003ffc: device gpio@938000"
+0x23004024,0x23004030,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004014: list head (points to itself), part of the .data object behind 0x23003ffc: device gpio@938000"
+0x23004030,0x23004048,24,data,Zephyr / nrfx,device slow-main
+0x23004048,0x23004058,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004030: device slow-main"
+0x23004058,0x23004064,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004048: list head (points to itself), part of the .data object behind 0x23004030: device slow-main"
+0x23004064,0x2300407c,24,data,Zephyr / nrfx,device slow-active
+0x2300407c,0x2300408c,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004064: device slow-active"
+0x2300408c,0x23004098,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x2300407c: list head (points to itself), part of the .data object behind 0x23004064: device slow-active"
+0x23004098,0x230040b0,24,data,Zephyr / nrfx,device fast-main
+0x230040b0,0x230040c0,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004098: device fast-main"
+0x230040c0,0x230040cc,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230040b0: list head (points to itself), part of the .data object behind 0x23004098: device fast-main"
+0x230040cc,0x230040e4,24,data,Zephyr / nrfx,device fast-active-1
+0x230040e4,0x230040f4,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230040cc: device fast-active-1"
+0x230040f4,0x23004100,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230040e4: list head (points to itself), part of the .data object behind 0x230040cc: device fast-active-1"
+0x23004100,0x23004118,24,data,Zephyr / nrfx,device fast-active-0
+0x23004118,0x23004128,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004100: device fast-active-0"
+0x23004128,0x23004134,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004118: list head (points to itself), part of the .data object behind 0x23004100: device fast-active-0"
+0x23004134,0x2300414c,24,data,Zephyr / nrfx,device pad-group
+0x2300414c,0x2300415c,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004134: device pad-group"
+0x2300415c,0x23004168,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x2300414c: list head (points to itself), part of the .data object behind 0x23004134: device pad-group"
+0x23004168,0x23004180,24,data,Zephyr / nrfx,device pad-group
+0x23004180,0x23004190,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004168: device pad-group"
+0x23004190,0x2300419c,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004180: list head (points to itself), part of the .data object behind 0x23004168: device pad-group"
+0x2300419c,0x230041b4,24,data,Zephyr / nrfx,device pad-group
+0x230041b4,0x230041c4,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x2300419c: device pad-group"
+0x230041c4,0x230041d0,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230041b4: list head (points to itself), part of the .data object behind 0x2300419c: device pad-group"
+0x230041d0,0x230041e8,24,data,Zephyr / nrfx,device pad-group
+0x230041e8,0x230041f8,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230041d0: device pad-group"
+0x230041f8,0x23004204,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230041e8: list head (points to itself), part of the .data object behind 0x230041d0: device pad-group"
+0x23004204,0x2300421c,24,data,Zephyr / nrfx,device pad-group
+0x2300421c,0x2300422c,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004204: device pad-group"
+0x2300422c,0x23004238,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x2300421c: list head (points to itself), part of the .data object behind 0x23004204: device pad-group"
+0x23004238,0x23004250,24,data,Zephyr / nrfx,device pad-group
+0x23004250,0x23004260,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004238: device pad-group"
+0x23004260,0x2300426c,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004250: list head (points to itself), part of the .data object behind 0x23004238: device pad-group"
+0x2300426c,0x23004284,24,data,Zephyr / nrfx,device pwm@9a4000
+0x23004284,0x23004294,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x2300426c: device pwm@9a4000"
+0x23004294,0x230042a0,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23004284: list head (points to itself), part of the .data object behind 0x2300426c: device pwm@9a4000"
+0x230042a0,0x230042b8,24,data,Zephyr / nrfx,device uart@9c6000
+0x230042b8,0x230042c8,16,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230042a0: device uart@9c6000"
+0x230042c8,0x230042d4,12,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x230042b8: list head (points to itself), part of the .data object behind 0x230042a0: device uart@9c6000"
+0x230042d4,0x230042dc,8,data,Zephyr / nrfx,sys_clock_set_timeout
+0x230042dc,0x230042e0,4,data,Zephyr / nrfx,sys_clock_driver_init
+0x230042e0,0x230042e4,4,data,Zephyr / nrfx,arch_busy_wait
+0x230042e4,0x230042ec,8,data,vendor,vendor 0xe078b08; vendor 0xe078b30
+0x230042ec,0x230042f0,4,data,Zephyr / nrfx,nrfx_gppi_channel_alloc; nrfx_gppi_channel_free
+0x230042f0,0x230042f4,4,data,vendor,constant 0xe0863cc: vendor 0xe07a57c
+0x230042f4,0x230042f8,4,data,vendor,constant 0xe086384: nrf_apb_interconnect_by_idx_global_get; vendor 0xe07a574; vendor 0xe07a57c
+0x230042f8,0x230042fc,4,data,vendor,constant 0xe086384: nrf_apb_interconnect_by_idx_global_get; vendor 0xe07a574; vendor 0xe07a57c
+0x230042fc,0x23004300,4,data,vendor,constant 0xe086384: nrf_apb_interconnect_by_idx_global_get; vendor 0xe07a574; vendor 0xe07a57c
+0x23004300,0x23004304,4,data,Zephyr / nrfx,constant 0xe0863f4: nrfx_interconnect_ipct_get
+0x23004304,0x23004308,4,data,Zephyr / nrfx,constant 0xe0863e4: nrfx_interconnect_ipct_get
+0x23004308,0x23004310,8,data,Zephyr / nrfx,ipc_channel_init
+0x23004310,0x23004318,8,data,Zephyr / nrfx,ipc_channel_init; nrfs_backend_try_send_directly_over_ipc_service
+0x23004318,0x23004320,8,data,Zephyr / nrfx,ipc_sysctrl_ept_bound; nrfs_backend_connected
+0x23004320,0x2300433c,28,data,Zephyr / nrfx,through 0x23004308: ipc_channel_init
+0x2300433c,0x23004340,4,data,Zephyr / nrfx,thread_is_sliceable; z_reset_time_slice
+0x23004340,0x23004348,8,data,Zephyr / nrfx,first; remove_timeout; z_add_timeout
+0x23004348,0x23004412,202,data,vendor,vendor 0xe0681f8
+0x23004412,0x23004428,22,data,vendor,vendor 0xe0681f8
+0x23004428,0x230044f2,202,data,vendor,vendor 0xe0681f8; vendor 0xe0682c0
+0x230044f2,0x23004508,22,data,vendor,vendor 0xe0681f8; vendor 0xe0682c0
+0x23004508,0x2300450a,2,data,vendor,vendor 0xe06b104
+0x2300450a,0x2300450c,2,data,vendor,vendor 0xe06b104
+0x2300450c,0x23004520,20,data,vendor,vendor 0xe0770e8; vendor 0xe077144; vendor 0xe07724c; vendor 0xe077298; vendor 0xe0772e4
+0x23004520,0x23004522,2,data,vendor,vendor 0xe06834c
+0x23004522,0x23004524,2,data,vendor,vendor 0xe08956c
+0x23004524,0x23004528,4,data,vendor,through 0x23003acc: vendor 0xe069228
+0x23004528,0x2300452b,3,data,vendor,through 0x23003b20: vendor 0xe068910
+0x2300452b,0x2300452c,1,data,vendor,vendor 0xe068dd8; vendor 0xe0696b0; vendor 0xe087324; vendor 0xe087644
+0x2300452c,0x2300452d,1,data,vendor,vendor 0xe068d8c; vendor 0xe0696b0; vendor 0xe087324; vendor 0xe087644
+0x2300452d,0x23004534,7,data,vendor,vendor 0xe069518; vendor 0xe0695d4; vendor 0xe0697ec; vendor 0xe069874; vendor 0xe0699cc; vendor 0xe069b04 +3
+0x23004534,0x2300453b,7,data,vendor,vendor 0xe069b04
+0x2300453b,0x23004542,7,data,vendor,vendor 0xe069b04
+0x23004542,0x23004549,7,data,vendor,vendor 0xe069b04
+0x23004549,0x23004550,7,data,vendor,vendor 0xe069b04
+0x23004550,0x23004557,7,data,vendor,vendor 0xe069b04
+0x23004557,0x2300455e,7,data,vendor,vendor 0xe069b04
+0x2300455e,0x23004565,7,data,vendor,vendor 0xe069b04
+0x23004565,0x2300456c,7,data,vendor,vendor 0xe069b04
+0x2300456c,0x23004581,21,data,vendor,vendor 0xe069b04
+0x23004581,0x23004582,1,data,vendor,vendor 0xe06b104
+0x23004582,0x230046cf,333,data,vendor,vendor 0xe087690
+0x230046cf,0x2300473b,108,data,vendor,vendor 0xe06ebf0; vendor 0xe06fc50
+0x2300473b,0x2300473c,1,data,vendor,vendor 0xe06834c
+0x2300473c,0x2300473d,1,data,vendor,vendor 0xe06834c; vendor 0xe06e608; vendor 0xe06fc50
+0x2300473d,0x2300473e,1,data,vendor,vendor 0xe06834c; vendor 0xe06b104; vendor 0xe06e2c4; vendor 0xe06f810
+0x2300473e,0x2300473f,1,data,vendor,vendor 0xe06e454; vendor 0xe06e518
+0x2300473f,0x23004740,1,data,vendor,vendor 0xe06e4c0; vendor 0xe06e518; vendor 0xe06e56c
+0x23004740,0x23004767,39,data,vendor,vendor 0xe0723c4
+0x23004767,0x23004768,1,data,vendor,vendor 0xe072360; vendor 0xe0724dc; vendor 0xe087c58; vendor 0xe087c94
+0x23004768,0x2300476c,4,data,vendor,vendor 0xe0723c4; vendor 0xe088364; vendor slot_start 0xe088b6c
+0x2300476c,0x23004770,4,data,vendor,vendor 0xe088364; vendor slot_start 0xe088b6c
+0x23004770,0x23004784,20,data,vendor,vendor radio_irq 0xe087cb4
+0x23004784,0x230047c0,60,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x230047c0,0x230047d0,16,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x230047d0,0x230047fc,44,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x230047fc,0x2300480e,18,data,Zephyr / nrfx,device hid_dev_0 (its config / data)
+0x2300480e,0x2300481c,14,data,vendor,vendor 0xe08965c
+0x2300481c,0x23004844,40,data,Zephyr / nrfx,device hid_dev_0 (its config / data)
+0x23004844,0x230056fc,3768,data,Zephyr / nrfx,_isr_wrapper; z_isr_install
+0x230056fc,0x23005700,4,data,Zephyr / nrfx,constant 0xe085450 held by 0xe08a164: ipc_channel_init
+0x23005700,0x23005704,4,data,Zephyr / nrfx,device hid_dev_2
+0x23005704,0x23005708,4,data,Zephyr / nrfx,device hid_dev_0
+0x23005708,0x2300570c,4,data,Zephyr / nrfx,device adc@982000
+0x2300570c,0x23005710,4,data,Zephyr / nrfx,constant 0xe0850e0 held by 0xe0861e8
+0x23005710,0x23005714,4,data,Zephyr / nrfx,device lfclk
+0x23005714,0x23005718,4,data,Zephyr / nrfx,device mram@e000000
+0x23005718,0x2300571c,4,data,Zephyr / nrfx,device gpio@938c00
+0x2300571c,0x23005720,4,data,Zephyr / nrfx,device gpio@938200
+0x23005720,0x23005724,4,data,Zephyr / nrfx,device mailbox@8c8000
+0x23005724,0x23005728,4,data,Zephyr / nrfx,device mailbox@9a000
+0x23005728,0x2300572c,4,data,Zephyr / nrfx,device slow-main
+0x2300572c,0x23005730,4,data,Zephyr / nrfx,device fast-main
+0x23005730,0x23005734,4,data,Zephyr / nrfx,device fast-active-0
+0x23005734,0x23005738,4,data,Zephyr / nrfx,device pad-group
+0x23005738,0x2300573c,4,data,Zephyr / nrfx,device pad-group
+0x2300573c,0x23005740,4,data,Zephyr / nrfx,device pad-group
+0x23005740,0x23005a18,728,data,Zephyr / nrfx,device uart@9c6000
+0x23005a18,0x23005a30,24,data,vendor,vendor 0xe06834c
+0x23005a30,0x23005a50,32,data,vendor,"list head (points to itself), part of the .data object behind 0x23005a18: vendor 0xe06834c"
+0x23005a50,0x23005a68,24,data,vendor,vendor 0xe06a6e0; vendor button_main 0xe069f78
+0x23005a68,0x23005a88,32,data,vendor,"list head (points to itself), part of the .data object behind 0x23005a50: vendor 0xe06a6e0; vendor button_main 0xe069f78"
+0x23005a88,0x23005aa0,24,data,vendor,vendor 0xe06d190; vendor 0xe06d430
+0x23005aa0,0x23005ac0,32,data,vendor,"list head (points to itself), part of the .data object behind 0x23005a88: vendor 0xe06d190; vendor 0xe06d430"
+0x23005ac0,0x23005ad8,24,data,vendor,vendor 0xe071428; vendor 0xe071adc
+0x23005ad8,0x23005af8,32,data,vendor,"list head (points to itself), part of the .data object behind 0x23005ac0: vendor 0xe071428; vendor 0xe071adc"
+0x23005af8,0x23005b10,24,data,vendor,vendor 0xe06c138; vendor 0xe06c1e0
+0x23005b10,0x23005b30,32,data,vendor,"list head (points to itself), part of the .data object behind 0x23005af8: vendor 0xe06c138; vendor 0xe06c1e0"
+0x23005b30,0x23005b4c,28,data,Zephyr / nrfx,init_mem_slab_obj_core_list; msg_work_handler; usbd_msg_pub
+0x23005b4c,0x23005b60,20,data,shared,init_mem_slab_obj_core_list; statics_init; vendor 0xe07c650; vendor 0xe07c688; vendor 0xe07c69c
+0x23005b60,0x23005b74,20,data,Zephyr / nrfx,"constant 0xe085f54 held by 0xe08bbb8: pointed to by constants / objects at 0xe08bba8, 0xe08bba4"
+0x23005b74,0x23005b9c,40,data,Zephyr / nrfx,ipc_sysctrl_ept_bound; nrfs_backend_send_ex; nrfs_backend_send_work; statics_init
+0x23005b9c,0x23005bc4,40,data,Zephyr / nrfx,usbd_event_carrier; usbd_thread
+0x23005bc4,0x23005bd4,16,data,vendor,vendor 0xe068154; vendor 0xe06834c
+0x23005bd4,0x23005be4,16,data,vendor,vendor 0xe068b64; vendor 0xe068b9c; vendor button_liftoff 0xe068a00
+0x23005be4,0x23005bf4,16,data,vendor,vendor 0xe06abbc; vendor 0xe06ac54; vendor 0xe06ac88; vendor 0xe06acb4
+0x23005bf4,0x23005c04,16,data,vendor,vendor 0xe06abbc; vendor 0xe06ac54
+0x23005c04,0x23005c14,16,data,shared,manager_lock.part.0; vendor 0xe077d28
+0x23005c14,0x23005c24,16,data,vendor,vendor 0xe06d190; vendor macro_main 0xe06e21c
+0x23005c24,0x23005c34,16,data,vendor,vendor 0xe06cdcc; vendor 0xe06cddc
+0x23005c34,0x23005c44,16,data,vendor,vendor paw_decode 0xe07ca04; vendor paw_poll_done 0xe07c9d8
+0x23005c44,0x23005c54,16,data,vendor,vendor 0xe0701f8; vendor 0xe087734
+0x23005c54,0x23005c64,16,data,shared,manager_set_domain_locked; vendor 0xe077cd0
+0x23005c64,0x23005c74,16,data,vendor,vendor 0xe071be0; vendor 0xe071db0; vendor 0xe087774
+0x23005c74,0x23005c84,16,data,vendor,vendor 0xe06bd78; vendor spi_abort 0xe06bc70; vendor spi_end_isr 0xe06ba8c
+0x23005c84,0x23005c90,12,data,vendor,vendor 0xe074548
+0x23005c90,0x23005c9c,12,data,Zephyr / nrfx,ipc_sysctrl_ept_bound; nrfs_backend_wait_for_connection
+0x23005c9c,0x23005ca8,12,data,vendor,vendor 0xe0744e4; vendor 0xe074548
+0x23005ca8,0x23005cb4,12,data,Zephyr / nrfx,usbhs_enable_core; usbhs_is_phy_clk_off; usbhs_vbus_handler
+0x23005cb4,0x23005cbc,8,data,vendor,vendor 0xe06fb98; vendor 0xe0702c4
+0x23005cbc,0x23005cc4,8,data,vendor,"list head (points to itself), part of the .data object behind 0x23005cb4: vendor 0xe06fb98; vendor 0xe0702c4"
+0x23005cc4,0x23005ccc,8,data,vendor,vendor 0xe06c2f8; vendor 0xe06c760
+0x23005ccc,0x23005cd4,8,data,vendor,"list head (points to itself), part of the .data object behind 0x23005cc4: vendor 0xe06c2f8; vendor 0xe06c760"
+0x23005cd4,0x23005cdc,8,data,Zephyr / nrfx,fixed_data_alloc; net_buf_alloc_len; net_buf_destroy; net_buf_id; net_buf_pool_get; net_buf_unref
+0x23005cdc,0x23005cf8,28,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23005cd4: fixed_data_alloc; net_buf_alloc_len; net_buf_destroy; net_buf_id; net_buf_pool_get; net_buf_unref"
+0x23005cf8,0x23005d00,8,data,Zephyr / nrfx,device hid_dev_1 (its config / data)
+0x23005d00,0x23005d1c,28,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23005cf8: device hid_dev_1 (its config / data)"
+0x23005d1c,0x23005d24,8,data,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x23005d24,0x23005d40,28,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23005d1c: constant 0xe085e74: dmm_init"
+0x23005d40,0x23005d48,8,data,Zephyr / nrfx,udc_ep_buf_alloc
+0x23005d48,0x23005d64,28,data,Zephyr / nrfx,"list head (points to itself), part of the .data object behind 0x23005d40: udc_ep_buf_alloc"
+0x23005d64,0x23005dd8,116,data,vendor,vendor usbd_app 0xe070c1c
+0x23005dd8,0x23005e20,72,data,shared,usbd_class_node_get; usbd_pre_init; vendor usbd_app 0xe070c1c
+0x23005e20,0x23005e68,72,data,shared,usbd_class_node_get; usbd_pre_init; vendor usbd_app 0xe070c1c
+0x23005e68,0x23005e70,8,bss,shared,usbd_class_node_get; usbd_pre_init; vendor 0xe07c1f8; vendor usbd_app 0xe070c1c
+0x23005e70,0x23005e8f,31,bss,shared,vendor 0xe06d148; vendor 0xe06d1d0; vendor 0xe06d2cc; vendor 0xe06d3c8; vendor 0xe06d778; vendor 0xe06d7bc +10
+0x23005e8f,0x230063e0,1361,bss,vendor,vendor 0xe06d5f8; vendor 0xe06d6ac; vendor 0xe06d718
+0x230063e0,0x230064f0,272,bss,vendor,vendor 0xe06ebc8; vendor 0xe06ebf0; vendor 0xe06ec8c; vendor 0xe06ecec
+0x230064f0,0x2300654d,93,bss,vendor,vendor 0xe068b64; vendor 0xe069b04; vendor 0xe069de4; vendor 0xe06a7c8; vendor 0xe06a86c; vendor 0xe06a93c +31
+0x2300654d,0x23006780,563,bss,vendor,vendor 0xe06f810
+0x23006780,0x23006782,2,bss,vendor,vendor 0xe069b04; vendor 0xe06e608; vendor 0xe070fa4; vendor 0xe071220; vendor 0xe071bac
+0x23006782,0x23006798,22,bss,vendor,vendor 0xe06fc50
+0x23006798,0x230067a4,12,bss,vendor,vendor 0xe06fc50
+0x230067a4,0x230067d0,44,bss,vendor,vendor 0xe06fc50
+0x230067d0,0x23006880,176,bss,vendor,vendor 0xe0685c8; vendor 0xe068628
+0x23006880,0x23006930,176,bss,vendor,vendor 0xe069798
+0x23006930,0x23006960,48,bss,vendor,vendor 0xe069788
+0x23006960,0x23006990,48,bss,vendor,vendor 0xe068684; vendor 0xe0687fc; vendor 0xe069874
+0x23006990,0x230069c0,48,bss,vendor,vendor 0xe0686bc; vendor 0xe06880c; vendor 0xe069874
+0x230069c0,0x230069f0,48,bss,vendor,vendor 0xe06881c; vendor 0xe069874; vendor 0xe086abc
+0x230069f0,0x23006a80,144,bss,vendor,vendor 0xe06882c; vendor 0xe069874; vendor 0xe086abc
+0x23006a80,0x23006ab0,48,bss,vendor,vendor 0xe0686f4; vendor 0xe06883c; vendor 0xe069874
+0x23006ab0,0x23006ae0,48,bss,vendor,vendor 0xe06872c; vendor 0xe06884c; vendor 0xe069874
+0x23006ae0,0x23006b10,48,bss,vendor,vendor 0xe06885c; vendor 0xe069874; vendor 0xe086abc
+0x23006b10,0x23006b40,48,bss,vendor,vendor 0xe0688f0; vendor 0xe069874; vendor 0xe086abc
+0x23006b40,0x23006b70,48,bss,vendor,vendor 0xe068900; vendor 0xe069874; vendor 0xe086abc
+0x23006b70,0x23006c00,144,bss,vendor,vendor 0xe069b04
+0x23006c00,0x23006cb0,176,bss,vendor,vendor 0xe06a83c
+0x23006cb0,0x23006ce0,48,bss,vendor,vendor 0xe06a79c; vendor 0xe06a7ac; vendor 0xe06a7c8
+0x23006ce0,0x23006d70,144,bss,vendor,vendor 0xe06a8d8
+0x23006d70,0x23006e00,144,bss,vendor,vendor 0xe06ac04
+0x23006e00,0x23006e90,144,bss,vendor,vendor 0xe06b4a8; vendor 0xe06b554
+0x23006e90,0x23006f30,160,bss,vendor,vendor 0xe06b7a4; vendor 0xe06b7f4
+0x23006f30,0x23006fe0,176,bss,vendor,vendor 0xe06b828
+0x23006fe0,0x23007040,96,bss,vendor,vendor 0xe06b688; vendor 0xe06b800; vendor 0xe06b810; vendor 0xe06b85c
+0x23007040,0x230070d0,144,bss,vendor,vendor 0xe06c270; vendor 0xe06c2c4
+0x230070d0,0x23007160,144,bss,vendor,vendor 0xe06cb74
+0x23007160,0x23007210,176,bss,vendor,vendor 0xe06e238
+0x23007210,0x230072c0,176,bss,vendor,vendor 0xe06e3dc
+0x230072c0,0x23007350,144,bss,vendor,vendor 0xe06e288; vendor 0xe06e3cc; vendor 0xe06e410
+0x23007350,0x230073e0,144,bss,vendor,vendor 0xe06e598
+0x230073e0,0x23007490,176,bss,vendor,vendor 0xe06ed84
+0x23007490,0x230074c0,48,bss,vendor,vendor 0xe06ed3c; vendor 0xe06ed4c
+0x230074c0,0x23007550,144,bss,vendor,vendor 0xe06fb98
+0x23007550,0x230075e0,144,bss,vendor,vendor 0xe06edd8
+0x230075e0,0x23007690,176,bss,vendor,vendor 0xe070ed8; vendor 0xe070f28
+0x23007690,0x23007740,176,bss,vendor,vendor 0xe071168
+0x23007740,0x23007770,48,bss,vendor,vendor 0xe071114; vendor 0xe0711a4
+0x23007770,0x230077a0,48,bss,vendor,vendor 0xe070f58; vendor 0xe071124
+0x230077a0,0x230077d0,48,bss,vendor,vendor 0xe071158; vendor 0xe0711a4
+0x230077d0,0x23007800,48,bss,vendor,vendor 0xe071134; vendor 0xe071144
+0x23007800,0x23007890,144,bss,vendor,vendor 0xe071d58; vendor 0xe071db0
+0x23007890,0x23007920,144,bss,vendor,vendor 0xe072150; vendor 0xe07226c; vendor 0xe0723c4
+0x23007920,0x230079d0,176,bss,shared,vendor 0xe0729d0; work_q_init; workq_callback_process
+0x230079d0,0x23007a60,144,bss,Zephyr / nrfx,usbd_pre_init
+0x23007a60,0x23007dd8,888,bss,Zephyr / nrfx,"buffer of the .data object at 0x23003f28 (list head (points to itself), part of the .data object behind 0x23003e7c: device usbhs@86000)"
+0x23007dd8,0x23007e40,104,bss,vendor,constant 0xe085130: vendor 0xe06cbd8; vendor 0xe06cc24; vendor 0xe076f20
+0x23007e40,0x23007f58,280,bss,Zephyr / nrfx,device lfclk
+0x23007f58,0x23007f60,8,bss,Zephyr / nrfx,sys_clock_driver_init
+0x23007f60,0x23007f68,8,bss,Zephyr / nrfx,sys_clock_driver_init; sys_clock_elapsed; sys_clock_set_timeout; sys_clock_timeout_handler
+0x23007f68,0x23007ff8,144,bss,Zephyr / nrfx,thread_is_sliceable; z_init_cpu
+0x23007ff8,0x23008088,144,bss,Zephyr / nrfx,bg_thread_main; z_cstart
+0x23008088,0x23008118,144,bss,Zephyr / nrfx,z_cstart; z_thread_abort
+0x23008118,0x23008130,24,bss,Zephyr / nrfx,slice_timeout; z_reset_time_slice
+0x23008130,0x23008138,8,bss,Zephyr / nrfx,sys_clock_announce; sys_clock_tick_get; z_add_timeout
+0x23008138,0x230081e8,176,bss,vendor,vendor 0xe07b69c; vendor 0xe07b77c; vendor 0xe07b7e4; vendor 0xe07c6b8
+0x230081e8,0x23008278,144,bss,vendor,vendor 0xe07ca74
+0x23008278,0x23008308,144,bss,vendor,vendor 0xe07ca74
+0x23008308,0x2300830c,4,bss,vendor,vendor 0xe0685c8; vendor 0xe068628
+0x2300830c,0x23008310,4,bss,vendor,vendor 0xe0681a0
+0x23008310,0x23008314,4,bss,vendor,vendor 0xe06834c
+0x23008314,0x2300831c,8,bss,vendor,vendor 0xe069228
+0x2300831c,0x23008324,8,bss,vendor,vendor 0xe069228
+0x23008324,0x2300832c,8,bss,vendor,vendor 0xe069228
+0x2300832c,0x23008334,8,bss,vendor,vendor 0xe069228
+0x23008334,0x2300833c,8,bss,vendor,vendor 0xe06912c
+0x2300833c,0x23008344,8,bss,vendor,vendor 0xe06912c
+0x23008344,0x2300834c,8,bss,vendor,vendor 0xe068980
+0x2300834c,0x23008354,8,bss,vendor,vendor 0xe068910
+0x23008354,0x2300835c,8,bss,vendor,vendor 0xe0688a8
+0x2300835c,0x23008364,8,bss,vendor,vendor 0xe06886c
+0x23008364,0x23008368,4,bss,vendor,vendor 0xe0693f4
+0x23008368,0x2300836c,4,bss,vendor,vendor 0xe0695d4; vendor 0xe069b04; vendor 0xe087324
+0x2300836c,0x23008370,4,bss,vendor,vendor 0xe0695d4; vendor 0xe0697ec; vendor 0xe069874; vendor 0xe0699cc; vendor 0xe069b04; vendor 0xe06fc50 +4
+0x23008370,0x23008374,4,bss,vendor,vendor 0xe068910; vendor 0xe068980; vendor 0xe069b04
+0x23008374,0x23008378,4,bss,vendor,vendor 0xe068910; vendor 0xe068980; vendor 0xe069b04
+0x23008378,0x2300837c,4,bss,vendor,vendor 0xe068910; vendor 0xe068980; vendor 0xe069094; vendor 0xe069b04; vendor 0xe086abc; vendor 0xe0871a4
+0x2300837c,0x23008380,4,bss,vendor,vendor 0xe068910; vendor 0xe068980; vendor 0xe06903c; vendor 0xe069b04; vendor 0xe086abc; vendor 0xe0871a4
+0x23008380,0x23008384,4,bss,vendor,vendor 0xe06886c; vendor 0xe0688a8; vendor 0xe069b04
+0x23008384,0x23008388,4,bss,vendor,vendor 0xe06886c; vendor 0xe0688a8; vendor 0xe068fe4; vendor 0xe069b04; vendor 0xe086abc; vendor 0xe0871a4
+0x23008388,0x2300838c,4,bss,vendor,vendor 0xe0687a0; vendor 0xe068f04; vendor 0xe06912c; vendor 0xe069b04; vendor 0xe0871a4
+0x2300838c,0x23008390,4,bss,vendor,vendor 0xe068e24; vendor 0xe0690ec; vendor 0xe06912c; vendor 0xe069b04; vendor 0xe0871a4
+0x23008390,0x23008394,4,bss,vendor,vendor 0xe0687a0; vendor 0xe068f04; vendor 0xe06912c; vendor 0xe069b04; vendor 0xe086abc; vendor 0xe0871a4 +1
+0x23008394,0x23008398,4,bss,vendor,vendor 0xe068e24; vendor 0xe0690ec; vendor 0xe06912c; vendor 0xe069b04; vendor 0xe086abc; vendor 0xe0871a4 +1
+0x23008398,0x2300839c,4,bss,vendor,vendor 0xe069328; vendor 0xe069374; vendor 0xe0693f4; vendor 0xe069568; vendor 0xe0696b0; vendor 0xe069b04 +1
+0x2300839c,0x230083a0,4,bss,vendor,vendor 0xe069328; vendor 0xe069374; vendor 0xe0693f4; vendor 0xe069568; vendor 0xe0696b0; vendor 0xe069734 +2
+0x230083a0,0x230083a4,4,bss,vendor,vendor 0xe069b04
+0x230083a4,0x230083a8,4,bss,vendor,vendor 0xe069b04
+0x230083a8,0x230083ac,4,bss,vendor,vendor 0xe068dd8; vendor 0xe069568; vendor 0xe0695d4; vendor 0xe0696b0; vendor 0xe069734; vendor 0xe069b04 +4
+0x230083ac,0x230083b0,4,bss,vendor,vendor 0xe068d8c; vendor 0xe069568; vendor 0xe0695d4; vendor 0xe0696b0; vendor 0xe069734; vendor 0xe069b04 +4
+0x230083b0,0x230083b4,4,bss,vendor,vendor 0xe0687cc; vendor 0xe068ca8; vendor 0xe069228; vendor 0xe069b04; vendor 0xe0871a4
+0x230083b4,0x230083b8,4,bss,vendor,vendor 0xe068bc4; vendor 0xe0691e8; vendor 0xe069228; vendor 0xe069b04; vendor 0xe0871a4
+0x230083b8,0x230083bc,4,bss,vendor,vendor 0xe0687cc; vendor 0xe068ca8; vendor 0xe069228; vendor 0xe0695d4; vendor 0xe069b04; vendor 0xe086abc +2
+0x230083bc,0x230083c0,4,bss,vendor,vendor 0xe068bc4; vendor 0xe0691e8; vendor 0xe069228; vendor 0xe0695d4; vendor 0xe069b04; vendor 0xe086abc +2
+0x230083c0,0x230083c4,4,bss,vendor,vendor 0xe068b64; vendor 0xe068b9c; vendor 0xe069874; vendor button_liftoff 0xe068a00
+0x230083c4,0x230083c8,4,bss,vendor,vendor 0xe0699cc; vendor 0xe069b04; vendor 0xe06fc50; vendor 0xe086abc; vendor 0xe0871a4; vendor button_liftoff 0xe068a00
+0x230083c8,0x230083cc,4,bss,vendor,vendor 0xe0699cc; vendor 0xe069b04; vendor 0xe06fc50; vendor 0xe086abc; vendor 0xe0871a4; vendor button_liftoff 0xe068a00
+0x230083cc,0x230083d0,4,bss,vendor,vendor 0xe0695d4; vendor 0xe0697ec; vendor 0xe06996c; vendor 0xe0699cc; vendor 0xe069aac; vendor 0xe086abc
+0x230083d0,0x230083d4,4,bss,vendor,vendor 0xe0695d4; vendor 0xe0697ec; vendor 0xe06996c; vendor 0xe0699cc; vendor 0xe069aac; vendor 0xe086abc
+0x230083d4,0x230083dc,8,bss,vendor,vendor 0xe087064; vendor button_liftoff 0xe068a00
+0x230083dc,0x230083e0,4,bss,vendor,vendor 0xe087064; vendor button_liftoff 0xe068a00
+0x230083e0,0x230083e4,4,bss,vendor,vendor 0xe069b04; vendor 0xe086d98; vendor 0xe087064
+0x230083e4,0x2300840c,40,bss,vendor,vendor 0xe06a604; vendor 0xe06a8d8; vendor 0xe087508; vendor button_main 0xe069f78
+0x2300840c,0x23008454,72,bss,vendor,vendor 0xe06a8d8
+0x23008454,0x23008458,4,bss,vendor,vendor 0xe06acdc
+0x23008458,0x2300845c,4,bss,vendor,vendor 0xe06b038
+0x2300845c,0x23008460,4,bss,vendor,vendor 0xe06ae68; vendor 0xe06af38; vendor 0xe06b098; vendor 0xe06b0cc
+0x23008460,0x23008464,4,bss,vendor,vendor 0xe06ae68; vendor 0xe06afbc
+0x23008464,0x23008468,4,bss,vendor,vendor 0xe06ae68; vendor 0xe06af38; vendor 0xe06b098; vendor 0xe06b0cc
+0x23008468,0x2300846c,4,bss,vendor,vendor 0xe06b038
+0x2300846c,0x23008478,12,bss,vendor,vendor 0xe06b104
+0x23008478,0x23008484,12,bss,vendor,vendor 0xe06b104
+0x23008484,0x23008490,12,bss,vendor,vendor 0xe06b104
+0x23008490,0x2300849c,12,bss,vendor,vendor 0xe06b104
+0x2300849c,0x230084a0,4,bss,vendor,vendor 0xe06ae68; vendor 0xe06b104
+0x230084a0,0x230084a4,4,bss,vendor,vendor 0xe06b4a8; vendor 0xe06b554
+0x230084a4,0x230084a8,4,bss,vendor,vendor 0xe06b6c0; vendor 0xe06b884
+0x230084a8,0x230084ac,4,bss,vendor,vendor 0xe06b884; vendor 0xe06b9e4; vendor 0xe06e454; vendor 0xe06e4c0; vendor click_edge 0xe086c6c
+0x230084ac,0x230084b0,4,bss,vendor,vendor 0xe06b6c0; vendor 0xe06e4c0
+0x230084b0,0x230084b4,4,bss,vendor,vendor 0xe06b6c0; vendor 0xe06e454
+0x230084b4,0x230084b8,4,bss,vendor,vendor 0xe06b6c0; vendor 0xe06b9e4; vendor 0xe06ba20
+0x230084b8,0x230084bc,4,bss,vendor,vendor 0xe069518; vendor 0xe06b6c0; vendor 0xe06b884; vendor 0xe06e454; vendor click_edge 0xe086c6c
+0x230084bc,0x230084c0,4,bss,vendor,vendor 0xe06b85c; vendor 0xe06b964; vendor 0xe06b9c0
+0x230084c0,0x230084c4,4,bss,vendor,vendor 0xe06bb0c
+0x230084c4,0x230084c8,4,bss,vendor,vendor 0xe06bb0c; vendor 0xe06bdb8; vendor 0xe06be28; vendor 0xe06beb0; vendor spi_burst 0xe06bf3c; vendor spi_end_isr 0xe06ba8c
+0x230084c8,0x230084cc,4,bss,vendor,vendor 0xe06bb0c; vendor 0xe06bdb8; vendor 0xe06be28; vendor 0xe06beb0; vendor spi_burst 0xe06bf3c
+0x230084cc,0x230084d0,4,bss,vendor,vendor 0xe06bb0c; vendor 0xe06bdb8; vendor 0xe06be28; vendor 0xe06beb0; vendor spi_abort 0xe06bc70; vendor spi_burst 0xe06bf3c +1
+0x230084d0,0x230084d4,4,bss,vendor,vendor 0xe06c138
+0x230084d4,0x230084fc,40,bss,vendor,vendor 0xe06cb74; vendor 0xe087690; vendor 0xe0876e8
+0x230084fc,0x2300855c,96,bss,vendor,vendor 0xe06cb74
+0x2300855c,0x23008560,4,bss,vendor,vendor 0xe087690; vendor 0xe0876e8
+0x23008560,0x23009460,3840,bss,vendor,vendor 0xe06c348; vendor 0xe06ceec; vendor 0xe06cf08; vendor 0xe06cf9c; vendor 0xe06cfe4; vendor 0xe06d038 +1
+0x23009460,0x23009c60,2048,bss,vendor,vendor 0xe06d1d0; vendor 0xe06d7bc; vendor 0xe06d8c4
+0x23009c60,0x23009c70,16,bss,vendor,vendor 0xe06db14
+0x23009c70,0x23009c74,4,bss,vendor,vendor 0xe06a604; vendor 0xe06db14; vendor 0xe087064; vendor 0xe087324; vendor 0xe087508; vendor button_main 0xe069f78
+0x23009c74,0x23009c78,4,bss,vendor,vendor 0xe06db14; vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x23009c78,0x23009ca0,40,bss,vendor,vendor 0xe06e2b8; vendor 0xe06e2c4; vendor 0xe06e454; vendor 0xe06e4c0; vendor 0xe06e518; vendor 0xe06e598
+0x23009ca0,0x23009cb8,24,bss,vendor,vendor 0xe06e598
+0x23009cb8,0x23009cbc,4,bss,vendor,vendor 0xe06fb98
+0x23009cbc,0x23009cd0,20,bss,vendor,vendor 0xe0702c4
+0x23009cd0,0x23009ce4,20,bss,vendor,vendor 0xe06edd8; vendor 0xe0701f8
+0x23009ce4,0x23009cea,6,bss,vendor,vendor 0xe06ee30; vendor 0xe06ee3c; vendor 0xe06f690; vendor 0xe06f810; vendor 0xe06fa38; vendor 0xe06fc50 +2
+0x23009cea,0x23009ceb,1,bss,vendor,vendor 0xe06fc50
+0x23009ceb,0x23009cec,1,bss,vendor,vendor 0xe06f810; vendor 0xe06fa38; vendor 0xe06fc50
+0x23009cec,0x23009cee,2,bss,vendor,vendor 0xe06ee3c; vendor 0xe06fa38; vendor 0xe06fc50
+0x23009cee,0x23009cf1,3,bss,vendor,vendor 0xe06fa38
+0x23009cf1,0x23009d03,18,bss,vendor,vendor 0xe06fa38
+0x23009d03,0x23009d24,33,bss,vendor,vendor 0xe06f810
+0x23009d24,0x23009d2c,8,bss,vendor,vendor 0xe069de4; vendor 0xe06b884; vendor 0xe06c760; vendor 0xe06c834; vendor 0xe06c8a8; vendor 0xe06c928 +11
+0x23009d2c,0x23009d30,4,bss,vendor,vendor 0xe06c5f4; vendor 0xe06d0e4; vendor 0xe070d90
+0x23009d30,0x23009d34,4,bss,vendor,vendor 0xe06c348; vendor 0xe06c6a0; vendor 0xe06d080; vendor 0xe070d90
+0x23009d34,0x23009d38,4,bss,vendor,vendor 0xe070d90; vendor 0xe070ec0; vendor usbd_app 0xe070c1c
+0x23009d38,0x23009d3c,4,bss,vendor,vendor 0xe070fa4; vendor 0xe071008; vendor 0xe0710c0; vendor 0xe0711a4
+0x23009d3c,0x23009d40,4,bss,vendor,vendor 0xe06a93c
+0x23009d40,0x23009d44,4,bss,vendor,vendor 0xe06a604; vendor 0xe06a93c; vendor 0xe06db14; vendor 0xe087508; vendor button_main 0xe069f78; vendor motion_cb 0xe0705f8
+0x23009d44,0x23009d48,4,bss,vendor,vendor button_main 0xe069f78; vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x23009d48,0x23009d4c,4,bss,vendor,vendor 0xe071368; vendor 0xe071b28
+0x23009d4c,0x23009d50,4,bss,vendor,vendor 0xe0718c0; vendor 0xe071b28
+0x23009d50,0x23009d54,4,bss,shared,endpoints_clear; radio_ppi_config; vendor 0xe07194c
+0x23009d54,0x23009d58,4,bss,shared,radio_rx; vendor 0xe071384
+0x23009d58,0x23009d5c,4,bss,vendor,vendor 0xe071384; vendor 0xe071848
+0x23009d5c,0x23009d70,20,bss,vendor,vendor 0xe071d58; vendor 0xe087774
+0x23009d70,0x23009d90,32,bss,vendor,vendor 0xe071c9c; vendor 0xe087644
+0x23009d90,0x23009df4,100,bss,vendor,vendor 0xe071c9c; vendor 0xe087774
+0x23009df4,0x23009df8,4,bss,vendor,vendor 0xe071bf0; vendor 0xe071c10; vendor 0xe071c60
+0x23009df8,0x23009dfc,4,bss,vendor,vendor 0xe07226c
+0x23009dfc,0x23009e00,4,bss,vendor,vendor 0xe0723c4; vendor 0xe0724dc; vendor rf_rx_recv 0xe088570
+0x23009e00,0x23009e04,4,bss,vendor,vendor 0xe0723c4; vendor radio_irq 0xe087cb4; vendor rf_rx_recv 0xe088570
+0x23009e04,0x23009e08,4,bss,vendor,vendor 0xe0723c4; vendor 0xe087bc0; vendor rf_rx_recv 0xe088570
+0x23009e08,0x23009e0c,4,bss,vendor,vendor 0xe0723c4; vendor radio_irq 0xe087cb4; vendor rf_rx_recv 0xe088570; vendor slot_boundary 0xe0887b0
+0x23009e0c,0x23009e10,4,bss,vendor,vendor 0xe0723c4; vendor radio_irq 0xe087cb4; vendor rf_rx_recv 0xe088570
+0x23009e10,0x23009e14,4,bss,vendor,vendor 0xe0724dc; vendor rf_rx_recv 0xe088570
+0x23009e14,0x23009e18,4,bss,vendor,vendor radio_irq 0xe087cb4; vendor rf_rx_recv 0xe088570
+0x23009e18,0x23009e1c,4,bss,vendor,vendor 0xe087bc0; vendor rf_rx_recv 0xe088570
+0x23009e1c,0x23009e20,4,bss,vendor,vendor rf_rx_recv 0xe088570; vendor slot_boundary 0xe0887b0
+0x23009e20,0x23009e84,100,bss,vendor,vendor 0xe071ea4; vendor 0xe0722d4; vendor 0xe0723c4; vendor 0xe0725a4; vendor 0xe087ab8; vendor 0xe087acc +7
+0x23009e84,0x23009e88,4,bss,vendor,vendor 0xe071c10; vendor slot_boundary 0xe0887b0
+0x23009e88,0x23009e8c,4,bss,vendor,vendor 0xe071c10; vendor slot_boundary 0xe0887b0
+0x23009e8c,0x23009e90,4,bss,vendor,vendor 0xe08822c; vendor slot_start 0xe088b6c
+0x23009e90,0x23009e94,4,bss,vendor,vendor 0xe0891a0; vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x23009e94,0x23009e98,4,bss,vendor,vendor 0xe072360; vendor 0xe0724dc; vendor 0xe087c58; vendor 0xe087c94
+0x23009e98,0x23009e9c,4,bss,Zephyr / nrfx,pm_system_suspend
+0x23009e9c,0x23009ea0,4,bss,Zephyr / nrfx,pm_state_notify; pm_system_resume; pm_system_suspend
+0x23009ea0,0x23009ea8,8,bss,Zephyr / nrfx,pm_state_notify
+0x23009ea8,0x23009eac,4,bss,Zephyr / nrfx,pm_system_resume; pm_system_suspend
+0x23009eac,0x23009eb0,4,bss,Zephyr / nrfx,pm_policy_next_event_ticks
+0x23009eb0,0x23009eb8,8,bss,Zephyr / nrfx,pm_policy_latency_changed_subscribe
+0x23009eb8,0x23009ec0,8,bss,vendor,vendor 0xe072ee0
+0x23009ec0,0x23009ec8,8,bss,vendor,vendor 0xe072ef8
+0x23009ec8,0x23009ecc,4,bss,vendor,vendor 0xe073744; vendor 0xe0738f4; vendor 0xe084de8
+0x23009ecc,0x23009ee0,20,bss,Zephyr / nrfx,arm_core_mpu_mark_areas_for_dynamic_regions
+0x23009ee0,0x23009ee4,4,bss,vendor,vendor 0xe073d84; vendor 0xe073d94
+0x23009ee4,0x23009ef0,12,bss,vendor,vendor 0xe073dac
+0x23009ef0,0x23009ef4,4,bss,shared,pm_state_set; soc_early_init_hook; vendor 0xe0740b4
+0x23009ef4,0x23009ef8,4,bss,Zephyr / nrfx,soc_lrcconf_poweron_release; soc_lrcconf_poweron_request
+0x23009ef8,0x23009f00,8,bss,Zephyr / nrfx,soc_lrcconf_poweron_release; soc_lrcconf_poweron_request
+0x23009f00,0x23009f08,8,bss,Zephyr / nrfx,soc_lrcconf_poweron_release; soc_lrcconf_poweron_request
+0x23009f08,0x23009f48,64,bss,shared,dmm_init; vendor 0xe074480
+0x23009f48,0x23009f50,8,bss,Zephyr / nrfx,msg_work_handler; usbd_msg_pub
+0x23009f50,0x23009f88,56,bss,Zephyr / nrfx,device hid_dev_2
+0x23009f88,0x23009fc0,56,bss,Zephyr / nrfx,device hid_dev_1
+0x23009fc0,0x23009ff8,56,bss,Zephyr / nrfx,device hid_dev_0
+0x23009ff8,0x2300a0f8,256,bss,Zephyr / nrfx,device usbhs@86000 (its config / data)
+0x2300a0f8,0x2300a238,320,bss,Zephyr / nrfx,device usbhs@86000 (its config / data)
+0x2300a238,0x2300a2b4,124,bss,Zephyr / nrfx,constant 0xe0850e0 held by 0xe0861e8
+0x2300a2b4,0x2300a2c4,16,bss,Zephyr / nrfx,entropy_prng_get_entropy; entropy_prng_init
+0x2300a2c4,0x2300a2d0,12,bss,Zephyr / nrfx,device gpio@939200
+0x2300a2d0,0x2300a2dc,12,bss,Zephyr / nrfx,device gpio@938c00
+0x2300a2dc,0x2300a2e8,12,bss,Zephyr / nrfx,device gpio@938400
+0x2300a2e8,0x2300a2f4,12,bss,Zephyr / nrfx,device gpio@938200
+0x2300a2f4,0x2300a300,12,bss,Zephyr / nrfx,device gpio@938000
+0x2300a300,0x2300a310,16,bss,Zephyr / nrfx,bellboard_rx_set_enabled
+0x2300a310,0x2300a390,128,bss,Zephyr / nrfx,bellboard_rx_isr; bellboard_rx_register_callback
+0x2300a390,0x2300a410,128,bss,Zephyr / nrfx,bellboard_rx_isr; bellboard_rx_register_callback
+0x2300a410,0x2300a438,40,bss,vendor,vendor 0xe077ac8
+0x2300a438,0x2300a440,8,bss,Zephyr / nrfx,device pwm@9a4000
+0x2300a440,0x2300a448,8,bss,Zephyr / nrfx,device uart@9c6000
+0x2300a448,0x2300a44c,4,bss,Zephyr / nrfx,sys_clock_driver_init
+0x2300a44c,0x2300a458,12,bss,Zephyr / nrfx,nrfx_egu_020_irq_handler; nrfx_egu_init; nrfx_egu_uninit
+0x2300a458,0x2300a508,176,bss,Zephyr / nrfx,irq_handler; nrfx_gpiote_channel_get; nrfx_gpiote_global_callback_set; nrfx_gpiote_init; nrfx_gpiote_init_check; nrfx_gpiote_input_configure +7
+0x2300a508,0x2300a5b8,176,bss,Zephyr / nrfx,nrfx_gpiote_130_irq_handler
+0x2300a5b8,0x2300a5cc,20,bss,Zephyr / nrfx,nrfx_pwm_130_irq_handler; nrfx_pwm_init; nrfx_pwm_simple_playback; nrfx_pwm_stop; pwm_stopped_check
+0x2300a5cc,0x2300a5d4,8,bss,shared,nrfx_saadc_advanced_mode_set; nrfx_saadc_buffer_set; nrfx_saadc_init; nrfx_saadc_irq_handler; nrfx_saadc_mode_trigger; nrfx_saadc_offset_calibrate +8
+0x2300a5d4,0x2300a5dc,8,bss,Zephyr / nrfx,nrfx_saadc_irq_handler; nrfx_saadc_mode_trigger
+0x2300a5dc,0x2300a5e4,8,bss,Zephyr / nrfx,nrfx_saadc_irq_handler
+0x2300a5e4,0x2300a638,84,bss,Zephyr / nrfx,nrfx_saadc_offset_calibrate
+0x2300a638,0x2300a650,24,bss,Zephyr / nrfx,nrfx_timer_disable; nrfx_timer_init
+0x2300a650,0x2300a65c,12,bss,vendor,vendor 0xe079cfc
+0x2300a65c,0x2300a7dc,384,bss,Zephyr / nrfx,dppic_channel_set; nrfx_gppi_channel_alloc; nrfx_gppi_channel_check; nrfx_gppi_channel_endpoints_clear; nrfx_gppi_channel_endpoints_setup; nrfx_gppi_channel_free +2
+0x2300a7dc,0x2300a7e4,8,bss,shared,nrfs_clock_init; nrfs_clock_service_notify; vendor 0xe07a690
+0x2300a7e4,0x2300a7ec,8,bss,shared,nrfs_gdfs_service_notify; vendor 0xe07a6f4; vendor 0xe07a70c; vendor 0xe07a718
+0x2300a7ec,0x2300a7f4,8,bss,shared,nrfs_gdpwr_power_request; nrfs_gdpwr_service_notify; vendor 0xe07a748
+0x2300a7f4,0x2300a7fc,8,bss,Zephyr / nrfx,nrfs_swext_service_notify
+0x2300a7fc,0x2300a804,8,bss,Zephyr / nrfx,nrfs_temp_service_notify
+0x2300a804,0x2300a80c,8,bss,shared,nrfs_usb_init; nrfs_usb_service_notify; vendor 0xe07a8a8; vendor 0xe07a8b4; vendor 0xe07a8e0
+0x2300a80c,0x2300a814,8,bss,Zephyr / nrfx,ipc_sysctrl_ept_bound
+0x2300a814,0x2300a824,16,bss,Zephyr / nrfx,ipc_channel_init; ipc_sysctrl_ept_bound; nrfs_backend_send_ex
+0x2300a824,0x2300a828,4,bss,Zephyr / nrfx,z_init_cpu
+0x2300a828,0x2300a844,28,bss,shared,_arch_isr_direct_pm; _isr_wrapper; idle; k_mem_slab_alloc; k_sched_lock; k_sched_unlock +33
+0x2300a844,0x2300a84c,8,bss,Zephyr / nrfx,z_impl_k_thread_suspend; z_impl_k_yield; z_thread_abort
+0x2300a84c,0x2300a854,8,bss,Zephyr / nrfx,work_queue_main
+0x2300a854,0x2300a858,4,bss,Zephyr / nrfx,z_pend_curr; z_tick_sleep; z_time_slice
+0x2300a858,0x2300a85c,4,bss,Zephyr / nrfx,thread_is_sliceable
+0x2300a85c,0x2300a860,4,bss,Zephyr / nrfx,elapsed; sys_clock_announce; z_add_timeout
+0x2300a860,0x2300a864,4,bss,vendor,vendor paw_register_cbs 0xe07cbf8; vendor paw_register_cbs2 0xe07cdc8; vendor paw_tick_op 0xe07cc84
+0x2300a864,0x2300a868,4,bss,vendor,vendor paw_main 0xe07ceac; vendor paw_register_cbs 0xe07cbf8; vendor paw_register_cbs2 0xe07cdc8; vendor paw_tick_op 0xe07cc84
+0x2300a868,0x2300a86c,4,bss,vendor,vendor paw_decode 0xe07ca04; vendor paw_poll_done 0xe07c9d8; vendor paw_register_cbs 0xe07cbf8; vendor paw_register_cbs2 0xe07cdc8
+0x2300a86c,0x2300a894,40,bss,vendor,vendor 0xe07c7cc; vendor 0xe07c7d8; vendor 0xe07ca74; vendor paw_main 0xe07ceac
+0x2300a894,0x2300a8f4,96,bss,vendor,vendor 0xe07ca74
+0x2300a8f4,0x2300a8f8,4,bss,vendor,vendor paw_main 0xe07ceac; vendor paw_tick_op 0xe07cc84
+0x2300a8f8,0x2300a8fc,4,bss,vendor,vendor 0xe07ca74; vendor paw_decode 0xe07ca04; vendor paw_main 0xe07ceac; vendor paw_tick_op 0xe07cc84
+0x2300a8fc,0x2300a8fe,2,bss,vendor,vendor 0xe06834c
+0x2300a8fe,0x2300a91e,32,bss,vendor,vendor 0xe06834c
+0x2300a91e,0x2300a920,2,bss,vendor,vendor 0xe087508
+0x2300a920,0x2300a922,2,bss,vendor,vendor 0xe06a9c4; vendor 0xe06bffc
+0x2300a922,0x2300a924,2,bss,vendor,vendor 0xe06a9c4
+0x2300a924,0x2300a926,2,bss,vendor,vendor 0xe06a7c8; vendor 0xe06a93c
+0x2300a926,0x2300a936,16,bss,vendor,vendor 0xe06af88
+0x2300a936,0x2300a938,2,bss,vendor,vendor 0xe06b104; vendor 0xe06f810
+0x2300a938,0x2300a93a,2,bss,vendor,vendor 0xe06b104
+0x2300a93a,0x2300a93c,2,bss,vendor,vendor 0xe06b104
+0x2300a93c,0x2300a93e,2,bss,vendor,vendor 0xe06b104
+0x2300a93e,0x2300a940,2,bss,vendor,vendor 0xe06bffc
+0x2300a940,0x2300a942,2,bss,vendor,vendor 0xe06811c; vendor 0xe06834c; vendor 0xe06bffc; vendor 0xe06ee3c; vendor 0xe06fc50; vendor 0xe071c10 +4
+0x2300a942,0x2300a944,2,bss,vendor,vendor 0xe06d190; vendor 0xe06d430; vendor 0xe06d4ac
+0x2300a944,0x2300a946,2,bss,vendor,vendor 0xe06db14; vendor motion_cb 0xe0705f8
+0x2300a946,0x2300a948,2,bss,vendor,vendor 0xe06db14; vendor motion_cb 0xe0705f8
+0x2300a948,0x2300a94a,2,bss,vendor,vendor 0xe07c970
+0x2300a94a,0x2300a94c,2,bss,vendor,vendor 0xe07c970
+0x2300a94c,0x2300a94e,2,bss,vendor,vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x2300a94e,0x2300a950,2,bss,vendor,vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x2300a950,0x2300a952,2,bss,vendor,vendor 0xe071488; vendor 0xe07194c
+0x2300a952,0x2300a954,2,bss,vendor,vendor 0xe071dd0; vendor 0xe071e0c
+0x2300a954,0x2300a956,2,bss,vendor,vendor 0xe08822c; vendor slot_boundary 0xe0887b0
+0x2300a956,0x2300a958,2,bss,vendor,vendor 0xe08822c; vendor slot_boundary 0xe0887b0
+0x2300a958,0x2300a95a,2,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0
+0x2300a95a,0x2300a960,6,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300a960,0x2300a962,2,bss,vendor,vendor 0xe08822c; vendor 0xe088364
+0x2300a962,0x2300a964,2,bss,vendor,vendor 0xe08822c; vendor 0xe0891a0; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c
+0x2300a964,0x2300a966,2,bss,vendor,vendor paw_tick_op 0xe07cc84
+0x2300a966,0x2300a96c,6,bss,vendor,vendor paw_decode 0xe07ca04; vendor paw_poll_done 0xe07c9d8
+0x2300a96c,0x2300a96e,2,bss,vendor,vendor 0xe07c934; vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300a96e,0x2300a970,2,bss,vendor,vendor 0xe07c934; vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300a970,0x2300a971,1,bss,vendor,vendor 0xe06834c
+0x2300a971,0x2300a972,1,bss,vendor,vendor 0xe06834c
+0x2300a972,0x2300a973,1,bss,vendor,vendor 0xe068154; vendor 0xe06834c
+0x2300a973,0x2300a974,1,bss,vendor,vendor 0xe068154; vendor 0xe06834c
+0x2300a974,0x2300a975,1,bss,vendor,vendor 0xe06811c; vendor 0xe06834c; vendor 0xe06e608; vendor 0xe06fc50
+0x2300a975,0x2300a976,1,bss,vendor,vendor 0xe069328; vendor 0xe069374
+0x2300a976,0x2300a977,1,bss,vendor,vendor 0xe0693f4; vendor 0xe069568; vendor 0xe0696b0
+0x2300a977,0x2300a9cb,84,bss,vendor,vendor 0xe069874; vendor 0xe069b04; vendor 0xe086d98; vendor 0xe086eb4; vendor 0xe086f8c; vendor 0xe087064 +4
+0x2300a9cb,0x2300a9cc,1,bss,vendor,vendor 0xe06a9c4; vendor 0xe06bffc
+0x2300a9cc,0x2300a9cd,1,bss,vendor,vendor 0xe06a9c4
+0x2300a9cd,0x2300a9d4,7,bss,vendor,vendor button_main 0xe069f78
+0x2300a9d4,0x2300aa21,77,bss,vendor,vendor 0xe06a6e0
+0x2300aa21,0x2300aa91,112,bss,vendor,vendor 0xe06a93c; vendor 0xe06a9c4; vendor 0xe06ea9c; vendor 0xe06f690; vendor 0xe086d98; vendor 0xe087064 +2
+0x2300aa91,0x2300aa96,5,bss,vendor,vendor 0xe069de4; vendor 0xe06a7c8; vendor 0xe06a93c
+0x2300aa96,0x2300aa9d,7,bss,vendor,vendor 0xe06a86c; vendor 0xe06a89c; vendor 0xe06a8a8; vendor 0xe06a8b4; vendor 0xe06a8c0; vendor 0xe06a8cc
+0x2300aa9d,0x2300aa9e,1,bss,vendor,vendor 0xe06abbc; vendor 0xe06ac54; vendor 0xe06ac88; vendor 0xe06acb4
+0x2300aa9e,0x2300aa9f,1,bss,vendor,vendor 0xe06abbc; vendor 0xe06ac54; vendor 0xe06ac88; vendor 0xe06acb4
+0x2300aa9f,0x2300aaa0,1,bss,vendor,vendor 0xe06b104
+0x2300aaa0,0x2300aaa1,1,bss,vendor,vendor 0xe06ae68; vendor 0xe06af38; vendor 0xe06b098; vendor 0xe06b0cc
+0x2300aaa1,0x2300aaaa,9,bss,vendor,vendor 0xe06ae68; vendor 0xe06af38; vendor 0xe06afbc; vendor 0xe06b038; vendor 0xe06b098; vendor 0xe06b0cc
+0x2300aaaa,0x2300aaab,1,bss,vendor,vendor 0xe06af2c; vendor 0xe06b104
+0x2300aaab,0x2300aab7,12,bss,vendor,vendor 0xe06b104; vendor 0xe06f810
+0x2300aab7,0x2300aaba,3,bss,vendor,vendor 0xe06afbc; vendor 0xe06b104
+0x2300aaba,0x2300aabd,3,bss,vendor,vendor 0xe06b104
+0x2300aabd,0x2300aabe,1,bss,vendor,vendor 0xe06b104; vendor 0xe06f810
+0x2300aabe,0x2300aabf,1,bss,vendor,vendor 0xe06b104; vendor 0xe06f810
+0x2300aabf,0x2300aac0,1,bss,vendor,vendor 0xe06b104
+0x2300aac0,0x2300aac1,1,bss,vendor,vendor 0xe06b104
+0x2300aac1,0x2300aac2,1,bss,vendor,vendor 0xe06b104
+0x2300aac2,0x2300aac3,1,bss,vendor,vendor 0xe06b104
+0x2300aac3,0x2300aac4,1,bss,vendor,vendor 0xe06b104
+0x2300aac4,0x2300aac5,1,bss,vendor,vendor 0xe06b104
+0x2300aac5,0x2300aac6,1,bss,vendor,vendor 0xe06b104; vendor 0xe06b5d8; vendor 0xe06b620; vendor 0xe06b654
+0x2300aac6,0x2300aac7,1,bss,vendor,vendor spi_burst 0xe06bf3c; vendor spi_end_isr 0xe06ba8c
+0x2300aac7,0x2300aac8,1,bss,vendor,vendor spi_burst 0xe06bf3c; vendor spi_end_isr 0xe06ba8c
+0x2300aac8,0x2300aac9,1,bss,vendor,vendor 0xe06bb0c; vendor 0xe06bcd4; vendor 0xe06bdb8; vendor 0xe06be28; vendor 0xe06beb0; vendor spi_abort 0xe06bc70 +1
+0x2300aac9,0x2300aaca,1,bss,vendor,vendor rdtimer_isr 0xe06c0a8
+0x2300aaca,0x2300aacb,1,bss,vendor,vendor 0xe06c138; vendor 0xe06c1e0
+0x2300aacb,0x2300aacc,1,bss,vendor,vendor 0xe06c240; vendor rdtimer_isr 0xe06c0a8
+0x2300aacc,0x2300aacd,1,bss,vendor,vendor rdtimer_isr 0xe06c0a8
+0x2300aacd,0x2300aace,1,bss,vendor,vendor 0xe06c138
+0x2300aace,0x2300aacf,1,bss,vendor,vendor 0xe06811c; vendor 0xe06834c; vendor 0xe06bffc; vendor 0xe06ee3c; vendor 0xe06fc50; vendor 0xe071c10 +4
+0x2300aacf,0x2300aad0,1,bss,vendor,vendor 0xe06c2c4; vendor 0xe06c348
+0x2300aad0,0x2300aad1,1,bss,vendor,vendor 0xe06c5f4; vendor 0xe06c6d8
+0x2300aad1,0x2300aae0,15,bss,vendor,vendor 0xe06c6d8
+0x2300aae0,0x2300aae8,8,bss,vendor,vendor 0xe06c348; vendor 0xe06c6a0
+0x2300aae8,0x2300aae9,1,bss,vendor,vendor 0xe06cddc
+0x2300aae9,0x2300aaf9,16,bss,vendor,vendor 0xe06d0e4
+0x2300aaf9,0x2300ab09,16,bss,vendor,vendor 0xe06d080
+0x2300ab09,0x2300ab11,8,bss,vendor,vendor 0xe06db14
+0x2300ab11,0x2300ab13,2,bss,vendor,vendor 0xe06db14
+0x2300ab13,0x2300ab7f,108,bss,vendor,vendor 0xe06db14
+0x2300ab7f,0x2300ab84,5,bss,vendor,vendor 0xe06d2cc; vendor 0xe06db14
+0x2300ab84,0x2300ab85,1,bss,vendor,vendor 0xe06db14; vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x2300ab85,0x2300ac39,180,bss,vendor,vendor 0xe06d2cc; vendor 0xe06db14
+0x2300ac39,0x2300ae41,520,bss,vendor,vendor 0xe06d2cc; vendor 0xe06d3fc; vendor 0xe06d430; vendor 0xe06d4ac; vendor 0xe06d520; vendor 0xe06d568 +1
+0x2300ae41,0x2300ae42,1,bss,vendor,vendor 0xe06e608
+0x2300ae42,0x2300ae46,4,bss,vendor,vendor 0xe069de4; vendor 0xe06c9a4; vendor 0xe06e608; vendor 0xe06ea9c; vendor 0xe06ee3c; vendor 0xe071220 +1
+0x2300ae46,0x2300ae66,32,bss,vendor,vendor 0xe069de4; vendor 0xe06c9a4; vendor 0xe06e608; vendor 0xe06ea9c; vendor 0xe06ee3c; vendor 0xe071220 +1
+0x2300ae66,0x2300ae67,1,bss,vendor,vendor 0xe0702c4
+0x2300ae67,0x2300ae68,1,bss,vendor,vendor 0xe0701f8; vendor 0xe087734
+0x2300ae68,0x2300ae70,8,bss,vendor,vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x2300ae70,0x2300ae71,1,bss,vendor,vendor 0xe070808; vendor 0xe070944
+0x2300ae71,0x2300ae72,1,bss,vendor,vendor 0xe070d90
+0x2300ae72,0x2300ae73,1,bss,vendor,vendor 0xe070d90; vendor 0xe070ec0
+0x2300ae73,0x2300ae74,1,bss,vendor,vendor 0xe06d080; vendor 0xe06d0e4; vendor 0xe070d90
+0x2300ae74,0x2300ae77,3,bss,vendor,vendor 0xe069de4; vendor 0xe06ca70; vendor 0xe06ea9c; vendor 0xe06ee3c; vendor 0xe071220
+0x2300ae77,0x2300ae78,1,bss,vendor,vendor 0xe06a9c4; vendor 0xe086d98; vendor 0xe087064; vendor 0xe087324; vendor click_edge 0xe086c6c
+0x2300ae78,0x2300ae79,1,bss,vendor,vendor 0xe06fc50
+0x2300ae79,0x2300ae7a,1,bss,vendor,vendor 0xe070fa4
+0x2300ae7a,0x2300ae7b,1,bss,vendor,vendor 0xe06fc50; vendor 0xe071008
+0x2300ae7b,0x2300ae7c,1,bss,vendor,vendor 0xe06b6c0; vendor 0xe06b884; vendor 0xe06ba20
+0x2300ae7c,0x2300ae7d,1,bss,vendor,vendor 0xe06b6c0; vendor 0xe06b884; vendor 0xe06b9e4
+0x2300ae7d,0x2300ae7e,1,bss,vendor,vendor 0xe06834c; vendor 0xe06b104
+0x2300ae7e,0x2300ae7f,1,bss,vendor,vendor 0xe06834c; vendor 0xe06b6c0; vendor 0xe06b884
+0x2300ae7f,0x2300ae80,1,bss,vendor,vendor 0xe06834c
+0x2300ae80,0x2300ae81,1,bss,vendor,vendor 0xe06834c; vendor 0xe06b104; vendor 0xe06e608
+0x2300ae81,0x2300ae82,1,bss,vendor,vendor 0xe0681f8; vendor 0xe06834c; vendor 0xe06b104; vendor 0xe06e608; vendor 0xe06f810; vendor 0xe06fc50
+0x2300ae82,0x2300ae83,1,bss,vendor,vendor 0xe06834c
+0x2300ae83,0x2300ae84,1,bss,vendor,vendor 0xe06e2c4; vendor 0xe06e448; vendor 0xe06e56c; vendor 0xe06e608; vendor 0xe06e920
+0x2300ae84,0x2300ae85,1,bss,vendor,vendor 0xe069de4; vendor 0xe06b104; vendor 0xe06b9e4; vendor 0xe06c2f8; vendor 0xe06c6d8; vendor 0xe06ca70 +6
+0x2300ae85,0x2300ae86,1,bss,vendor,vendor 0xe06a9c4
+0x2300ae86,0x2300ae87,1,bss,vendor,vendor 0xe06a9c4
+0x2300ae87,0x2300ae88,1,bss,vendor,vendor 0xe06a9c4
+0x2300ae88,0x2300ae89,1,bss,vendor,vendor button_main 0xe069f78; vendor motion_cb 0xe0705f8; vendor rdtimer_tick 0xe0709b4
+0x2300ae89,0x2300ae8a,1,bss,vendor,vendor 0xe06e920
+0x2300ae8a,0x2300ae8b,1,bss,vendor,vendor 0xe06e920; vendor 0xe070808; vendor 0xe070944; vendor rdtimer_tick 0xe0709b4
+0x2300ae8b,0x2300ae8c,1,bss,vendor,vendor 0xe070808; vendor 0xe070944; vendor rdtimer_tick 0xe0709b4
+0x2300ae8c,0x2300ae95,9,bss,vendor,vendor 0xe06db14; vendor 0xe06e608; vendor 0xe06ea40; vendor button_main 0xe069f78
+0x2300ae95,0x2300aedd,72,bss,vendor,vendor 0xe06db14
+0x2300aedd,0x2300aede,1,bss,shared,endpoints_clear; radio_ppi_config; vendor 0xe07194c; vendor 0xe071adc; vendor 0xe071b28
+0x2300aede,0x2300aedf,1,bss,shared,radio_rx; vendor 0xe071754; vendor 0xe0718c0; vendor 0xe071adc
+0x2300aedf,0x2300aee0,1,bss,vendor,vendor 0xe071428; vendor 0xe0718c0
+0x2300aee0,0x2300afe0,256,bss,Zephyr / nrfx,radio_rx
+0x2300afe0,0x2300b0e0,256,bss,vendor,vendor 0xe0715b4
+0x2300b0e0,0x2300b0e1,1,bss,vendor,vendor 0xe087774
+0x2300b0e1,0x2300b0e2,1,bss,vendor,vendor 0xe087774
+0x2300b0e2,0x2300b0e3,1,bss,vendor,vendor 0xe087774
+0x2300b0e3,0x2300b0e4,1,bss,vendor,vendor 0xe087774
+0x2300b0e4,0x2300b0e5,1,bss,vendor,vendor 0xe087774
+0x2300b0e5,0x2300b0e6,1,bss,vendor,vendor 0xe087774
+0x2300b0e6,0x2300b0e7,1,bss,vendor,vendor 0xe087774
+0x2300b0e7,0x2300b0e8,1,bss,vendor,vendor 0xe087774
+0x2300b0e8,0x2300b0ea,2,bss,vendor,vendor 0xe087774
+0x2300b0ea,0x2300b12d,67,bss,vendor,vendor 0xe087774
+0x2300b12d,0x2300b12e,1,bss,vendor,vendor 0xe087774
+0x2300b12e,0x2300b172,68,bss,vendor,vendor 0xe087774
+0x2300b172,0x2300b173,1,bss,vendor,vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b173,0x2300b174,1,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b174,0x2300b1b4,64,bss,vendor,vendor slot_start 0xe088b6c
+0x2300b1b4,0x2300b1b5,1,bss,vendor,vendor 0xe087ae0
+0x2300b1b5,0x2300b1f4,63,bss,vendor,vendor radio_irq 0xe087cb4
+0x2300b1f4,0x2300b1f5,1,bss,vendor,vendor 0xe088364; vendor slot_start 0xe088b6c
+0x2300b1f5,0x2300b1f6,1,bss,vendor,vendor 0xe088364; vendor frame_build 0xe088a20; vendor slot_start 0xe088b6c
+0x2300b1f6,0x2300b1f7,1,bss,vendor,vendor 0xe088364; vendor slot_boundary 0xe0887b0
+0x2300b1f7,0x2300b1f8,1,bss,vendor,vendor 0xe07254c; vendor 0xe088364; vendor frame_build 0xe088a20; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0
+0x2300b1f8,0x2300b1f9,1,bss,vendor,vendor 0xe08878c; vendor frame_build 0xe088a20
+0x2300b1f9,0x2300b1fa,1,bss,vendor,vendor 0xe088364; vendor frame_build 0xe088a20; vendor slot_start 0xe088b6c
+0x2300b1fa,0x2300b1fb,1,bss,vendor,vendor 0xe088364; vendor frame_build 0xe088a20; vendor slot_start 0xe088b6c
+0x2300b1fb,0x2300b1fc,1,bss,vendor,vendor frame_build 0xe088a20; vendor radio_irq 0xe087cb4
+0x2300b1fc,0x2300b1fd,1,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b1fd,0x2300b1fe,1,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b1fe,0x2300b1ff,1,bss,vendor,vendor 0xe088364; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b1ff,0x2300b200,1,bss,vendor,vendor 0xe088364; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b200,0x2300b201,1,bss,vendor,vendor 0xe088364; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b201,0x2300b202,1,bss,vendor,vendor slot_start 0xe088b6c
+0x2300b202,0x2300b203,1,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b203,0x2300b204,1,bss,vendor,vendor 0xe0722d4; vendor 0xe072360; vendor 0xe087bc0; vendor 0xe0891a0; vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b204,0x2300b205,1,bss,vendor,vendor 0xe0722d4; vendor 0xe072360; vendor 0xe087bc0; vendor 0xe0891a0; vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b205,0x2300b206,1,bss,vendor,vendor radio_irq 0xe087cb4
+0x2300b206,0x2300b207,1,bss,vendor,vendor 0xe0723c4; vendor 0xe088364; vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b207,0x2300b208,1,bss,vendor,vendor 0xe071ea4; vendor 0xe088364; vendor radio_irq 0xe087cb4
+0x2300b208,0x2300b209,1,bss,vendor,vendor 0xe0891a0; vendor radio_irq 0xe087cb4
+0x2300b209,0x2300b20a,1,bss,vendor,vendor 0xe072150; vendor 0xe0722d4; vendor 0xe072360
+0x2300b20a,0x2300b20b,1,bss,vendor,vendor 0xe072150; vendor 0xe0722d4; vendor 0xe072360; vendor radio_send 0xe088718
+0x2300b20b,0x2300b20c,1,bss,vendor,vendor 0xe072360; vendor 0xe0891a0; vendor frame_build 0xe088a20
+0x2300b20c,0x2300b20d,1,bss,vendor,vendor 0xe072150; vendor 0xe0722d4; vendor 0xe072360; vendor frame_build 0xe088a20
+0x2300b20d,0x2300b20e,1,bss,vendor,vendor 0xe072150; vendor 0xe0722d4; vendor 0xe072360; vendor 0xe0891a0; vendor frame_build 0xe088a20; vendor rf_rx_recv 0xe088570
+0x2300b20e,0x2300b214,6,bss,vendor,vendor 0xe072150; vendor 0xe0722d4; vendor 0xe072360; vendor 0xe0723c4; vendor 0xe0724dc; vendor 0xe07254c +14
+0x2300b214,0x2300b256,66,bss,vendor,vendor slot_start 0xe088b6c
+0x2300b256,0x2300b257,1,bss,vendor,vendor radio_irq 0xe087cb4
+0x2300b257,0x2300b294,61,bss,vendor,vendor radio_irq 0xe087cb4
+0x2300b294,0x2300b2d4,64,bss,vendor,vendor 0xe088364; vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b2d4,0x2300b354,128,bss,vendor,vendor 0xe0891a0; vendor slot_start 0xe088b6c
+0x2300b354,0x2300b356,2,bss,vendor,vendor 0xe0891a0; vendor slot_start 0xe088b6c
+0x2300b356,0x2300b395,63,bss,vendor,vendor radio_irq 0xe087cb4
+0x2300b395,0x2300b396,1,bss,vendor,vendor 0xe06e608; vendor slot_boundary 0xe0887b0
+0x2300b396,0x2300b397,1,bss,vendor,vendor 0xe088364; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b397,0x2300b398,1,bss,vendor,vendor 0xe08822c; vendor slot_boundary 0xe0887b0
+0x2300b398,0x2300b399,1,bss,vendor,vendor 0xe08822c; vendor slot_boundary 0xe0887b0
+0x2300b399,0x2300b39a,1,bss,vendor,vendor 0xe08822c; vendor radio_irq 0xe087cb4; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c; vendor slot_timer 0xe08908c
+0x2300b39a,0x2300b39b,1,bss,vendor,vendor 0xe07254c; vendor 0xe08822c; vendor 0xe0891a0; vendor slot_start 0xe088b6c
+0x2300b39b,0x2300b39c,1,bss,vendor,vendor 0xe087c10; vendor 0xe08822c
+0x2300b39c,0x2300b39d,1,bss,vendor,vendor 0xe088364; vendor slot_start 0xe088b6c
+0x2300b39d,0x2300b39e,1,bss,vendor,vendor 0xe08822c; vendor slot_boundary 0xe0887b0; vendor slot_start 0xe088b6c
+0x2300b39e,0x2300b39f,1,bss,vendor,vendor 0xe088364; vendor slot_start 0xe088b6c
+0x2300b39f,0x2300b3a0,1,bss,vendor,vendor 0xe0891a0; vendor slot_start 0xe088b6c
+0x2300b3a0,0x2300b3a5,5,bss,vendor,vendor radio_irq 0xe087cb4; vendor slot_start 0xe088b6c
+0x2300b3a5,0x2300b3a6,1,bss,vendor,vendor slot_start 0xe088b6c
+0x2300b3a6,0x2300b3a7,1,bss,vendor,vendor 0xe088364
+0x2300b3a7,0x2300b4e9,322,bss,vendor,vendor 0xe072688; vendor 0xe08941c; vendor 0xe089484; vendor 0xe0894f8
+0x2300b4e9,0x2300bd0f,2086,bss,vendor,vendor 0xe0725c0; vendor 0xe072608; vendor q_count 0xe0893e8; vendor q_get 0xe089328; vendor q_get_len 0xe08937c; vendor q_put 0xe0892b4
+0x2300bd0f,0x2300bd10,1,bss,vendor,vendor 0xe0726ac
+0x2300bd10,0x2300bd11,1,bss,Zephyr / nrfx,arm_core_mpu_configure_static_mpu_regions; arm_core_mpu_mark_areas_for_dynamic_regions; z_arm_mpu_init
+0x2300bd11,0x2300bd14,3,bss,Zephyr / nrfx,rtt_console_out
+0x2300bd14,0x2300bd18,4,bss,Zephyr / nrfx,device slow-active
+0x2300bd18,0x2300bd1c,4,bss,Zephyr / nrfx,device fast-active-1
+0x2300bd1c,0x2300bd1d,1,bss,shared,manager_set_domain_locked; vendor 0xe077cd0
+0x2300bd1d,0x2300bd1e,1,bss,shared,bg_thread_main; idle; manager_init; manager_set_domain; uarte_nrfx_poll_out; vendor 0xe073008 +3
+0x2300bd1e,0x2300bd1f,1,bss,shared,slice_timeout; vendor 0xe07bf3c; work_queue_main; z_impl_k_mutex_lock; z_impl_k_mutex_unlock; z_impl_k_sem_give +5
+0x2300bd1f,0x2300bd20,1,bss,vendor,vendor paw_tick_op 0xe07cc84
+0x2300bd20,0x2300bd21,1,bss,vendor,vendor paw_main 0xe07ceac
+0x2300bd21,0x2300bd22,1,bss,vendor,vendor 0xe06ee3c; vendor paw_main 0xe07ceac
+0x2300bd22,0x2300bd23,1,bss,vendor,vendor 0xe07cb1c; vendor paw_decode 0xe07ca04; vendor paw_main 0xe07ceac; vendor paw_register_cbs2 0xe07cdc8; vendor paw_tick_op 0xe07cc84
+0x2300bd23,0x2300bd24,1,bss,vendor,vendor 0xe07ce1c; vendor paw_decode 0xe07ca04; vendor paw_main 0xe07ceac; vendor paw_register_cbs 0xe07cbf8; vendor paw_tick_op 0xe07cc84
+0x2300bd24,0x2300bd25,1,bss,vendor,vendor 0xe07c718; vendor 0xe07cd7c; vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd25,0x2300bd26,1,bss,vendor,vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd26,0x2300bd27,1,bss,vendor,vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd27,0x2300bd28,1,bss,vendor,vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd28,0x2300bd29,1,bss,vendor,vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd29,0x2300bd2a,1,bss,vendor,vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd2a,0x2300bd2b,1,bss,vendor,vendor 0xe07cd7c; vendor paw_main 0xe07ceac
+0x2300bd2b,0x2300bd2c,1,bss,vendor,vendor 0xe07c6e4; vendor 0xe07c970; vendor 0xe07cd7c; vendor 0xe07ce1c; vendor paw_main 0xe07ceac
+0x2300bd2c,0x2300bd2d,1,bss,vendor,vendor 0xe07ce1c; vendor paw_register_cbs 0xe07cbf8; vendor paw_tick_op 0xe07cc84
+0x2300bd2d,0x2300bd30,3,bss,vendor,vendor 0xe07c6e4; vendor 0xe07c6fc; vendor 0xe07c718; vendor 0xe07c7e4; vendor 0xe07c814; vendor 0xe07c844 +15
+0x2300bd30,0x2300bd40,16,noinit,vendor,vendor 0xe07ad94
+0x2300bd40,0x2300fd40,16384,noinit,Zephyr / nrfx,"constant 0xe085f54 held by 0xe08bbb8: pointed to by constants / objects at 0xe08bba8, 0xe08bba4"
+0x2300fd40,0x23010140,1024,noinit,thread stack,battery_adc_thread
+0x23010140,0x23010940,2048,noinit,stack,button work queue stack (f0E069798)
+0x23010940,0x23010d40,1024,noinit,thread stack,Button liftoff Thread
+0x23010d40,0x23011140,1024,noinit,vendor,vendor 0xe06a83c
+0x23011140,0x23011540,1024,noinit,thread stack,Button event Main Thread
+0x23011540,0x23011740,512,noinit,thread stack,Keep CPU alive Thread
+0x23011740,0x23011b40,1024,noinit,thread stack,LED effect process Thread
+0x23011b40,0x23011f40,1024,noinit,thread stack,Sleep Wakeup check Thread
+0x23011f40,0x23012340,1024,noinit,vendor,vendor 0xe06b828
+0x23012340,0x23012740,1024,noinit,thread stack,SPI_Prepare_Thread
+0x23012740,0x23012b40,1024,noinit,thread stack,rf_voice_ctrl cmd process Thread
+0x23012b40,0x23012f40,1024,noinit,thread stack,macro Main Thread
+0x23012f40,0x23013740,2048,noinit,vendor,vendor 0xe06e3dc
+0x23013740,0x23013940,512,noinit,thread stack,system mode Thread
+0x23013940,0x23013d40,1024,noinit,vendor,vendor 0xe06ed84
+0x23013d40,0x23014140,1024,noinit,thread stack,RF_test_Thread
+0x23014140,0x23014540,1024,noinit,thread stack,Protocol cmd process Thread
+0x23014540,0x23015540,4096,noinit,thread stack,usbd_app
+0x23015540,0x23015940,1024,noinit,vendor,vendor 0xe071168
+0x23015940,0x23016140,2048,noinit,thread stack,RF_RX_DECODE_Thread
+0x23016140,0x23016540,1024,noinit,thread stack,RF_RX_RECV_Thread
+0x23016540,0x23016a40,1280,noinit,Zephyr / nrfx,work_q_init
+0x23016a40,0x23016e40,1024,noinit,thread stack,usbd
+0x23016e40,0x23017040,512,noinit,thread stack,unnamed (work queue)
+0x23017040,0x23017840,2048,noinit,stack,interrupt stack top half / start-up psp (z_interrupt_stacks)
+0x23017840,0x23017980,320,noinit,stack,interrupt stack
+0x23017980,0x23018780,3584,noinit,Zephyr / nrfx,z_cstart
+0x23018780,0x2301a780,8192,noinit,stack,main stack / interrupt stack (msp at reset)
+0x2301a780,0x2301ab80,1024,noinit,vendor,vendor 0xe07c6b8
+0x2301ab80,0x2301af80,1024,noinit,thread stack,PAW3950 Poll done Thread
+0x2301af80,0x2301b380,1024,noinit,thread stack,PAW3950 Main Thread
+0x2301b380,0x2301b3a0,32,noinit,vendor,vendor 0xe084df4; vendor 0xe084e44
+0x2301b3a0,0x2301b704,868,noinit,vendor,vendor 0xe0741a4
+0x2301b704,0x2301c304,3072,noinit,Zephyr / nrfx,through 0x23005b9c: usbd_event_carrier; usbd_thread
+0x2301c304,0x2301c384,128,noinit,Zephyr / nrfx,through 0x23005b30: init_mem_slab_obj_core_list; msg_work_handler; usbd_msg_pub
+0x2301c384,0x2301e784,9216,noinit,Zephyr / nrfx,constant 0xe085e74: dmm_init
+0x2301e784,0x2301e788,4,noinit,Zephyr / nrfx,constant 0xe085f18 held by 0xe085f10
