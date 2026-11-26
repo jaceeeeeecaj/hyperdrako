@@ -24,7 +24,13 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
    fix-a, fix-b, sds, ce-static, fps-fixed are values in `fw/sensor` (the seven sensor scripts, 5.5 KB of stock, as tables), debounce-fixed and motion-queue in `fw/mouse`. Equal to the patched build on every
    hooked entry (`work/native_check.py`, `own_check.py`) and frame for frame in the simulator, also shuffled with the RAM moved. `lod` too since then: the settings command handler (0x0E06EE3C, 775 instructions: rate, stages, CPI, LOD and the other per-profile settings, `fw/mouse/settings_cmd.c`) and the sensor's thread (0x0E07CEAC, `fw/sensor/paw_main.c`) are C, equal to stock and, with the module, to the patched build (`work/own_check.py`: 99 % of their instructions reached; planted errors seen). **The user's mouse selection has no byte edit left.** The source build
    keeps all sensor modes (patched builds give up three for code space). The scripts cost about 8 instructions more per register write (mode change only; the write itself is an SPI transfer): an exception to the cost rule.
-   Not in the source build: the manifest `ko1 install` appends; build B's modules (eager-wake, click-irq, crashlog).
+   Not in the source build: build B's modules (eager-wake, click-irq, crashlog).
+   **IRQ level and manifest (2026-11-26):** `--irq-level` is a build option (two argument bytes, `fw/mouse/irq.c` for IRQ 421's connect): equal to the composed build plus the
+   irq_level pass on every hooked entry and the SPI / read-timer set-up. The build manifest is C data (`src/manifest.py` generates `manifest.c`, out/manifest_patch.py's format), read by
+   our C (mouse GET 0x96 'M' in settings_cmd.c, dongle group 6 cmd 0x79 in group6.c); `pre_sha256` is the same build without the manifest. `work/manifest_src_check.py`: exact pages back, every
+   other request as without it, four broken readers seen.
+   **`ko1 install --from-source`:** the mouse image and the dongle's radio core from source (the dongle's application core still from the patches); fixed selections, takes --clock, --irq-level,
+   --channels. Before anything is flashed: native_check / own_check (mouse) and dongle_native_check against the patched radio core built with the same options, plus the manifest read back. Never flashed yet.
    **Dongle (2026-11-26, `src/dongle.py`):** the user's seven modules as C in `fw/dongle` (servo.c: sof + servo; linkstat, chanset, chainstat, xtal, relay (display),
    group6.c, hooks.S: the two sites inside Zephyr's USB interrupt): calls, wraps, pointer words and two straight-line sites, no trampolines. Equal to the patched
    build on every entry they touch (`work/dongle_native_check.py`, 300 random states each; 9 planted errors seen) and in the simulator, frames and host reports (also shuffled,

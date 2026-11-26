@@ -7,23 +7,29 @@ import re
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None):
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None):
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
+    if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
+        assert 3 <= irq_level <= 6; P = (irq_level - 11) & 7
+        mods.setdefault("values", {}).update({0x0E0699D0: bytes([P, 0x21]), 0x0E06C152: bytes([0x4F, 0xF0, P, 0x01])}); mods["calls"][0x0E06BC16] = "irq421_connect"; mods["defines"] = mods["defines"] + [f"IRQ_PRIO={P}"]
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
     if clock:
         import dongle
         f = dongle.clocked("mouse", clock, f)
     sv = own.sensor(on, opts)
+    if manifest:                                           # (info dict: the build manifest, readable through GET 0x96 'M')
+        import manifest as mf_
+        manifest_c, _ = mf_.c_file(manifest, 14); mods["defines"] = mods["defines"] + ["MOD_MANIFEST=1"]
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
         used = set()
         def val(m):
             k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts), more=own.MOUSE, edit=edit) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts), more=own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []), edit=edit, extra=[manifest_c] if manifest else ()) if c else None
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M
@@ -31,7 +37,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None):
 
 if __name__ == "__main__":
     import queue_build as qb
-    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out"); ap.add_argument("--clock", type=int, default=128)
+    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out"); ap.add_argument("--clock", type=int, default=128); ap.add_argument("--irq-level", type=int, default=4)
     a = ap.parse_args(); on, opts = (a.modules, dict(x.split("=") for x in a.opt)) if a.modules else (qb.YOURS[0] + ["motion-queue"], qb.YOURS[1])
-    M = moved(on, opts, not a.no_c, clock=a.clock or None); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
+    M = moved(on, opts, not a.no_c, clock=a.clock or None, irq_level=a.irq_level or None); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
     if a.out: ko1_flash.write_hex(a.out, M.base, M.buf); print("wrote", a.out)

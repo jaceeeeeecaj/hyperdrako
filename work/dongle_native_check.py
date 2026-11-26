@@ -56,9 +56,9 @@ def g6(r, put):
     put(0x23006D08, bytes(q)); put(0x2300841D, bytes([r.choice([0x40, 0x80, 8])])); put(0x230083C2, bytes([r.randrange(5)])); put(0x23006E1C, bytes([r.randrange(2)]))
 
 
-def check(trials=200, quiet=False, wrong=None):
+def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the patched radio core; N: the source build (what ko1 install flashes)
     from xtal_patch import bl_target as blt
-    P = mp.Img("dongle", REF); N = sb.moved(); y = relink_boot.sym(N)
+    P = mp.Img("dongle", ref); N = N or sb.moved(); y = relink_boot.sym(N)
     if wrong:
         import relink as rl
         o = rl.c_replacements

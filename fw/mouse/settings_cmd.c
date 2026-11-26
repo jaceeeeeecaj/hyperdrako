@@ -19,6 +19,10 @@ extern void S_0x0E07C8D4(u32);                             /* LOD command to the
 extern const char d_rodata[];                              /* stock's constants */
 #define HOLD_2 (*(const u16 *)(d_rodata + (0x0E0864A4 - 0x0E084EB0)))      /* 0x0E0864A4 */
 
+#ifdef MOD_MANIFEST
+extern const u8 manifest[];
+extern const u32 manifest_len;
+#endif
 static u16 get16(bytes p) { return ((volatile struct un16 *)(uintptr_t)p)->v; }
 static void put16(bytes p, u32 v) { ((volatile struct un16 *)(uintptr_t)p)->v = (u16)v; }
 static u32 drv(u32 off) { u32 d = DRV; return d ? R32(d + off) : 0; }
@@ -227,6 +231,20 @@ __attribute__((used)) void settings_command(void)
             PKT[6] = SENSOR == 2 ? 1 : 2;
         return;
     case 0x96:
+#ifdef MOD_MANIFEST                                        /* the build manifest (fw/manifest.c): request length 9, [7] 'M', [8] page -> 14 bytes */
+        if (PKT[3] == 9 && PKT[7] == 0x4D) {
+            u32 page = PKT[8];
+            PKT[6] = 0x4D;
+            if (page >= (manifest_len + 13) / 14) {
+                PKT[7] = 0xEE;
+            } else {
+                PKT[7] = (u8)page;
+                for (u32 k = 0; k < 14; k++)
+                    PKT[8 + k] = manifest[14 * page + k];
+            }
+            return reply(16);
+        }
+#endif
         S_0x0E07CD4C();
         PKT[6] = R8(0x2300BD21);
         return reply(1);

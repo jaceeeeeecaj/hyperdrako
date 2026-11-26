@@ -767,6 +767,56 @@ def attach_manifest(dev, src, info, skip_tests=False):
     return out
 
 
+SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
+
+
+def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None):
+    """The image linked from source (plan/26: src/build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
+    whole image; the dongle: the radio core (the application core still comes from the patch pipeline). Checked, unless skip_tests, by emulation against
+    the patch pipeline's build of the same selection (work/native_check.py, work/own_check.py; the dongle against `ref`, the patched radio core with the
+    same options, work/dongle_native_check.py) and by reading the manifest back through the C readers (work/manifest_src_check.py)."""
+    import hashlib
+    import ko1_flash
+    for d in ("src", "out", "work"):
+        p = os.path.join(base_dir(), d)
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    mhz = clock if clock != 64 else None
+    if name == "mouse":
+        import build as sb
+        import queue_build as qb
+        on, opts = qb.YOURS[0] + ["motion-queue"], qb.YOURS[1]
+        mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m)
+        info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts))
+    else:
+        import dongle as sdg
+        mk = lambda m=None: sdg.moved(sdg.YOURS, channels=channels, clock=mhz, manifest=m)
+    N0 = mk()
+    info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
+    N1 = mk(info)
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
+    print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}")
+    if skip_tests:
+        return out
+    import manifest_src_check as msc
+    F = (msc.mouse if name == "mouse" else msc.dongle)(200, True, N0, N1, info)
+    if name == "mouse":
+        import native_check as nc
+        import own_check as oc
+        F += nc.check(150, True, ref=bool(irq_level), build_kw=dict(irq_level=irq_level), N=N1)
+        F += oc.check(60)
+    else:
+        import dongle_native_check as dnc
+        F += dnc.check(200, True, ref=ref, N=N1)
+    for f in F[:8]:
+        print("  [FAIL]", f)
+    if F:
+        sys.exit(f"the source build of the {name} failed its checks; nothing was sent to the device")
+    print(f"  [PASS] {name} source build: equal to the patch pipeline's on every hooked entry; manifest read back through the C reader")
+    return out
+
+
 def manifest_info(dev, profile, selection, opts):
     """What the manifest records: the hyperdrako version (release, or release + commit), the build time, the selection and every option given."""
     import datetime
@@ -1026,7 +1076,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False):
     ask = ask or input
     import time
     import ko1_flash
@@ -1036,7 +1086,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     profile = "official firmware" if stock_only else MOUSE_BUILDS[build][0] if mouse else MAIN_DONGLE if servo == "on" else "RXSERVOOFF"
     if selection:
         profile = selection["plan"]["name"] if mouse else selection["plan"]["profile"]
-    print(f"\n=== {name}: {profile}{'  (your patch selection)' if selection else ''} ===")
+    print(f"\n=== {name}: {profile}{'  (your patch selection)' if selection else ''}{'  (linked from source: ' + ('the whole image' if mouse else 'the radio core') + ')' if source else ''} ===")
     if mouse and build not in ("main", "stock"):
         print(f"  {MOUSE_BUILDS[build][1]}\n  A measuring build, not for daily use: `ko1 install mouse` puts the main build back.")
     print("[1/5] official firmware")
@@ -1050,6 +1100,9 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     extra = ["--skip-tests"] if skip_tests else []
     if stock_only:
         outs, rc = list(stocks), 0
+    elif source and mouse:
+        opts = {"clock": clock, "irq_level": irq_level, "from_source": True}
+        outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests)], 0
     elif mouse and selection:
         rc, o = build_mouse_selection(selection["plan"], stocks[0], skip_tests)
         outs = [o]
@@ -1078,6 +1131,9 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
             outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive, channels)
+        if not rc and source:                              # (the patched radio core just built: the reference the source build is checked against)
+            opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout}
+            outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1])
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
     elif mouse:
@@ -1112,8 +1168,11 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
                             fine_setpoint=fine_setpoint, fine_adaptive=fine_adaptive or None, scene=os.path.basename(scene) if scene else None,
                             screen_timeout=screen_timeout)
             k = 0 if mouse else 1
-            outs[k] = attach_manifest("mouse" if mouse else "dongle", outs[k], manifest_info(name, profile, selection, opts), skip_tests)
-            print(f"  {name} with its build manifest (`ko1 features installed` reads it back): {outs[k]}")
+            if source:
+                print(f"  {name} with its build manifest in the source build (`ko1 features installed` reads it back): {outs[k]}")
+            else:
+              outs[k] = attach_manifest("mouse" if mouse else "dongle", outs[k], manifest_info(name, profile, selection, opts), skip_tests)
+              print(f"  {name} with its build manifest (`ko1 features installed` reads it back): {outs[k]}")
     for o in outs:
         print(f"  {o}  sha256 {_sha(o)[:8]}")
     print("[3/5] device check (read only)")
@@ -1352,7 +1411,23 @@ def cmd_install(argv):
                     help="JSON file with the same selections (and clock, irq_level, screen_timeout, servo); arguments override it. Format: `ko1 features --help`")
     ap.add_argument("--resolve", action="store_true",
                     help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
+    ap.add_argument("--from-source", action="store_true",
+                    help="build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
+                         "(src/build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
+                         "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout. "
+                         "Checked by emulation against the patch pipeline's build of the same selection")
     a = ap.parse_args(argv)
+    if a.from_source:
+        if a.target is None:
+            ap.error("--from-source: name the target (mouse, dongle or all)")
+        bad = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--features-file", a.features_file), ("--fine-setpoint", a.fine_setpoint),
+                              ("--scene", a.scene), ("--build", a.build if a.build != "main" else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
+        if bad:
+            ap.error(f"--from-source builds a fixed selection; it cannot be combined with {', '.join(bad)}")
+        if a.dongle_features is not None and a.dongle_features != ",".join(SOURCE_DONGLE):
+            ap.error("--from-source: the dongle selection is fixed (" + ",".join(SOURCE_DONGLE) + ")")
+        if a.target in ("dongle", "all", None):
+            a.dongle_features = ",".join(SOURCE_DONGLE)
     if a.scene and a.target == "mouse":
         print("--scene is for the dongle (its dock screen)", file=sys.stderr)
         return 2
@@ -1411,7 +1486,7 @@ def cmd_install(argv):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
-                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast):
+                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

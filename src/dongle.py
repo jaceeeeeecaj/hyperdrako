@@ -22,12 +22,12 @@ def clocked(dev, mhz, img=None):
     f = os.path.join(tempfile.mkdtemp(prefix="clock_"), "clock.hex"); kf.write_hex(f, base, bytes(b)); return f
 
 
-def mods(on, channels=None):
+def mods(on, channels=None, manifest=None):
     import cbuild
-    on = set(on); defs = [f"MOD_{m.upper()}=1" for m in on]
+    on = set(on); defs = [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else [])
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
-    files = sorted({f for m in on for f in FILES[m]}) + (["fw/dongle/group6.c"] if on & G6 else [])
+    files = sorted({f for m in on for f in FILES[m]}) + (["fw/dongle/group6.c"] if on & G6 or manifest else [])
     t = tempfile.mkdtemp(prefix="dongle_mods_"); objs = []
     open(os.path.join(t, "dongle.h"), "w").write(relink.ram_text("dongle", open(os.path.join(ROOT, "fw", "dongle", "dongle.h")).read()).replace('#include "../motion/m33.h"', f'#include "{os.path.join(ROOT, "fw", "motion", "m33.h")}"'))
     for f in files:
@@ -44,7 +44,10 @@ def mods(on, channels=None):
         sec = [x for x in cbuild.sections(o) if x.startswith(".text.") or x.startswith(".rodata")]
         subprocess.run([relink.SDK + "objcopy", *[f"--rename-section={x}=.text.mod{x[5:] if x.startswith('.text') else '.' + x[1:]}" for x in sec], o], check=True)
     M = dict(objs=[(o, {}) for o in objs], calls={}, wraps={}, sites={}, ptrs={}, defines=defs)
-    if on & G6: M["calls"][0x0E0B2E2A] = "group6"
+    if manifest:
+        import manifest as mf_
+        p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
+    if on & G6 or manifest: M["calls"][0x0E0B2E2A] = "group6"
     if on & {"sof", "chainstat"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
     if "chainstat" in on:
         M["sites"][0x0E0B817C] = (4, "usb_col_hook"); M["calls"][0x0E0C1682] = "arm_hook";  # (the HID write: our report_submit stamps it, fw/motion)
@@ -55,9 +58,9 @@ def mods(on, channels=None):
     return M
 
 
-def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None):
+def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None):
     base = base or clocked('dongle', clock)
-    m = mods(on, channels if "chanset" in on else None)
+    m = mods(on, channels if "chanset" in on else None, manifest)
     C = relink.c_replacements("dongle", defines=m["defines"]) if c else None
     return relink.Moved("dongle", pad, order, C, ramdelta, base, m)
 

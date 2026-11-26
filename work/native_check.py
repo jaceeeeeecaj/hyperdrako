@@ -3,7 +3,7 @@ accesses, calls and result.   native_check.py [trials]"""
 import collections, random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
 import build as sb, modbuild as mb, motion_patch as mp, queue_build as qb, stockdiff as sd, relink_boot
-KERN = {0x0E07B370: ["r0"], 0x0E07B3D8: ["r0", "r2", "r3"], 0x0E07B000: ["r0", "m7@1"], 0x0E082A86: ["r0"], 0x0E07C580: ["r0"], 0x0E07C614: ["r0"], 0x0E0737D0: ["r0"], 0x0E0737EC: ["r0"], 0x0E06E448: [], 0x230028BC: ["r0", "m3@1"], 0x0E06BF3C: ["r0", "r1"],
+KERN = {0x0E073814: ["r0", "r1", "r2"], 0x0E0737D0: ["r0"], 0x0E07D89A: ["r0", "r1"], 0x0E07C580: ["r0"], 0x0E07B370: ["r0"], 0x0E07B3D8: ["r0", "r2", "r3"], 0x0E07B000: ["r0", "m7@1"], 0x0E082A86: ["r0"], 0x0E07C580: ["r0"], 0x0E07C614: ["r0"], 0x0E0737D0: ["r0"], 0x0E0737EC: ["r0"], 0x0E06E448: [], 0x230028BC: ["r0", "m3@1"], 0x0E06BF3C: ["r0", "r1"],
         0x0E06C138: [], 0x0E06C1E0: [], 0x0E0705F8: ["r0"], 0x0E06A86C: [], 0x0E06CBD8: ["r0"], 0x0E06CC24: [], 0x0E081994: ["r0", "r1", "r2"], 0x0E081956: ["r0", "r1", "r2"], 0x0E081AE4: ["r0", "r1", "r2"], 0x0E081B2C: ["r0", "r1", "r2"], 0x0E081B16: ["r0", "r1", "r2"], 0x0E081AEE: ["r0", "r1", "r2"], 0x0E06A8A8: ["r0"], 0x0E07BAA0: ["r0"], 0x0E084EA0: ["r0", "m3@1"]}
 
 
@@ -47,15 +47,23 @@ ENTRIES = [("button edge", 0x23000E10, lambda r: [r.randrange(7), r.randrange(2)
            ("engine timer start", 0x23000C60, lambda r: [r.choice([0, 1, 2, 3, 4, 0x82, 0x83]), r.choice([1, 8, 28])], 1), ("read tick", 0x0E07CC84, lambda r: [], 0), ("decode", 0x0E07CA04, lambda r: [sd.OUTB, 6], 0)]
 
 
-def check(trials=400, quiet=False, mut=None):                # mut: a selection whose source build is wrong on purpose
+def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None):       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
     on, opts = qb.YOURS; on = on + ["motion-queue"]; o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.NATIVE})
-    comp = mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, o2); at = {k: int(v, 16) if isinstance(v, str) else v for k, v in comp[2].items() if not isinstance(v, list)}
+    comp = mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, o2)
+    if ref:                                                # the passes after the modules (irq level, clock) on the composed build, as ko1 install runs them
+        import ko1_flash, tempfile, irq_level_patch as ip, apply_patch as ap_, json, os
+        t = tempfile.mkdtemp(); f = os.path.join(t, "a.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(comp[0]))
+        for k, (spec, arg) in enumerate(((lambda p: ip.make_spec(p, build_kw["irq_level"], mb.free_cave(mb.sp.load_image(mb.STOCK_PATH), on, o2) if hasattr(mb, "free_cave") else None), None),)):
+            g = os.path.join(t, f"s{k}.json"); json.dump(spec(f), open(g, "w")); h = os.path.join(t, f"b{k}.hex"); sys.argv[:] = ["apply_patch", f, g, h]; ap_.main(); f = h
+        comp = (bytes(ko1_flash.load_hex(f)[1]),) + tuple(comp[1:])
+    at = {k: int(v, 16) if isinstance(v, str) else v for k, v in comp[2].items() if not isinstance(v, list)}
     img = mp.Img.__new__(mp.Img); img.base, img.buf, img.fl, img.ram, img.n = mb.IMAGE_BASE, bytearray(comp[0]), *sd.IMG["mouse"]
-    N = sb.moved(on, dict(opts, **(mut or {}))); y = relink_boot.sym(N); wrap = {a: y[s] & ~1 for a, s in N.mods["wraps"].items()}
+    N = N or sb.moved(on, dict(opts, **(mut or {})), **build_kw); y = relink_boot.sym(N); wrap = {a: y[s] & ~1 for a, s in N.mods["wraps"].items()}
     A, B = M(img, lambda a: a), M(N, lambda a: N.A(a)); bad = []
     differ = [i for i in range(0x40000) if A.snap[i] != B.snap[i]]          # pointers into flash, where the images differ
+    if ref: ENTRIES_ = ENTRIES + [("SPI set-up", 0x0E06BB0C, lambda r: [], 1), ("read timer start", 0x0E06C138, lambda r: [], 1)]
     own = [(f"own: {sy}", at[w], (lambda r: [r.choice([0, 1, 2, r.getrandbits(8)]), r.getrandbits(16), 0, 0]), 0, sy) for w, sy in (("WLND", "as_wlnd"), ("WLFT", "as_wlft"), ("WXON", "xt_wxon"), ("WXOF", "xt_wxof"), ("WPTH", "path_wpth"), ("WCKR", "ck_core"))]
-    for name, a, args, ret, *sy in ENTRIES + own:
+    for name, a, args, ret, *sy in (ENTRIES_ if ref else ENTRIES) + (own if not ref else []):
         d = 0; w = 0
         for k in range(trials):
             r = random.Random(f"{name}{k}"); mem = state(r); g = args(r)

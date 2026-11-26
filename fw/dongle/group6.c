@@ -3,8 +3,32 @@
 extern void S_0x0E0B29B0(u32, u32, u32, u32);            /* stock's group 6 */
 int relay(void), cs_cmd(void), chanset_cmd(void), ls_cmd(void), servo_cmd(void);
 
+#ifdef MOD_MANIFEST
+extern const u8 manifest[];
+extern const u32 manifest_len;
+static int manifest_cmd(void)                              /* cmd 0x79: [6] page -> [6] 'M', [7] page, 32 bytes of the build manifest (fw/manifest.c) */
+{
+    volatile u8 *q = REPLY;
+    if (q[5] != 0x79)
+        return 0;
+    u32 page = q[6];
+    q[6] = 0x4D;
+    if (page >= (manifest_len + 31) / 32) {
+        q[7] = 0xEE;
+        return 1;
+    }
+    q[7] = (u8)page;
+    for (u32 k = 0; k < 32; k++)
+        q[8 + k] = manifest[32 * page + k];
+    return 1;
+}
+#endif
+
 void group6(u32 a, u32 b, u32 c, u32 d)
 {
+#ifdef MOD_MANIFEST
+    if (manifest_cmd()) return;
+#endif
 #ifdef MOD_DISPLAY
     if (relay()) return;
 #endif
