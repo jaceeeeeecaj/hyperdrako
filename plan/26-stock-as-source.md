@@ -24,7 +24,12 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
    fix-a, fix-b, sds, ce-static, fps-fixed are values in `fw/sensor` (the seven sensor scripts, 5.5 KB of stock, as tables), debounce-fixed and motion-queue in `fw/mouse`. Equal to the patched build on every
    hooked entry (`work/native_check.py`, `own_check.py`) and frame for frame in the simulator, also shuffled with the RAM moved. `lod` too since then: the settings command handler (0x0E06EE3C, 775 instructions: rate, stages, CPI, LOD and the other per-profile settings, `fw/mouse/settings_cmd.c`) and the sensor's thread (0x0E07CEAC, `fw/sensor/paw_main.c`) are C, equal to stock and, with the module, to the patched build (`work/own_check.py`: 99 % of their instructions reached; planted errors seen). **The user's mouse selection has no byte edit left.** The source build
    keeps all sensor modes (patched builds give up three for code space). The scripts cost about 8 instructions more per register write (mode change only; the write itself is an SPI transfer): an exception to the cost rule.
-   Not in the source build: the manifest `ko1 install` appends; build B's modules (eager-wake, click-irq, crashlog); the dongle's passes.
+   Not in the source build: the manifest `ko1 install` appends; build B's modules (eager-wake, click-irq, crashlog).
+   **Dongle (2026-11-26, `src/dongle.py`):** the user's seven modules as C in `fw/dongle` (servo.c: sof + servo; linkstat, chanset, chainstat, xtal, relay (display),
+   group6.c, hooks.S: the two sites inside Zephyr's USB interrupt): calls, wraps, pointer words and two straight-line sites, no trampolines. Equal to the patched
+   build on every entry they touch (`work/dongle_native_check.py`, 300 random states each; 9 planted errors seen) and in the simulator, frames and host reports (also shuffled,
+   RAM moved). The clock (G128, one immediate) is a build option on both devices. Not checked: chanset's auto scan (not the user's setting; its waits need a radio model).
+   Found on the way: the linker's long-branch veneers were forced to 2-byte alignment (SUBALIGN), which breaks their literal: removed; byte-identity holds without it.
 3. **Reading and naming the vendor code** (mouse 403 unread + 145 partly noted functions, 53 KB; dongle 199 + 49, 17 KB), each checked first against NCS samples and libraries: real sources replace units.
 4. **Zephyr / nrfx from source** instead of units (named functions: 603 / 544), where the rebuilt reference matches; the rest stays as units.
 5. C for the vendor's critical parts: link and pairing, rates, long messages, wheel, sleep, settings, battery, buttons; same differential tests, same cost rule.

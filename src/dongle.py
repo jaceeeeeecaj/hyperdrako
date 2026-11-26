@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""dongle.py -- the dongle radio core linked from source (plan/26): stock as relocatable units, our motion path in C (fw/motion), the modules as C (fw/dongle,
+out/display/relay.c); the global clock's one byte (clock / G128) composed in first.   dongle.py [--out HEX] [--no-c] [module ...]   (default: the user's selection)"""
+import argparse, os, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
+import ko1_flash, relink  # noqa: E402
+
+YOURS = ["sof", "servo", "linkstat", "chanset", "chainstat", "display", "xtal"]
+FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"], "chainstat": ["fw/dongle/chainstat.c"],
+         "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"]}
+G6 = {"display", "chainstat", "chanset", "linkstat", "servo"}
+
+
+def clocked(dev, mhz, img=None):
+    """the global clock request (one immediate in Zephyr's start-up code, out/clock_patch.py) as a base image; None: stock's 64 MHz"""
+    if not mhz: return img
+    import clock_patch as cp, ko1_flash as kf
+    p = img or os.path.join(ROOT, "official-firmware", f"54H_{dev}_Cpurad_App_v01.09.02.05.hex")
+    base, b = kf.load_hex(p)[:2]; b = bytearray(b)
+    for e in cp.make_spec(p, {128: "medlow", 256: "medhigh", 320: "high"}[mhz])["edits"]:
+        a = int(e["address"], 16) - base; assert b[a:a + 1].hex() == e["expected_old_bytes"]; b[a:a + 1] = bytes.fromhex(e["new_bytes"])
+    f = os.path.join(tempfile.mkdtemp(prefix="clock_"), "clock.hex"); kf.write_hex(f, base, bytes(b)); return f
+
+
+def mods(on, channels=None):
+    import cbuild
+    on = set(on); defs = [f"MOD_{m.upper()}=1" for m in on]
+    if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
+    if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
+    files = sorted({f for m in on for f in FILES[m]}) + (["fw/dongle/group6.c"] if on & G6 else [])
+    t = tempfile.mkdtemp(prefix="dongle_mods_"); objs = []
+    open(os.path.join(t, "dongle.h"), "w").write(relink.ram_text("dongle", open(os.path.join(ROOT, "fw", "dongle", "dongle.h")).read()).replace('#include "../motion/m33.h"', f'#include "{os.path.join(ROOT, "fw", "motion", "m33.h")}"'))
+    for f in files:
+        src = os.path.join(ROOT, f)
+        if f.endswith(".S"): continue
+        text = relink.ram_text("dongle", open(src).read()); p = os.path.join(t, os.path.basename(f))
+        open(p, "w").write(text)
+        objs += cbuild.compile_gcc([p], defines=["SRC_TREE=1", "MOTION_IMAGE=1", *defs], incs=[t, os.path.join(ROOT, "fw", "motion")])
+    if on & {"sof", "chainstat"}:
+        p = os.path.join(t, "hooks.S"); open(p, "w").write(open(os.path.join(ROOT, "fw", "dongle", "hooks.S")).read())
+        o = os.path.join(t, "hooks.o"); cbuild._run([cbuild.gcc(), "-mcpu=cortex-m33", "-mthumb", *[f"-D{d}" for d in defs], "-c", p, "-o", o]); objs.append(o)
+    import subprocess
+    for o in objs:
+        sec = [x for x in cbuild.sections(o) if x.startswith(".text.") or x.startswith(".rodata")]
+        subprocess.run([relink.SDK + "objcopy", *[f"--rename-section={x}=.text.mod{x[5:] if x.startswith('.text') else '.' + x[1:]}" for x in sec], o], check=True)
+    M = dict(objs=[(o, {}) for o in objs], calls={}, wraps={}, sites={}, ptrs={}, defines=defs)
+    if on & G6: M["calls"][0x0E0B2E2A] = "group6"
+    if on & {"sof", "chainstat"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
+    if "chainstat" in on:
+        M["sites"][0x0E0B817C] = (4, "usb_col_hook"); M["calls"][0x0E0C1682] = "arm_hook";  # (the HID write: our report_submit stamps it, fw/motion)
+    if "servo" in on: M["ptrs"][0x23002614] = "servo_gate"
+    if "linkstat" in on: M["ptrs"].update({0x0E0B4AC8: "ls_radio", 0x0E0B4AFC: "ls_slot"})
+    if "chanset" in on: M["ptrs"][0x0E0B4C28] = "chanset_scan"; M["wraps"][0x23000E90] = "chanset_gen"
+    if "xtal" in on: M["calls"][0x0E0B20B6] = "xtal_start"
+    return M
+
+
+def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None):
+    base = base or clocked('dongle', clock)
+    m = mods(on, channels if "chanset" in on else None)
+    C = relink.c_replacements("dongle", defines=m["defines"]) if c else None
+    return relink.Moved("dongle", pad, order, C, ramdelta, base, m)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out"); ap.add_argument("--clock", type=int, default=128); a = ap.parse_args()
+    M = moved(a.modules or YOURS, not a.no_c, clock=a.clock or None); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
+    if a.out: ko1_flash.write_hex(a.out, M.base, M.buf); print("wrote", a.out)

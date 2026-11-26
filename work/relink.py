@@ -41,7 +41,10 @@ class Split:
             a = i.run(int(r["addr"], 16))
             if r["class"] in ("named", "in_c", "read") and self.incode(a): todo.add(a)
         todo |= {f.addr for f in sd.FNS[self.dev]}
-        todo |= {int(x, 16) for x in re.findall(r"EXT\((0x[0-9A-F]+)", open(os.path.join(ROOT, "fw", "motion", f"{self.dev}_motion.c")).read())}      # (what our C calls)
+        import glob
+        srcs = [os.path.join(ROOT, "fw", "motion", f"{self.dev}_motion.c")] + glob.glob(os.path.join(ROOT, "fw", self.dev, "*.[cS]")) + (glob.glob(os.path.join(ROOT, "fw", "sensor", "*.c")) if self.dev == "mouse" else [])
+        for f in srcs:                                     # (what our C calls)
+            t = open(f).read(); todo |= {int(x, 16) for x in re.findall(r"(?:EXT\(|S_)(0x[0-9A-F]{8})", t)}
         return todo
 
     def walk(self, todo):
@@ -360,7 +363,7 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
             if a in targets or a in nm or a in s.starts and al == "ax":
                 fnc = a in s.starts and al == "ax"
                 out.append((f"\t.thumb_func\n" if fnc else "") + f"\t.global L_{a:08x}\nL_{a:08x}:" + (f"\n\t.thumb_func\n\t.global S_0x{a:08X}\nS_0x{a:08X}:" if fnc else "") + (f"\n\t.global {nm[a]}\n{nm[a]}:" if a in nm and a in addrs else ""))
-            if mods is not None and a in mods["calls"] and al == "ax": mods.setdefault("marks", {})[a] = len(out)
+            if mods is not None and (a in mods["calls"] or a in mods.get("sites", {}) or a in mods.get("ptrs", {})): mods.setdefault("marks", {})[a] = len(out)
             out.append(f"\t{t}" + (f"\t@ {c}" if c else ""))
         if pad and al == "ax" and ".fl." in n: out.extend(["\t.inst.n 0xde00"] * (pad // 2))
     allc = {a for L in body.values() for a, _, _ in L}
@@ -386,10 +389,10 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
     sz = {n: hi - (lo & ~1) for n, (lo, hi) in rd.items()}
     ramsyms = [f"  r_data = {rd['data'][0]:#x} + {D}; r_data_end = r_data + {sz['data']:#x} + SIZEOF(.cdata);", f"  r_bss = {rd['bss'][0]:#x} + {D} + ((SIZEOF(.cdata) + 63) & ~63); r_bss_end = r_bss + {sz['bss']:#x} + SIZEOF(.cbss);",
                f"  r_noinit = {rd['noinit'][0] & ~1:#x} + {D} + ((SIZEOF(.cdata) + 63) & ~63) + ((SIZEOF(.cbss) + 63) & ~63);"]
-    ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : SUBALIGN(2) { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*a.o(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) SUBALIGN(2) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); __ramcode_used = .; . = (. > {S_}) ? {S_} + ((. - {S_} + 63) & ~63) : {S_}; ".replace("{S_}", str(S_)) + "__ramcode_end = .; }", *ramsyms,
+    ld = ["SECTIONS {", f"  . = {s.base:#x};", "  .flash : { KEEP(*(.vectors))"] + [f"    {al(lo)}{k1}*(.text.fl.{lo:08x}){k2}" for lo, _ in fl] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("flash", ())] + ["    . = ALIGN(4);" if pad else "", "    KEEP(*a.o(.rodata)) . = ALIGN(4); __ramcode_lma = .; }", f"  .ramcode {s.rlo:#x} : AT(__ramcode_lma) {{"] + [f"    {al(lo)}{k1 if lo != s.rlo else 'KEEP('}*(.text.ram.{lo:08x}){k2 if lo != s.rlo else ')'}" for lo, _ in rm] + [f"    . = ALIGN(4); *({x})" for x in (objs or {}).get("ram", ())] + ["    . = ALIGN(4); __ramcode_used = .; . = (. > {S_}) ? {S_} + ((. - {S_} + 63) & ~63) : {S_}; ".replace("{S_}", str(S_)) + "__ramcode_end = .; }", *ramsyms,
           "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }",
           f"  .cdata (r_data + {sz['data']:#x}) : AT(LOADADDR(.databss) + SIZEOF(.databss)) {{ *(.data .data.*) . = ALIGN(8); }}", f"  .tail (LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) : AT(LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) {{ KEEP(*(.tail)) }}",
-          "  .ext (ADDR(.tail) + SIZEOF(.tail)) : AT(ADDR(.tail) + SIZEOF(.tail)) SUBALIGN(2) {" + " ".join(f"{al(lo)}KEEP(*(.text.ext.{lo:08x}))" for lo, _ in ex) + (" . = ALIGN(4); *(.text.mod .text.mod.*) " if mods else "") + " }",
+          "  .ext (ADDR(.tail) + SIZEOF(.tail)) : AT(ADDR(.tail) + SIZEOF(.tail)) {" + " ".join(f"{al(lo)}KEEP(*(.text.ext.{lo:08x}))" for lo, _ in ex) + (" . = ALIGN(4); *(.text.mod .text.mod.*) " if mods else "") + " }",
           f"  .cbss (r_bss + {sz['bss']:#x}) (NOLOAD) : {{ *(.bss .bss.*) . = ALIGN(8); }}", "}"]
     if mods is not None:                                   # (entries of `out` hold several lines)
         cnt, pos = 0, []
@@ -442,7 +445,13 @@ def apply_mods(s, asm, mods):
             if x == f"L_{a:08x}:": L[i] = f"\t.thumb_func\n\t.global orig_{a:08x}\norig_{a:08x}:\nL_{a:08x}:"; break
         else: raise SystemExit(f"wrap {a:#x}: not a function")
         assert n, f"wrap {a:#x}: nothing refers to it"
-    at = mods.get("at", {})
+    for a, sy in mods.get("ptrs", {}).items():             # a pool word that holds a function's address: ours instead
+        i = mods["lines"][a]; assert L[i].lstrip().startswith((".word", ".4byte")) and "+ 1" in L[i], (hex(a), L[i]); L[i] = f"\t.4byte {sy}\t@ module"
+    for a, (n, sy) in mods.get("sites", {}).items():       # n bytes of straight-line instructions: one call of ours, which does what they did
+        i = mods["lines"][a]; k, got = i, 0
+        while got < n:
+            m = re.search(r"\.inst\.(n|w) ", L[k]); assert m, (hex(a), L[k]); got += 2 if m[1] == "n" else 4; L[k] = "" if k > i else f"\tbl {sy}\t@ module"; k += 1
+        assert got == n, hex(a)
     for a, sy in mods["calls"].items():
         if a not in mods["lines"]: continue                 # (inside a function our C replaces: the call is in the C)
         x = s.insn.get(a); assert x is not None and x.size == 4 and x.mnemonic.split(".")[0] in ("bl", "b"), f"call site {a:#x}"
@@ -474,7 +483,7 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
         return r.stdout
     run(SDK + "as", "-mthumb", "-o", f"{t}/a.o", f"{t}/a.s")
     if c:
-        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym={n}=unused_{n}" for n in skip]
+        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items() if a not in c["names"].values()] + [f"--redefine-sym={n}=unused_{n}" for n in skip]
         for k, o in enumerate(c["objs"]):
             run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
     for k, (o, sy) in enumerate((mods or {}).get("objs", ())):

@@ -1,6 +1,13 @@
 /* dongle_motion.c -- the dongle's motion path, stock v01.09.02.05 behaviour in our C (plan/24 step 0, read 2026-11-24): frame dispatcher,
    message to the protocol thread, report builder, HID report rings, submit / IN-complete, SOF callback, ACK payload. See mouse_motion.c. */
 #include "m33.h"
+/* modules (fw/dongle) */
+#ifdef MOD_CHANSET
+extern int chanset_single(void);
+#endif
+#ifdef MOD_CHAINSTAT
+extern void cs_rx(void), cs_sub(void);
+#endif
 
 /* off the hot path: stock's memcpy (in flash), as stock */
 #define copy_cold(d, s, n) EXT(0x0E0C3076, void (*)(volatile void *, const volatile void *, u32))((d), (s), (n))
@@ -264,6 +271,9 @@ __attribute__((used)) u32 report_submit(const u8 *r, u32 n)
     if (a_load(BUSY) == 1)
         return 0xFE;
     a_set(BUSY, 1);
+#ifdef MOD_CHAINSTAT
+    cs_sub();                                              /* module chainstat: the report to USB */
+#endif
     u32 e = EXT(0x0E0BFF3C, u32 (*)(u32, u32, const u8 *))(R32(0x2300296C), (u16)n, r);
     if (e)
         a_set(BUSY, 0);
@@ -298,9 +308,14 @@ __attribute__((used)) void hid_sof(void)
     if (!R8(0x230083C5))
         return;
     if (R8(0x230083C2) == 3) {
+#ifdef MOD_SOF                                             /* module sof: the SOF interrupt captured them (fw/dongle/servo.c) */
+        R8(0x230083C0) = (u8)t[0x548 / 4];
+        R8(0x230083C1) = (u8)t[0x544 / 4];
+#else
         t[0x40 / 4] = 1;
         R8(0x230083C0) = R8(0x230083C1);
         R8(0x230083C1) = (u8)t[0x540 / 4];
+#endif
     }
     if (!R8(0x230083C4))
         return;
@@ -525,6 +540,9 @@ static void servo(u32 pend)
     c[2] = 0xFF;
 }
 
+#ifdef MOD_SERVO
+extern void servo_gate(void);
+#endif
 static FAR void far_link_up(volatile u8 *h)
 {
     if (!h[4]) {                                           /* the link is up */
@@ -534,8 +552,12 @@ static FAR void far_link_up(volatile u8 *h)
         a_set(0x23006DC0, 0);
         a_set(0x23006DC4, 1);
         a_set(0x23006DD4, 0);
+#ifdef MOD_SERVO                                           /* module servo: also at 4 kHz, by its setting */
+        servo_gate();
+#else
         if (R8(0x2300841D) == 0x80)
             EXT(0x0E0B4A74, void (*)(void))();
+#endif
     }
     if (h[8]) {                                            /* a pairing finished */
         R32(0x23006DE8) = R32(0x23008410);
@@ -587,6 +609,9 @@ static void rx_frame(volatile u8 *h, u32 again)
             copy((void *)0x230083CE, h + 0x10B, n);
             PUBLISH();
             R32(0x53025000) = 1;
+#ifdef MOD_CHAINSTAT                                       /* module chainstat: the frame's stamp, after the EGU write */
+            cs_rx();
+#endif
         }
         if (!R8(0x230083CC))
             R16(0x23008012) = 0;
@@ -785,6 +810,10 @@ __attribute__((used)) void slot_miss(void)
             r[0x20C / 4] = 0;
             h[0x189] = 6;
         }
+#ifdef MOD_CHANSET                                         /* module chanset: one channel, the radio on it: no hop step */
+        if (chanset_single())
+            return;
+#endif
         u32 n = SLOTCNT + 2;
         if (R8(0x23008418)) {
             n--;
@@ -797,6 +826,10 @@ __attribute__((used)) void slot_miss(void)
             R8(0x23008418) = 0;
         }
     } else if (st == 8) {
+#ifdef MOD_CHANSET
+        if (chanset_single())
+            return;
+#endif
         u32 l = SLOTLIM, c = SLOTCNT;
         if (l - 1 <= c)
             SLOTCNT = c + 1;

@@ -7,12 +7,15 @@ import re
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0):
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None):
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
+    if clock:
+        import dongle
+        f = dongle.clocked("mouse", clock, f)
     sv = own.sensor(on, opts)
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
@@ -28,7 +31,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0):
 
 if __name__ == "__main__":
     import queue_build as qb
-    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out")
+    ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out"); ap.add_argument("--clock", type=int, default=128)
     a = ap.parse_args(); on, opts = (a.modules, dict(x.split("=") for x in a.opt)) if a.modules else (qb.YOURS[0] + ["motion-queue"], qb.YOURS[1])
-    M = moved(on, opts, not a.no_c); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
+    M = moved(on, opts, not a.no_c, clock=a.clock or None); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
     if a.out: ko1_flash.write_hex(a.out, M.base, M.buf); print("wrote", a.out)
