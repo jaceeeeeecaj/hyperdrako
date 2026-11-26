@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -92,6 +93,63 @@ def entries(blob, at=TAIL, boot=False):
         if not (v & 1 and at + 4 * len(names) <= v - 1 < at + len(blob)):
             raise SystemExit(f"engine entry {v:#x} is not a Thumb address inside the blob")
     return {n: v - 1 for n, v in zip(names, vals)}
+
+
+HOST_VERSION = int(re.search(r"#define VERSION\s+(\d+)u", open(os.path.join(SRC_DIR, "host.c")).read())[1])   # the telemetry version host.c reports
+
+
+def code_walk(blob, at, starts):
+    """Recursive descent from the entries -> ({address: instruction}, gaps). Follows branches, calls into the blob, tbb / tbh tables (bound by the
+    cmp before them) and IT blocks (a conditional return falls through); pc-relative literals and the tables are data. gaps: the bytes below the
+    highest instruction that are none of these and not padding (lld's 0xD4D4, nop) -- code the walk did not reach, so it would go unchecked."""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+    from capstone.arm import ARM_OP_IMM, ARM_OP_MEM, ARM_REG_PC
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS); cs.detail = True
+    starts = list(starts); end = at + len(blob); seen, data, todo, cmp = {}, set(), list(starts), {}
+    while todo:
+        a, itn = todo.pop(), 0
+        while at <= a < end and a not in seen:
+            i = next(cs.disasm(blob[a - at:a - at + 4], a), None)
+            if i is None:
+                raise ValueError(f"undecodable instruction at {a:#x}")
+            seen[a], m, ops, nxt = i, i.mnemonic, i.operands, a + i.size
+            cond = itn > 0; itn -= cond
+            if m[:2] == "it" and set(m[2:]) <= {"t", "e"}:
+                itn = len(m) - 1; a = nxt; continue
+            for o in ops:
+                if o.type == ARM_OP_MEM and o.mem.base == ARM_REG_PC and o.mem.index == 0 and m[:3] != "tbb" and m[:3] != "tbh":
+                    t = (a + 4 & ~3) + o.mem.disp; data.update(range(t, t + (8 if m.startswith(("ldrd", "vldr")) else 4)))
+            if m.startswith("cmp") and len(ops) == 2 and ops[1].type == ARM_OP_IMM:
+                cmp[ops[0].reg] = ops[1].imm
+            if m in ("tbb", "tbh"):
+                if ops[0].mem.index not in cmp:
+                    raise ValueError(f"{m} at {a:#x} without a bound")
+                n, w, t0 = cmp[ops[0].mem.index] + 1, 1 if m == "tbb" else 2, a + 4
+                todo += [t0 + 2 * (blob[t0 - at + k] if w == 1 else struct.unpack_from("<H", blob, t0 - at + 2 * k)[0]) for k in range(n)]
+                data.update(range(t0, t0 + (n * w + 1 & ~1))); break
+            br = m.split(".")[0]
+            if br in ("b", "bl", "cbz", "cbnz") or (len(br) == 3 and br[0] == "b" and br[1:] in ("eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le")):
+                t = [o.imm for o in ops if o.type == ARM_OP_IMM]
+                if t and at <= t[-1] < end:
+                    todo.append(t[-1])
+                if br == "b" and not cond:
+                    break
+            if not cond and (m == "bx" or (m.startswith("pop") and "pc" in i.op_str) or (m.startswith("ldr") and i.op_str.startswith("pc")) or m == "udf"):
+                break
+            a = nxt
+    cov = {x for a, i in seen.items() for x in range(a, a + i.size)} | data
+    hi = max(a + i.size for a, i in seen.items()) if seen else at
+    gaps, a = [], at
+    while a < hi:
+        if a in cov or a < min(seen):                      # (the entry table before the first instruction)
+            a += 1; continue
+        b = a
+        while b < hi and b not in cov:
+            b += 1
+        if not all(blob[k - at:k - at + 2] in (b"\xd4\xd4", b"\x00\xbf") for k in range(a, b, 2)) or (b - a) % 2:
+            gaps.append((hex(a), blob[a - at:b - at].hex()))
+        a = b
+    return seen, gaps
 
 
 def load_blob(variant="face"):
@@ -573,8 +631,8 @@ def behaviour_display(img, out=print):
     expect(ok and p.a.fb() == pic and sent == pic and not p.a.stray, "the next frame shows it: framebuffer = SPI data = the host's picture; no stray writes")
     rep, _ = p.put(b"", cmd=0x71)
     tel = rep[29:53]
-    expect(struct.unpack_from("<I", tel, 0)[0] == 2 and tel[4] == 1 and struct.unpack_from("<H", tel, 8)[0] == 21,
-           "STATUS through the relay carries the engine telemetry: version 2, mode host, 21 messages handled (20 FB_WRITE + SHOW)")
+    expect(struct.unpack_from("<I", tel, 0)[0] == HOST_VERSION and tel[4] == 1 and struct.unpack_from("<H", tel, 8)[0] == 21,
+           f"STATUS through the relay carries the engine telemetry: version {HOST_VERSION}, mode host, 21 messages handled (20 FB_WRITE + SHOW)")
     f0 = struct.unpack("<I", p.a.uc.mem_read(MBOX + 0x20 + 8 + 12, 4))[0]
     p.frame(), p.frame()
     f1 = struct.unpack("<I", p.a.uc.mem_read(MBOX + 0x20 + 8 + 12, 4))[0]
@@ -678,15 +736,21 @@ def check(src, outp, out=print, variant="face"):
             fails.append("engine.bin reproducible")
     except (ImportError, subprocess.CalledProcessError) as e:
         out(f"  skip engine.bin reproducibility (no ziglang: {type(e).__name__})")
-    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
-    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     at, end = VARIANTS[variant]["at"], VARIANTS[variant]["end"]
-    calls = sorted({int(i.op_str[1:], 16) for i in cs.disasm(blob, at) if i.mnemonic in ("bl", "b.w", "blx") and i.op_str.startswith("#")} - set(range(at, end)))
+    try:                                                   # (the code reached from the entries; its constants and tables are not decoded as instructions)
+        ins, gaps = code_walk(blob, at, entries(blob, at, VARIANTS[variant].get("boot", False)).values())
+    except ValueError as e:
+        ins, gaps = {}, [str(e)]
+    calls = sorted({i.operands[0].imm for i in ins.values() if i.mnemonic.split(".")[0] in ("bl", "b") and i.operands and i.operands[0].type == 2} - set(range(at, end)))
     allowed_calls = {K_SLEEP, BLIT} | ({DCACHE_INV} if variant == "probe" else {DCACHE_INV, DCACHE_FLUSH, UPTIME} if variant == "display" else set())
-    cond = set(calls) <= allowed_calls and not any(i.mnemonic in ("cpsid", "msr", "svc", "blx") for i in cs.disasm(blob, at))
+    cond = set(calls) <= allowed_calls and not any(i.mnemonic.split(".")[0] in ("cpsid", "cpsie", "msr", "svc", "blx", "bkpt") for i in ins.values())
     out(("  ok   " if cond else "  FAIL ") + f"engine calls only {', '.join(hex(c) for c in sorted(allowed_calls))} ({', '.join(hex(c) for c in calls)}); no cpsid/msr/svc/blx")
     if not cond:
         fails.append("engine calls")
+    out(("  ok   " if not gaps else "  FAIL ") + f"every byte up to the constants is code reached from the entries, its literals and tables, or padding ({len(ins)} instructions)"
+        + (f": {gaps[:4]}" if gaps else ""))
+    if gaps:
+        fails.append("engine code walk")
     out("behaviour (Unicorn):")
     try:
         fails += {"probe": behaviour_probe, "display": behaviour_display}.get(variant, behaviour)(img, out)
