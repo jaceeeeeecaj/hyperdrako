@@ -48,7 +48,7 @@ ENTRIES = [("button edge", 0x23000E10, lambda r: [r.randrange(7), r.randrange(2)
 
 
 def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None):       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
-    on, opts = qb.YOURS; on = on + ["motion-queue"]; o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.NATIVE})
+    on, opts = qb.YOURS; on = on + ["motion-queue"]; o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
     comp = mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, o2)
     if ref:                                                # the passes after the modules (irq level, clock) on the composed build, as ko1 install runs them
         import ko1_flash, tempfile, irq_level_patch as ip, apply_patch as ap_, json, os

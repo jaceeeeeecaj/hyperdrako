@@ -532,7 +532,7 @@ def model_whng(st, limit):
     return False, (reason, frame, r2, w12, w13)
 
 
-def check_hang(img, addrs, F, limit):
+def check_hang(img, addrs, F, limit, sp_slack=0):
     """WHRT and WHNG on the real code. WHRT: the first call arms TIMER022 / NVIC (exact writes), every call marks the tick and starts the timer, keeps
     r0..r3 and lr and tail-calls the tick op. WHNG: random samples (thread / handler, PSP / MSP, idle / busy, tick seen or not, counts around the
     limit, random active-interrupt words) against model_whng; a hang calls WFLT with reason 100, the frame and the interrupt word."""
@@ -644,8 +644,8 @@ def check_hang(img, addrs, F, limit):
         n += 1
         bad = []
         if rec:
-            if st["end"] != addrs["WFLT"] or st["regs"][:4] != list(rec[:4]) or st["ip"] != rec[4] or st["regs"][5] != s["msp"]:
-                bad.append(f"record: end {st['end']} regs {st['regs']} ip {st.get('ip')} want {[hex(v) for v in rec]}, sp kept")
+            if st["end"] != addrs["WFLT"] or st["regs"][:4] != list(rec[:4]) or st["ip"] != rec[4] or not s["msp"] - sp_slack <= st["regs"][5] <= s["msp"]:     # (sp_slack: the C version pushes before WFLT, below the frame)
+                bad.append(f"record: end {st['end']} regs {st['regs']} ip {st.get('ip')} want {[hex(v) for v in rec]}, sp {st['regs'][5]:#x} vs {s['msp']:#x} - {sp_slack}")
 
         else:
             if st["end"] is not None or pc & ~1 != s["exc"] & ~1:

@@ -27,6 +27,19 @@ def sym(M):
     return {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
 
 
+def image_check(M, dev="mouse"):
+    """Any built image: after its own start-up copies, the RAM code, .data (stock's and our C's) and .bss (zeroed, nothing past it) are as linked."""
+    y = sym(M); uc = boot(M, dev); s = M.s
+    rd = lambda a, n: bytes(uc.mem_read(a, n))
+    n = y["r_data"] - s.rlo
+    assert rd(s.rlo, n) == M.get(s.rlo, n), "RAM code"
+    dl = y["r_data_end"] - y["r_data"]; img = M.buf[y["d_databss"] - M.base:y["d_databss"] - M.base + dl]
+    assert rd(y["r_data"], dl) == bytes(img), ".data (with ours)"
+    assert not any(rd(y["r_bss"], y["r_bss_end"] - y["r_bss"])), ".bss (with ours)"
+    assert rd(y["r_bss_end"] + 8, 8) == b"\xA5" * 8, "zeroed too far"
+    return y
+
+
 def check(dev, big=0):
     t = tempfile.mkdtemp(); p = os.path.join(t, "extra.c")
     open(p, "w").write(SRC + (f'__attribute__((used, section(".text.v_big"))) void v_big(void) {{ __asm__ volatile(".rept {big}; nop; .endr"); }}' if big else ""))

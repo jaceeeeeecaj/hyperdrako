@@ -40,6 +40,47 @@ def test_install_mouse_from_source_dry_run(tmp_path, monkeypatch):
     monkeypatch.setattr(ko1, "attach_manifest", lambda *a, **k: pytest.fail("the source build carries its own manifest"))
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
+        assert ko1.cmd_install(["mouse", "--from-source", "--source-selection", "a", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
     s = out.getvalue(); assert "[PASS] mouse source build" in s and "source_mouse_G128_Q4.hex" in seen[0], s[-2000:]
     os.remove(os.path.join(ROOT, "source_mouse_G128_Q4.hex"))
+
+
+def test_build_b_from_source_equals_the_installed_build():
+    import buildb_check as bc
+    assert bc.check(40, True) == []
+
+
+@pytest.mark.parametrize("k", range(7))
+def test_build_b_planted_errors_are_seen(k, monkeypatch):
+    import buildb_check as bc
+    monkeypatch.setattr(bc, "MUTANTS", [bc.MUTANTS[k]])
+    (f, old, n), = bc.mutants(40)
+    assert n, (f, old)
+
+
+@pytest.mark.parametrize("sel", ["a", "b"])
+def test_source_images_start_up(sel):
+    import build as sb, selections, relink_boot
+    on, opts = selections.SELECTIONS[sel]
+    relink_boot.image_check(sb.moved(on, opts, irq_level=4, clock=128))
+
+
+@pytest.mark.parametrize("mut", ["noesf", "hdump", "hcombo", "hirq", "hdrv"])
+def test_crashlog_c_mutations_caught(mut):
+    import modbuild as mb, selections
+    on, opts = selections.SELECTIONS["b"]; opts = dict(opts, **{"crashlog.impl": "c"}); st = mb.sp.load_image(mb.STOCK_PATH)
+    assert mb.mutation_caught(st, on, opts, "crashlog", mut, mb.compose(st, on, opts)[0])[0] == "caught"
+
+
+def test_install_build_b_from_source_dry_run(monkeypatch):
+    import ko1
+    monkeypatch.chdir(ROOT); seen = []
+    monkeypatch.setattr(ko1, "_fw", lambda args: seen.append(args) or True)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
+    assert "[PASS] mouse source build" in out.getvalue()
+    with pytest.raises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
+        ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--clock", "128"])      # (build B is checked at IRQ level 4 only)
+    for f in ("source_mouse_G128_Q4.hex", "source_mouse_G128.hex"):
+        if os.path.exists(os.path.join(ROOT, f)): os.remove(os.path.join(ROOT, f))

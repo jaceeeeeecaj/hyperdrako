@@ -24,7 +24,14 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
    fix-a, fix-b, sds, ce-static, fps-fixed are values in `fw/sensor` (the seven sensor scripts, 5.5 KB of stock, as tables), debounce-fixed and motion-queue in `fw/mouse`. Equal to the patched build on every
    hooked entry (`work/native_check.py`, `own_check.py`) and frame for frame in the simulator, also shuffled with the RAM moved. `lod` too since then: the settings command handler (0x0E06EE3C, 775 instructions: rate, stages, CPI, LOD and the other per-profile settings, `fw/mouse/settings_cmd.c`) and the sensor's thread (0x0E07CEAC, `fw/sensor/paw_main.c`) are C, equal to stock and, with the module, to the patched build (`work/own_check.py`: 99 % of their instructions reached; planted errors seen). **The user's mouse selection has no byte edit left.** The source build
    keeps all sensor modes (patched builds give up three for code space). The scripts cost about 8 instructions more per register write (mode change only; the write itself is an SPI transfer): an exception to the cost rule.
-   Not in the source build: build B's modules (eager-wake, click-irq, crashlog).
+   **Build B from source (2026-11-26):** eager-wake, click-irq and crashlog are C linked in too (`src/selections.py` b; `src/modules.py` generic: each
+   module's C from its own definition, references between modules by name, hooks as calls, wraps and pointer words, also in .data's image and the
+   vectors). crashlog was assembly only: `fw/features/crash_log.c` (WFLT, WHRT, WHNG; `crashlog.impl=c` in the patched builds, default still asm), its
+   reader in `fw/mouse/settings_cmd.c`. `work/buildb_check.py`: against the patched build B as installed (path, xtal, crashlog in assembly), 18 entries
+   entered through each image's own tables (software ISR 105 / 41, vectors 418 / 42, the tick word), 0 differences on 150 states each, 7 planted
+   errors seen; crashlog's C passes its module checks with 24 of 25 mutations caught (hcount crashes the checker, as for the assembly).
+   Open: path's and xtal's C "made tracking worse on the mouse" on 2026-11-20 (modbuild IMPL_ASM_DEFAULT) with no cause found; their C and assembly
+   are equal in emulation (calls, stores, order). The source build uses the C, so a hardware run is the test.
    **IRQ level and manifest (2026-11-26):** `--irq-level` is a build option (two argument bytes, `fw/mouse/irq.c` for IRQ 421's connect): equal to the composed build plus the
    irq_level pass on every hooked entry and the SPI / read-timer set-up. The build manifest is C data (`src/manifest.py` generates `manifest.c`, out/manifest_patch.py's format), read by
    our C (mouse GET 0x96 'M' in settings_cmd.c, dongle group 6 cmd 0x79 in group6.c); `pre_sha256` is the same build without the manifest. `work/manifest_src_check.py`: exact pages back, every

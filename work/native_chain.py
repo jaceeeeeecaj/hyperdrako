@@ -6,7 +6,7 @@ def run(m, us=100000):
     s = chain2.Sim2(m, None, seed=3, loss=.02, ack_loss=.02); s.run(us); r = s.result(0); return [x[3] for x in s.trace], r["sensed"] == r["delivered"], r["reports"], s.m.stray[:4], len(s.host)
 def main():
     on, o = qb.YOURS; on = on + ["motion-queue"]; f = tempfile.mktemp(suffix=".hex")
-    ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, dict(o, **{f"{m}.impl": "c" for m in sb.modules.NATIVE}))[0]))
+    ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, dict(o, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on}))[0]))
     ref = run(chain2.load("mouse", f)); out = []
     for pad, order in ((0, None), (6, 7)):
         a = run(sb.moved(on, o, True, pad, order, 0x100000)); out.append((pad, order, a[1:4], ref[2], a[0] == ref[0], sum(x == y for x, y in zip(a[0], ref[0])), len(ref[0]), len(a[0])))

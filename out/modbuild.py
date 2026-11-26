@@ -3691,6 +3691,32 @@ class ClickLog(Module):
             return clg.check(img, _via_scmd(ctx, "WCLR"), F)
 
 
+CL_C_MUTATIONS = ("nocount", "noesf", "hextra", "hrt", "hdump", "sum", "nosave", "noreset", "harm", "htick", "hticks", "hclr", "hrand", "hwin", "hcombo",
+                  "hidle", "hprio", "hbinclr", "hstop", "hcount", "hbin", "hbins", "hframe", "hirq", "hdrv")
+
+
+def _impl_cl(ctx):
+    """crashlog.impl: asm (default in the patched builds) or c (fw/features/crash_log.c: WFLT, WHRT, WHNG; the source build's)."""
+    v = ctx.opts.get("crashlog.impl", "asm")
+    if v not in ("asm", "c"):
+        raise ValueError("crashlog.impl: asm | c")
+    return v
+
+
+def cl_c_functions(ctx, addrs, hang, limit):
+    """crashlog's WFLT, WHRT, WHNG from fw/features/crash_log.c (crl.set_ram has run: its RAM block)."""
+    d = dict(CL_HG=crl.HG, CL_HGT=crl.HGT, CL_HGC=crl.HGC, CL_HGL=crl.HGL, CL_LIMIT=limit, CL_PERIOD=crl.PERIOD, CL_PMIN=crl.P_MIN, CL_PSPAN=crl.P_SPAN,
+             CL_COMBO=crl.COMBO_N, CL_STOP=crl.STOP_N, CL_REC=crl.REC, CL_REC_OFF=crl.REC_OFF, CL_KERNEL=crl.KERNEL,
+             **{f"CL_THR{k}": a for k, (_, a) in enumerate(crl.THREADS)}, CL_OBS=crl.DRV["obs"], CL_PENDING=crl.DRV["pending"], CL_SPI_BUSY=crl.DRV["spi_busy"],
+             CL_FAILS=crl.DRV["fails"], CL_INFLIGHT=crl.DRV["inflight"], CL_RECHECK=crl.DRV["recheck"])
+    assert crl.DRV["obs_b"] == crl.DRV["obs"] + 1 and crl.DRV["enabled"] == crl.DRV["pending"] + 1 and crl.CURRENT == crl.KERNEL + 8
+    names = {"WFLT": ".text.cl_wflt"}
+    if hang:
+        names.update(WHRT=".text.cl_whrt", WHNG=".text.cl_whng")
+    syms = {"stock_mwrite": crl.MWRITE | 1, "stock_reset": crl.RESET | 1, "stock_tick_op": crl.TICK_OP | 1}
+    return c_functions(os.path.join("features", "crash_log.c"), _cdef(d, ctx.broken, CL_C_MUTATIONS), names, syms, addrs)
+
+
 class CrashLog(Module):
     """A fatal error saves a record in MRAM and resets the mouse instead of halting until a power cycle (out/crash_log_patch.py)."""
     name, cave = "crashlog", True
@@ -3719,6 +3745,8 @@ class CrashLog(Module):
         self.ram(ctx)
         nxt = (addrs.get("SCMD_NOTMINE", sp.EXT) if scmd_clients(ctx.on, ctx.opts) else
                addrs.get("WCLR", sp.EXT) if "clicklog" in ctx.on else None)
+        if _impl_cl(ctx) == "c":                         # (WCRR stays assembly: its entry is the GET site's register interface)
+            return cl_c_functions(ctx, addrs, self.hang(ctx), self.limit(ctx)) + [("WCRR", crl.wcrr(nxt, ctx.broken, ew="eager-wake" in ctx.on))]
         F = [("WFLT", crl.wflt(ctx.broken)), ("WCRR", crl.wcrr(nxt, ctx.broken, ew="eager-wake" in ctx.on))]
         if self.hang(ctx):
             F += [("WHRT", crl.whrt(ctx.broken)), ("WHNG", crl.whng(self.limit(ctx), addrs.get("WFLT", sp.EXT), ctx.broken))]
@@ -3739,7 +3767,7 @@ class CrashLog(Module):
         with _scmd_ret(ctx):
             n = crl.check(img, _via_scmd(ctx, "WCRR"), F, ew="eager-wake" in ctx.on)
         if self.hang(ctx):
-            n += crl.check_hang(img, ctx.addrs, F, self.limit(ctx))
+            n += crl.check_hang(img, ctx.addrs, F, self.limit(ctx), 32 if _impl_cl(ctx) == "c" else 0)
         return n
 
 # ------------------------------------------------------------------------------------------------ S-CMD: the GET 0x96 dispatcher (plan/21 M1)
@@ -4755,7 +4783,7 @@ def edit_overlaps(raw):
 def compose(stock, on, opts=None, broken=None):
     """-> (image, spec edits, addrs). broken = (module, mutation) for the mutation check."""
     on = [m for m in ORDER if m in set(on)]
-    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "motion-queue", "motion-queue.read", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "buttons.fast-release-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang"}
+    unknown = set(opts or {}) - {f"debounce-fixed.{k}" for k in DB_SITES} - {"fps-fixed", "motion-queue", "motion-queue.read", "click-core.left", "click-core.right", "anti-slam.window", "anti-slam.minlift", "anti-slam.pair", "anti-slam.lifted", "plock.lead", "rlock.lead", "rlock.diag", "eager-wake.idle", "eager-wake.idle-ms", "buttons.left", "buttons.right", "buttons.fast-us", "buttons.fast-us.left", "buttons.fast-us.right", "buttons.stats", "buttons.fast-release-ms", "eager-wake.mode", "eager-wake.impl", "eager-wake.stats", "path.impl", "xtal.impl", "anti-slam.impl", "click-core.impl", "click-irq.impl", "eager-busy.window", "pin-poll.period", "click-irq.fast-us", "click-irq.fast-us.left", "click-irq.fast-us.right", "click-core.relfb", "click-core.relfbf", "click-core.fastguard", "click-core.deliver", "click-core.refresh", "crashlog.hang", "crashlog.impl"}
     if unknown:
         raise ValueError(f"unknown option(s) {', '.join(sorted(unknown))}")
     for k in opts or {}:

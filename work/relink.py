@@ -372,7 +372,10 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
     out.append("\t.global d_vectors"); section(".vectors", vec, "a", 4, set())
     for lo, hi in us: section(f".text.{'ram' if lo >= 0x20000000 else 'ext' if lo >= s.xlo else 'fl'}.{lo:08x}", body[lo], "ax", 2, allc)
     for name in dbody:
-        out.append(f'\t.global d_{name}'); out.append(f'\t.section .{name},"a",%progbits\n\t.balign 4\nd_{name}:'); out += [f"\t{t}" for _, t, _ in dbody[name]]
+        out.append(f'\t.global d_{name}'); out.append(f'\t.section .{name},"a",%progbits\n\t.balign 4\nd_{name}:')
+        for a, t, _ in dbody[name]:
+            if mods is not None and a in mods.get("ptrs", {}): mods.setdefault("marks", {})[a] = len(out)      # (a function pointer in constants or .data's image)
+            out.append(f"\t{t}")
     if order is not None:
         import random
         us = list(us); fu = [u for u in us if u[0] < s.xlo]; xu = [u for u in us if s.xlo <= u[0] < 0x20000000]; ru = [u for u in us if u[0] >= 0x20000000 and u[0] != s.rlo]; first = [u for u in us if u[0] == s.rlo]
@@ -460,7 +463,7 @@ def apply_mods(s, asm, mods):
 
 
 def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
-    """mods: {'objs': [(object, {symbol: stock address | ('orig', address)})], 'calls': {site: symbol}, 'wraps': {stock address: symbol}} (src/modules.py)"""
+    """mods: {'objs': [(object, {symbol: stock address | ('orig', address) | our C name})], 'calls': {site: symbol}, 'wraps': {stock address: symbol}} (src/modules.py)"""
     import tempfile
     us = units(s); t = tempfile.mkdtemp(prefix="relink_"); objs, drop, skip = [f"{t}/a.o"], set(), set()
     if c and s.path:                                       # a module build: what a module edits stays the module's
@@ -489,6 +492,8 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
     for k, (o, sy) in enumerate((mods or {}).get("objs", ())):
         red = []
         for n, v in sy.items():
+            if isinstance(v, str):                         # (another module's function, by its name)
+                red.append(f"--redefine-sym={n}={v}"); continue
             a = v[1] if isinstance(v, tuple) else v & ~1
             nm = next((x for x, y in (c or {"names": {}})["names"].items() if y == a), None) if not isinstance(v, tuple) else None
             red.append(f"--redefine-sym={n}=" + (f"orig_{a:08x}" if isinstance(v, tuple) else mods["wraps"].get(a) or nm or f"S_0x{a:08X}"))
