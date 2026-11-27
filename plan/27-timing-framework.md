@@ -12,7 +12,13 @@ cannot be the gate: each step gets a budget against the radio slot, and three to
    in flash so stock's RAM layout stays: one flash fetch per wrapped call on the stock side). The timer's frequency is measured against the host clock.
    `work/trace_check.py`: armed every point records, armed or not nothing else changes (both builds). Found on the way: stock's spi_burst takes its fill
    byte in r2, which nothing on the read path sets (random on the device too): wrappers pass all four argument registers.
-2. **Interleaving explorer (next).** Each interrupt-side function cut at every instruction boundary, each sharer run there; the set of outcomes must stay
-   within the spec (first: stock's set).
+2. **Interleaving explorer (done, 2026-11-27, `work/interleave.py`).** The function cut at every instruction boundary (respecting PRIMASK / BASEPRI
+   against the preemptor's level), the preemptor run there, resumed; plus the cut right after it returns (a tail call in one version is a return in
+   the other). Outcomes: the shared RAM and every peripheral write and call. First use: motion_cb (stock's vs ours, the rest of the image the same)
+   preempted by the slot interrupt (TIMER020, IRQ 40: Zephyr priority 0, above irq_lock) building a frame from the motion queue, on states where both
+   really share it: no outcome only ours can produce (20 states); a planted q_put that publishes before it writes is seen in half of them. So the
+   motion_cb fault on the mouse is not a race with the slot over the queue. Pitfalls found: a cut list shorter than the path hides outcomes.
+   First trace (source build, 4 kHz): read -> motion queued 35 us median; SPI end -> decode 3..6 us, decode -> motion_cb 3..4 us (flash code); the
+   stock-side trace build (wrappers in flash in the radio interrupts) lost the link: flash code does not belong in the radio path.
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.

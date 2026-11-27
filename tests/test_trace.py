@@ -41,3 +41,10 @@ def test_reader_analysis():
     r = mt.analyse(ev, 32.0)["stages"]
     med = lambda k: sorted(r[k])[len(r[k]) // 2]
     assert abs(med("read period") - 125) < .01 and abs(med("burst->spi_end") - 13) < .01 and abs(med("q_put->q_get (motion queue wait)") - 12.5) < .01
+
+
+def test_interleaving_explorer_sees_a_planted_race_and_none_in_motion_cb():
+    """plan/27 step 2: motion_cb (stock's vs ours) with the slot interrupt at every cut; a q_put that publishes before it writes must be seen."""
+    import interleave as il
+    assert sum(1 for x in il.main(8, True, mutant=il.RACE) if x[3]) >= 1
+    assert not any(x[3] for x in il.main(8, True))
