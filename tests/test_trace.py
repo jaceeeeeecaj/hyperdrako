@@ -26,7 +26,7 @@ def test_trace_command():
     assert any(x[:2] == ("w", 0x5302A000) for x in X["log"])                     # (TIMER022 started)
     ring = bytes(range(256)) * 4
     X, r = run(2, 3, 0, [(BASE, struct.pack("<II", 0x54520002, 40) + bytes(8) + ring)])
-    assert r[6] == 0x54 and r[7] == 2 and bytes(r[8:22]) == ring[42:56]
+    assert r[6] == 0x54 and r[7] == 0x83 and bytes(r[8:22]) == ring[42:56]
     X, r = run(0, mem=[(BASE, struct.pack("<II", 0x12345678, 999))])
     assert r[8] == 0 and r[9] == r[10] == 0                                       # (uninitialised RAM: off)
 

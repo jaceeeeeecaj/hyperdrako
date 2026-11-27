@@ -1,5 +1,5 @@
 /* trace.c -- the trace's ring and its command (plan/27; the points: fw/motion/trace.h, fw/motion/trace_wrap.c). GET 0x96 request length 11, [7] 'T':
-   [8] op: 0 status, 1 arm (TIMER022 free running, the ring cleared, recording), 2 page ([9..10] page, 14 bytes of the ring), 3 stop.
+   [8] op: 0 status, 1 arm (TIMER022 free running, the ring cleared, recording), 2 page ([9..10] page, 14 bytes of the ring; reply [7] 0x80 | page & 0x7F), 3 stop.
    Reply length 16: [6] 'T', [7] op, then for status / arm / stop: [8] state (0 off, 1 recording, 2 full), [9..10] head, [11..14] TIMER022 now, [15] TR_N / 64, [16] version 1. */
 #include "../motion/trace.h"
 
@@ -28,7 +28,7 @@ void tr_cmd(volatile u8 *p)
             u32 o = off + k;
             p[8 + k] = o < 8 * TR_N ? (u8)(tr_ring[o / 4] >> 8 * (o % 4)) : 0;
         }
-        p[6] = 0x54; p[7] = 2;
+        p[6] = 0x54; p[7] = (u8)(0x80 | (page & 0x7F));      /* (the page's low bits: a late reply over the radio is told from this one) */
         return;
     }
     u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : 0;

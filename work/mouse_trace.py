@@ -34,19 +34,23 @@ def cmd(link, target, op, a=0, b=0, wait=20.0):
     """One trace command. Over the receiver, the dongle answers 0xA4 itself while the mouse is not linked (unplugged cable, asleep, just flashed):
     retried until `wait` seconds have passed."""
     import ko1_cfg as kc
-    t_end, said = time.monotonic() + wait, False
+    t_end, said, bad = time.monotonic() + wait, False, 0
     while True:
         try:
             n = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, op, a, b), rounds=4, poll=30)
-            break
+            if n[3] == REP and n[6] == MARK and n[7] == (op if op != 2 else 0x80 | (a & 0x7F)):
+                break
+            bad += 1                                       # (over the radio: a late reply to the previous command; send again)
+            if bad > 8:
+                raise SystemExit(f"the mouse does not answer the trace command (op {op}; last reply {bytes(n[:12]).hex(' ')}): not a source build with --trace?")
+            time.sleep(0.05)
+            continue
         except kc.CfgError as e:
             if time.monotonic() > t_end:
                 raise SystemExit(f"mouse_trace: {e}\n  (0xA4 is the dongle saying the mouse is not linked: unplug the mouse's cable, move it, and run again)")
             if not said:
                 print("waiting for the mouse on the radio link (unplug its cable, move it) ...", flush=True); said = True
             time.sleep(0.5)
-    if n[3] != REP or n[6] != MARK or n[7] != op:
-        raise SystemExit("the mouse does not answer the trace command: not a source build with --trace (or asleep)")
     return bytes(n)
 
 
