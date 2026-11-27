@@ -792,7 +792,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {}), **({"trace": True} if trace else {}), **({"hot_ram": list(sb.HOT_RAM)} if hot_ram else {}), **({"ram_shift": ram_shift} if ram_shift else {}), **({"phase_lock_us": phase_lock} if phase_lock is not None else {})))
     else:
         import dongle as sdg
-        mk = lambda m=None: sdg.moved(sdg.YOURS, channels=channels, clock=mhz, manifest=m)
+        mk = lambda m=None: sdg.moved(sdg.YOURS, channels=channels, clock=mhz, manifest=m, trace=trace)
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
@@ -1168,7 +1168,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if not rc and source:                              # (the patched radio core just built: the reference the source build is checked against)
             opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout,
                     "scene": os.path.basename(scene) if scene else None}
-            outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1])
+            outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1], trace=trace)
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
     elif mouse:

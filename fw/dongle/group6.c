@@ -24,8 +24,14 @@ static int manifest_cmd(void)                              /* cmd 0x79: [6] page
 }
 #endif
 
+#ifdef MOD_TRACE
+int dtrace_cmd(void);                                      /* (cmd 0x7B: the trace, fw/dongle/dtrace.c) */
+#endif
 void group6(u32 a, u32 b, u32 c, u32 d)
 {
+#ifdef MOD_TRACE
+    if (dtrace_cmd()) return;
+#endif
 #ifdef MOD_MANIFEST
     if (manifest_cmd()) return;
 #endif

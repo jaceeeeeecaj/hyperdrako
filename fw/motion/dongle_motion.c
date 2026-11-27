@@ -1,6 +1,8 @@
 /* dongle_motion.c -- the dongle's motion path, stock v01.09.02.05 behaviour in our C (plan/24 step 0, read 2026-11-24): frame dispatcher,
    message to the protocol thread, report builder, HID report rings, submit / IN-complete, SOF callback, ACK payload. See mouse_motion.c. */
 #include "m33.h"
+#include "trace.h"                                          /* (plan/27: the dongle's points; ids: 1 ADDRESS, 2 END (arg: link state), 3 frame (arg: its header:
+                                                               type | fin << 3 | seq << 4), 4 slot miss, 5 slot boundary, 6 report submitted, 7 IN complete, 8 SOF, 9 ACK payload) */
 /* modules (fw/dongle) */
 #ifdef MOD_CHANSET
 extern int chanset_single(void);
@@ -177,6 +179,7 @@ __attribute__((used)) u32 rx_dispatch(void)
     if (frame_get(&p) != 1)
         return 1;
     u32 h = b[1], n = (u8)(b[0] - 1), fin = h >> 3 & 1, seq = h >> 4;
+    TR(3, h);
     switch (h & 7) {
     case 2: {                                              /* motion: buttons | wheel direction, count | dx dy */
         union { u8 b[8]; u16 h[4]; u32 w[2]; } e;
@@ -266,6 +269,7 @@ __attribute__((used)) int report_build(u32 type, const u8 *d, u32 len)
 /* 0x23000C88 */
 __attribute__((used)) u32 report_submit(const u8 *r, u32 n)
 {
+    TR(6, n);
     if (!r)
         return 0xFF;
     if (a_load(BUSY) == 1)
@@ -283,6 +287,7 @@ __attribute__((used)) u32 report_submit(const u8 *r, u32 n)
 /* 0x23000838: the previous report left the bus: the next one */
 __attribute__((used)) u32 hid_in_complete(void)
 {
+    TR(7, 0);
     if (a_load(BUSY) != 1)
         return 0;
     ring_pop(2);
@@ -304,6 +309,7 @@ __attribute__((used)) u32 hid_in_complete(void)
 /* 0x23001908: start of frame (usbd thread): the SOF-sync timer's capture and its start-up states 1, 2, 3 */
 __attribute__((used)) void hid_sof(void)
 {
+    TR(8, 0);
     volatile u32 *t = (volatile u32 *)0x5F9A3000;
     if (!R8(0x230083C5))
         return;
@@ -352,6 +358,7 @@ __attribute__((used)) void hid_sof(void)
 /* 0x230015C4: the ACK's payload: a grid correction, a downlink message, or the plain 0xA8 */
 __attribute__((used)) void ack_payload(u8 *o)
 {
+    TR(9, 0);
     volatile u8 *q = RQ(1);
     u32 n = 0;
     o[0] = 1;
@@ -709,6 +716,7 @@ __attribute__((used)) void radio_irq(void)
     if (r[0x20C / 4] == 1) {                               /* ADDRESS */
         r[0x20C / 4] = 0;
         u32 st = h[0x189];
+        TR(1, st);
         if (st == 1) {
             u32 pair = h[8];
             u32 v = timer_now();
@@ -748,6 +756,7 @@ __attribute__((used)) void radio_irq(void)
         return;
     r[0x218 / 4] = 0;
     u32 st = h[0x189];
+    TR(2, st);
     if (st == 6) {
         rx_window(h);
     } else if (st == 4) {                                  /* the ACK is out */
@@ -787,6 +796,7 @@ static __attribute__((noinline)) void hop(void)            /* the next of the fi
 /* 0x230010D8: CC2, 20 us before the slot's end: nothing received in it */
 __attribute__((used)) void slot_miss(void)
 {
+    TR(4, 0);
     volatile u8 *h = (volatile u8 *)HB;
     BASE(h);
     u32 st = h[0x189];
@@ -858,6 +868,7 @@ out:
 /* 0x23002220: CC3, the next slot begins */
 __attribute__((used)) void slot_next(void)
 {
+    TR(5, 0);
     volatile u8 *h = (volatile u8 *)HB;
     BASE(h);
     if (!a_load(HB))

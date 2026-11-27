@@ -1,0 +1,40 @@
+/* dtrace.c -- the dongle's hot-path trace (plan/27): fw/motion/trace.h's ring (TR_BASE 0x23029000, TIMER022) read through group 6 cmd 0x7B.
+   [6] op: 0 status, 1 arm, 2 page ([7..8] page: 32 bytes of the ring at [8..40), [6] 0x80 | page & 0x7F), 3 stop.
+   Status / arm / stop: [6] 'D', [7] op, [8] state (0 off, 1 recording, 2 full), [9..10] head, [11..14] TIMER022 now, [15] TR_N / 64, [16] version 1. */
+#include "dongle.h"
+#include "../motion/trace.h"
+#ifdef MOD_TRACE
+static u32 now(void) { R32(TR_TIMER + 0x40) = 1; return R32(TR_TIMER + 0x540); }
+
+int dtrace_cmd(void)
+{
+    volatile u8 *p = REPLY;
+    if (p[5] != 0x7B)
+        return 0;
+    u32 op = p[6];
+    if (op == 1) {
+        tr_state = 0;
+        R32(TR_TIMER + 0x004) = 1; R32(TR_TIMER + 0x00C) = 1; R32(TR_TIMER + 0x504) = 0; R32(TR_TIMER + 0x508) = 3;
+        R32(TR_TIMER + 0x510) = 0; R32(TR_TIMER + 0x200) = 0; R32(TR_TIMER + 0x308) = 0xFFFFFFFF; R32(TR_TIMER + 0x000) = 1;
+        tr_head = 0;
+        tr_state = TR_ON;
+        for (u32 k = 0; k < 8; k++)
+            TR(13, k);                                     /* (calibration: back-to-back points) */
+    } else if (op == 3) {
+        tr_state = 0;
+    } else if (op == 2) {
+        u32 page = p[7] | (u32)p[8] << 8, off = 32 * page;
+        for (u32 k = 0; k < 32; k++) {
+            u32 o = off + k;
+            p[8 + k] = o < 8 * TR_N ? (u8)(tr_ring[o / 4] >> 8 * (o % 4)) : 0;
+        }
+        p[6] = (u8)(0x80 | (page & 0x7F));
+        return 1;
+    }
+    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : 0;
+    if (!st) h = 0;
+    p[6] = 0x44; p[7] = (u8)op; p[8] = (u8)st; p[9] = (u8)h; p[10] = (u8)(h >> 8);
+    p[11] = (u8)t; p[12] = (u8)(t >> 8); p[13] = (u8)(t >> 16); p[14] = (u8)(t >> 24); p[15] = TR_N / 64; p[16] = 1;
+    return 1;
+}
+#endif

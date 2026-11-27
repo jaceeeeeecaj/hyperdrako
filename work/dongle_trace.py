@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""dongle_trace.py -- the dongle's hot-path trace (plan/27; ko1 install dongle --from-source --trace: fw/motion/dongle_motion.c, fw/dongle/dtrace.c), read over USB.
+
+    python3 work/dongle_trace.py [--json FILE] [--captures N]
+
+Each capture: 1024 events of the dongle's radio core (radio ADDRESS / END, each frame received with its header, slot misses and boundaries, the report
+submitted to USB, the host's IN complete, SOF). Prints: frames by type, resends (a sequence number again) and gaps (one skipped), slot misses; frame ->
+report submitted -> collected by the host; the SOF period. Move the mouse while it captures.
+"""
+import argparse, json, os, struct, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot miss", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 13: "cal"}
+TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
+
+
+def cmd(link, op, a=0, b=0):
+    import ko1_cfg as kc
+    for _ in range(8):
+        n = link.xfer(kc.pkt(0, 4, 6, 0x7B, op, a, b), rounds=3, poll=5)
+        if (op == 2 and n[6] == (0x80 | (a & 0x7F))) or (op != 2 and n[6] == 0x44 and n[7] == op and n[16] == 1):
+            return bytes(n)
+        time.sleep(0.02)
+    raise SystemExit(f"dongle_trace: no valid reply (last {bytes(n[:18]).hex(' ')}): not a source dongle build with --trace?")
+
+
+def status(link, op=0):
+    n = cmd(link, op); return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], host=time.monotonic())
+
+
+def read_ring(link, head):
+    raw = b"".join(cmd(link, 2, p & 0xFF, p >> 8)[8:40] for p in range((8 * head + 31) // 32))
+    return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5]) for k in range(head)]
+
+
+def q(xs):
+    xs = sorted(xs)
+    if not xs: return "-"
+    pick = lambda f: xs[min(len(xs) - 1, int(f * len(xs)))]
+    return f"n {len(xs):4d}  min {xs[0]:7.2f}  med {pick(.5):7.2f}  p90 {pick(.9):7.2f}  p99 {pick(.99):7.2f}  max {xs[-1]:7.2f} us"
+
+
+def analyse(ev, mhz):
+    cal = [((b[0] - a[0]) & 0xFFFFFFFF) for a, b in zip(ev, ev[1:]) if a[1] == 13 and b[1] == 13]
+    over = sorted(cal)[len(cal) // 2] if cal else 0
+    us = lambda d: max(0, (d & 0xFFFFFFFF) - over) / mhz; usr = lambda d: (d & 0xFFFFFFFF) / mhz
+    st, out = {}, {}
+    fr = [(t, x) for t, i, x in ev if i == 3]
+    kinds = {}
+    for _, h in fr: kinds[TYPES.get(h & 7, h & 7)] = kinds.get(TYPES.get(h & 7, h & 7), 0) + 1
+    out["frames by type"] = kinds
+    seqs = [(t, h >> 4, h & 7) for t, h in fr]
+    out["resends (same sequence number again)"] = sum(1 for a, b in zip(seqs, seqs[1:]) if a[1] == b[1])
+    out["gaps (a sequence number skipped)"] = sum(1 for a, b in zip(seqs, seqs[1:]) if (b[1] - a[1]) % 16 > 1)
+    out["slot misses"] = sum(1 for e in ev if e[1] == 4); out["slots"] = sum(1 for e in ev if e[1] == 5)
+    subs = [t for t, i, _ in ev if i == 6]; incs = [t for t, i, _ in ev if i == 7]; sofs = [t for t, i, _ in ev if i == 8]
+    import bisect
+    for t, h in fr:
+        if h & 7 != 2: continue
+        j = bisect.bisect_right(subs, t)
+        if j < len(subs) and subs[j] - t < 2000 * mhz: st.setdefault("motion frame -> report submitted", []).append(us(subs[j] - t))
+    for t in subs:
+        j = bisect.bisect_right(incs, t)
+        if j < len(incs) and incs[j] - t < 4000 * mhz: st.setdefault("report submitted -> host collected (IN complete)", []).append(us(incs[j] - t))
+    st["SOF period"] = [usr(b - a) for a, b in zip(sofs, sofs[1:])]
+    sl = [t for t, i, _ in ev if i == 5]; st["slot period"] = [usr(b - a) for a, b in zip(sl, sl[1:])]
+    if cal: st["trace point cost (subtracted)"] = [c / mhz for c in cal]
+    out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
+    return st, out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="dongle_trace.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--captures", type=int, default=3); ap.add_argument("--json"); ap.add_argument("--from-json"); ap.add_argument("--mhz", type=float)
+    a = ap.parse_args(argv)
+    if a.from_json:
+        d = json.load(open(a.from_json)); caps, mhz = [[tuple(e) for e in c] for c in d["captures"]], a.mhz or d["mhz"]
+    else:
+        import ko1_cfg as kc
+        dev, _ = kc.open_device("receiver"); link = kc.Link(dev, 0.01)
+        s0 = status(link, 1); time.sleep(2.0); s1 = status(link, 3)
+        mhz = a.mhz or ((s1["now"] - s0["now"]) & 0xFFFFFFFF) / (s1["host"] - s0["host"]) / 1e6
+        if not a.mhz and not 30 < mhz < 34: mhz = 32.0
+        print(f"timer {mhz:.3f} MHz")
+        caps = []
+        for c in range(a.captures):
+            status(link, 1); t_end = time.monotonic() + 3
+            while True:
+                s = status(link)
+                if s["state"] == 2 or time.monotonic() > t_end: break
+                time.sleep(0.02)
+            ev = read_ring(link, s["head"] if s["state"] else 1024); caps.append(ev)
+            print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty")
+    allst, outs = {}, []
+    for ev in caps:
+        st, out = analyse(ev, mhz); outs.append(out)
+        for k, v in st.items(): allst.setdefault(k, []).extend(v)
+    for k, v in allst.items(): print(f"  {k:48s} {q(v)}")
+    for o in outs:
+        print("  " + "; ".join(f"{k}: {v}" for k, v in o.items() if k != "counts")); print("    events:", o["counts"])
+    if a.json: json.dump({"mhz": mhz, "captures": caps}, open(a.json, "w")); print("wrote", a.json)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
