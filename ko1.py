@@ -771,7 +771,7 @@ SOURCE_MOTION = True                                       # fw/motion's mouse C
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
-def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="b", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None):
+def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="a", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None):
     """The image linked from source (plan/26: src/mouse_build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
     whole image; the dongle: the radio core (the application core still comes from the patch pipeline). Checked, unless skip_tests, by emulation against
     the patch pipeline's build of the same selection (work/native_check.py, work/own_check.py; the dongle against `ref`, the patched radio core with the
@@ -1110,7 +1110,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="b", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -1467,8 +1467,8 @@ def cmd_install(argv):
                     help="with --from-source, mouse: the hot-path timestamp trace (plan/27): TIMER022, a RAM ring above stock's RAM; read it with work/mouse_trace.py")
     ap.add_argument("--motion-variant", type=int, choices=(0, 1, 2, 3), default=0,
                     help="with --from-source, mouse: a bisect variant of our motion_cb: 1 stock's stack frame (0x48 bytes, the message at sp + 4), 2 stock's veneers to radio_send / radio_state, 3 both")
-    ap.add_argument("--source-selection", choices=("a", "b"), default="b",
-                    help="with --from-source: the mouse selection (src/selections.py): b = build B, the installed one (default; needs --irq-level 4), a = the earlier one without eager-wake, click-irq, crashlog")
+    ap.add_argument("--source-selection", choices=("a", "b"), default="a",
+                    help="with --from-source: the mouse selection (src/selections.py): a = the base (default), b = the archived build B of 2026-11-20 (eager-wake, click-irq, crashlog; needs --irq-level 4)")
     a = ap.parse_args(argv)
     _mnames = {"sensor", "queue", "radio"} | {n for g in ("spi_end_isr paw_decode motion_cb spi_burst paw_tick read_isr", "q_put q_get q_get_len q_count",
                                                           "radio_state radio_send frame_build slot_timer slot_start slot_boundary radio_irq") for n in g.split()}
