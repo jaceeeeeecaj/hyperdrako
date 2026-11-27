@@ -771,7 +771,7 @@ SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "
 
 
 def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="b"):
-    """The image linked from source (plan/26: src/build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
+    """The image linked from source (plan/26: src/mouse_build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
     whole image; the dongle: the radio core (the application core still comes from the patch pipeline). Checked, unless skip_tests, by emulation against
     the patch pipeline's build of the same selection (work/native_check.py, work/own_check.py; the dongle against `ref`, the patched radio core with the
     same options, work/dongle_native_check.py) and by reading the manifest back through the C readers (work/manifest_src_check.py)."""
@@ -783,7 +783,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
             sys.path.insert(0, p)
     mhz = clock if clock != 64 else None
     if name == "mouse":
-        import build as sb
+        import mouse_build as sb
         import selections
         on, opts = selections.SELECTIONS[selection]
         mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m)
@@ -1419,7 +1419,7 @@ def cmd_install(argv):
                     help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
     ap.add_argument("--from-source", action="store_true",
                     help="build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
-                         "(src/build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
+                         "(src/mouse_build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
                          "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout, --scene. "
                          "Checked by emulation against the patch pipeline's build of the same selection")
     ap.add_argument("--source-selection", choices=("a", "b"), default="b",

@@ -1,7 +1,7 @@
 """own_check.py -- our C outside the motion path (src/own.py) against the image it came from: stock, and stock with the value modules patched in.   own_check.py [trials]"""
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import build as sb, modbuild as mb, motion_patch as mp, own, queue_build as qb, relink_boot, sensor_scripts as ss, stockdiff as sd, native_check as nc
+import mouse_build as sb, modbuild as mb, motion_patch as mp, own, queue_build as qb, relink_boot, sensor_scripts as ss, stockdiff as sd, native_check as nc
 
 
 COVER = {}

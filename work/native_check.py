@@ -2,7 +2,7 @@
 accesses, calls and result.   native_check.py [trials]"""
 import collections, random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import build as sb, modbuild as mb, motion_patch as mp, queue_build as qb, stockdiff as sd, relink_boot
+import mouse_build as sb, modbuild as mb, motion_patch as mp, queue_build as qb, stockdiff as sd, relink_boot
 KERN = {0x0E073814: ["r0", "r1", "r2"], 0x0E0737D0: ["r0"], 0x0E07D89A: ["r0", "r1"], 0x0E07C580: ["r0"], 0x0E07B370: ["r0"], 0x0E07B3D8: ["r0", "r2", "r3"], 0x0E07B000: ["r0", "m7@1"], 0x0E082A86: ["r0"], 0x0E07C580: ["r0"], 0x0E07C614: ["r0"], 0x0E0737D0: ["r0"], 0x0E0737EC: ["r0"], 0x0E06E448: [], 0x230028BC: ["r0", "m3@1"], 0x0E06BF3C: ["r0", "r1"],
         0x0E06C138: [], 0x0E06C1E0: [], 0x0E0705F8: ["r0"], 0x0E06A86C: [], 0x0E06CBD8: ["r0"], 0x0E06CC24: [], 0x0E081994: ["r0", "r1", "r2"], 0x0E081956: ["r0", "r1", "r2"], 0x0E081AE4: ["r0", "r1", "r2"], 0x0E081B2C: ["r0", "r1", "r2"], 0x0E081B16: ["r0", "r1", "r2"], 0x0E081AEE: ["r0", "r1", "r2"], 0x0E06A8A8: ["r0"], 0x0E07BAA0: ["r0"], 0x0E084EA0: ["r0", "m3@1"]}
 

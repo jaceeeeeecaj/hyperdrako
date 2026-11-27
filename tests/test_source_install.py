@@ -60,7 +60,7 @@ def test_build_b_planted_errors_are_seen(k, monkeypatch):
 
 @pytest.mark.parametrize("sel", ["a", "b"])
 def test_source_images_start_up(sel):
-    import build as sb, selections, relink_boot
+    import mouse_build as sb, selections, relink_boot
     on, opts = selections.SELECTIONS[sel]
     relink_boot.image_check(sb.moved(on, opts, irq_level=4, clock=128))
 

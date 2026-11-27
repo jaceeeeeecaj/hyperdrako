@@ -1,10 +1,10 @@
-"""buildb_check.py -- build B from source (src/build.py with build B's selection) against the patched build B as it is installed: path, xtal and crashlog in
+"""buildb_check.py -- build B from source (src/mouse_build.py with build B's selection) against the patched build B as it is installed: path, xtal and crashlog in
 assembly (the defaults), the rest in C, the irq-level pass on top. Every hooked entry on random states, entered through each image's own tables (the
 software ISR entries 105 and 41, vectors 418 and 42, the driver's tick word), so the wiring is checked with the code: the same final RAM, peripheral
 accesses, calls and result.   buildb_check.py [trials]"""
 import json, os, random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import build as sb, modbuild as mb, motion_patch as mp, native_check as nc, stockdiff as sd, relink_boot
+import mouse_build as sb, modbuild as mb, motion_patch as mp, native_check as nc, stockdiff as sd, relink_boot
 SPEC = "patched_ABLODSDSCESDBFFPSFXTLPATHEWCLKASLAMCIRQCRSH_378097.spec.json"
 SWISR, VEC = 0x0E08A7E8 - 8 * 41, lambda irq: 0x0E067000 + 4 * (16 + irq)
 TICK_WORD, FATAL = 0x0E086494, 0x0E08288A

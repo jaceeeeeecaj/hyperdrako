@@ -1,4 +1,4 @@
-"""selections.py -- the mouse selections the source build makes (src/build.py), by name; `ko1 install --from-source --source-selection NAME`.
+"""selections.py -- the mouse selections the source build makes (src/mouse_build.py), by name; `ko1 install --from-source --source-selection NAME`.
   a  the earlier selection (work/queue_build.py YOURS + motion-queue): checked by work/native_check.py, work/own_check.py
   b  build B, the installed one (patched_ABLODSDSCESDBFFPSFXTLPATHEWCLKASLAMCIRQCRSH, G128, IRQ level 4): checked by work/buildb_check.py against the
      patched build B with its installed implementations (path, xtal, crashlog in assembly)"""

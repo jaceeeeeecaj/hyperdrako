@@ -3,7 +3,7 @@ readers in our C (mouse GET 0x96 'M' in fw/mouse/settings_cmd.c, dongle group 6 
 build without it.   manifest_src_check.py [trials]"""
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import build as sb, dongle as sdg, manifest_patch as mp_, own_check as oc, queue_build as qb, dongle_native_check as dnc
+import mouse_build as sb, dongle as sdg, manifest_patch as mp_, own_check as oc, queue_build as qb, dongle_native_check as dnc
 
 INFO = {"dev": "mouse", "ko1": "test", "features": ["x"] * 40, "options": {"a": "b" * 90}, "base": "source"}
 

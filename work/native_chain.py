@@ -1,7 +1,7 @@
-"""native_chain.py -- the user's mouse build from source (src/build.py) in the whole-chain simulator against the patched build of the same selection."""
+"""native_chain.py -- the user's mouse build from source (src/mouse_build.py) in the whole-chain simulator against the patched build of the same selection."""
 import sys
 sys.path[:0] = ["src", "out", "work", "."]
-import build as sb, queue_build as qb, chain2, modbuild as mb, ko1_flash, tempfile
+import mouse_build as sb, queue_build as qb, chain2, modbuild as mb, ko1_flash, tempfile
 def run(m, us=100000):
     s = chain2.Sim2(m, None, seed=3, loss=.02, ack_loss=.02); s.run(us); r = s.result(0); return [x[3] for x in s.trace], r["sensed"] == r["delivered"], r["reports"], s.m.stray[:4], len(s.host)
 def main():
