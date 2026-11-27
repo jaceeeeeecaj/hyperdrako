@@ -904,7 +904,7 @@ __attribute__((used)) void slot_next(void)
     }
     if (!h[4])
         return;
-    u32 n = (u16)(R16(0x23008012) + 2);
+    u32 n = (u16)(R16(0x23008012) + (WINDOW == PERIOD ? 1 : 2));   /* (plan/28: a one-slot window, 125 us, counts half as much per slot: the same link-loss time) */
     R16(0x23008012) = (u16)n;
     if (R16(0x23008010) > n)
         return;

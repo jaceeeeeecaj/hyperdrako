@@ -58,8 +58,23 @@ def mods(on, channels=None, manifest=None, trace=False):
     return M
 
 
-def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False):
+LINK8K_AT = 0x0E0C44BC + (0x230018DE - 0x230007A0)        # the rate function's 8 kHz branch (RAM code 0x230018DE, its image in flash): the receive window = 2 x the mouse's slot
+
+
+def link8k(path):
+    """plan/28: a real 8 kHz radio link. Stock's 8 kHz (code 0x80) sets the receive window to twice the mouse's 125 us slot (a frame and its retry);
+    without the doubling the window is one slot: one new frame each 125 us, a missed one goes in the next slot as new. -> a patched base image."""
+    import ko1_flash as kf
+    base_, b = kf.load_hex(path)[:2]; b = bytearray(b); o = LINK8K_AT - base_
+    assert bytes(b[o:o + 2]) == b"\x5b\x00", f"link8k: {bytes(b[o:o + 2]).hex()} at {LINK8K_AT:#x}, not stock's lsls r3, r3, #1"
+    b[o:o + 2] = b"\x00\xbf"                              # (nop: the window stays the slot)
+    f = os.path.join(tempfile.mkdtemp(prefix="link8k_"), "link8k.hex"); kf.write_hex(f, base_, bytes(b)); return f
+
+
+def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False, link8k_=False):
     base = base or clocked('dongle', clock)
+    if link8k_:
+        base = link8k(base or os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex"))
     m = mods(on, channels if "chanset" in on else None, manifest, trace)
     C = relink.c_replacements("dongle", defines=m["defines"], more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
     return relink.Moved("dongle", pad, order, C, ramdelta, base, m)
