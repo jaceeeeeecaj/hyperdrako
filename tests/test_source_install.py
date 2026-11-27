@@ -27,7 +27,7 @@ def test_a_broken_reader_is_seen(dev, old, new, monkeypatch):
 
 def test_install_refuses_what_it_does_not_build():
     import ko1
-    for argv in (["mouse", "--from-source", "--mouse-features=lock"], ["dongle", "--from-source", "--dongle-features=sof"], ["dongle", "--from-source", "--fine-setpoint", "20"],
+    for argv in (["mouse", "--from-source", "--mouse-features=lock"], ["dongle", "--from-source", "--dongle-features=sof"], ["dongle", "--from-source", "--fine-setpoint", "20"], ["dongle", "--from-source", "--servo", "off"],
                  ["--from-source"], ["mouse", "--from-source", "--build", "lat"]):
         with pytest.raises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             ko1.cmd_install(argv + ["--dry-run", "--yes"])

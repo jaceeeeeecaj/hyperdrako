@@ -1137,7 +1137,8 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if not rc:
             outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive, channels)
         if not rc and source:                              # (the patched radio core just built: the reference the source build is checked against)
-            opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout}
+            opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout,
+                    "scene": os.path.basename(scene) if scene else None}
             outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1])
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
@@ -1419,7 +1420,7 @@ def cmd_install(argv):
     ap.add_argument("--from-source", action="store_true",
                     help="build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
                          "(src/build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
-                         "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout. "
+                         "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout, --scene. "
                          "Checked by emulation against the patch pipeline's build of the same selection")
     ap.add_argument("--source-selection", choices=("a", "b"), default="b",
                     help="with --from-source: the mouse selection (src/selections.py): b = build B, the installed one (default; needs --irq-level 4), a = the earlier one without eager-wake, click-irq, crashlog")
@@ -1428,7 +1429,7 @@ def cmd_install(argv):
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
         bad = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--features-file", a.features_file), ("--fine-setpoint", a.fine_setpoint),
-                              ("--scene", a.scene), ("--build", a.build if a.build != "main" else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
+                              ("--build", a.build if a.build != "main" else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
         if bad:
             ap.error(f"--from-source builds a fixed selection; it cannot be combined with {', '.join(bad)}")
         if a.dongle_features is not None and a.dongle_features != ",".join(SOURCE_DONGLE):
