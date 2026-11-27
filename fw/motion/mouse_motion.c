@@ -1012,7 +1012,8 @@ __attribute__((used)) void paw_tick(void)
    p99 read-to-queue 45 us + 5, 2026-11-27).
    Each read, right after the compare (the counter just cleared): the slot timer's count is captured into its CC7 (free), the error to the target phase
    (CC6 - PL_LEAD) wrapped into the slot, and the next read period is the nominal one minus the error, clamped to PL_STEP. The nominal period is stock's
-   (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. While the radio is on and its slot timer runs, linked or idle (the read is in phase when motion starts). */
+   (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. While the radio is on and its slot timer runs, linked or idle (the read is in phase when motion starts). At 8 kHz stock locks the
+   read itself (set-period writes 115 us and the slot timer clears the read timer each slot: measured 2026-11-27, the read period = the slot's): not touched. */
 #ifndef PL_LEAD
 #define PL_LEAD 45
 #endif
@@ -1034,6 +1035,12 @@ static inline __attribute__((always_inline)) void pl_step(void)
     st[0x5C / 4] = 1;                                      /* TIMER020 TASKS_CAPTURE[7] */
     u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
     if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
+    if (pl_nom < p) {                                      /* a read period shorter than the slot (stock's 8 kHz: 115 us): the slot timer clears the read timer
+                                                              every slot, stock's own hardware phase lock; ours steps aside (it could only collide with that clear) */
+        if (cc != pl_nom) rt[0x540 / 4] = pl_nom;
+        pl_set = pl_nom;
+        return;
+    }
     int e = (int)ph - ((int)fb - PL_LEAD);
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
