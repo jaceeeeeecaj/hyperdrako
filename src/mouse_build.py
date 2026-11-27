@@ -7,7 +7,7 @@ import re
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None):
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True):   # motion=False: stock's motion / radio code (fw/motion not linked)
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
@@ -29,7 +29,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         def val(m):
             k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts), more=own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []), edit=edit, extra=[manifest_c] if manifest else ()) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts), more=own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []), edit=edit, extra=[manifest_c] if manifest else (), motion=motion) if c else None
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M
