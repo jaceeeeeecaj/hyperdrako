@@ -128,6 +128,9 @@ def onsets(ev, mhz, usr):
             continue
         j = bisect.bisect_right(ts, t)
         first = {}
+        back = bisect.bisect_left(ts, t - 15 * mhz)        # (the onset read runs inside the edge's handler, at a higher priority: its read event comes first)
+        for tt, i, arg in ev[back:j]:
+            if i == 1: first["r"] = t; j = ev.index((tt, i, arg)) + 1; break
         for tt, i, arg in ev[j:j + 400]:
             if i == 1 and "r" not in first: first["r"] = tt
             elif i == 3 and "r" in first and "s" not in first: first["s"] = tt
