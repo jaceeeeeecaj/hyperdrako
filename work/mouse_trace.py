@@ -130,7 +130,15 @@ def analyse(ev, mhz):
         j = bisect.bisect_right(st, t) - 1
         if 0 <= j:
             stages["read phase in slot (from slot boundary)"].append(us(t - st[j]))
+    fb = [t for t, i, x in ev if i == 9 and x & 8]           # (the slot interrupt's CC6: this slot's frame is built and sent)
+    for t in fb:
+        j = bisect.bisect_right(st, t) - 1
+        if 0 <= j: stages.setdefault("frame build in slot (from slot boundary)", []).append(us(t - st[j]))
     puts = [t for t, i, arg in ev if i == 7 and arg == (0x10 | MOTION_Q)]
+    for t in puts:                                         # (+: the motion entry was in the queue before the next frame build; -: it missed the one just before)
+        j = bisect.bisect_left(fb, t)
+        if j < len(fb): stages.setdefault("motion put -> next frame build (margin)", []).append(us(fb[j] - t))
+        if j > 0: stages.setdefault("motion put after the last frame build", []).append(us(t - fb[j - 1]))
     gets = [t for t, i, arg in ev if i == 8 and arg == (0x10 | MOTION_Q)]
     gi = 0                                                 # (FIFO: each motion entry put is taken by the first take after it not yet matched)
     for t in puts:
