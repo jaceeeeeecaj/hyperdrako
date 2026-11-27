@@ -6,7 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import re
 MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
                  "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
-HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode")   # plan/27 step 4: the whole hot path in the RAM code (RAM behind it moves)
+HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode", "motion_cb")   # plan/27 step 4: the whole hot path in the RAM code (RAM behind it moves); motion_cb when ours
 HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart")   # the modules' functions on it (the read tick, the direct path, the buttons)
 HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it: motion_cb (ours breaks wireless, plan/26)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
