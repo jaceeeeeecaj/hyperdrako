@@ -55,8 +55,13 @@ def cmd(link, target, op, a=0, b=0, wait=20.0):
 
 
 def status(link, target, op=0):
-    n = cmd(link, target, op)
-    return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=time.monotonic())
+    """op 0 / 1 / 3 -> the status; a reply without the trace's version and ring size (a late or foreign one over the radio) is asked again."""
+    for _ in range(8):
+        n = cmd(link, target, op); t = time.monotonic()
+        if n[16] == 1 and n[15] * 64 == 1024:
+            return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=t)
+        time.sleep(0.05)
+    raise SystemExit(f"mouse_trace: no valid status reply (last {n[:18].hex(' ')})")
 
 
 def read_ring(link, target, head):
@@ -116,13 +121,25 @@ def main(argv=None):
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="receiver", help="receiver (default: the hot path is the radio one), wired, auto")
     ap.add_argument("--captures", type=int, default=5, help="captures to take (each one ring, a few ms of reads); default 5")
     ap.add_argument("--json", help="write the raw events and the analysis here")
+    ap.add_argument("--from-json", metavar="FILE", help="analyse a saved run again (no device)")
+    ap.add_argument("--mhz", type=float, help="the timer's frequency instead of the measured one (with --from-json: instead of the saved one)")
     a = ap.parse_args(argv)
+    if a.from_json:
+        d = json.load(open(a.from_json)); mhz = a.mhz or d["mhz"]
+        if not 20 < mhz < 40 and not a.mhz:
+            print(f"the saved timer frequency {mhz:.3f} MHz is not plausible (TIMER022 runs at 32 MHz): using 31.91; give --mhz to choose"); mhz = 31.91
+        report([[tuple(e) for e in ev] for ev in d["captures"]], mhz)
+        return 0
     link, target = link_for(a.via)
     s0 = status(link, target, 1)                            # (arm once: starts the timer)
     time.sleep(2.0)
     s1 = status(link, target, 3)
     mhz = ((s1["now"] - s0["now"]) & 0xFFFFFFFF) / (s1["host"] - s0["host"]) / 1e6
     print(f"trace v{s1['version']}, ring {s1['cap']} events; timer {mhz:.3f} MHz (measured over {s1['host'] - s0['host']:.2f} s)")
+    if a.mhz:
+        mhz = a.mhz
+    elif not 30 < mhz < 34:                                # (TIMER022 runs at 32 MHz; the host's two reads carry the radio's latency)
+        print(f"  not plausible: TIMER022 runs at 32 MHz; using 32.0 (give --mhz to choose)"); mhz = 32.0
     allev, res = [], None
     for c in range(a.captures):
         status(link, target, 1)
@@ -136,7 +153,15 @@ def main(argv=None):
         ev = read_ring(link, target, s["head"])
         allev.append(ev)
         print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty (is the mouse moving and on the radio?)")
-    merged = {}
+    report(allev, mhz)
+    if a.json:
+        json.dump({"mhz": mhz, "captures": allev}, open(a.json, "w"))
+        print("wrote", a.json)
+    return 0
+
+
+def report(allev, mhz):
+    merged, res = {}, None
     for ev in allev:
         r = analyse(ev, mhz)
         for k, v in r["stages"].items():
@@ -146,10 +171,6 @@ def main(argv=None):
         print(f"  {k:38s} {q(v)}")
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
-    if a.json:
-        json.dump({"mhz": mhz, "captures": allev, "stages": merged}, open(a.json, "w"))
-        print("wrote", a.json)
-    return 0
 
 
 if __name__ == "__main__":
