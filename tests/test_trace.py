@@ -21,7 +21,10 @@ def test_trace_command():
         pk = bytes([0, 0, 0, 11, 1, 0x96, 1, 0x54, op, a, b]) + bytes(53)
         X = m.run(e, 0, [], [(0x23009CE4, pk)] + list(mem)); return X, X["ram"][0x9CE4:0x9CE4 + 24]
     X, r = run(1)
-    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == 8 and r[10] == 0 and r[15] == 16 and r[16] == 1
+    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == 8 and r[10] == 0 and r[15] == 16 and r[16] == 2
+    ch = r[17] - 1                                                                 # (the onset probe: a channel from stock's allocator, armed on P0.09's falling edge)
+    G = 0x5F934000; w = {x[1]: x[3] for x in X["log"] if x[0] == "w"}
+    assert 0 <= ch < 8 and w.get(G + 0x510 + 4 * ch) == 0x00020091 and w.get(G + 0x100 + 4 * ch) == 0 and w.get(G + 0x354) == 1 << ch
     assert struct.unpack_from("<II", X["ram"], BASE - 0x23000000) == (ON, 8)          # (armed, with the 8 calibration points)
     assert [X["ram"][BASE - 0x23000000 + 16 + 8 * k + 4] for k in range(8)] == [13] * 8
     assert any(x[:2] == ("w", 0x5302A000) for x in X["log"])                     # (TIMER022 started)
@@ -42,6 +45,39 @@ def test_reader_analysis():
     r = mt.analyse(ev, 32.0)["stages"]
     med = lambda k: sorted(r[k])[len(r[k]) // 2]
     assert abs(med("read period") - 125) < .01 and abs(med("burst->spi_end") - 13) < .01 and abs(med("q_put->q_get (motion queue wait)") - 12.5) < .01
+
+
+def test_onset_probe_records_the_edge_and_hands_on():
+    """vector 105 (trw_gpiote): our channel's event -> TR_ONSET, the event cleared, stock's handler called; another channel's event: only the call."""
+    import mouse_build as sb, selections, native_check as nc, relink_boot
+    on, opts = selections.SELECTIONS["a"]
+    N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"}, trace=True)
+    y = relink_boot.sym(N); m = nc.M(N, N.A); G = 0x5F934000
+    ch_at = y["tr_ch"]; e = y["trw_gpiote"] & ~1; orig = y["orig_0e078c58"] & ~1
+    from unicorn import UC_HOOK_CODE
+    called = []
+    m.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, _: called.append(a), begin=orig, end=orig)
+    for ours in (True, False):
+        called.clear()
+        X = m.run(e, 0, [], [(ch_at, bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1 if ours else 0)), (G + 0x100 + 4 * 5, struct.pack("<I", 1)),
+                            (BASE, struct.pack("<II", ON, 0) + bytes(8))])
+        h = struct.unpack_from("<I", X["ram"], BASE - 0x23000000 + 4)[0]
+        assert not X["fault"] and called and h == (1 if ours else 0)
+        if ours:
+            assert X["ram"][BASE - 0x23000000 + 16 + 4] == 19 and ("w", G + 0x10C, 4, 0) in X["log"]
+        assert ("w", G + 0x114, 4, 0) not in X["log"]                              # (stock's channel 5 is stock's)
+
+
+def test_reader_onsets():
+    import mouse_trace as mt
+    mhz, ev = 32.0, []
+    for k in range(3):                                     # (three flicks 5 ms apart: an edge, then the read 40 us later, its motion queued and sent)
+        t = 200_000 + k * 5000 * 32
+        for d, i, a in ((0, 19, 0), (40 * 32, 1, 0), (70 * 32, 3, 0), (80 * 32, 7, 0x12), (100 * 32, 8, 0x12), (130 * 32, 11, 0), (125 * 32 + 40 * 32, 19, 0)):
+            ev.append((t + d, i, a))
+    ev = [(0, 13, 0)] + sorted(ev)
+    r = mt.analyse(ev, mhz)["stages"]
+    assert r["onset -> read"] == [40.0] * 3 and r["onset -> q_put (motion)"] == [80.0] * 3 and r["onset -> radio after it"] == [130.0] * 3
 
 
 def test_interleaving_explorer_sees_a_planted_race_and_none_in_motion_cb():

@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -58,8 +58,8 @@ def status(link, target, op=0):
     """op 0 / 1 / 3 -> the status; a reply without the trace's version and ring size (a late or foreign one over the radio) is asked again."""
     for _ in range(8):
         n = cmd(link, target, op); t = time.monotonic()
-        if n[16] == 1 and n[15] * 64 == 1024:
-            return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=t)
+        if n[16] in (1, 2) and n[15] * 64 == 1024:
+            return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=t, onset_ch=n[17] if n[16] >= 2 else None)
         time.sleep(0.05)
     raise SystemExit(f"mouse_trace: no valid status reply (last {n[:18].hex(' ')})")
 
@@ -105,6 +105,38 @@ def q(xs):
         return "-"
     pick = lambda f: xs[min(len(xs) - 1, int(f * len(xs)))]
     return f"n {len(xs):4d}  min {xs[0]:7.2f}  med {pick(.5):7.2f}  p90 {pick(.9):7.2f}  p99 {pick(.99):7.2f}  max {xs[-1]:7.2f} us"
+
+
+PAUSE_MS = 3.0                                             # (an onset: the MOTION pin's first edge after this long without one)
+
+
+def onsets(ev, mhz, usr):
+    """The onset probe (trace version 2): each MOTION edge after a pause -> the first motion after it, step by step, from the edge."""
+    import bisect
+    out = {k: [] for k in ("onset -> read", "onset -> spi_end", "onset -> q_put (motion)", "onset -> frame build taking it", "onset -> radio after it")}
+    edges = [t for t, i, _ in ev if i == 19]
+    if not edges:
+        return {}
+    gap, t_first = PAUSE_MS * 1000 * mhz, ev[0][0]
+    ts = [e[0] for e in ev]
+    prev = None
+    for t in edges:
+        fresh = (prev is None and t - t_first >= gap) or (prev is not None and t - prev >= gap)
+        prev = t
+        if not fresh:
+            continue
+        j = bisect.bisect_right(ts, t)
+        first = {}
+        for tt, i, arg in ev[j:j + 400]:
+            if i == 1 and "r" not in first: first["r"] = tt
+            elif i == 3 and "r" in first and "s" not in first: first["s"] = tt
+            elif i == 7 and arg == (0x10 | MOTION_Q) and "p" not in first: first["p"] = tt
+            elif i == 8 and arg == (0x10 | MOTION_Q) and "p" in first and "g" not in first: first["g"] = tt
+            elif i == 11 and "g" in first and "x" not in first: first["x"] = tt; break
+        for k, n in (("r", "onset -> read"), ("s", "onset -> spi_end"), ("p", "onset -> q_put (motion)"), ("g", "onset -> frame build taking it"), ("x", "onset -> radio after it")):
+            if k in first: out[n].append(usr(first[k] - t))
+    out["onsets (pauses >= %g ms)" % PAUSE_MS] = [1.0] * len(out["onset -> read"])
+    return out
 
 
 def analyse(ev, mhz):
@@ -173,6 +205,8 @@ def analyse(ev, mhz):
             gi += 1
         if gi < len(gets):
             stages["q_put->q_get (motion queue wait)"].append(us(gets[gi] - t)); gi += 1
+    for k, v in onsets(ev, mhz, usr).items():
+        stages[k] = v
     out["stages"] = stages
     out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
     out["refused motion puts"] = sum(1 for e in ev if e[1] == 7 and e[2] == MOTION_Q)

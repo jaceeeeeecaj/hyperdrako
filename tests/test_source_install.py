@@ -79,10 +79,10 @@ def test_install_build_b_from_source_dry_run(monkeypatch):
     monkeypatch.setattr(ko1, "_fw", lambda args: seen.append(args) or True)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
+        assert ko1.cmd_install(["mouse", "--from-source", "--source-selection", "b", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
     assert "[PASS] mouse source build" in out.getvalue()
     with pytest.raises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
-        ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--clock", "128"])      # (build B is checked at IRQ level 4 only)
+        ko1.cmd_install(["mouse", "--from-source", "--source-selection", "b", "--dry-run", "--yes", "--clock", "128"])      # (build B is checked at IRQ level 4 only)
     import glob
     for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
 

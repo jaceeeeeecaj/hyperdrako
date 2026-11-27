@@ -10,6 +10,7 @@ HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode", "mo
 HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart",     # the modules' functions on it (the read tick, the direct path, the buttons;
            "s_read_isr", "ew_wewv", "ew_wewi", "ew_wewa", "ci_wciq", "ci_wctq", "cl_whrt")       #  build B: eager-wake's read interrupt and hooks, click-irq's, crashlog's tick front)
 HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it: motion_cb (ours breaks wireless, plan/26)
+GPIOTE105 = 0x0E078C58                                    # (stock's GPIOTE130 handler, vector 105: out/modbuild.py EXT_POINTS gpiote105 tail)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
           "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
@@ -41,6 +42,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]          # (+=: the phase lock's defines are in it already)
         more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
+        if not {"buttons", "click-irq", "eager-wake"} & set(on):           # (the onset probe: vector 105 is stock's handler alone, fw/mouse/trace.c)
+            tdefs += ["TRW_gpiote=1"]; mods["wraps"][GPIOTE105] = "trw_gpiote"
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
         used = set()

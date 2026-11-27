@@ -48,3 +48,21 @@ __attribute__((used)) int trw_q_get(w i, u8 *d, w n, w x) { int r = orig_230034c
 extern int orig_23002bc4(u8 *, w, w, w);
 __attribute__((used)) int trw_frame_build(u8 *o, w b, w c, w d) { int r = orig_23002bc4(o, b, c, d); TR(TR_FRAME, r); return r; }
 #endif
+#if TRW_gpiote
+/* vector 105 (GPIOTE130), in front of stock's handler: the onset probe's edge (fw/mouse/trace.c) is ours, cleared before stock's handler looks */
+extern void orig_0e078c58(void);
+__attribute__((used)) void trw_gpiote(void)
+{
+    u32 c = tr_ch;
+    if (c && c != 0xFF) {
+        volatile u32 *ev = (volatile u32 *)(uintptr_t)(TR_GPIOTE + 0x100 + 4 * (c - 1));
+        if (*ev) {
+            *ev = 0;
+            (void)*ev;
+            if (tr_state == TR_ON) tr_rec(TR_ONSET, 0);
+            else R32(TR_GPIOTE + 0x358) = 1u << (c - 1);   /* full or stopped: no more edges */
+        }
+    }
+    orig_0e078c58();
+}
+#endif
