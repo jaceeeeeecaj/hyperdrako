@@ -142,6 +142,23 @@ def analyse(ev, mhz):
         j = bisect.bisect_left(fb, t)
         if j < len(fb): stages.setdefault("motion put -> next frame build (margin)", []).append(usr(fb[j] - t))
         if j > 0: stages.setdefault("motion put after the last frame build", []).append(usr(t - fb[j - 1]))
+    # (the motion entries that waited past their first frame build: what each slot in between did instead)
+    slots = [t for t, i, x in ev if i == 9 and x & 1]
+    why = {}
+    gi = 0
+    for t in puts:
+        nb = [f for f in fb if f > t]
+        g = [tt for tt, i, x in ev if i == 8 and x == (0x10 | MOTION_Q) and tt > t]
+        if not nb or not g or g[0] < nb[0] + 30 * mhz:      # (taken at its first frame build: nothing to explain)
+            continue
+        for f in nb:
+            if f >= g[0] - 1: break                       # (the build that took it)
+            j = bisect.bisect_right([tt for tt, *_ in ev], f)
+            took = [x & 0xF for tt, i, x in ev[j:j + 12] if i == 8 and x & 0x10 and tt - f < 30 * mhz]
+            built = [x for tt, i, x in ev[j:j + 12] if i == 10 and tt - f < 30 * mhz]
+            k = "a frame from queue " + ",".join(map(str, sorted(set(took)))) if took else "no frame built (a resend or nothing to send)" if not built or built[0] == 0 else "a frame, no queue taken"
+            why[k] = why.get(k, 0) + 1
+    if why: out["skipped builds"] = why
     pl = [x - 128 for t, i, x in ev if i == 12]
     if pl: stages["phase lock error (read phase - target)"] = pl
     if cal: stages["trace point cost (subtracted from the stages)"] = [c / mhz for c in cal]
@@ -265,6 +282,8 @@ def report(allev, mhz):
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
         for n, c in res.get("diag", {}).items(): print(f"  {n}: {c}")
+        if res.get("skipped builds"):
+            print("  frame builds a queued motion entry waited past, and what they did instead (last capture):", res["skipped builds"])
 
 
 if __name__ == "__main__":
