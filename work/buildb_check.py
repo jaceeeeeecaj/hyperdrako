@@ -46,20 +46,22 @@ class M(nc.M):
     def run_exc(self, entry, seed, args, mem, lr, psp):
         """As run, entered as an exception handler: lr = EXC_RETURN, PSP set; it ends at the exception return (or the step count)."""
         C, uc = self.C, self.uc
-        uc.mem_write(0x23000000, bytes(self.snap))
+        uc.mem_write(0x23000000, bytes(self.raw_snap))
         for p in self.pages: uc.mem_write(p, bytes(0x1000))
-        for a, d in mem: uc.mem_write(a, d)
+        for a, d in mem: uc.mem_write(self.T(a), self._tw(d, addr=a) if 0x23000000 <= a < 0x23040000 else d)  # (a moved image: stock's addresses to where its RAM is, native_check.M)
         self.pages |= {a & ~0xFFF for a, _ in mem if a >= 0x50000000}
         import collections
         self.log, self.cnt, self.seed, self.done, self.steps, self.seen, self.entry = [], collections.Counter(), seed, False, 0, set(), entry
         for k in range(13): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), 0x11110000 + k)
         for k, v in enumerate(args): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), v)
-        uc.reg_write(C.UC_ARM_REG_SP, sd.SP); uc.reg_write(C.UC_ARM_REG_PSP, psp); uc.reg_write(C.UC_ARM_REG_LR, lr); uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
+        uc.reg_write(C.UC_ARM_REG_SP, sd.SP); uc.reg_write(C.UC_ARM_REG_PSP, self.T(psp)); uc.reg_write(C.UC_ARM_REG_LR, lr); uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
         fault = None
         try: uc.emu_start(entry | 1, 0, count=20000)
         except Exception as e: fault = "stop"           # noqa: BLE001  (the exception return, or a stop: compared by what was done)
-        ram = bytearray(uc.mem_read(0x23000000, 0x40000)); ram[sd.STK_LO - 0x23000000:sd.STK_HI - 0x23000000] = bytes(sd.STK_HI - sd.STK_LO)
-        return dict(fault=None, ram=bytes(ram), log=self.log, regs=(), r0=0, steps=self.steps, seen=self.seen)
+        ram = bytearray(self.view(uc.mem_read(0x23000000, 0x40000))); ram[sd.STK_LO - 0x23000000:sd.STK_HI - 0x23000000] = bytes(sd.STK_HI - sd.STK_LO)
+        back = lambda v: v - self.D if isinstance(v, int) and self.D and self.MLO + self.D <= v < self.MHI + self.D else v
+        log = [tuple(back(y) if isinstance(y, int) else ("m", self._tw(y[1], back=True)) if isinstance(y, tuple) and y and y[0] == "m" else y for y in x) for x in self.log]
+        return dict(fault=None, ram=bytes(ram), log=log, regs=(), r0=0, steps=self.steps, seen=self.seen)
 
 
 def hang_state(r, put):
@@ -111,7 +113,7 @@ def ci_state(r, put):                                     # click-irq's channels
 
 def check(trials=200, quiet=False, N=None, P=None):
     on, opts = selection()
-    P = P or reference(on, opts); N = N or sb.moved(on, opts, irq_level=4); y = relink_boot.sym(N)
+    P = P or reference(on, opts); N = N or sb.moved(on, opts, irq_level=4, motion=True, to_ram=sb.HOT_RAM); y = relink_boot.sym(N)   # (the source build B as installed, but no phase lock: the reference has none)
     A, B = M(P, lambda a: a), M(N, N.A)
     differ = [i for i in range(0x40000) if A.snap[i] != B.snap[i]]
     sw = lambda m, irq: (m.word(m.A(SWISR + 8 * irq)), m.word(m.A(SWISR + 8 * irq) + 4))          # ({argument, handler}: .data, as it runs)
@@ -143,14 +145,19 @@ def check(trials=200, quiet=False, N=None, P=None):
             if g == "hang":
                 lr = r.choice([0xFFFFFFF1, 0xFFFFFFF9, 0xFFFFFFFD, 0xFFFFFFE9, 0xFFFFFFED]); X = A.run_exc(a, k, [], mem, lr, 0x23020200); Y = B.run_exc(b, k, [], mem2, lr, 0x23020200)
             else:
-                X = A.run(a, k, args, mem); Y = B.run(b, k, bargs, mem2)
+                X = A.run(a, k, args, mem)
+                B.native_args = name in ("GPIOTE (entry 105)", "fast press timer (entry 41)")      # (their argument is the image's own table entry)
+                try: Y = B.run(b, k, bargs, mem2)
+                finally: B.native_args = False
             ra, rb = bytearray(X["ram"]), bytearray(Y["ram"])
             for z in (ra, rb): z[0xC58:0x3820] = bytes(0x3820 - 0xC58); z[0x9D28:0x9D2C] = bytes(4); z[0xA868:0xA86C] = bytes(4)
             for i in differ: ra[i] = rb[i] = 0
             for i in [i for i in range(0, 0x40000, 4) if ra[i:i + 4] != rb[i:i + 4]]:
                 p_, q_ = struct.unpack_from("<I", ra, i)[0], struct.unpack_from("<I", rb, i)[0]
-                if p_ & 1 and 0x0E067000 < p_ < 0x0E08C000 and q_ == N.A(p_ & ~1) | 1: rb[i:i + 4] = ra[i:i + 4]
+                if p_ & 1 and (0x0E067000 < p_ < 0x0E08C000 or 0x23000C58 <= p_ < 0x23003820) and q_ == N.A(p_ & ~1) | 1: rb[i:i + 4] = ra[i:i + 4]   # (flash or RAM code)
             fx, fy = (X["fault"] or "")[:40], (Y["fault"] or "")[:40]
+            nl = lambda L: [tuple(("m", y[1][:60]) if isinstance(y, tuple) and y and y[0] == "m" else y for y in x) if x[0] == "call" and x[1] == 0x0E070F88 else x for x in L]   # (the crash record's checksum covers RAM pointers: not compared)
+            X["log"], Y["log"] = nl(X["log"]), nl(Y["log"])
             why = [q for q in ("log",) if X[q] != Y[q]] + (["regs"] if g not in ("hang", "fault") and name != "GET 0x96" and X["regs"] != Y["regs"] else []) + (["ram"] if ra != rb else []) \
                 + (["fault"] if bool(fx) != bool(fy) else []) + (["r0"] if ret and X["r0"] != Y["r0"] else [])
             w += len(X["log"]) > 0

@@ -10,8 +10,61 @@ KERN = {0x0E073814: ["r0", "r1", "r2"], 0x0E0737D0: ["r0"], 0x0E07D89A: ["r0", "
 class M(sd.Machine):
     def __init__(self, img, A, ab=None):
         super().__init__("mouse", b""); self.inv = {A(a): (a, s) for a, s in KERN.items()}; self.A = A
-        self.uc.mem_map(0, 0x10000); self.uc.mem_map(0xE000E000, 0x1000); self.uc.mem_write(img.base, bytes(img.buf)); n = 0x23003820 - 0x23000C58; self.uc.mem_write(0x23000C58, img.get(0x23000C58, n))
-        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E08967C) - img.base; self.uc.mem_write(0x23003820, bytes(img.buf[o:o + 0x2648])); self.uc.mem_write(0x2301B300, b"\x70\x47" * 64); self.snap = self.uc.mem_read(0x23000000, 0x40000)
+        self.D = getattr(img, "ramdelta", 0)              # (a moved image: stock's RAM behind the RAM code is D further; the harness keeps stock's addresses)
+        self.uc.mem_map(0, 0x10000); self.uc.mem_map(0xE000E000, 0x1000); self.uc.mem_write(img.base, bytes(img.buf))
+        n = max(0x23003820, getattr(img, "ramcode_end", 0)) - 0x23000C58; self.uc.mem_write(0x23000C58, img.get(0x23000C58, n))
+        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E08967C) - img.base; self.uc.mem_write(0x23003820 + self.D, bytes(img.buf[o:o + 0x2648])); self.uc.mem_write(0x2301B300, b"\x70\x47" * 64)
+        self.raw_snap = bytes(self.uc.mem_read(0x23000000, 0x40000)); self.snap = self.view(self.raw_snap)
+    MLO, MHI, SCRATCH = 0x23003820, 0x23024000, (0x2301A000, 0x2301C000)     # (stock's RAM that moves; the harness's own buffers and stubs, which do not)
+    def T(self, a):
+        return a + self.D if self.D and self.MLO <= a < self.MHI and not self.SCRATCH[0] <= a < self.SCRATCH[1] else a
+    def _tw(self, data, back=False, addr=0):               # (word values inside data, at word-aligned addresses: to the moved place, or back)
+        """A bijection on word values, so random data comes back as it went: [MLO, MHI) -> +D, [MHI, MHI + D) -> [MLO, MLO + D); back the inverse."""
+        if not self.D or len(data) < 4: return data
+        b = bytearray(data); lo, hi, D = self.MLO, self.MHI, self.D; s0, s1 = self.SCRATCH
+        for k in range(-addr % 4, len(b) - 3, 4):
+            v = struct.unpack_from("<I", b, k)[0]
+            if s0 <= v < s1:
+                continue                                   # (the harness's own buffers: never moved)
+            if not back:
+                w = v + D if lo <= v < hi else v - (hi - lo) if hi <= v < hi + D else v
+            else:
+                w = v - D if lo + D <= v < hi + D else v + (hi - lo) if lo <= v < lo + D else v
+            if s0 <= w < s1:
+                continue
+            struct.pack_into("<I", b, k, w)
+        return bytes(b)
+    def view(self, raw):
+        # the RAM as stock's addresses see it
+        if not self.D: return bytes(raw)
+        raw = bytes(raw); v = bytearray(raw); lo, hi, D = self.MLO - 0x23000000, self.MHI - 0x23000000, self.D
+        a, b = self.SCRATCH[0] - 0x23000000, self.SCRATCH[1] - 0x23000000
+        v[lo:a] = raw[lo + D:a + D]; v[b:hi] = raw[b + D:hi + D]
+        v[a - D:a] = bytes(D)                              # (stock's RAM just below the scratch now lies under it: noinit, untouched by what is checked; as stock: zero)
+        return self._tw(bytes(v), back=True)
+    def run(self, entry, seed, args, mem):
+        if not self.D: return super().run(entry, seed, args, mem)
+        uc, C = self.uc, self.C
+        uc.mem_write(0x23000000, self.raw_snap)
+        for p in self.pages: uc.mem_write(p, bytes(0x1000))
+        for a, d in mem: uc.mem_write(self.T(a), self._tw(d, addr=a) if 0x23000000 <= a < 0x23040000 else d)    # (pointer values: in RAM only)
+        self.pages |= {a & ~0xFFF for a, _ in mem if a >= 0x50000000}
+        self.log, self.cnt, self.seed, self.done, self.steps, self.seen, self.entry = [], collections.Counter(), seed, False, 0, set(), entry
+        for k in range(13): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), 0x11110000 + k)
+        for k, v in enumerate(args): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), v if getattr(self, "native_args", False) else self.T(v))   # (native: the image's own addresses)
+        uc.reg_write(C.UC_ARM_REG_SP, sd.SP); uc.reg_write(C.UC_ARM_REG_LR, sd.RET | 1); uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
+        fault = None
+        try:
+            uc.emu_start(entry | 1, 0, count=60000)
+        except Exception as e:  # noqa: BLE001
+            fault = f"{e} at {self.reg('pc'):#x}"
+        if not self.done and not fault: fault = "no return"
+        ram = bytearray(self.view(uc.mem_read(0x23000000, 0x40000)))
+        ram[sd.STK_LO - 0x23000000:sd.STK_HI - 0x23000000] = bytes(sd.STK_HI - sd.STK_LO)
+        back = lambda v: v - self.D if isinstance(v, int) and self.MLO + self.D <= v < self.MHI + self.D and not self.SCRATCH[0] <= v < self.SCRATCH[1] else v
+        log = [tuple(back(y) if isinstance(y, int) else ("m", self._tw(y[1], back=True)) if isinstance(y, tuple) and y and y[0] == "m" else y for y in x) for x in self.log]
+        return dict(fault=fault, ram=bytes(ram), log=log, regs=tuple(back(self.reg(f"r{k}")) for k in range(4, 12)) + (self.reg("sp"), self.reg("basepri")),
+                    r0=back(self.reg("r0")), steps=self.steps, seen=self.seen)
     def stock(self, v):                                    # (a constant's address as stock has it)
         return next((x for x in (0x0E085108,) if self.A(x) == v), v)
     def _code(self, uc, a, size, _):
