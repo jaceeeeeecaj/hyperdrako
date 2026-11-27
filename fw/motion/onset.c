@@ -1,0 +1,112 @@
+/* onset.c -- the MOTION pin's channel and its handler (fw/motion/onset.h; plan/29). In the RAM code (fw/motion/), like the read path it feeds.
+
+   on_gpiote: vector 105 (GPIOTE130), wrapped in front of stock's handler (0x0E078C58): our channel's event is cleared before stock's handler looks,
+   then stock's handler runs as before. The edge: recorded (TR_ONSET, arg = 0 not armed, else 1 | why << 4), and when armed, the edge action:
+     the read timer's count captured (CC3): a read in flight (its tick op called, its motion_cb not yet: why 3, deferred to that motion_cb: an extra read if it had no motion) or too close to the next (< ON_GUARD: why 2) -> nothing
+     (that read takes the motion); a timer that does not count (the mouse asleep: stock stops it and powers the read path down, a read pended then
+     stalls the bus: eager-wake's request mode, 2026-11-19) -> nothing (why 4); else on_req = 1 and vector 418 pended (why 1): read_isr
+     (fw/motion/mouse_motion.c) runs one extra read, the grid, the divider, the wheel and the phase lock untouched.
+   The channel stays on while the trace records (every edge recorded), else only while armed. */
+#include "onset.h"
+#include "trace.h"
+
+u8 on_ch;                                                  /* (.bss: the trace RAM survives a reset, the allocator's state does not) */
+volatile u8 on_req, on_armed, on_idle, on_defer, on_busy;
+
+static u32 chan(void)                                      /* -> channel + 1, or 0 */
+{
+    u32 c = on_ch;
+    if (c == 0xFF)
+        return 0;
+    if (!c) {
+        u8 got[8];
+        if (EXT(0x0E078B30, u32 (*)(const void *, u8 *))((const void *)0x23003B44, got) & 0xFFFF) {   /* nrfx: the GPIOTE130 instance; 0x0BAD0000 = ok */
+            on_ch = 0xFF;
+            return 0;
+        }
+        c = (u32)got[0] + 1;
+        on_ch = (u8)c;
+        R32(ON_GPIOTE + 0x510 + 4 * (c - 1)) = ON_CONFIG;
+    }
+    return c;
+}
+
+void on_enable(u32 on)
+{
+    u32 c = on ? chan() : on_ch;
+    if (!c || c == 0xFF)
+        return;
+    u32 bit = 1u << (c - 1);
+    if (!on) {
+        R32(ON_GPIOTE + 0x358) = bit;
+        return;
+    }
+    R32(ON_GPIOTE + 0x100 + 4 * (c - 1)) = 0;
+    (void)R32(ON_GPIOTE + 0x100 + 4 * (c - 1));
+    R32(ON_GPIOTE + 0x354) = bit;
+}
+
+#ifdef MOD_ONSET
+void on_arm(void)
+{
+    on_armed = 1;
+    on_enable(1);
+}
+
+static u32 edge(void)
+{
+    u32 k = irq_lock(), why;
+    R32(ON_RT + 0x4C) = 1;
+    u32 cnt = R32(ON_RT + 0x54C), per = R32(ON_RT + 0x540);
+    if (on_busy && cnt < ON_BUSY_MAX) {
+        why = 3;
+    } else if (cnt + ON_GUARD >= per) {
+        why = 2;
+    } else {
+        why = 4;
+        for (u32 i = 0; i < 48; i++) {                     /* running: a later capture differs (1 MHz; 48 captures span more than a microsecond) */
+            R32(ON_RT + 0x4C) = 1;
+            if (R32(ON_RT + 0x54C) != cnt) {
+                why = 1;
+                break;
+            }
+        }
+    }
+    if (why == 1) {
+        on_req = 1;
+        R32(ON_ISPR) = ON_ISPR_BIT;
+    } else if (why == 3) {
+        on_defer = 1;                                      /* (the read just started: its motion_cb decides, fw/motion/onset.h on_count) */
+    }
+    irq_unlock(k);
+    return why;
+}
+#endif
+
+extern void orig_0e078c58(void);
+__attribute__((used)) void on_gpiote(void)
+{
+    u32 c = on_ch;
+    if (c && c != 0xFF) {
+        volatile u32 *ev = (volatile u32 *)(uintptr_t)(ON_GPIOTE + 0x100 + 4 * (c - 1));
+        if (*ev) {
+            *ev = 0;
+            (void)*ev;
+            u32 arg = 0;
+#ifdef MOD_ONSET
+            if (on_armed) {
+                on_armed = 0;
+                on_idle = 0;
+                arg = 1 | edge() << 4;
+            }
+#endif
+            (void)arg;
+            TR(TR_ONSET, arg);
+#ifdef MOD_TRACE
+            if (tr_state != TR_ON)
+#endif
+                R32(ON_GPIOTE + 0x358) = 1u << (c - 1);    /* one shot (re-armed by the idle count), unless the trace records every edge */
+        }
+    }
+    orig_0e078c58();
+}

@@ -368,7 +368,7 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
@@ -377,8 +377,9 @@ class Sim2:
         self.speed, self.circles, self.noise, self.motion, self.outage, self.badch, self.next_o, self.oout = speed, circles, noise, motion, outage, badch, 0.0, False
         self.subs = []; self.soft = []; self.trace, self.host, self.reads, self.stage, self.frames, self.rxlog = [], [], [], [], [], []
         # the link's state in RAM: the zero-time loop's start state (chain.Sim), taken over
-        slot = {125: 125, 250: 125, 500: 250, 1000: 500}[period]; code = {125: 0x80, 250: 0x40, 500: 0x20, 1000: 0x10}[period]      # (the images' own rate set-up, below)
-        base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8)
+        rp = radio or period                                # (radio: the rate whose radio set-up both images get, reads still every `period` (plan/29: the 125 us grid at 1 and 2 kHz))
+        slot = {125: 125, 250: 125, 500: 250, 1000: 500}[rp]; code = {125: 0x80, 250: 0x40, 500: 0x20, 1000: 0x10}[rp]      # (the images' own rate set-up, below)
+        base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8, hops=hops)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
         for a, b in ((base.m, m), (base.d, d)):
             ram = bytearray(a.uc.mem_read(0x23000000, 0x40000))

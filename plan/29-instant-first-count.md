@@ -1,0 +1,46 @@
+# 29 -- The first count at low polling rates as fast as at 8 kHz
+
+**Goal (2026-11-27):** after a pause, the first count reaches the host about as fast at 1, 2 and 4 kHz as at 8 kHz; in steady motion the rate stays the
+chosen one.
+
+**Why it can:** the host polls the endpoint every 125 us at every rate (high speed, `bInterval 1`, lsusb); "polling rate" is firmware pacing only.
+The dongle does not hold a report (hardware trace, 4 and 8 kHz: frame -> submit 9 us, submit -> host collection 74 us median at both; nothing read
+0x2300841E in 30 ms of 4 kHz in the chain simulator). With the motion queue at one entry (plan/28) stock's every-B39D-slots pacing never applies
+(the queue is empty after each build: "send at once"), so in steady motion frames follow the reads.
+
+**What each rate sets (the images' own rate functions, chain simulator):**
+
+| rate | mouse slot | B39D | dongle PERIOD / WINDOW | 841E |
+|---|---|---|---|---|
+| 8 kHz 0x80 | 125 | 1 | 125 / 250 | 1 |
+| 4 kHz 0x40 | 125 | 2 | 125 / 250 | 2 |
+| 2 kHz 0x20 | 250 | 2 | 250 / 500 | 2 |
+| 1 kHz 0x10 | 500 | 2 | 500 / 1000 | 2 |
+
+## Three parts
+
+1. **The 125 us radio grid at every rate** (to do): 2 and 1 kHz get 4 kHz's radio set-up on both sides; reads stay at the rate.
+2. **The onset read** (done, `--onset-read`, fw/motion/onset.c): after ON_IDLE (4) reads without motion the sensor's MOTION pin (P0.09) falling edge
+   is armed, one shot; the edge pends one extra read (vector 418) unless a read is in flight (then that read's motion_cb pends it if it had no
+   motion), the next regular read is under ON_GUARD (30 us) away, or the read timer does not count (asleep: eager-wake's request-mode freeze of
+   2026-11-19). The extra read is the tick op alone: the grid, the divider, the wheel and the phase lock untouched; click-core's poll skips it
+   (click-core.mark). Not retime: the read timer and the lock are not moved.
+3. **The dongle** (nothing to do, above).
+
+## Measured: chain simulator (one channel, flicks of 2 ms after 7.2 ms pauses, motion start -> the first report with it at the host)
+
+| reads (radio) | stock path, mean / p99 us | + onset read |
+|---|---|---|
+| 8 kHz | 298..335 / 364..390 | the same |
+| 4 kHz | 368..408 / 514..562 | 301..335 / 391..487 |
+| 2 kHz (125 grid) | 484 / 799 | 298..334 / 390..422 |
+| 1 kHz (125 grid) | 724 / 1220 | 292..335 / 362..390 |
+
+Two seeds each; all motion delivered. With five channels, the first frame after a pause can land on a channel the dongle left (the two sides
+hop during idle on their own counts; stock, every rate): a retry or three later. One channel (the user's dongle, chanset single mode) has none.
+
+## Measuring on the hardware
+
+The trace's onset probe (trace version 2): every MOTION falling edge while the trace records, `TR_ONSET` (arg 1 | why << 4 when it was armed:
+1 read pended, 2 the next read close, 3 deferred to the read in flight, 4 timer stopped). `work/mouse_trace.py`: per pause (>= 3 ms) onset -> read,
+SPI end, motion put, the frame build taking it, the radio after it. Not seen: the sensor's own time from the hand's motion to the edge.

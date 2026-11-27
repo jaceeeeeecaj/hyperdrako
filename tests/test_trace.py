@@ -48,12 +48,12 @@ def test_reader_analysis():
 
 
 def test_onset_probe_records_the_edge_and_hands_on():
-    """vector 105 (trw_gpiote): our channel's event -> TR_ONSET, the event cleared, stock's handler called; another channel's event: only the call."""
+    """vector 105 (on_gpiote, fw/motion/onset.c): our channel's event -> TR_ONSET, the event cleared, stock's handler called; another channel's event: only the call."""
     import mouse_build as sb, selections, native_check as nc, relink_boot
     on, opts = selections.SELECTIONS["a"]
     N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"}, trace=True)
     y = relink_boot.sym(N); m = nc.M(N, N.A); G = 0x5F934000
-    ch_at = y["tr_ch"]; e = y["trw_gpiote"] & ~1; orig = y["orig_0e078c58"] & ~1
+    ch_at = y["on_ch"]; e = y["on_gpiote"] & ~1; orig = y["orig_0e078c58"] & ~1
     from unicorn import UC_HOOK_CODE
     called = []
     m.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, _: called.append(a), begin=orig, end=orig)

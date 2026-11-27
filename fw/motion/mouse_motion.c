@@ -4,6 +4,7 @@
    Not wired into any image. */
 #include "m33.h"
 #include "trace.h"
+#include "onset.h"
 #ifdef MOD_TRACE                                           /* (plan/27: functions with several returns are traced around their body, as trace_wrap.c traces stock's) */
 #define TRB(ret, n) static inline __attribute__((always_inline)) ret n##_b
 int q_put(u32 i, const u8 *d, u32 n);
@@ -200,6 +201,9 @@ static void motion_cb_b(const volatile u8 *s)
 __attribute__((used)) void motion_cb(const volatile u8 *s)
 #endif
 {
+#ifdef MOD_ONSET
+    on_count(s[0]);
+#endif
     if (s[0]) {
         X = (u16)(X + *(const volatile u16 *)(s + 2));
         Y = (u16)(Y + *(const volatile u16 *)(s + 4));
@@ -1065,6 +1069,9 @@ __attribute__((used)) void read_isr(void)
             R8(0x2300AE8B) = (u8)c;
             if (c >= d && d) {
                 R8(0x2300AE8B) = 0;
+#ifdef MOD_ONSET
+                on_busy = 1;
+#endif
                 ((void (*)(void))(uintptr_t)op)();
             }
         } else {
@@ -1091,7 +1098,23 @@ __attribute__((used)) void read_isr(void)
         pl_step();                                         /* (after the read is started: the lock only sets the next period; its accesses to the read and slot
                                                               timers cost ~10 us, measured 2026-11-27, which delayed the burst when it ran first) */
 #endif
+#ifdef MOD_ONSET
+        on_req = 0;                                        /* (an edge's request met a regular read: this read takes the motion) */
+#endif
     }
+#ifdef MOD_ONSET
+    else if (on_req) {                                     /* pended by the MOTION edge (fw/motion/onset.c): one extra read, the tick op only; the grid, the divider,
+                                                              the wheel and the phase lock untouched; click-core's poll skips it (the mark) */
+        on_req = 0;
+        u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
+        if (op) {
+            R8(ON_MARK) = 1;
+            on_busy = 1;
+            ((void (*)(void))(uintptr_t)op)();
+            R8(ON_MARK) = 0;
+        }
+    }
+#endif
     EXT(0x0E073844, void (*)(void))();
     EXT(0x0E073384, void (*)(void))();
 }

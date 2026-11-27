@@ -16,11 +16,9 @@
 #define TR_ON   0x54520001u
 #define TR_FULL 0x54520002u
 enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET };
-#define TR_GPIOTE 0x5F934000u                              /* GPIOTE130: the onset probe's channel (fw/mouse/trace.c), P0.09 = the sensor's MOTION, falling edge */
-extern u8 tr_ch;
-#ifndef TRW_gpiote
-#define TRW_gpiote 0                                       /* (src/mouse_build.py: 1 when no module holds vector 105) */
-#endif                                           /* its channel + 1; 0 none yet, 0xFF none free */
+#ifndef ON_WRAP
+#define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
+#endif
 void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
 #define TR(id, arg) do { if (tr_state == TR_ON) tr_rec((id), (arg)); } while (0)
 #define TRX(id, expr) TR((id), (expr))                     /* (the argument is only evaluated while recording) */

@@ -81,7 +81,7 @@ STOP = object()
 
 
 class Sim:
-    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40, speed=None, cap=8, jitter=0.0, sub_us=12.0, arm_us=17.0, col_us=7.5, done_us=33.0, slow=0.0):
+    def __init__(self, mimg=None, dimg=None, period=125, read=125, loss=.0, ack_loss=.0, seed=1, start=3, drift=0.0, hdrift=0.0, bursts=False, outage=0.0, badch=0.0, hop=40, speed=None, cap=8, jitter=0.0, sub_us=12.0, arm_us=17.0, col_us=7.5, done_us=33.0, slow=0.0, hops=None):
         self.now, self.sof0, self.egu, self.dongle_tx, self.period, self.read = 0.0, 0.0, False, False, period, read
         self.cost = collections.defaultdict(list)
         self.rng, self.mrng = random.Random(seed), random.Random(seed + 1)
@@ -96,7 +96,7 @@ class Sim:
         self.heap, self.stat = [], collections.Counter()
         m, d = self.m, self.d
         mr.mouse(m.w, "idle"); mr.dongle(d.w, "x")
-        hops = bytes([2, 26, 40, 60, 76])
+        hops = bytes(hops or [2, 26, 40, 60, 76])            # (hops: the link's five channels; one channel five times = the dongle's single mode)
         for x, a in ((m, 0x2300B3A0), (d, 0x230083C6)): x.w(a, hops)
         for x in (m, d): x.w32(RAD + 0x708, hops[0])
         m.w(0x2300A95C, b"\0"); d.w(0x2300800A, b"\0"); d.w(0x23008423, hops[:1])
