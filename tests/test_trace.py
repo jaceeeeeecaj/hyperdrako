@@ -21,8 +21,9 @@ def test_trace_command():
         pk = bytes([0, 0, 0, 11, 1, 0x96, 1, 0x54, op, a, b]) + bytes(53)
         X = m.run(e, 0, [], [(0x23009CE4, pk)] + list(mem)); return X, X["ram"][0x9CE4:0x9CE4 + 24]
     X, r = run(1)
-    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == r[10] == 0 and r[15] == 16 and r[16] == 1
-    assert struct.unpack_from("<II", X["ram"], BASE - 0x23000000) == (ON, 0)
+    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == 8 and r[10] == 0 and r[15] == 16 and r[16] == 1
+    assert struct.unpack_from("<II", X["ram"], BASE - 0x23000000) == (ON, 8)          # (armed, with the 8 calibration points)
+    assert [X["ram"][BASE - 0x23000000 + 16 + 8 * k + 4] for k in range(8)] == [13] * 8
     assert any(x[:2] == ("w", 0x5302A000) for x in X["log"])                     # (TIMER022 started)
     ring = bytes(range(256)) * 4
     X, r = run(2, 3, 0, [(BASE, struct.pack("<II", 0x54520002, 40) + bytes(8) + ring)])
