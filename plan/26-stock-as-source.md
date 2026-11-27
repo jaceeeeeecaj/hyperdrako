@@ -38,6 +38,12 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
    other request as without it, four broken readers seen.
    **`ko1 install --from-source`:** the mouse image and the dongle's radio core from source (the dongle's application core still from the patches); fixed selections, takes --clock, --irq-level,
    --channels. Before anything is flashed: native_check / own_check (mouse) and dongle_native_check against the patched radio core built with the same options, plus the manifest read back. Never flashed yet.
+   **First hardware runs (2026-11-27):** the dongle's radio core from source works. The mouse from source streamed garbage over the radio (USB fine);
+   bisected on the mouse: the relink, the modules' C and our other C work (`--stock-motion`); of fw/motion's 17, `motion_cb` alone breaks wireless (the cursor jumps,
+   moving makes clicks). Our `motion_cb` equals stock in everything we can test: 100 % of stock's code on 3000 states, the whole frame sent, the order of the
+   shared accesses, the lift calls, the stored pointers, the chain simulator under loss / outages / speed; a variant with stock's stack frame and veneers breaks
+   too. Suspected: timing against the radio slot (the reads are aligned to the slots; the slot side takes from the same queue), which no model here resolves.
+   Until found: `motion_cb` stays stock's unit (`--motion-c` without it), the other 16 are ours.
    **Dongle (2026-11-26, `src/dongle.py`):** the user's seven modules as C in `fw/dongle` (servo.c: sof + servo; linkstat, chanset, chainstat, xtal, relay (display),
    group6.c, hooks.S: the two sites inside Zephyr's USB interrupt): calls, wraps, pointer words and two straight-line sites, no trampolines. Equal to the patched
    build on every entry they touch (`work/dongle_native_check.py`, 300 random states each; 9 planted errors seen) and in the simulator, frames and host reports (also shuffled,
