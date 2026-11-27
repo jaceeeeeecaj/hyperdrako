@@ -786,7 +786,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         import mouse_build as sb
         import selections
         on, opts = selections.SELECTIONS[selection]
-        mv = motion if motion in (True, False) else {n for g in motion for n in sb.MOTION_GROUPS[g]}
+        mv = motion if motion in (True, False) else {n for g in motion for n in sb.MOTION_GROUPS.get(g, (g,))}
         mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m, motion=mv)
         info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []})))
     else:
@@ -795,7 +795,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
-    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) if motion else '_SM'}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
     print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}")
     if skip_tests:
@@ -1426,12 +1426,14 @@ def cmd_install(argv):
     ap.add_argument("--stock-motion", action="store_true",
                     help="with --from-source, mouse: keep stock's own motion / radio code (radio interrupt, slot timer, frame build, queue) instead of fw/motion's C; the rest as source")
     ap.add_argument("--motion-c", metavar="GROUPS", default=None,
-                    help="with --from-source, mouse: which of fw/motion's C groups replace stock's code, comma separated: sensor, queue, radio (default all; --stock-motion = none). A bisect")
+                    help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions (default all; --stock-motion = none). A bisect")
     ap.add_argument("--source-selection", choices=("a", "b"), default="b",
                     help="with --from-source: the mouse selection (src/selections.py): b = build B, the installed one (default; needs --irq-level 4), a = the earlier one without eager-wake, click-irq, crashlog")
     a = ap.parse_args(argv)
-    if a.motion_c is not None and (a.stock_motion or not set(a.motion_c.split(",")) - {""} <= {"sensor", "queue", "radio"}):
-        ap.error("--motion-c: sensor, queue, radio (comma separated), not with --stock-motion")
+    _mnames = {"sensor", "queue", "radio"} | {n for g in ("spi_end_isr paw_decode motion_cb spi_burst paw_tick read_isr", "q_put q_get q_get_len q_count",
+                                                          "radio_state radio_send frame_build slot_timer slot_start slot_boundary radio_irq") for n in g.split()}
+    if a.motion_c is not None and (a.stock_motion or not set(a.motion_c.split(",")) - {""} <= _mnames):
+        ap.error("--motion-c: groups (sensor, queue, radio) or functions (" + ", ".join(sorted(_mnames - {"sensor", "queue", "radio"})) + "), comma separated; not with --stock-motion")
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
