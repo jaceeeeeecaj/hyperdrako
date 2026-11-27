@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot miss", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 13: "cal"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 13: "cal"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 
@@ -50,9 +50,13 @@ def analyse(ev, mhz):
     for _, h in fr: kinds[TYPES.get(h & 7, h & 7)] = kinds.get(TYPES.get(h & 7, h & 7), 0) + 1
     out["frames by type"] = kinds
     seqs = [(t, h >> 4, h & 7) for t, h in fr]
-    out["resends (same sequence number again)"] = sum(1 for a, b in zip(seqs, seqs[1:]) if a[1] == b[1])
-    out["gaps (a sequence number skipped)"] = sum(1 for a, b in zip(seqs, seqs[1:]) if (b[1] - a[1]) % 16 > 1)
-    out["slot misses"] = sum(1 for e in ev if e[1] == 4); out["slots"] = sum(1 for e in ev if e[1] == 5)
+    rx6 = sum(1 for t, i, x in ev if i == 2 and x == 6)       # (a frame received: END in state 6; dispatched once each, or a repeat the dispatch dropped)
+    out["frames received (END, state 6)"] = rx6; out["dispatched"] = len(fr); out["repeats (received, not dispatched)"] = max(0, rx6 - len(fr))
+    sl = [t for t, i, _ in ev if i == 5]
+    empty = 0
+    for a, b in zip(sl, sl[1:]):
+        if not any(a <= t < b for t, _ in fr): empty += 1
+    out["slots"] = len(sl); out["slots without a frame"] = empty
     subs = [t for t, i, _ in ev if i == 6]; incs = [t for t, i, _ in ev if i == 7]; sofs = [t for t, i, _ in ev if i == 8]
     import bisect
     for t, h in fr:
