@@ -1459,7 +1459,7 @@ def cmd_install(argv):
     ap.add_argument("--phase-lock", type=int, default=45, metavar="LEAD_US",
                     help="with --from-source, mouse: hold each read at a fixed phase to the radio slot, so its motion is queued LEAD_US before the slot's frame build "
                          "(plan/27, chain sync's first step; default 45 = the measured p99 read-to-queue 39 us + 6 (8 kHz, the lock after the read, 2026-11-27); 0 = off)")
-    ap.add_argument("--motion-queue", type=int, default=1, metavar="N",
+    ap.add_argument("--queue-depth", type=int, default=1, metavar="N",
                     help="with --from-source, mouse: entries in the radio's motion queue (queue 2; default 1). With the phase lock a read comes every slot and a frame takes one "
                          "entry, so a second entry is a standing backlog: every motion one slot (125 us) late at 8 kHz until the queue empties (chain simulator, plan/28). "
                          "At 1 a motion the queue refuses stays in the accumulators and rides the next frame; 2 = selection a's (queue2's)")
@@ -1549,7 +1549,7 @@ def cmd_install(argv):
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.motion_queue, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

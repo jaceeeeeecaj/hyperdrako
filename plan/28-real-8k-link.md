@@ -11,7 +11,7 @@ dongle, our mouse at 8 kHz: a frame each 125 us, each acknowledged.
 ~~Stock's 8 kHz is 8 kHz on USB over a 4 kHz radio link.~~ `src/dongle.py` link8k (window = one slot) stays, off: it removes only the retry half, and
 in the simulator it is worse under loss (age p99 642 -> 2016 us at 2 %).
 
-## What did cost a slot: a standing entry in the motion queue (fixed: `--motion-queue 1`, the source build's default)
+## What did cost a slot: a standing entry in the motion queue (fixed: `--queue-depth 1`, the source build's default)
 
 Chain simulator, event by event (frame_build, q_put / q_get, each frame's payload): the frame built at CC6 (115 us into the slot, on air at 125) carried
 the motion queued one slot earlier, not the one queued 7 us before the build. Queue 2 (motion) had one entry waiting: with the phase lock a read
@@ -35,7 +35,7 @@ Lead: 45 is right in the simulator (30 misses the build: +110 us; 60, 80 cost wh
 
 ## Next
 
-1. Hardware: our mouse with `--motion-queue 1` at 8 kHz, mouse trace (queue wait p99, the frame's age) against `--motion-queue 2`; dongle trace
+1. Hardware: our mouse with `--queue-depth 1` at 8 kHz, mouse trace (queue wait p99, the frame's age) against `--queue-depth 2`; dongle trace
    (between received frames min / median under fast motion: 125).
 2. The remaining fixed costs, sensor -> host ~250 us at 8 kHz: sensor frame -> read (~45, the sensor's own frame vs our read), read -> SPI end 30,
    SPI end -> frame on air 20, air + dongle 35, dongle -> USB 9, USB submit -> host collection ~75 (the host's poll phase: the SOF servo's).
