@@ -35,7 +35,8 @@ def check(trials=60, quiet=True, motion=None):
                     for i in differ: z[i] = 0
                     z[0x9D28:0x9D2C] = bytes(4); z[0xA868:0xA86C] = bytes(4)
                     z[sd.OUTB + 0x81 - 0x23000000:sd.OUTB + 0xC0 - 0x23000000] = bytes(0x3F)   # (the burst's fill bytes: stock takes them from r2, which nothing sets on the read path)          # (each image's own ops table and callback, as set up)
-                strip = lambda L: [x for x in L if not (x[0] in ("r", "w") and T022 <= x[1] < T022 + 0x1000)]
+                strip = lambda L, armed=armed: [x for x in L if not (x[0] in ("r", "w") and T022 <= x[1] < T022 + 0x1000)
+                                                and not (armed and x[0] == "r" and 0x5302814C <= x[1] < 0x5302815C)]   # (armed: the slot point reads the compares that fired)
                 same = strip(X["log"]) == strip(Y["log"]) and ra == rb and bool(X["fault"]) == bool(Y["fault"])
                 if armed: seen |= set(ev)
                 if not same:                                   # (an entry also records what it calls: the read the burst, SPI end the decode, ...)

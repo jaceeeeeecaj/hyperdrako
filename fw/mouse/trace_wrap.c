@@ -13,7 +13,13 @@ WRAP_V(read_isr, 0e06c0a8, TR_READ)
 WRAP_V(spi_end_isr, 0e06ba8c, TR_SPIEND)
 #endif
 #if TRW_slot_timer
-WRAP_V(slot_timer, 23003230, TR_SLOT)
+extern void orig_23003230(void);
+__attribute__((used)) void trw_slot_timer(void)
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    TRX(TR_SLOT, (t[0x14C / 4] ? 1 : 0) | (t[0x150 / 4] ? 2 : 0) | (t[0x154 / 4] ? 4 : 0) | (t[0x158 / 4] ? 8 : 0));
+    orig_23003230();
+}
 #endif
 #if TRW_radio_irq
 WRAP_V(radio_irq, 23001e58, TR_RADIO)

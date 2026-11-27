@@ -33,7 +33,9 @@ static inline __attribute__((always_inline)) void TR(u32 id, u32 arg)
     }
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
 }
+#define TRX(id, expr) do { if (tr_state == TR_ON) TR((id), (expr)); } while (0)   /* (an argument that costs: only evaluated while recording) */
 #else
 #define TR(id, arg) ((void)0)
+#define TRX(id, expr) ((void)0)
 #endif
 #endif

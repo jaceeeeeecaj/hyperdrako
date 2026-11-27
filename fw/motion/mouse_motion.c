@@ -348,8 +348,8 @@ TRB(int, frame_build)(u8 *out)
 /* ---- 0x23003230: the slot timer's interrupt (vector 40's body) */
 __attribute__((used)) void slot_timer(void)
 {
-    TR(TR_SLOT, 0);
     volatile u32 *t = (volatile u32 *)0x53028000;
+    TRX(TR_SLOT, (t[0x14C / 4] ? 1 : 0) | (t[0x150 / 4] ? 2 : 0) | (t[0x154 / 4] ? 4 : 0) | (t[0x158 / 4] ? 8 : 0));   /* (which compares: 1 the slot boundary, 8 the frame) */
     volatile u8 *g = (volatile u8 *)0x2300B1FE;            /* the radio state bytes: +0, +1, +2, +4 (B202), +0x12 (B210) */
     BASE(t);
 #define T(o) t[(o) / 4]

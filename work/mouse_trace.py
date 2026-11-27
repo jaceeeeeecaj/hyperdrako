@@ -110,7 +110,7 @@ def q(xs):
 def analyse(ev, mhz):
     us = lambda d: (d & 0xFFFFFFFF) / mhz
     out, stages = {}, {k: [] for k in ("read->burst", "burst->spi_end", "spi_end->decode", "decode->mcb_in", "mcb_in->mcb_out", "read->q_put (motion)", "q_put->q_get (motion queue wait)",
-                                       "read period", "slot period", "read phase in slot (from slot start)")}
+                                       "read period", "slot period", "read phase in slot (from slot boundary)")}
     reads = [k for k, e in enumerate(ev) if e[1] == 1]
     for a, b in zip(reads, reads[1:] + [len(ev)]):
         seg = ev[a:b]; t0 = seg[0][0]; first = {}
@@ -123,13 +123,13 @@ def analyse(ev, mhz):
                 stages[name].append(us(first[y] - (t0 if x is None else first[x])))
     rt = [ev[k][0] for k in reads]
     stages["read period"] = [us(b - a) for a, b in zip(rt, rt[1:])]
-    st = [t for t, i, _ in ev if i == 9]
+    st = [t for t, i, x in ev if i == 9 and x & 1] or [t for t, i, _ in ev if i == 9]   # (slot starts: the boundary compare; older builds record no mask)
     stages["slot period"] = [us(b - a) for a, b in zip(st, st[1:])]
     import bisect
     for t in rt:
         j = bisect.bisect_right(st, t) - 1
         if 0 <= j:
-            stages["read phase in slot (from slot start)"].append(us(t - st[j]))
+            stages["read phase in slot (from slot boundary)"].append(us(t - st[j]))
     puts = [t for t, i, arg in ev if i == 7 and arg == (0x10 | MOTION_Q)]
     gets = [t for t, i, arg in ev if i == 8 and arg == (0x10 | MOTION_Q)]
     gi = 0                                                 # (FIFO: each motion entry put is taken by the first take after it not yet matched)
