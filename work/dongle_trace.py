@@ -65,6 +65,18 @@ def analyse(ev, mhz):
     st["SOF period"] = [usr(b - a) for a, b in zip(sofs, sofs[1:])]
     sl = [t for t, i, _ in ev if i == 5]; st["slot period"] = [usr(b - a) for a, b in zip(sl, sl[1:])]
     if cal: st["trace point cost (subtracted)"] = [c / mhz for c in cal]
+    st["between received frames"] = [usr(b[0] - a[0]) for a, b in zip(fr, fr[1:])]
+    hv = {}
+    for _, h in fr: hv[f"{h:02x}"] = hv.get(f"{h:02x}", 0) + 1
+    out["frame header values (raw byte: count)"] = dict(sorted(hv.items(), key=lambda kv: -kv[1])[:8])
+    ends = {}
+    for t, i, x in ev:
+        if i == 2: ends[x] = ends.get(x, 0) + 1
+    out["END by link state (6 = a frame received, 4 = our ACK sent)"] = ends
+    seq = []                                               # (the event sequence of the first few slots, to read the structure)
+    for t, i, x in ev[8:60]:
+        seq.append(f"{NAMES.get(i, i)}{'' if i in (5, 4, 7, 8) else '(' + format(x, '02x') + ')'}@{usr(t - ev[8][0]):.0f}")
+    out["first events (us from the first)"] = " ".join(seq)
     out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
     return st, out
 
