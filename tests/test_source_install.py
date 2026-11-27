@@ -41,8 +41,9 @@ def test_install_mouse_from_source_dry_run(tmp_path, monkeypatch):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         assert ko1.cmd_install(["mouse", "--from-source", "--source-selection", "a", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
-    s = out.getvalue(); assert "[PASS] mouse source build" in s and "source_mouse_G128_Q4.hex" in seen[0], s[-2000:]
-    os.remove(os.path.join(ROOT, "source_mouse_G128_Q4.hex"))
+    s = out.getvalue(); assert "[PASS] mouse source build" in s and any(x.startswith("source_mouse_") for x in seen[0]), s[-2000:]
+    import glob
+    for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
 
 
 def test_build_b_from_source_equals_the_installed_build():
@@ -82,5 +83,11 @@ def test_install_build_b_from_source_dry_run(monkeypatch):
     assert "[PASS] mouse source build" in out.getvalue()
     with pytest.raises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
         ko1.cmd_install(["mouse", "--from-source", "--dry-run", "--yes", "--clock", "128"])      # (build B is checked at IRQ level 4 only)
-    for f in ("source_mouse_G128_Q4.hex", "source_mouse_G128.hex"):
-        if os.path.exists(os.path.join(ROOT, f)): os.remove(os.path.join(ROOT, f))
+    import glob
+    for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
+
+
+def test_source_build_default_keeps_stock_motion_cb():
+    """fw/motion's motion_cb broke wireless on the mouse (plan/26): the source build links the other 16, motion_cb stays stock's unit."""
+    import ko1
+    assert "motion_cb" not in ko1.SOURCE_MOTION and set(ko1.SOURCE_MOTION) >= {"queue", "radio"}

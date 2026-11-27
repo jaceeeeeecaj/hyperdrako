@@ -767,6 +767,7 @@ def attach_manifest(dev, src, info, skip_tests=False):
     return out
 
 
+SOURCE_MOTION = ("spi_end_isr", "paw_decode", "spi_burst", "paw_tick", "read_isr", "queue", "radio")   # fw/motion's mouse C in the source build: all but motion_cb (plan/26: it breaks wireless on the mouse, cause open)
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
@@ -1426,7 +1427,7 @@ def cmd_install(argv):
     ap.add_argument("--stock-motion", action="store_true",
                     help="with --from-source, mouse: keep stock's own motion / radio code (radio interrupt, slot timer, frame build, queue) instead of fw/motion's C; the rest as source")
     ap.add_argument("--motion-c", metavar="GROUPS", default=None,
-                    help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions (default all; --stock-motion = none). A bisect")
+                    help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions, or all (default: all but motion_cb, which breaks wireless on the mouse: plan/26; --stock-motion = none)")
     ap.add_argument("--motion-variant", type=int, choices=(0, 1, 2, 3), default=0,
                     help="with --from-source, mouse: a bisect variant of our motion_cb: 1 stock's stack frame (0x48 bytes, the message at sp + 4), 2 stock's veneers to radio_send / radio_state, 3 both")
     ap.add_argument("--source-selection", choices=("a", "b"), default="b",
@@ -1434,7 +1435,7 @@ def cmd_install(argv):
     a = ap.parse_args(argv)
     _mnames = {"sensor", "queue", "radio"} | {n for g in ("spi_end_isr paw_decode motion_cb spi_burst paw_tick read_isr", "q_put q_get q_get_len q_count",
                                                           "radio_state radio_send frame_build slot_timer slot_start slot_boundary radio_irq") for n in g.split()}
-    if a.motion_c is not None and (a.stock_motion or not set(a.motion_c.split(",")) - {""} <= _mnames):
+    if a.motion_c is not None and a.motion_c != "all" and (a.stock_motion or not set(a.motion_c.split(",")) - {""} <= _mnames):
         ap.error("--motion-c: groups (sensor, queue, radio) or functions (" + ", ".join(sorted(_mnames - {"sensor", "queue", "radio"})) + "), comma separated; not with --stock-motion")
     if a.from_source:
         if a.target is None:
@@ -1506,7 +1507,7 @@ def cmd_install(argv):
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, motion=False if a.stock_motion else True if a.motion_c is None else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
