@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -108,7 +108,10 @@ def q(xs):
 
 
 def analyse(ev, mhz):
-    us = lambda d: (d & 0xFFFFFFFF) / mhz
+    cal = [((b[0] - a[0]) & 0xFFFFFFFF) for a, b in zip(ev, ev[1:]) if a[1] == 13 and b[1] == 13]
+    over = sorted(cal)[len(cal) // 2] if cal else 0           # (one point's own cost, in ticks: each stage below spans one point more than its code)
+    us = lambda d: max(0, (d & 0xFFFFFFFF) - over) / mhz
+    usr = lambda d: (d & 0xFFFFFFFF) / mhz                   # (periods and phases: points on both ends, nothing to subtract)
     out, stages = {}, {k: [] for k in ("read->burst", "burst->spi_end", "spi_end->decode", "decode->mcb_in", "mcb_in->mcb_out", "read->q_put (motion)", "q_put->q_get (motion queue wait)",
                                        "read period", "slot period", "read phase in slot (from slot boundary)")}
     reads = [k for k, e in enumerate(ev) if e[1] == 1]
@@ -122,23 +125,26 @@ def analyse(ev, mhz):
             if y in first and (x is None or x in first):
                 stages[name].append(us(first[y] - (t0 if x is None else first[x])))
     rt = [ev[k][0] for k in reads]
-    stages["read period"] = [us(b - a) for a, b in zip(rt, rt[1:])]
+    stages["read period"] = [usr(b - a) for a, b in zip(rt, rt[1:])]
     st = [t for t, i, x in ev if i == 9 and x & 1] or [t for t, i, _ in ev if i == 9]   # (slot starts: the boundary compare; older builds record no mask)
-    stages["slot period"] = [us(b - a) for a, b in zip(st, st[1:])]
+    stages["slot period"] = [usr(b - a) for a, b in zip(st, st[1:])]
     import bisect
     for t in rt:
         j = bisect.bisect_right(st, t) - 1
         if 0 <= j:
-            stages["read phase in slot (from slot boundary)"].append(us(t - st[j]))
+            stages["read phase in slot (from slot boundary)"].append(usr(t - st[j]))
     fb = [t for t, i, x in ev if i == 9 and x & 8]           # (the slot interrupt's CC6: this slot's frame is built and sent)
     for t in fb:
         j = bisect.bisect_right(st, t) - 1
-        if 0 <= j: stages.setdefault("frame build in slot (from slot boundary)", []).append(us(t - st[j]))
+        if 0 <= j: stages.setdefault("frame build in slot (from slot boundary)", []).append(usr(t - st[j]))
     puts = [t for t, i, arg in ev if i == 7 and arg == (0x10 | MOTION_Q)]
     for t in puts:                                         # (+: the motion entry was in the queue before the next frame build; -: it missed the one just before)
         j = bisect.bisect_left(fb, t)
-        if j < len(fb): stages.setdefault("motion put -> next frame build (margin)", []).append(us(fb[j] - t))
-        if j > 0: stages.setdefault("motion put after the last frame build", []).append(us(t - fb[j - 1]))
+        if j < len(fb): stages.setdefault("motion put -> next frame build (margin)", []).append(usr(fb[j] - t))
+        if j > 0: stages.setdefault("motion put after the last frame build", []).append(usr(t - fb[j - 1]))
+    pl = [x - 128 for t, i, x in ev if i == 12]
+    if pl: stages["phase lock error (read phase - target)"] = pl
+    if cal: stages["trace point cost (subtracted from the stages)"] = [c / mhz for c in cal]
     gets = [t for t, i, arg in ev if i == 8 and arg == (0x10 | MOTION_Q)]
     gi = 0                                                 # (FIFO: each motion entry put is taken by the first take after it not yet matched)
     for t in puts:

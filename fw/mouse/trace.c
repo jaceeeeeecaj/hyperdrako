@@ -20,6 +20,8 @@ void tr_cmd(volatile u8 *p)
         R32(TR_TIMER + 0x000) = 1;
         tr_head = 0;
         tr_state = TR_ON;
+        for (u32 k = 0; k < 8; k++)                        /* calibration: back-to-back points, the trace's own cost per point (the reader subtracts it) */
+            TR(TR_CAL, k);
     } else if (op == 3) {
         tr_state = 0;
     } else if (op == 2) {

@@ -14,7 +14,7 @@ TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x230
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=()):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
@@ -31,6 +31,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         import manifest as mf_
         manifest_c, _ = mf_.c_file(manifest, 14); mods["defines"] = mods["defines"] + ["MOD_MANIFEST=1"]
     more = own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []); tdefs = []
+    if phase_lock is not None:                             # (plan/27: the read held at a phase to the radio slot, fw/motion/mouse_motion.c pl_step; the lead in us)
+        tdefs += ["MOD_PHASELOCK=1", f"PL_LEAD={int(phase_lock)}"]
     if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)
         ours = set(n for g in relink.sd.FNS["mouse"] for n in [g.name]) if motion is True else set(motion or ())
         stock = [n for n in TRACED if n not in ours]

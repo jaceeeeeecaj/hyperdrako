@@ -15,7 +15,7 @@
 #define tr_ring  ((volatile u32 *)(uintptr_t)(TR_BASE + 16))
 #define TR_ON   0x54520001u
 #define TR_FULL 0x54520002u
-enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO };
+enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL };
 void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
 #define TR(id, arg) do { if (tr_state == TR_ON) tr_rec((id), (arg)); } while (0)
 #define TRX(id, expr) TR((id), (expr))                     /* (the argument is only evaluated while recording) */

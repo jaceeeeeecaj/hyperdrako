@@ -1006,11 +1006,52 @@ __attribute__((used)) void paw_tick(void)
     a_set(0x2300A8F8, 0);
 }
 
+#ifdef MOD_PHASELOCK
+/* the phase lock (plan/27, chain sync's first step): the read timer (TIMER130, its CC0 the read period in us, cleared on its compare) held at a fixed phase to
+   the radio slot (TIMER020: counts 0..CC3 = the slot, CC6 = this slot's frame build), so each read's motion reaches the queue PL_LEAD us before a frame build.
+   Each read, right after the compare (the counter just cleared): the slot timer's count is captured into its CC7 (free), the error to the target phase
+   (CC6 - PL_LEAD) wrapped into the slot, and the next read period is the nominal one minus the error, clamped to PL_STEP. The nominal period is stock's
+   (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. Only while the radio is on and linked. */
+#ifndef PL_LEAD
+#define PL_LEAD 45
+#endif
+#ifndef PL_STEP
+#define PL_STEP 3
+#endif
+static u32 pl_nom, pl_set;
+static inline __attribute__((always_inline)) void pl_step(void)
+{
+    volatile u32 *rt = (volatile u32 *)0x5F9A2000, *st = (volatile u32 *)0x53028000;
+    u32 cc = rt[0x540 / 4];
+    if (cc != pl_set)
+        pl_nom = cc;
+    if (!R8(0x2300B20E) || !R8(0x2300B20F) || !pl_nom) {
+        if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
+        pl_set = pl_nom;
+        return;
+    }
+    st[0x5C / 4] = 1;                                      /* TIMER020 TASKS_CAPTURE[7] */
+    u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
+    if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
+    int e = (int)ph - ((int)fb - PL_LEAD);
+    if (e > (int)p / 2) e -= (int)p;
+    if (e <= -(int)p / 2) e += (int)p;
+    TR(TR_PLOCK, (u32)(e + 128) & 0xFF);
+    if (e > PL_STEP) e = PL_STEP;
+    if (e < -PL_STEP) e = -PL_STEP;
+    u32 v = (u32)((int)pl_nom - e);                        /* (late: a shorter next period; early: a longer one) */
+    rt[0x540 / 4] = v;
+    pl_set = v;
+}
+#endif
 __attribute__((used)) void read_isr(void)
 {
     TR(TR_READ, 0);
     if (R32(0x5F9A2140) == 1) {
         R32(0x5F9A2140) = 0;
+#ifdef MOD_PHASELOCK
+        pl_step();
+#endif
         u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
         if (op) {
             u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
