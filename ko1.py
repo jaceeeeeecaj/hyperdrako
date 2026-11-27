@@ -1445,9 +1445,9 @@ def cmd_install(argv):
                     help="with --from-source, mouse: keep stock's own motion / radio code (radio interrupt, slot timer, frame build, queue) instead of fw/motion's C; the rest as source")
     ap.add_argument("--motion-c", metavar="GROUPS", default=None,
                     help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions, or all (default: all but motion_cb, which breaks wireless on the mouse: plan/26; --stock-motion = none)")
-    ap.add_argument("--phase-lock", type=int, default=None, metavar="LEAD_US",
+    ap.add_argument("--phase-lock", type=int, default=50, metavar="LEAD_US",
                     help="with --from-source, mouse: hold each read at a fixed phase to the radio slot, so its motion is queued LEAD_US before the slot's frame build "
-                         "(plan/27, chain sync's first step; 50 = the measured p99 read-to-queue 45 us + 5; a 45 lead missed frames, 70 waited ~45 us). Off by default")
+                         "(plan/27, chain sync's first step; default 50 = the measured p99 read-to-queue 45 us + 5: every motion entry made its frame, queue wait 15 us median; 0 = off)")
     ap.add_argument("--ram-shift", type=lambda v: int(v, 0), default=0, metavar="BYTES",
                     help="with --from-source, mouse: move all RAM behind the RAM code by BYTES (a multiple of 64): the hardware test that RAM may move (plan/27); "
                          "checked by the start-up copies and the chain simulator against the unmoved build")
@@ -1534,7 +1534,7 @@ def cmd_install(argv):
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

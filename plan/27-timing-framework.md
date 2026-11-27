@@ -26,5 +26,11 @@ weirdness); from flash it broke wireless: its location, not its logic. Measured 
 its read; the slot's frame is built at ~115 us after the slot boundary; the read's phase in the slot is set at each start (71, 87, 123 us seen), so motion
 either makes the next frame (queue wait ~14 us) or misses it by a few us (~120 us): up to a slot of latency decided per boot. Next: the phase lock (chain
 sync's first step) and the trace's own cost subtracted.
+**Phase lock (chain sync step 1, done 2026-11-27, default in the source build: `--phase-lock 50`).** Each read captures the slot timer's count (TIMER020
+CC7, its phase in the slot) and sets the read timer's next period to the nominal minus the error to (frame build CC6 - lead), up to 30 us a read (the slot
+grid jumps ~40 us when the link re-syncs). Measured on the mouse (4 kHz): phase held within -4..+3 us; lead 45 missed the frame build on the slow reads
+(p90 read-to-queue 63 us), 70 caught all but parked motion ~42 us, 50: every motion entry before its frame build (margin min +7.6 us), queue wait
+median 15 us, p90 20 us (before: 14..120 us median by boot, p90 up to 130). One wait of ~2 slots in 29 (the radio's own, to be looked at).
+Found on the way: the trace's defines replaced the lock's (traced lock builds had no lock); the trace costs 0.69 us a point (subtracted).
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.
