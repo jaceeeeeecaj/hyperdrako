@@ -1,8 +1,7 @@
 """queue_build.py -- a composed mouse build in the closed loop (out/chain.py) at 8 kHz: its own queue set-up, its own set-period, the direct path (module path) if it has it."""
 import sys, struct
 sys.path[:0] = ["out", "."]
-import numpy as np
-import chain, modbuild as mb
+import modbuild as mb
 
 YOURS = (["fix-a", "fix-b", "lod", "sds", "ce-static", "debounce-fixed", "fps-fixed", "xtal", "path", "click-core", "anti-slam"],
          {"anti-slam.window": "40", "debounce-fixed.plock": "0", "debounce-fixed.post": "2", "debounce-fixed.relock": "10", "fps-fixed": "13.3k-b"})
@@ -16,6 +15,7 @@ class Im:
 
 
 def run(on, opts, jitter=30, loss=.001, seed=5, speed=3, us=400000):
+    import numpy as np, chain                            # (the simulator only: the selection above needs neither)
     st = mb.sp.load_image(mb.STOCK_PATH)
     im = Im(mb.compose(st, on, opts)[0]) if on else None
     s = chain.Sim(im, None, speed=speed, jitter=jitter, loss=loss, ack_loss=loss, seed=seed)
