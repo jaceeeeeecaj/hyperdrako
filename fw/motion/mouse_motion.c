@@ -1011,7 +1011,7 @@ __attribute__((used)) void paw_tick(void)
    the radio slot (TIMER020: counts 0..CC3 = the slot, CC6 = this slot's frame build), so each read's motion reaches the queue PL_LEAD us before a frame build.
    Each read, right after the compare (the counter just cleared): the slot timer's count is captured into its CC7 (free), the error to the target phase
    (CC6 - PL_LEAD) wrapped into the slot, and the next read period is the nominal one minus the error, clamped to PL_STEP. The nominal period is stock's
-   (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. Only while the radio is on and linked. */
+   (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. While the radio is on and its slot timer runs, linked or idle (the read is in phase when motion starts). */
 #ifndef PL_LEAD
 #define PL_LEAD 45
 #endif
@@ -1025,7 +1025,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 cc = rt[0x540 / 4];
     if (cc != pl_set)
         pl_nom = cc;
-    if (!R8(0x2300B20E) || !R8(0x2300B20F) || !pl_nom) {
+    if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
         if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
         pl_set = pl_nom;
         return;
