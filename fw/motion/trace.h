@@ -15,12 +15,18 @@
 #define tr_ring  ((volatile u32 *)(uintptr_t)(TR_BASE + 16))
 #define TR_ON   0x54520001u
 #define TR_FULL 0x54520002u
+#define TR_WAIT 0x54520003u                                /* recording into a ring that wraps until an onset (fw/motion/onset.c) stops it half a ring later */
+#define tr_stop  (*(volatile u32 *)(uintptr_t)(TR_BASE + 8))      /* TR_WAIT: the head at which it stops, 0 not triggered */
+#define tr_last  (*(volatile u32 *)(uintptr_t)(TR_BASE + 12))     /* TR_WAIT: the last MOTION edge's time */
+#define TR_GAP 96000u                                      /* the trigger: an edge after 3 ms (TIMER022 ticks at 32 MHz) without one */
+#define TR_REC(s) (((s) | 2u) == TR_WAIT)                  /* recording: TR_ON or TR_WAIT */
 enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET };
 #ifndef ON_WRAP
 #define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
 #endif
-void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
-#define TR(id, arg) do { if (tr_state == TR_ON) tr_rec((id), (arg)); } while (0)
+void tr_rec(u32 id, u32 arg);
+u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
+#define TR(id, arg) do { if (TR_REC(tr_state)) tr_rec((id), (arg)); } while (0)
 #define TRX(id, expr) TR((id), (expr))                     /* (the argument is only evaluated while recording) */
 #else
 #define TR(id, arg) ((void)0)

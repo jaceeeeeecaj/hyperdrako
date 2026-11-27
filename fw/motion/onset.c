@@ -101,9 +101,18 @@ __attribute__((used)) void on_gpiote(void)
             }
 #endif
             (void)arg;
-            TR(TR_ONSET, arg);
 #ifdef MOD_TRACE
-            if (tr_state != TR_ON)
+            u32 s = tr_state;
+            if (s == TR_WAIT) {                            /* the trigger: the first edge after TR_GAP without one (arg bit 7), the stop half a ring later */
+                u32 t = tr_now();
+                if (!tr_stop && t - tr_last >= TR_GAP) {
+                    tr_stop = tr_head + 1 + TR_N / 2;
+                    arg |= 0x80;
+                }
+                tr_last = t;
+            }
+            TR(TR_ONSET, arg);
+            if (!TR_REC(s))
 #endif
                 R32(ON_GPIOTE + 0x358) = 1u << (c - 1);    /* one shot (re-armed by the idle count), unless the trace records every edge */
         }

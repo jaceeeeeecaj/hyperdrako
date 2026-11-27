@@ -22,7 +22,14 @@ void tr_cmd(volatile u8 *p)
         R32(TR_TIMER + 0x304 + 4) = 0xFFFFFFFF;            /* INTENCLR: no interrupts */
         R32(TR_TIMER + 0x000) = 1;
         tr_head = 0;
-        tr_state = TR_ON;
+        tr_stop = 0;
+        tr_last = 0;
+        if (p[9] == 1) {                                   /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it half a ring later) */
+            tr_last = now();
+            tr_state = TR_WAIT;
+        } else {
+            tr_state = TR_ON;
+        }
         for (u32 k = 0; k < 8; k++)                        /* calibration: back-to-back points, the trace's own cost per point (the reader subtracts it) */
             TR(TR_CAL, k);
 #if ON_WRAP
@@ -42,9 +49,11 @@ void tr_cmd(volatile u8 *p)
         p[6] = 0x54; p[7] = (u8)(0x80 | (page & 0x7F));      /* (the page's low bits: a late reply over the radio is told from this one) */
         return;
     }
-    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : 0;
+    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : tr_state == TR_WAIT ? (tr_stop ? 4 : 3) : 0;
     if (!st) h = 0;
     p[6] = 0x54; p[7] = (u8)op; p[8] = (u8)st; p[9] = (u8)h; p[10] = (u8)(h >> 8);
-    p[11] = (u8)t; p[12] = (u8)(t >> 8); p[13] = (u8)(t >> 16); p[14] = (u8)(t >> 24); p[15] = TR_N / 64; p[16] = ON_WRAP ? 2 : 1;      /* (version 2: the onset probe is in, [17] its channel + 1) */
+    p[11] = (u8)t; p[12] = (u8)(t >> 8); p[13] = (u8)(t >> 16); p[14] = (u8)(t >> 24); p[15] = TR_N / 64; p[16] = ON_WRAP ? 3 : 1;      /* (version 3: the onset probe and the onset trigger ([9] = 1 at arm) are in; [17] its channel + 1, [18] wrapped, [19] head >> 16) */
     p[17] = ON_WRAP ? on_ch : 0;
+    p[18] = h > TR_N;                                      /* (the ring wrapped: the oldest event is at head % TR_N) */
+    p[19] = (u8)(h >> 16);
 }

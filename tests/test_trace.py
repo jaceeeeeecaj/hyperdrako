@@ -21,7 +21,7 @@ def test_trace_command():
         pk = bytes([0, 0, 0, 11, 1, 0x96, 1, 0x54, op, a, b]) + bytes(53)
         X = m.run(e, 0, [], [(0x23009CE4, pk)] + list(mem)); return X, X["ram"][0x9CE4:0x9CE4 + 24]
     X, r = run(1)
-    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == 8 and r[10] == 0 and r[15] == 16 and r[16] == 2
+    assert not X["fault"] and r[3] == 16 and r[6] == 0x54 and r[7] == 1 and r[8] == 1 and r[9] == 8 and r[10] == 0 and r[15] == 16 and r[16] == 3
     ch = r[17] - 1                                                                 # (the onset probe: a channel from stock's allocator, armed on P0.09's falling edge)
     G = 0x5F934000; w = {x[1]: x[3] for x in X["log"] if x[0] == "w"}
     assert 0 <= ch < 8 and w.get(G + 0x510 + 4 * ch) == 0x00020091 and w.get(G + 0x100 + 4 * ch) == 0 and w.get(G + 0x354) == 1 << ch
@@ -66,6 +66,23 @@ def test_onset_probe_records_the_edge_and_hands_on():
         if ours:
             assert X["ram"][BASE - 0x23000000 + 16 + 4] == 19 and ("w", G + 0x10C, 4, 0) in X["log"]
         assert ("w", G + 0x114, 4, 0) not in X["log"]                              # (stock's channel 5 is stock's)
+
+
+def test_onset_trigger():
+    """trace v3: arm with [9] = 1 waits (state 3); the first edge after 3 ms without one marks itself (arg bit 7) and sets the stop half a ring on."""
+    import mouse_build as sb, selections, native_check as nc, relink_boot
+    on, opts = selections.SELECTIONS["a"]
+    N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"}, trace=True)
+    y = relink_boot.sym(N); m = nc.M(N, N.A); e = N.cf[0x0E06EE3C]; G = 0x5F934000
+    pk = bytes([0, 0, 0, 11, 1, 0x96, 1, 0x54, 1, 1, 0]) + bytes(53)
+    X = m.run(e, 0, [], [(0x23009CE4, pk)]); r = X["ram"][0x9CE4:0x9CE4 + 24]
+    assert not X["fault"] and r[8] == 3 and struct.unpack_from("<I", X["ram"], BASE - 0x23000000)[0] == 0x54520003
+    for last, trig in ((0, True), (None, False)):      # (the timer reads 0 in the harness: tr_last 0 -> no gap; far back -> the trigger)
+        tl = (-200000) & 0xFFFFFFFF if trig else 0
+        X = m.run(y["on_gpiote"] & ~1, 0, [], [(y["on_ch"], bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1)), (BASE, struct.pack("<IIII", 0x54520003, 5, 0, tl))])
+        st, h, stop = struct.unpack_from("<III", X["ram"], BASE - 0x23000000)
+        arg = X["ram"][BASE - 0x23000000 + 16 + 8 * 5 + 5]
+        assert not X["fault"] and h == 6 and (stop == 6 + 512 if trig else stop == 0) and bool(arg & 0x80) == trig
 
 
 def test_reader_onsets():

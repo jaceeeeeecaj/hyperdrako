@@ -58,19 +58,19 @@ def status(link, target, op=0):
     """op 0 / 1 / 3 -> the status; a reply without the trace's version and ring size (a late or foreign one over the radio) is asked again."""
     for _ in range(8):
         n = cmd(link, target, op); t = time.monotonic()
-        if n[16] in (1, 2) and n[15] * 64 == 1024:
-            return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=t, onset_ch=n[17] if n[16] >= 2 else None)
+        if n[16] in (1, 2, 3) and n[15] * 64 == 1024:
+            return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=t, onset_ch=n[17] if n[16] >= 2 else None, wrapped=bool(n[18]) if n[16] >= 3 else False)
         time.sleep(0.05)
     raise SystemExit(f"mouse_trace: no valid status reply (last {n[:18].hex(' ')})")
 
 
-def read_ring(link, target, head):
+def read_ring(link, target, head, rot=0):
     """The ring's events. A page can arrive damaged over the radio (14 bytes, no checksum): an event with an unknown id or a time outside the capture's
     order marks its pages, which are read again until two reads agree (at most 6 times); what stays bad is dropped and counted."""
     npg = (8 * head + PAGE - 1) // PAGE
     page = lambda p: cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
     pages = [page(p) for p in range(npg)]
-    evs = lambda: [(struct.unpack_from("<I", b"".join(pages), 8 * k)[0], b"".join(pages)[8 * k + 4], b"".join(pages)[8 * k + 5]) for k in range(head)]
+    evs = lambda: [(struct.unpack_from("<I", b"".join(pages), 8 * k)[0], b"".join(pages)[8 * k + 4], b"".join(pages)[8 * k + 5]) for k in [(j + rot) % head for j in range(head)]]   # (rot: a wrapped ring, oldest first)
     def bad_events(ev):
         t0, bad = ev[0][0] if ev else 0, set()
         prev = 0
@@ -115,13 +115,14 @@ def onsets(ev, mhz, usr):
     import bisect
     out = {k: [] for k in ("onset -> read", "onset -> spi_end", "onset -> q_put (motion)", "onset -> frame build taking it", "onset -> radio after it")}
     edges = [t for t, i, _ in ev if i == 19]
+    trig = {t: True for t, i, x in ev if i == 19 and x & 0x80}     # (the firmware's own trigger, trace v3: an edge after 3 ms without one)
     if not edges:
         return {}
     gap, t_first = PAUSE_MS * 1000 * mhz, ev[0][0]
     ts = [e[0] for e in ev]
     prev = None
     for t in edges:
-        fresh = (prev is None and t - t_first >= gap) or (prev is not None and t - prev >= gap)
+        fresh = trig.get(t) or (prev is None and t - t_first >= gap) or (prev is not None and t - prev >= gap)
         prev = t
         if not fresh:
             continue
@@ -210,6 +211,9 @@ def analyse(ev, mhz):
     out["stages"] = stages
     out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
     out["refused motion puts"] = sum(1 for e in ev if e[1] == 7 and e[2] == MOTION_Q)
+    WHY = {1: "extra read", 2: "next read close", 3: "deferred to the read in flight", 4: "read timer stopped"}
+    armed = Counter(WHY.get(x >> 4 & 7, str(x >> 4 & 7)) for t, i, x in ev if i == 19 and x & 1)
+    if armed: out["onset read (armed edges)"] = dict(armed)
     return out
 
 
@@ -218,6 +222,8 @@ def main(argv=None):
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="receiver", help="receiver (default: the hot path is the radio one), wired, auto")
     ap.add_argument("--captures", type=int, default=5, help="captures to take (each one ring, a few ms of reads); default 5")
     ap.add_argument("--json", help="write the raw events and the analysis here")
+    ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
+                                                         "pause before it and stops half a ring after it (--captures onsets)"),
     ap.add_argument("--wired-readback", action="store_true", help="capture over the radio, then read the ring over the mouse's cable (plug it in when asked): "
                                                                    "seconds instead of minutes, no damaged pages. One capture")
     ap.add_argument("--read-only", action="store_true", help="with --wired-readback: no new capture, read what the ring holds (the cable already in)")
@@ -252,16 +258,22 @@ def main(argv=None):
     elif not 30 < mhz < 34:                                # (TIMER022 runs at 32 MHz; the host's two reads carry the radio's latency)
         print(f"  not plausible: TIMER022 runs at 32 MHz; using 32.0 (give --mhz to choose)"); mhz = 32.0
     allev, res = [], None
+    if a.onset and s1["version"] < 3:
+        raise SystemExit("--onset: this build's trace is v%d, the onset trigger needs v3 (a source build with --trace, after 2026-11-27)" % s1["version"])
     for c in range(a.captures):
-        status(link, target, 1)
-        t_end = time.monotonic() + 3
+        cmd(link, target, 1, 1 if a.onset else 0)
+        t_end = time.monotonic() + (60 if a.onset else 3)
+        if a.onset: print(f"capture {c + 1}: hold the mouse still, then flick it ...", flush=True)
         while True:
             s = status(link, target)
             if s["state"] == 2 or time.monotonic() > t_end:
                 break
             time.sleep(0.05)
         status(link, target, 3)
-        ev = read_ring(link, target, s["head"])
+        if a.onset and s["state"] != 2:
+            print(f"capture {c + 1}: no onset within 60 s"); continue
+        n = 1024 if s["wrapped"] else s["head"]
+        ev = read_ring(link, target, n, s["head"] % 1024 if s["wrapped"] else 0)
         allev.append(ev)
         print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty (is the mouse moving and on the radio?)")
     report(allev, mhz)
@@ -316,6 +328,8 @@ def report(allev, mhz):
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
         for n, c in res.get("diag", {}).items(): print(f"  {n}: {c}")
+        if res.get("onset read (armed edges)"):
+            print("  onset read, what each armed edge did (last capture):", res["onset read (armed edges)"])
         if res.get("skipped builds"):
             print("  frame builds a queued motion entry waited past, and what they did instead (last capture):", res["skipped builds"])
 

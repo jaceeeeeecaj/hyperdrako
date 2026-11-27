@@ -7,13 +7,31 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
     __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
     R32(TR_TIMER + 0x40) = 1;                              /* TASKS_CAPTURE[0] */
     u32 t = R32(TR_TIMER + 0x540), h = tr_head;
-    if (tr_state == TR_ON && h < TR_N) {
+    u32 s = tr_state;
+    if (s == TR_ON && h < TR_N) {
         tr_ring[2 * h] = t;
         tr_ring[2 * h + 1] = id | arg << 8;
         tr_head = h + 1;
         if (h + 1 == TR_N)
             tr_state = TR_FULL;
+    } else if (s == TR_WAIT) {                             /* (the ring wraps; the head counts every event) */
+        u32 k = h & (TR_N - 1);
+        tr_ring[2 * k] = t;
+        tr_ring[2 * k + 1] = id | arg << 8;
+        tr_head = h + 1;
+        if (h + 1 == tr_stop)
+            tr_state = TR_FULL;
     }
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+}
+
+__attribute__((used, noinline)) u32 tr_now(void)
+{
+    u32 pm;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+    R32(TR_TIMER + 0x40) = 1;
+    u32 t = R32(TR_TIMER + 0x540);
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    return t;
 }
 #endif
