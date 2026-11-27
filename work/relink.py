@@ -428,7 +428,8 @@ def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
     edit(file, text) may change a source's text (a build's values)."""
     import cbuild, tempfile
     t, objs, names, flash, ram = tempfile.mkdtemp(prefix="relink_c_"), [], {}, [], []
-    files = ([(f"fw/motion/{dev}_motion.c", {f.name: f.addr for f in sd.FNS[dev]})] if motion else []) + list(more)
+    keep = lambda n: motion is True or n in motion          # (motion: True all, False none, or the names that replace stock's)
+    files = ([(f"fw/motion/{dev}_motion.c", {f.name: f.addr for f in sd.FNS[dev] if keep(f.name)})] if motion else []) + list(more)
     for f, nm in files:
         src = os.path.join(ROOT, f); d = os.path.join(t, os.path.dirname(f)); os.makedirs(d, exist_ok=True)
         for h in os.listdir(os.path.dirname(src)):
@@ -443,7 +444,8 @@ def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
     if extra:
         o = cbuild.compile_gcc(list(extra), defines=["MOTION_IMAGE=1", "SRC_TREE=1"]); objs += o
         for k in o: ram += [x for x in cbuild.sections(k) if x.startswith(".text.")]
-    return dict(objs=objs, names=names, sections=dict(flash=flash, ram=ram))
+    unused = [f.name for f in sd.FNS[dev] if motion is not True and motion and not keep(f.name)]      # (in the object, not replacing stock's: renamed)
+    return dict(objs=objs, names=names, sections=dict(flash=flash, ram=ram), unused=unused)
 
 
 def apply_mods(s, asm, mods):
@@ -497,7 +499,7 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
         raise SystemExit("no ARM toolchain for the source build: Zephyr SDK 0.17.1's arm-zephyr-eabi in hyperdrako/.tools/ (work/toolchain_setup.sh), or HYPERDRAKO_GCC = its gcc")
     run(SDK + "as", "-mthumb", "-o", f"{t}/a.o", f"{t}/a.s")
     if c:
-        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items() if a not in c["names"].values()] + [f"--redefine-sym={n}=unused_{n}" for n in skip]
+        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items() if a not in c["names"].values()] + [f"--redefine-sym={n}=unused_{n}" for n in set(skip) | set(c.get("unused", ()))]
         for k, o in enumerate(c["objs"]):
             run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
     for k, (o, sy) in enumerate((mods or {}).get("objs", ())):

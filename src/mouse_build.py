@@ -4,10 +4,12 @@ scripts, debounce, queue depth, options) are composed into the units first.   bu
 import argparse, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
 import re
+MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
+                 "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True):   # motion=False: stock's motion / radio code (fw/motion not linked)
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
