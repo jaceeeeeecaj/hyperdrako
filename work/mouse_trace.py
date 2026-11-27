@@ -149,6 +149,8 @@ def main(argv=None):
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="receiver", help="receiver (default: the hot path is the radio one), wired, auto")
     ap.add_argument("--captures", type=int, default=5, help="captures to take (each one ring, a few ms of reads); default 5")
     ap.add_argument("--json", help="write the raw events and the analysis here")
+    ap.add_argument("--wired-readback", action="store_true", help="capture over the radio, then read the ring over the mouse's cable (plug it in when asked): "
+                                                                   "seconds instead of minutes, no damaged pages. One capture")
     ap.add_argument("--from-json", metavar="FILE", help="analyse a saved run again (no device)")
     ap.add_argument("--mhz", type=float, help="the timer's frequency instead of the measured one (with --from-json: instead of the saved one)")
     a = ap.parse_args(argv)
@@ -167,6 +169,8 @@ def main(argv=None):
             caps.append(keep)
         report(caps, mhz)
         return 0
+    if a.wired_readback:
+        return wired_run(a)
     link, target = link_for(a.via)
     s0 = status(link, target, 1)                            # (arm once: starts the timer)
     time.sleep(2.0)
@@ -194,6 +198,38 @@ def main(argv=None):
     if a.json:
         json.dump({"mhz": mhz, "captures": allev}, open(a.json, "w"))
         print("wrote", a.json)
+    return 0
+
+
+def wired_run(a):
+    """Arm and capture over the receiver (the radio hot path), then read the frozen ring over the cable: the mouse keeps its RAM when the cable goes in."""
+    link, target = link_for("receiver")
+    status(link, target, 1)
+    t_end = time.monotonic() + 3
+    while True:
+        s = status(link, target)
+        if s["state"] == 2 or time.monotonic() > t_end:
+            break
+        time.sleep(0.05)
+    status(link, target, 3)
+    print(f"captured {s['head']} events over the radio. Plug the mouse's USB cable in now ...", flush=True)
+    import ko1_cfg as kc
+    t_end = time.monotonic() + 60
+    while not kc.find_nodes(kc.PID_WIRED):
+        if time.monotonic() > t_end:
+            raise SystemExit("mouse_trace: no cable within 60 s")
+        time.sleep(0.3)
+    time.sleep(1.0)
+    wl, wt = link_for("wired")
+    s = status(wl, wt)
+    if s["head"] == 0:
+        raise SystemExit("mouse_trace: the ring is empty on the cable side (did the mouse restart when the cable went in?)")
+    ev = read_ring(wl, wt, s["head"])
+    mhz = a.mhz or 31.91
+    print(f"{len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms (timer taken as {mhz} MHz; give --mhz to change)")
+    report([ev], mhz)
+    if a.json:
+        json.dump({"mhz": mhz, "captures": [ev]}, open(a.json, "w")); print("wrote", a.json)
     return 0
 
 
