@@ -65,10 +65,38 @@ def status(link, target, op=0):
 
 
 def read_ring(link, target, head):
-    raw = b""
-    for p in range((8 * head + PAGE - 1) // PAGE):
-        raw += cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
-    return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5]) for k in range(head)]
+    """The ring's events. A page can arrive damaged over the radio (14 bytes, no checksum): an event with an unknown id or a time outside the capture's
+    order marks its pages, which are read again until two reads agree (at most 6 times); what stays bad is dropped and counted."""
+    npg = (8 * head + PAGE - 1) // PAGE
+    page = lambda p: cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
+    pages = [page(p) for p in range(npg)]
+    evs = lambda: [(struct.unpack_from("<I", b"".join(pages), 8 * k)[0], b"".join(pages)[8 * k + 4], b"".join(pages)[8 * k + 5]) for k in range(head)]
+    def bad_events(ev):
+        t0, bad = ev[0][0] if ev else 0, set()
+        prev = 0
+        for k, (t, i, _) in enumerate(ev):
+            d = (t - t0) & 0xFFFFFFFF
+            if i not in NAMES or d < prev or d > 32_000_000:        # (a capture lasts milliseconds; 1 s at 32 MHz is far beyond it)
+                bad.add(k)
+            else:
+                prev = d
+        return bad
+    fixed = 0
+    for _ in range(4):
+        bad = bad_events(evs())
+        if not bad:
+            break
+        for p in sorted({(8 * k + o) // PAGE for k in bad for o in (0, 7)}):
+            seen = [pages[p]]
+            for _ in range(6):
+                b = page(p)
+                if b in seen:
+                    pages[p] = b; fixed += 1; break
+                seen.append(b)
+    ev = evs(); bad = bad_events(ev)
+    if fixed or bad:
+        print(f"  readback: {fixed} damaged page(s) read again, {len(bad)} event(s) still bad and dropped")
+    return [e for k, e in enumerate(ev) if k not in bad]
 
 
 def q(xs):
