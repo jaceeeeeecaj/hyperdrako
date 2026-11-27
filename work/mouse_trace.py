@@ -156,7 +156,16 @@ def main(argv=None):
         d = json.load(open(a.from_json)); mhz = a.mhz or d["mhz"]
         if not 20 < mhz < 40 and not a.mhz:
             print(f"the saved timer frequency {mhz:.3f} MHz is not plausible (TIMER022 runs at 32 MHz): using 31.91; give --mhz to choose"); mhz = 31.91
-        report([[tuple(e) for e in ev] for ev in d["captures"]], mhz)
+        caps = []
+        for ev in d["captures"]:                           # (a saved run cannot be read again: its impossible events are dropped)
+            ev = [tuple(e) for e in ev]; keep, prev = [], 0
+            for t, i, x in ev:
+                dd = (t - ev[0][0]) & 0xFFFFFFFF
+                if i in NAMES and prev <= dd <= 32_000_000:
+                    keep.append((t, i, x)); prev = dd
+            if len(keep) < len(ev): print(f"  {len(ev) - len(keep)} impossible event(s) dropped (damaged in the readback)")
+            caps.append(keep)
+        report(caps, mhz)
         return 0
     link, target = link_for(a.via)
     s0 = status(link, target, 1)                            # (arm once: starts the timer)
