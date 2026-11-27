@@ -435,7 +435,9 @@ def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
         for h in os.listdir(os.path.dirname(src)):
             if h.endswith(".h"):
                 x = open(os.path.join(os.path.dirname(src), h)).read(); open(os.path.join(d, h), "w").write(edit(os.path.join(os.path.dirname(f), h), x) if edit else x)
-        os.makedirs(os.path.join(t, "fw", "motion"), exist_ok=True); import shutil; shutil.copy(os.path.join(ROOT, "fw", "motion", "m33.h"), os.path.join(t, "fw", "motion", "m33.h"))
+        os.makedirs(os.path.join(t, "fw", "motion"), exist_ok=True); import shutil
+        for h in os.listdir(os.path.join(ROOT, "fw", "motion")):          # (m33.h, trace.h: included from other folders too)
+            if h.endswith(".h"): shutil.copy(os.path.join(ROOT, "fw", "motion", h), os.path.join(t, "fw", "motion", h))
         text = open(src).read(); text = edit(f, text) if edit else text; p = os.path.join(t, f); open(p, "w").write(ram_text(dev, text))
         o = cbuild.compile_gcc([p], defines=["MOTION_IMAGE=1", "SRC_TREE=1", *defines], incs=[d]); names.update(nm); objs += o
         for x in cbuild.sections(o[0]):

@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""mouse_trace.py -- the mouse's hot-path timestamp trace (plan/27; a source build with --trace: fw/motion/trace.h, fw/mouse/trace.c), read live.
+
+    python3 work/mouse_trace.py [--via auto|receiver|wired] [--captures N] [--json FILE]
+
+Arms the trace (GET 0x96 length 11, 'T'), waits until its ring is full (1024 events, a few ms of reads), reads it back page by page and prints the
+hot path's timing: per read, timer -> burst start -> SPI end -> decode -> motion callback (in / out) -> the motion queue; per motion entry, its wait in
+the queue until the slot takes it; the slot and read periods and the read's phase in the slot. The timer's frequency is measured against the host's
+clock (two status reads seconds apart), so no clock setting is assumed. Move the mouse while it captures.
+"""
+import argparse
+import json
+import os
+import statistics
+import struct
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio"}
+REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
+
+
+def link_for(via):
+    import ko1_cfg as kc
+    if via == "auto":
+        via = "wired" if kc.find_nodes(kc.PID_WIRED) else "receiver"
+    dev, pid = kc.open_device(via)
+    return kc.Link(dev, 0.02), 0 if pid == kc.PID_WIRED else 2
+
+
+def cmd(link, target, op, a=0, b=0):
+    import ko1_cfg as kc
+    n = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, op, a, b), rounds=4, poll=30)
+    if n[3] != REP or n[6] != MARK or n[7] != op:
+        raise SystemExit("the mouse does not answer the trace command: not a source build with --trace (or asleep)")
+    return bytes(n)
+
+
+def status(link, target, op=0):
+    n = cmd(link, target, op)
+    return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], cap=n[15] * 64, version=n[16], host=time.monotonic())
+
+
+def read_ring(link, target, head):
+    raw = b""
+    for p in range((8 * head + PAGE - 1) // PAGE):
+        raw += cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
+    return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5]) for k in range(head)]
+
+
+def q(xs):
+    xs = sorted(xs)
+    if not xs:
+        return "-"
+    pick = lambda f: xs[min(len(xs) - 1, int(f * len(xs)))]
+    return f"n {len(xs):4d}  min {xs[0]:7.2f}  med {pick(.5):7.2f}  p90 {pick(.9):7.2f}  p99 {pick(.99):7.2f}  max {xs[-1]:7.2f} us"
+
+
+def analyse(ev, mhz):
+    us = lambda d: (d & 0xFFFFFFFF) / mhz
+    out, stages = {}, {k: [] for k in ("read->burst", "burst->spi_end", "spi_end->decode", "decode->mcb_in", "mcb_in->mcb_out", "read->q_put (motion)", "q_put->q_get (motion queue wait)",
+                                       "read period", "slot period", "read phase in slot (from slot start)")}
+    reads = [k for k, e in enumerate(ev) if e[1] == 1]
+    for a, b in zip(reads, reads[1:] + [len(ev)]):
+        seg = ev[a:b]; t0 = seg[0][0]; first = {}
+        for t, i, arg in seg[1:]:
+            if i == 7 and (arg & 0xF) != MOTION_Q:
+                continue
+            first.setdefault(i, t)
+        for x, y, name in ((None, 2, "read->burst"), (2, 3, "burst->spi_end"), (3, 4, "spi_end->decode"), (4, 5, "decode->mcb_in"), (5, 6, "mcb_in->mcb_out"), (None, 7, "read->q_put (motion)")):
+            if y in first and (x is None or x in first):
+                stages[name].append(us(first[y] - (t0 if x is None else first[x])))
+    rt = [ev[k][0] for k in reads]
+    stages["read period"] = [us(b - a) for a, b in zip(rt, rt[1:])]
+    st = [t for t, i, _ in ev if i == 9]
+    stages["slot period"] = [us(b - a) for a, b in zip(st, st[1:])]
+    import bisect
+    for t in rt:
+        j = bisect.bisect_right(st, t) - 1
+        if 0 <= j:
+            stages["read phase in slot (from slot start)"].append(us(t - st[j]))
+    puts = [t for t, i, arg in ev if i == 7 and arg == (0x10 | MOTION_Q)]
+    gets = [t for t, i, arg in ev if i == 8 and arg == (0x10 | MOTION_Q)]
+    gi = 0                                                 # (FIFO: each motion entry put is taken by the first take after it not yet matched)
+    for t in puts:
+        while gi < len(gets) and gets[gi] < t:
+            gi += 1
+        if gi < len(gets):
+            stages["q_put->q_get (motion queue wait)"].append(us(gets[gi] - t)); gi += 1
+    out["stages"] = stages
+    out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
+    out["refused motion puts"] = sum(1 for e in ev if e[1] == 7 and e[2] == MOTION_Q)
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="mouse_trace.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="receiver", help="receiver (default: the hot path is the radio one), wired, auto")
+    ap.add_argument("--captures", type=int, default=5, help="captures to take (each one ring, a few ms of reads); default 5")
+    ap.add_argument("--json", help="write the raw events and the analysis here")
+    a = ap.parse_args(argv)
+    link, target = link_for(a.via)
+    s0 = status(link, target, 1)                            # (arm once: starts the timer)
+    time.sleep(2.0)
+    s1 = status(link, target, 3)
+    mhz = ((s1["now"] - s0["now"]) & 0xFFFFFFFF) / (s1["host"] - s0["host"]) / 1e6
+    print(f"trace v{s1['version']}, ring {s1['cap']} events; timer {mhz:.3f} MHz (measured over {s1['host'] - s0['host']:.2f} s)")
+    allev, res = [], None
+    for c in range(a.captures):
+        status(link, target, 1)
+        t_end = time.monotonic() + 3
+        while True:
+            s = status(link, target)
+            if s["state"] == 2 or time.monotonic() > t_end:
+                break
+            time.sleep(0.05)
+        status(link, target, 3)
+        ev = read_ring(link, target, s["head"])
+        allev.append(ev)
+        print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty (is the mouse moving and on the radio?)")
+    merged = {}
+    for ev in allev:
+        r = analyse(ev, mhz)
+        for k, v in r["stages"].items():
+            merged.setdefault(k, []).extend(v)
+        res = r
+    for k, v in merged.items():
+        print(f"  {k:38s} {q(v)}")
+    if res:
+        print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
+    if a.json:
+        json.dump({"mhz": mhz, "captures": allev, "stages": merged}, open(a.json, "w"))
+        print("wrote", a.json)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

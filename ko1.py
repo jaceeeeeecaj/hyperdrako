@@ -771,7 +771,7 @@ SOURCE_MOTION = ("spi_end_isr", "paw_decode", "spi_burst", "paw_tick", "read_isr
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
-def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="b", motion=True, variant=0):
+def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="b", motion=True, variant=0, trace=False):
     """The image linked from source (plan/26: src/mouse_build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
     whole image; the dongle: the radio core (the application core still comes from the patch pipeline). Checked, unless skip_tests, by emulation against
     the patch pipeline's build of the same selection (work/native_check.py, work/own_check.py; the dongle against `ref`, the patched radio core with the
@@ -788,15 +788,15 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         import selections
         on, opts = selections.SELECTIONS[selection]
         mv = motion if motion in (True, False) else {n for g in motion for n in sb.MOTION_GROUPS.get(g, (g,))}
-        mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m, motion=mv, motion_defines=[f"MCB_VARIANT={variant}"] if variant else [])
-        info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {})))
+        mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m, motion=mv, motion_defines=[f"MCB_VARIANT={variant}"] if variant else [], trace=trace)
+        info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {}), **({"trace": True} if trace else {})))
     else:
         import dongle as sdg
         mk = lambda m=None: sdg.moved(sdg.YOURS, channels=channels, clock=mhz, manifest=m)
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
-    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
     print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}  (before the manifest: sha256 {info['pre_sha256'][:16]})")
     if skip_tests:
@@ -1083,7 +1083,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="b", motion=True, motion_variant=0):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="b", motion=True, motion_variant=0, trace=False):
     ask = ask or input
     import time
     import ko1_flash
@@ -1109,7 +1109,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         outs, rc = list(stocks), 0
     elif source and mouse:
         opts = {"clock": clock, "irq_level": irq_level, "from_source": True}
-        outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests, selection=source_selection, motion=motion, variant=motion_variant)], 0
+        outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests, selection=source_selection, motion=motion, variant=motion_variant, trace=trace)], 0
     elif mouse and selection:
         rc, o = build_mouse_selection(selection["plan"], stocks[0], skip_tests)
         outs = [o]
@@ -1428,6 +1428,8 @@ def cmd_install(argv):
                     help="with --from-source, mouse: keep stock's own motion / radio code (radio interrupt, slot timer, frame build, queue) instead of fw/motion's C; the rest as source")
     ap.add_argument("--motion-c", metavar="GROUPS", default=None,
                     help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions, or all (default: all but motion_cb, which breaks wireless on the mouse: plan/26; --stock-motion = none)")
+    ap.add_argument("--trace", action="store_true",
+                    help="with --from-source, mouse: the hot-path timestamp trace (plan/27): TIMER022, a RAM ring above stock's RAM; read it with work/mouse_trace.py")
     ap.add_argument("--motion-variant", type=int, choices=(0, 1, 2, 3), default=0,
                     help="with --from-source, mouse: a bisect variant of our motion_cb: 1 stock's stack frame (0x48 bytes, the message at sp + 4), 2 stock's veneers to radio_send / radio_state, 3 both")
     ap.add_argument("--source-selection", choices=("a", "b"), default="b",
@@ -1507,7 +1509,7 @@ def cmd_install(argv):
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, trace=a.trace, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

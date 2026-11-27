@@ -3,6 +3,16 @@
    address in its comment; tests/test_motion_c.py runs both on random states (RAM, register accesses in order, stock calls, basepri).
    Not wired into any image. */
 #include "m33.h"
+#include "trace.h"
+#ifdef MOD_TRACE                                           /* (plan/27: functions with several returns are traced around their body, as trace_wrap.c traces stock's) */
+#define TRB(ret, n) static inline __attribute__((always_inline)) ret n##_b
+int q_put(u32 i, const u8 *d, u32 n);
+int q_get(u32 i, u8 *d, u32 n);
+int frame_build(u8 *out);
+int spi_burst(u32 reg, u32 n);
+#else
+#define TRB(ret, n) __attribute__((used)) ret n
+#endif
 
 /* off the hot path: stock's memcpy (in flash), as stock */
 #define copy_cold(d, s, n) EXT(0x0E084CA4, void (*)(volatile void *, const volatile void *, u32))((d), (s), (n))
@@ -22,7 +32,7 @@ INL void q_adv(volatile u8 *q, u32 from, u32 other, u32 set, u32 clr)
 }
 
 /* 0x23003458 */
-__attribute__((used)) int q_put(u32 i, const u8 *d, u32 n)
+TRB(int, q_put)(u32 i, const u8 *d, u32 n)
 {
     volatile u8 *q = Q(i);
     if (q[0] || !d || !n)
@@ -36,7 +46,7 @@ __attribute__((used)) int q_put(u32 i, const u8 *d, u32 n)
 }
 
 /* 0x230034CC (runs in the slot interrupt, no lock) */
-__attribute__((used)) int q_get(u32 i, u8 *d, u32 n)
+TRB(int, q_get)(u32 i, u8 *d, u32 n)
 {
     volatile u8 *q = Q(i);
     if (q[1])
@@ -76,6 +86,7 @@ __attribute__((used)) u32 q_count(u32 i)
 /* ---- 0x0E06BA8C: SPI end (vector 421) */
 __attribute__((used)) void spi_end_isr(void)
 {
+    TR(TR_SPIEND, 0);
     u32 spim = R32(0x23003B4C);
     if (R32(spim + 0x108)) {
         R32(spim + 0x108) = 0;
@@ -101,6 +112,8 @@ extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
 {
+    if (b && n)
+        TR(TR_DECODE, b[0]);
     if (!R8(0x2300BD2D) || !b || !n)
         return;
     a_set(0x2300A8F8, 0);
@@ -179,7 +192,13 @@ __attribute__((used)) u32 radio_send(u32 type, const u8 *m)
 static __attribute__((noinline)) void f_and(u32 a, u32 v) { a_and(a, v); }
 static inline u32 transport(void) { return EXT(0x0E06E448, u32 (*)(void))(); }
 
+#ifdef MOD_TRACE
+static void motion_cb_b(const volatile u8 *s);
+__attribute__((used)) void motion_cb(const volatile u8 *s) { TR(TR_MCB_IN, s[0]); motion_cb_b(s); TR(TR_MCB_OUT, 0); }
+static void motion_cb_b(const volatile u8 *s)
+#else
 __attribute__((used)) void motion_cb(const volatile u8 *s)
+#endif
 {
     if (s[0]) {
         X = (u16)(X + *(const volatile u16 *)(s + 2));
@@ -265,7 +284,7 @@ out:
 }
 
 /* ---- 0x23002BC4: build the next radio frame at out (length, -, header, buttons, dx, dy); 0 = nothing to send */
-__attribute__((used)) int frame_build(u8 *out)
+TRB(int, frame_build)(u8 *out)
 {
     u8 b;
     s16 d[2];
@@ -329,6 +348,7 @@ __attribute__((used)) int frame_build(u8 *out)
 /* ---- 0x23003230: the slot timer's interrupt (vector 40's body) */
 __attribute__((used)) void slot_timer(void)
 {
+    TR(TR_SLOT, 0);
     volatile u32 *t = (volatile u32 *)0x53028000;
     volatile u8 *g = (volatile u8 *)0x2300B1FE;            /* the radio state bytes: +0, +1, +2, +4 (B202), +0x12 (B210) */
     BASE(t);
@@ -877,6 +897,7 @@ static void ack_linked(void)
 
 __attribute__((used)) void radio_irq(void)
 {
+    TR(TR_RADIO, 0);
     volatile u8 *g = (volatile u8 *)0x2300B20E;
     volatile u32 *r = (volatile u32 *)0x5302C000;
     BASE(r);
@@ -919,7 +940,7 @@ __attribute__((used)) void radio_irq(void)
 
 /* ---- the read chain: 0x0E06C0A8 (vector 418), 0x0E07CC84 (the driver's tick op), 0x0E06BF3C (burst start). The dispatcher 0x0E0709B4 is part of the
    interrupt here; with no driver up its own fallback (stock) runs. */
-__attribute__((used)) int spi_burst(u32 reg, u32 n)
+TRB(int, spi_burst)(u32 reg, u32 n)
 {
     if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC))
         return 0;
@@ -987,6 +1008,7 @@ __attribute__((used)) void paw_tick(void)
 
 __attribute__((used)) void read_isr(void)
 {
+    TR(TR_READ, 0);
     if (R32(0x5F9A2140) == 1) {
         R32(0x5F9A2140) = 0;
         u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
@@ -1021,3 +1043,10 @@ __attribute__((used)) void read_isr(void)
     EXT(0x0E073844, void (*)(void))();
     EXT(0x0E073384, void (*)(void))();
 }
+
+#ifdef MOD_TRACE                                           /* the traced entries of the functions above (plan/27) */
+__attribute__((used)) int q_put(u32 i, const u8 *d, u32 n) { int r = q_put_b(i, d, n); TR(TR_QPUT, i | (r ? 0x10 : 0)); return r; }
+__attribute__((used)) int q_get(u32 i, u8 *d, u32 n) { int r = q_get_b(i, d, n); TR(TR_QGET, i | (r ? 0x10 : 0)); return r; }
+__attribute__((used)) int frame_build(u8 *out) { int r = frame_build_b(out); TR(TR_FRAME, r); return r; }
+__attribute__((used)) int spi_burst(u32 reg, u32 n) { int r = spi_burst_b(reg, n); if (r) TR(TR_BURST, n); return r; }
+#endif

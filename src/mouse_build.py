@@ -6,10 +6,12 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import re
 MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
                  "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
+TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
+          "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=()):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
@@ -25,13 +27,20 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if manifest:                                           # (info dict: the build manifest, readable through GET 0x96 'M')
         import manifest as mf_
         manifest_c, _ = mf_.c_file(manifest, 14); mods["defines"] = mods["defines"] + ["MOD_MANIFEST=1"]
+    more = own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []); tdefs = []
+    if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)
+        ours = set(n for g in relink.sd.FNS["mouse"] for n in [g.name]) if motion is True else set(motion or ())
+        stock = [n for n in TRACED if n not in ours]
+        if "crashlog" in on: raise SystemExit("trace: TIMER022 is crashlog's (its hang catcher): not with crashlog")
+        tdefs = ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]; more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {})]
+        mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
         used = set()
         def val(m):
             k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines), more=own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []), edit=edit, extra=[manifest_c] if manifest else (), motion=motion) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion) if c else None
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M

@@ -1,0 +1,38 @@
+/* trace.c -- the trace's ring and its command (plan/27; the points: fw/motion/trace.h, fw/motion/trace_wrap.c). GET 0x96 request length 11, [7] 'T':
+   [8] op: 0 status, 1 arm (TIMER022 free running, the ring cleared, recording), 2 page ([9..10] page, 14 bytes of the ring), 3 stop.
+   Reply length 16: [6] 'T', [7] op, then for status / arm / stop: [8] state (0 off, 1 recording, 2 full), [9..10] head, [11..14] TIMER022 now, [15] TR_N / 64, [16] version 1. */
+#include "../motion/trace.h"
+
+static u32 now(void) { R32(TR_TIMER + 0x40) = 1; return R32(TR_TIMER + 0x540); }
+
+void tr_cmd(volatile u8 *p)
+{
+    u32 op = p[8];
+    if (op == 1) {
+        tr_state = 0;
+        R32(TR_TIMER + 0x004) = 1;                         /* stop, clear; timer mode, 32 bit, no prescaler, no shortcuts */
+        R32(TR_TIMER + 0x00C) = 1;
+        R32(TR_TIMER + 0x504) = 0;
+        R32(TR_TIMER + 0x508) = 3;
+        R32(TR_TIMER + 0x510) = 0;
+        R32(TR_TIMER + 0x200) = 0;
+        R32(TR_TIMER + 0x304 + 4) = 0xFFFFFFFF;            /* INTENCLR: no interrupts */
+        R32(TR_TIMER + 0x000) = 1;
+        tr_head = 0;
+        tr_state = TR_ON;
+    } else if (op == 3) {
+        tr_state = 0;
+    } else if (op == 2) {
+        u32 page = p[9] | (u32)p[10] << 8, off = 14 * page;
+        for (u32 k = 0; k < 14; k++) {
+            u32 o = off + k;
+            p[8 + k] = o < 8 * TR_N ? (u8)(tr_ring[o / 4] >> 8 * (o % 4)) : 0;
+        }
+        p[6] = 0x54; p[7] = 2;
+        return;
+    }
+    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : 0;
+    if (!st) h = 0;
+    p[6] = 0x54; p[7] = (u8)op; p[8] = (u8)st; p[9] = (u8)h; p[10] = (u8)(h >> 8);
+    p[11] = (u8)t; p[12] = (u8)(t >> 8); p[13] = (u8)(t >> 16); p[14] = (u8)(t >> 24); p[15] = TR_N / 64; p[16] = 1;
+}

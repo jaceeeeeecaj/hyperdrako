@@ -286,6 +286,13 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+#ifdef MOD_TRACE                                           /* the hot-path trace (plan/27, fw/mouse/trace.c): request length 11, [7] 'T' */
+        if (PKT[3] == 11 && PKT[7] == 0x54) {
+            extern void tr_cmd(volatile u8 *p);
+            tr_cmd(PKT);
+            return reply(16);
+        }
+#endif
 #ifdef MOD_CRASHLOG
         if (PKT[3] == 12) {
             crash_read();
