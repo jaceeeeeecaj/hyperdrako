@@ -3,7 +3,7 @@ import os, struct, sys
 import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, d) for d in ("src", "out", "work")] + [ROOT]
-BASE, ON = 0x23024000, 0x54520001
+BASE, ON = 0x2302A000, 0x54520001
 
 
 @pytest.mark.parametrize("motion", ["ours", "stock"])

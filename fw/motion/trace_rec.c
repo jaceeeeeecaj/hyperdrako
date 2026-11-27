@@ -1,0 +1,19 @@
+/* trace_rec.c -- the trace's one recording function (plan/27, fw/motion/trace.h): in the RAM code with the radio functions. */
+#include "trace.h"
+#ifdef MOD_TRACE
+__attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
+{
+    u32 pm;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+    R32(TR_TIMER + 0x40) = 1;                              /* TASKS_CAPTURE[0] */
+    u32 t = R32(TR_TIMER + 0x540), h = tr_head;
+    if (tr_state == TR_ON && h < TR_N) {
+        tr_ring[2 * h] = t;
+        tr_ring[2 * h + 1] = id | arg << 8;
+        tr_head = h + 1;
+        if (h + 1 == TR_N)
+            tr_state = TR_FULL;
+    }
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+}
+#endif

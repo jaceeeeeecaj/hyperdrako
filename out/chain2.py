@@ -176,9 +176,10 @@ class Cpu(chain.Dev):
         self.R, self.stray = (lambda v: v), []
         if getattr(image, "ramdelta", 0):                   # the image's RAM is elsewhere: what still goes to the old place is a missed address
             from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-            lo, hi = image.s.rhi, 0x23024000 if dev == "mouse" else 0x23020000; D = image.ramdelta
+            lo, hi = image.s.rhi, 0x23024000 if dev == "mouse" else 0x23020000; D = image.ramdelta     # (stock's RAM behind its RAM code: the harness's addresses, moved)
             self.uc.mem_map(0x23000000 + (D & ~0xFFF), 0x41000); raw = self.uc
-            raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _: self.timed and self.stray.append((hex(self.reg("pc")), hex(a))), begin=lo, end=hi - 1)
+            lo_cpu = max(lo, getattr(image, "ramcode_end", lo))                                            # (the CPU's: the RAM code can reach past stock's block)
+            raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _: self.timed and self.stray.append((hex(self.reg("pc")), hex(a))), begin=lo_cpu, end=hi - 1)
             self.uc = MovedRam(raw, lo, hi, D); self.R = lambda v: v + D if lo <= v < hi else v
         self.unicorn_fix()
         self.t, self.timed, self.jobs, self.runq, self.pend, self.limit = 0.0, False, [], [], {}, 0.0
@@ -388,7 +389,9 @@ class Sim2:
                 lo, hi, D = b.uc._r; b.uc._uc.mem_write(0x23000000, bytes(ram)); b.uc._uc.mem_write(lo + D, bytes(ram[lo - 0x23000000:hi - 0x23000000]))
             else: b.uc.mem_write(0x23000000, bytes(ram))
             for p in (TMR, RAD, RDT, SOFT, SPI, DPPI): b.uc.mem_write(p, bytes(a.uc.mem_read(p, 0x1000)))
-            if hasattr(b.image, "A"): b.uc.mem_write(b.ram, b.image.get(b.ram, b.image.s.rhi - b.image.s.rlo))
+            if hasattr(b.image, "A"):                       # (the image's RAM code: to where it ends, which can be past stock's block)
+                n_ = max(b.image.s.rhi, getattr(b.image, "ramcode_end", 0)) - b.image.s.rlo
+                (b.uc._uc if isinstance(b.uc, MovedRam) else b.uc).mem_write(b.ram, b.image.get(b.ram, n_))
             b.unicorn_fix()
         del base
         m.w(0x2300B39A, bytes([code])); m.call(0x230023D0); d.call(0x23001700, code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions

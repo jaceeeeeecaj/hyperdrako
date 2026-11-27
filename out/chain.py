@@ -26,7 +26,8 @@ class Dev(sd.Machine):
         super().__init__(dev, b"")
         self.sim, self.t0, self.kind = sim, 0.0, dev
         if image is not None:
-            self.uc.mem_write(image.base, bytes(image.buf)); self.uc.mem_write(self.ram, image.get(self.ram, self.n))
+            n = max(self.n, getattr(image, "ramcode_end", 0) - self.ram)      # (a relinked image's RAM code can be longer than stock's block)
+            self.uc.mem_write(image.base, bytes(image.buf)); self.uc.mem_write(self.ram, image.get(self.ram, n))
             self.snap = self.uc.mem_read(0x23000000, 0x40000)
         self.stubs, self.calls, self.msgs, self.heap = {}, collections.Counter(), collections.deque(), 0
         self.done, self.entry = False, 0

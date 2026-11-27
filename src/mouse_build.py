@@ -6,12 +6,15 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import re
 MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
                  "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
+HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode")   # plan/27 step 4: the whole hot path in the RAM code (RAM behind it moves)
+HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart")   # the modules' functions on it (the read tick, the direct path, the buttons)
+HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it: motion_cb (ours breaks wireless, plan/26)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
           "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=()):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     mods = modules.build(on, opts); b = bytearray(b)
@@ -32,7 +35,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         ours = set(n for g in relink.sd.FNS["mouse"] for n in [g.name]) if motion is True else set(motion or ())
         stock = [n for n in TRACED if n not in ours]
         if "crashlog" in on: raise SystemExit("trace: TIMER022 is crashlog's (its hang catcher): not with crashlog")
-        tdefs = ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]; more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {})]
+        tdefs = ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]; more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
@@ -40,7 +43,11 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         def val(m):
             k = (m[1], int(m[2])); used.add(k); return f"0x{sv[k]:02X}" if k in sv else m[3]
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion) if c else None
+    if to_ram:                                             # (the whole hot path: the modules' functions and stock's units on it as well)
+        mods["ram_units"] = list(HOT_UNITS) if set(to_ram) >= set(HOT_RAM) else []
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion, to_ram=tuple(to_ram)) if c else None
+    if C and to_ram and set(to_ram) >= set(HOT_RAM):
+        C["sections"]["ram"] += [f".text.mod.{n}" for n in HOT_MOD]
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
     M.mods = mods
     return M

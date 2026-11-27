@@ -3,14 +3,14 @@ armed or not, everything else is as the untraced build: RAM (but the ring), call
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
 import mouse_build as sb, native_check as nc, selections, stockdiff as sd
-BASE, ON, T022 = 0x23024000, 0x54520001, 0x5302A000
+BASE, ON, T022 = 0x2302A000, 0x54520001, 0x5302A000
 WANT = {"read_isr": {1}, "spi_end_isr": {3}, "paw_decode": {4}, "motion_cb": {5, 6}, "q_put": {7}, "q_get": {8}, "slot_timer": {9}, "frame_build": {10}, "radio_irq": {11}, "spi_burst": {2}}
 
 
-def check(trials=60, quiet=True, motion=None):
+def check(trials=60, quiet=True, motion=None, to_ram=()):
     on, opts = selections.SELECTIONS["a"]
     mv = {n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"} if motion is None else motion
-    U, T = sb.moved(on, opts, irq_level=4, clock=128, motion=mv), sb.moved(on, opts, irq_level=4, clock=128, motion=mv, trace=True)
+    U, T = sb.moved(on, opts, irq_level=4, clock=128, motion=mv), sb.moved(on, opts, irq_level=4, clock=128, motion=mv, trace=True, to_ram=to_ram)
     K = dict(nc.KERN); [K.pop(a, None) for a in sb.TRACED.values()]; old = nc.KERN; nc.KERN = K
     try: A, B = nc.M(U, U.A), nc.M(T, T.A)
     finally: nc.KERN = old

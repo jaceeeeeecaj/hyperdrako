@@ -370,7 +370,8 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
     # an address in the middle of nothing (a target that is not at an emitted boundary)
     miss = {t for t in targets if t not in allc}
     out.append("\t.global d_vectors"); section(".vectors", vec, "a", 4, set())
-    for lo, hi in us: section(f".text.{'ram' if lo >= 0x20000000 else 'ext' if lo >= s.xlo else 'fl'}.{lo:08x}", body[lo], "ax", 2, allc)
+    ru_ = set((mods or {}).get("ram_units", ()))           # (stock flash units placed in the RAM code: plan/27, the hot path from RAM)
+    for lo, hi in us: section(f".text.{'ram' if lo >= 0x20000000 or lo in ru_ else 'ext' if lo >= s.xlo else 'fl'}.{lo:08x}", body[lo], "ax", 2, allc)
     for name in dbody:
         out.append(f'\t.global d_{name}'); out.append(f'\t.section .{name},"a",%progbits\n\t.balign 4\nd_{name}:')
         for a, t, _ in dbody[name]:
@@ -380,8 +381,8 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
         import random
         us = list(us); fu = [u for u in us if u[0] < s.xlo]; xu = [u for u in us if s.xlo <= u[0] < 0x20000000]; ru = [u for u in us if u[0] >= 0x20000000 and u[0] != s.rlo]; first = [u for u in us if u[0] == s.rlo]
         r = random.Random(order); r.shuffle(fu); r.shuffle(ru); r.shuffle(xu); ru.sort(key=lambda u: u[0] % 4); us = fu + first + ru + xu      # (RAM code: the 4-aligned first, so nothing grows)
-    ex = [u for u in us if s.xlo <= u[0] < 0x20000000]
-    fl = [u for u in us if u[0] < s.xlo]; rm = [u for u in us if u[0] >= 0x20000000]
+    ex = [u for u in us if s.xlo <= u[0] < 0x20000000 and u[0] not in ru_]
+    fl = [u for u in us if u[0] < s.xlo and u[0] not in ru_]; rm = [u for u in us if u[0] >= 0x20000000] + [u for u in us if u[0] in ru_]
     if objs: objs = dict(objs, flash=[*objs["flash"], ".rodata .rodata.*"])
     k1, k2 = ("", "") if objs else ("KEEP(", ")")          # (with C: what nothing refers to any more goes)
     odd2 = {lo for lo, hi in us if lo % 4 and any(s.kind.get(a) in ("p", "a", "t") or a in s.adrs or a in s.lits for a in range(lo, hi, 2))}      # (pools in a unit that begins between words: it must stay between words)
@@ -423,7 +424,7 @@ def ram_text(dev, text):
     return "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
 
 
-def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
+def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True, to_ram=()):
     """Our C: the motion path (fw/motion) and `more` = [(file, {C name: stock address})]: {"objs": [...], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}.
     edit(file, text) may change a source's text (a build's values)."""
     import cbuild, tempfile
@@ -442,7 +443,7 @@ def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True):
         o = cbuild.compile_gcc([p], defines=["MOTION_IMAGE=1", "SRC_TREE=1", *defines], incs=[d]); names.update(nm); objs += o
         for x in cbuild.sections(o[0]):
             if x.startswith(".text."):
-                n = x[6:]; (flash if n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or nm.get(n, 0x23000000 if "motion/" in f else 0) < 0x20000000 else ram).append(x)
+                n = x[6:]; (ram if n in to_ram else flash if n.startswith(("f_and", "far_")) or n in mp.TO_FLASH[dev] or nm.get(n, 0x23000000 if "motion/" in f else 0) < 0x20000000 else ram).append(x)   # (to_ram: flash functions of stock's moved into the RAM code, plan/27)
     if extra:
         o = cbuild.compile_gcc(list(extra), defines=["MOTION_IMAGE=1", "SRC_TREE=1"]); objs += o
         for k in o: ram += [x for x in cbuild.sections(k) if x.startswith(".text.")]
@@ -527,6 +528,7 @@ class Moved:
         self.sym = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (d_\w+|__ramcode_lma)$", r, re.M)}
         g = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
         self.ramdelta = g["r_data"] - s.rhi               # (what the RAM really moved by: more than asked for when the RAM code grew)
+        self.ramcode_end = g["__ramcode_end"]             # (the RAM code can reach past stock's block: what follows it is moved RAM)
         self.cf = {a: g[n] & ~1 for n, a in (c or {}).get("names", {}).items() if n in g and a not in self.u}
         self.ulo = sorted(self.u); self.base, self.buf = s.base, b; self.lma = self.sym["__ramcode_lma"]
 
