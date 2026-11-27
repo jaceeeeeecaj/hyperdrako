@@ -79,7 +79,7 @@ def gcc():
             if v != GCC_VERSION:
                 raise CBuildError(f"{x} is GCC {v}, the motion code is pinned to {GCC_VERSION}")
             return x
-    raise CBuildError("no GCC for fw/motion: Zephyr SDK 0.17.1's arm-zephyr-eabi in .tools/ (or HYPERDRAKO_GCC, or work/zref_setup.sh)")
+    raise CBuildError("no GCC for fw/motion: Zephyr SDK 0.17.1's arm-zephyr-eabi in hyperdrako/.tools/ (run work/toolchain_setup.sh), or HYPERDRAKO_GCC = its gcc")
 
 
 def compile_gcc(sources, defines=(), incs=(), outdir=None):

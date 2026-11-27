@@ -404,7 +404,16 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
     return "\n".join(out) + "\n", "\n".join(ld) + "\n", stat, miss, log
 
 
-SDK = "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
+def _sdk():
+    """The binutils of the same Zephyr SDK toolchain the C is compiled with (out/cbuild.py gcc(): .tools/arm-zephyr-eabi, HYPERDRAKO_GCC, ...)."""
+    try:
+        import cbuild
+        return cbuild.gcc()[:-len("gcc")]
+    except Exception:  # noqa: BLE001  (no toolchain: build() says so when it is needed)
+        return "/root/zref/sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-"
+
+
+SDK = _sdk()
 
 
 def ram_text(dev, text):
@@ -484,6 +493,8 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
         r = subprocess.run(k, capture_output=True, text=True)
         if r.returncode: raise SystemExit(f"{os.path.basename(k[0])}: {r.stderr[:3000]}")
         return r.stdout
+    if not os.path.exists(SDK + "as"):
+        raise SystemExit("no ARM toolchain for the source build: Zephyr SDK 0.17.1's arm-zephyr-eabi in hyperdrako/.tools/ (work/toolchain_setup.sh), or HYPERDRAKO_GCC = its gcc")
     run(SDK + "as", "-mthumb", "-o", f"{t}/a.o", f"{t}/a.s")
     if c:
         red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items() if a not in c["names"].values()] + [f"--redefine-sym={n}=unused_{n}" for n in skip]
