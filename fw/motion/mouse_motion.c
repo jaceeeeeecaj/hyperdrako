@@ -1025,14 +1025,17 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 cc = rt[0x540 / 4];
     if (cc != pl_set)
         pl_nom = cc;
+    TR(TR_PLCC, cc > 255 ? 255 : cc);                      /* (diagnostics: the read period as found) */
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
+        TR(TR_PLWHY, !R8(0x2300B20E) ? 1 : !pl_nom ? 2 : 3);
         if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
         pl_set = pl_nom;
         return;
     }
     st[0x5C / 4] = 1;                                      /* TIMER020 TASKS_CAPTURE[7] */
     u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
-    if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
+    TR(TR_PLPH, ph > 255 ? 255 : ph); TR(TR_PLP, p > 255 ? 255 : p); TR(TR_PLFB, fb > 255 ? 255 : fb);
+    if (!p || ph >= p || fb >= p) { TR(TR_PLWHY, ph >= p ? 4 : 5); pl_set = cc; return; }
     int e = (int)ph - ((int)fb - PL_LEAD);
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;

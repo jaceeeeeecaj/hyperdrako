@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -145,6 +145,10 @@ def analyse(ev, mhz):
     pl = [x - 128 for t, i, x in ev if i == 12]
     if pl: stages["phase lock error (read phase - target)"] = pl
     if cal: stages["trace point cost (subtracted from the stages)"] = [c / mhz for c in cal]
+    from collections import Counter
+    diag = {n: Counter(x for t, i, x in ev if i == k) for k, n in ((14, "phase lock left early, reason (1 radio off, 2 no period, 3 no slot timer, 4 phase >= slot, 5 frame build >= slot)"),
+                                                                   (15, "slot timer count captured (CC7)"), (16, "slot period (CC3)"), (17, "frame build (CC6)"), (18, "read period (read timer CC0)"))}
+    out["diag"] = {n: dict(c.most_common(6)) for n, c in diag.items() if c}
     gets = [t for t, i, arg in ev if i == 8 and arg == (0x10 | MOTION_Q)]
     gi = 0                                                 # (FIFO: each motion entry put is taken by the first take after it not yet matched)
     for t in puts:
@@ -260,6 +264,7 @@ def report(allev, mhz):
         print(f"  {k:38s} {q(v)}")
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
+        for n, c in res.get("diag", {}).items(): print(f"  {n}: {c}")
 
 
 if __name__ == "__main__":
