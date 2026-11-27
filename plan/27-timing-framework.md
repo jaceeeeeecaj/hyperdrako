@@ -40,3 +40,8 @@ an extra slot (up to ~5) though it made its frame build: the radio side (retrans
 Found on the way: the trace's defines replaced the lock's (traced lock builds had no lock); the trace costs 0.69 us a point (subtracted).
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.
+
+**Moved-RAM emulation (2026-11-27).** `work/native_check.py` M translates stock's addresses for a moved image (state written, arguments, word values in RAM as a
+bijection, the RAM compared in stock's layout); buildb_check runs on the source build B as it builds now (RAM moved 0xd40): 0 differences on all 18 entries
+x 60 states against the installed patched build B, but one: own ci_wcia, state 13, STATS+0x5D is 0x12 where the patched build writes 0x05 (not the
+harness: the moved image's raw RAM holds 0x12). Open; accepted by name in buildb_check.KNOWN until found.

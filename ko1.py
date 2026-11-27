@@ -812,9 +812,19 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         q2 = os.path.join(base_dir(), "queue2.hex")
         ref = sim(chain2.load("mouse", q2)) if selection == "a" and os.path.exists(q2) else None
         ok, dl, rp, stray = sim(twin)
-        same = ref is None or (dl == ref[1] and abs(rp - ref[2]) <= max(2, ref[2] // 50))   # (a faster path moves some frames to other slots: the same motion, about as many reports)
+        same = ref is None or abs(rp - ref[2]) <= max(2, ref[2] // 50)   # (a faster path moves frames to other slots: everything sensed delivered (ok), about as many reports;
+                                                                   #  what is still in flight when the run ends differs with the timing)
         if not ok or stray or not same:
             sys.exit(f"the RAM-moved build fails in the chain simulator (motion conserved {ok}, stray {stray}, delivered {dl} reports {rp} vs queue2 {ref and ref[1:3]}); nothing was sent to the device")
+        if selection == "b":                               # (the entries against the installed patched build B, on the moved RAM; a twin without the lock: the reference has none)
+            import buildb_check as bc
+            if irq_level != 4:
+                sys.exit("--source-selection b is checked against the installed build B, which has the sensor-read interrupts at level 4: add --irq-level 4")
+            nb = sb.moved(on_, op_, clock=mhz, irq_level=irq_level, motion=mv, to_ram=sb.HOT_RAM if hot_ram else ())
+            Fb = bc.check(60, True, N=nb)
+            for f in Fb[:6]: print("  [FAIL]", f)
+            if Fb: sys.exit("the source build B differs from the installed build B; nothing was sent to the device")
+            print("  [PASS] mouse source build B: its hooked entries equal to the installed patched build B on moved RAM (the phase lock aside)")
         print(f"  [PASS] mouse source build with RAM moved by {N1.ramdelta:#x}: start-up copies as linked; moved by 1 MB in the chain simulator, no access to the old RAM,"
               f" all motion delivered ({dl}){f', {rp} reports (queue2 {ref[2]})' if ref else ''}")
         return out

@@ -24,8 +24,8 @@ class M(sd.Machine):
         b = bytearray(data); lo, hi, D = self.MLO, self.MHI, self.D; s0, s1 = self.SCRATCH
         for k in range(-addr % 4, len(b) - 3, 4):
             v = struct.unpack_from("<I", b, k)[0]
-            if s0 <= v < s1:
-                continue                                   # (the harness's own buffers: never moved)
+            if s0 <= v < s1 or v & 3:
+                continue                                   # (the harness's own buffers: never moved; pointers into stock's moved RAM are word-aligned, D and hi - lo are multiples of 4)
             if not back:
                 w = v + D if lo <= v < hi else v - (hi - lo) if hi <= v < hi + D else v
             else:
