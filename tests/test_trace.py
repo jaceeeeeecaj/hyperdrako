@@ -49,3 +49,12 @@ def test_interleaving_explorer_sees_a_planted_race_and_none_in_motion_cb():
     import interleave as il
     assert sum(1 for x in il.main(8, True, mutant=il.RACE) if x[3]) >= 1
     assert not any(x[3] for x in il.main(8, True))
+
+
+@pytest.mark.parametrize("trace", [False, True])
+def test_phase_lock_is_in_the_image(trace):
+    """--phase-lock with or without --trace: the lock's state is linked in (it was once dropped by the trace's defines)."""
+    import mouse_build as sb, selections, relink_boot
+    on, opts = selections.SELECTIONS["a"]
+    y = relink_boot.sym(sb.moved(on, opts, irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, trace=trace, phase_lock=45))
+    assert "pl_nom" in y and "pl_set" in y

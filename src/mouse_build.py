@@ -37,7 +37,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         ours = set(n for g in relink.sd.FNS["mouse"] for n in [g.name]) if motion is True else set(motion or ())
         stock = [n for n in TRACED if n not in ours]
         if "crashlog" in on: raise SystemExit("trace: TIMER022 is crashlog's (its hang catcher): not with crashlog")
-        tdefs = ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]; more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
+        tdefs += ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]          # (+=: the phase lock's defines are in it already)
+        more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
     def edit(f, text):
         if not f.endswith("scripts.h"): return text
