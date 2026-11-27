@@ -7,7 +7,8 @@ import re
 MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
                  "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
 HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode", "motion_cb")   # plan/27 step 4: the whole hot path in the RAM code (RAM behind it moves); motion_cb when ours
-HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart")   # the modules' functions on it (the read tick, the direct path, the buttons)
+HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart",     # the modules' functions on it (the read tick, the direct path, the buttons;
+           "s_read_isr", "ew_wewv", "ew_wewi", "ew_wewa", "ci_wciq", "ci_wctq", "cl_whrt")       #  build B: eager-wake's read interrupt and hooks, click-irq's, crashlog's tick front)
 HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it: motion_cb (ours breaks wireless, plan/26)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
           "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
@@ -17,7 +18,7 @@ import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None):   # motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
-    mods = modules.build(on, opts); b = bytearray(b)
+    mods = modules.build(on, opts, ["MOD_PHASELOCK=1"] if phase_lock is not None else []); b = bytearray(b)
     if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
         assert 3 <= irq_level <= 6; P = (irq_level - 11) & 7
         mods.setdefault("values", {}).update({0x0E0699D0: bytes([P, 0x21]), 0x0E06C152: bytes([0x4F, 0xF0, P, 0x01])}); mods["calls"][0x0E06BC16] = "irq421_connect"; mods["defines"] = mods["defines"] + [f"IRQ_PRIO={P}"]

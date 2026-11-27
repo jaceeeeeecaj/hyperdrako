@@ -58,7 +58,7 @@ def _fn(sec):
     return sec.split(".")[-1]                              # (".text.ck_core", ".text.unlikely.ck_change" -> the function)
 
 
-def build(on, opts):
+def build(on, opts, extra_defines=()):
     """-> {objs, calls, wraps, ptrs, values, names, defines}: what the selected native modules add to the linked image."""
     opts = dict(opts, **{f"{m}.impl": "c" for m in IMPL_C if m in on})
     M = dict(objs=[], calls={}, wraps={}, ptrs={}, values={}, names={})
@@ -75,7 +75,7 @@ def build(on, opts):
                 # (an entry of a module not selected: the C refers to it only in code its defines leave out)
             elif isinstance(v, int) and v & ~1 == mb.sp.EXT: pass    # (the placer's placeholder: an entry of a module not selected, e.g. ck_rsy, ck_clg)
             else: sy[n] = v
-        for o in compile_movable(srcs, defines):
+        for o in compile_movable(srcs, list(defines) + list(extra_defines)):
             sec = [x for x in cbuild.sections(o) if x.startswith(".text.")]
             subprocess.run([relink.SDK + "objcopy", *[f"--rename-section={x}=.text.mod{x[5:]}" for x in sec], o], check=True)
             M["objs"].append((o, sy))

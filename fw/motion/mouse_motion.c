@@ -1044,6 +1044,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
     rt[0x540 / 4] = v;
     pl_set = v;
 }
+__attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
 #endif
 __attribute__((used)) void read_isr(void)
 {

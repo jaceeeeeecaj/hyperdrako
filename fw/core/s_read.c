@@ -160,6 +160,15 @@ __attribute__((used)) void s_read_isr(void)
 #endif
     if (regular) {
         R32(SR_EVT) = 0;
+#if MOD_PHASELOCK
+        {
+            extern void pl_step_ext(void);              /* (the phase lock, fw/motion/mouse_motion.c: regular reads only, not the one eager-wake moved) */
+#if EW_MODE_RETIME
+            if (!s)
+#endif
+                pl_step_ext();
+        }
+#endif
 #if EW_SKIP
         uint8_t k = S8(EW_SKIP_OFF);
         if (k) {
