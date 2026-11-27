@@ -163,12 +163,18 @@ __attribute__((used)) u32 radio_send(u32 type, const u8 *m)
 #define EV2 0x23009C74u
 #define WH1 R8(0x2300AE88)
 #define WH2 R8(0x2300AB84)
-#ifdef MOTION_IMAGE                                         /* flash to RAM: through the entries' addresses, as stock's veneers */
+#if defined(MOTION_IMAGE) && (MCB_VARIANT & 2)            /* (bisect variant: through stock's own veneers in flash, as stock calls them) */
+#define SEND(t, m) EXT(0x0E084EA0, u32 (*)(u32, const u8 *))((t), (m))
+#define RSTATE() EXT(0x0E084E98, u32 (*)(void))()
+#elif defined(MOTION_IMAGE)                                 /* flash to RAM: through the entries' addresses, as stock's veneers */
 #define SEND(t, m) EXT(0x230028BC, u32 (*)(u32, const u8 *))((t), (m))
 #define RSTATE() EXT(0x23002834, u32 (*)(void))()
 #else
 #define SEND(t, m) radio_send((t), (m))
 #define RSTATE() radio_state()
+#endif
+#ifndef MCB_VARIANT
+#define MCB_VARIANT 0                                       /* bisect variants (ko1 install --motion-variant): 1 stock's 0x48-byte frame, the frame at sp + 4; 2 stock's veneers */
 #endif
 static __attribute__((noinline)) void f_and(u32 a, u32 v) { a_and(a, v); }
 static inline u32 transport(void) { return EXT(0x0E06E448, u32 (*)(void))(); }
@@ -179,7 +185,13 @@ __attribute__((used)) void motion_cb(const volatile u8 *s)
         X = (u16)(X + *(const volatile u16 *)(s + 2));
         Y = (u16)(Y + *(const volatile u16 *)(s + 4));
     }
+#if MCB_VARIANT & 1
+    u8 frame_[0x48] __attribute__((aligned(8)));            /* (stock: sub sp, #0x48; the message at sp + 4) */
+    __asm__ volatile("" : : "r"(frame_) : "memory");
+    u8 *f = frame_ + 4;
+#else
     u8 f[8] __attribute__((aligned(4)));
+#endif
     if (transport() == 1) {
         if (RSTATE() == 7) {                          /* not linked: drop what is pending */
             Y = 0;
