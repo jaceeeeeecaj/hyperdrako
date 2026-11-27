@@ -1056,9 +1056,6 @@ __attribute__((used)) void read_isr(void)
     TR(TR_READ, 0);
     if (R32(0x5F9A2140) == 1) {
         R32(0x5F9A2140) = 0;
-#ifdef MOD_PHASELOCK
-        pl_step();
-#endif
         u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
         if (op) {
             u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
@@ -1087,6 +1084,10 @@ __attribute__((used)) void read_isr(void)
         }
         if (go)
             EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
+#ifdef MOD_PHASELOCK
+        pl_step();                                         /* (after the read is started: the lock only sets the next period; its accesses to the read and slot
+                                                              timers cost ~10 us, measured 2026-11-27, which delayed the burst when it ran first) */
+#endif
     }
     EXT(0x0E073844, void (*)(void))();
     EXT(0x0E073384, void (*)(void))();

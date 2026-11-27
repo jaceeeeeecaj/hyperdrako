@@ -160,15 +160,7 @@ __attribute__((used)) void s_read_isr(void)
 #endif
     if (regular) {
         R32(SR_EVT) = 0;
-#if MOD_PHASELOCK
-        {
-            extern void pl_step_ext(void);              /* (the phase lock, fw/motion/mouse_motion.c: regular reads only, not the one eager-wake moved) */
-#if EW_MODE_RETIME
-            if (!s)
-#endif
-                pl_step_ext();
-        }
-#endif
+
 #if EW_SKIP
         uint8_t k = S8(EW_SKIP_OFF);
         if (k) {
@@ -182,6 +174,15 @@ __attribute__((used)) void s_read_isr(void)
         tick();
 wheel: __attribute__((unused));
         wheel();
+#if MOD_PHASELOCK
+        {
+            extern void pl_step_ext(void);              /* (the phase lock, fw/motion/mouse_motion.c, after the read is started: regular reads only, not the one eager-wake moved) */
+#if EW_MODE_RETIME
+            if (!s)
+#endif
+                pl_step_ext();
+        }
+#endif
     }
     stock_isr_pm();
     stock_isr_exit();
