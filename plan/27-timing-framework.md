@@ -31,6 +31,9 @@ CC7, its phase in the slot) and sets the read timer's next period to the nominal
 grid jumps ~40 us when the link re-syncs). Measured on the mouse (4 kHz): phase held within -4..+3 us; lead 45 missed the frame build on the slow reads
 (p90 read-to-queue 63 us), 70 caught all but parked motion ~42 us, 50: every motion entry before its frame build (margin min +7.6 us), queue wait
 median 15 us, p90 20 us (before: 14..120 us median by boot, p90 up to 130). One wait of ~2 slots in 29 (the radio's own, to be looked at).
+At 8 kHz stock's set-period writes 115 us: ~8.7 kHz reads (queuestat's 8695/s) drifting against the 125 us slot, no hardware link. The lock holds a whole
+number of slots near the nominal (125 / 250 / 500 / 1000 us); from 115 it had settled 10 us off. Chain simulator, lead 50: 8 kHz motion age median
+441 -> 367 us, p99 817 -> 666; 4 kHz 366 -> 291, SPI end to the dongle's receive 151 -> 60 us.
 Found on the way: the trace's defines replaced the lock's (traced lock builds had no lock); the trace costs 0.69 us a point (subtracted).
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.
