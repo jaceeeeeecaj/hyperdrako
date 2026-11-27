@@ -128,6 +128,9 @@ static inline __attribute__((unused)) void eager_read(void)
 
 __attribute__((used)) void s_read_isr(void)
 {
+#if MOD_PHASELOCK
+    { extern void pl_capture(void); pl_capture(); }        /* (the slot timer's count at the read's start, for the phase lock at the end) */
+#endif
 #if EW_MODE_RETIME
     uint16_t s = S16(EW_SAVED);
     if (s) {                                   /* a re-timed period: back to normal; this compare is the moved read */

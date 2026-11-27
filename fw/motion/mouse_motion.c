@@ -1032,8 +1032,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
         pl_set = pl_nom;
         return;
     }
-    st[0x5C / 4] = 1;                                      /* TIMER020 TASKS_CAPTURE[7] */
-    u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
+    u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
     if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
 
     int e = (int)ph - ((int)fb - PL_LEAD);
@@ -1049,10 +1048,14 @@ static inline __attribute__((always_inline)) void pl_step(void)
     rt[0x540 / 4] = v;
     pl_set = v;
 }
+__attribute__((used)) void pl_capture(void) { R32(0x5302805C) = 1; }   /* TIMER020 TASKS_CAPTURE[7], first thing in a read interrupt */
 __attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
 #endif
 __attribute__((used)) void read_isr(void)
 {
+#ifdef MOD_PHASELOCK
+    R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
+#endif
     TR(TR_READ, 0);
     if (R32(0x5F9A2140) == 1) {
         R32(0x5F9A2140) = 0;
