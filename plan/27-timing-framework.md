@@ -34,6 +34,9 @@ median 15 us, p90 20 us (before: 14..120 us median by boot, p90 up to 130). One 
 At 8 kHz stock's set-period writes 115 us: ~8.7 kHz reads (queuestat's 8695/s) drifting against the 125 us slot, no hardware link. The lock holds a whole
 number of slots near the nominal (125 / 250 / 500 / 1000 us); from 115 it had settled 10 us off. Chain simulator, lead 50: 8 kHz motion age median
 441 -> 367 us, p99 817 -> 666; 4 kHz 366 -> 291, SPI end to the dongle's receive 151 -> 60 us.
+On the mouse, 8 kHz: the lock's own timer accesses cost ~10 us, so it runs after the read is started, with the slot timer captured at the read's entry: read phase
+65.0 us (the target), read-to-queue 32 us median / 39 p99, margin min +10.6 us, queue wait median 20 us; default lead 45. Left: ~1 motion entry in 10 waits
+an extra slot (up to ~5) though it made its frame build: the radio side (retransmissions?), for the dongle trace.
 Found on the way: the trace's defines replaced the lock's (traced lock builds had no lock); the trace costs 0.69 us a point (subtracted).
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.
