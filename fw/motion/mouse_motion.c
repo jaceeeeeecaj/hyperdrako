@@ -1008,7 +1008,8 @@ __attribute__((used)) void paw_tick(void)
 
 #ifdef MOD_PHASELOCK
 /* the phase lock (plan/27, chain sync's first step): the read timer (TIMER130, its CC0 the read period in us, cleared on its compare) held at a fixed phase to
-   the radio slot (TIMER020: counts 0..CC3 = the slot, CC6 = this slot's frame build), so each read's motion reaches the queue PL_LEAD us before a frame build.
+   the radio slot (TIMER020: counts 0..CC3 = the slot, CC6 = this slot's frame build), so each read's motion reaches the queue before a frame build (PL_LEAD: the read's phase is CC6 - PL_LEAD; 50 = the measured
+   p99 read-to-queue 45 us + 5, 2026-11-27).
    Each read, right after the compare (the counter just cleared): the slot timer's count is captured into its CC7 (free), the error to the target phase
    (CC6 - PL_LEAD) wrapped into the slot, and the next read period is the nominal one minus the error, clamped to PL_STEP. The nominal period is stock's
    (its set-period writes CC0): any CC0 we did not write is taken as the new nominal. While the radio is on and its slot timer runs, linked or idle (the read is in phase when motion starts). */
@@ -1016,7 +1017,7 @@ __attribute__((used)) void paw_tick(void)
 #define PL_LEAD 45
 #endif
 #ifndef PL_STEP
-#define PL_STEP 3
+#define PL_STEP 30                                         /* (us per read: the slot grid jumps when the link re-syncs, ~40 us seen; one read period changes, right after its clear) */
 #endif
 static u32 pl_nom, pl_set;
 static inline __attribute__((always_inline)) void pl_step(void)
@@ -1025,17 +1026,14 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 cc = rt[0x540 / 4];
     if (cc != pl_set)
         pl_nom = cc;
-    TR(TR_PLCC, cc > 255 ? 255 : cc);                      /* (diagnostics: the read period as found) */
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
-        TR(TR_PLWHY, !R8(0x2300B20E) ? 1 : !pl_nom ? 2 : 3);
         if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
         pl_set = pl_nom;
         return;
     }
     st[0x5C / 4] = 1;                                      /* TIMER020 TASKS_CAPTURE[7] */
     u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
-    TR(TR_PLPH, ph > 255 ? 255 : ph); TR(TR_PLP, p > 255 ? 255 : p); TR(TR_PLFB, fb > 255 ? 255 : fb);
-    if (!p || ph >= p || fb >= p) { TR(TR_PLWHY, ph >= p ? 4 : 5); pl_set = cc; return; }
+    if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
     int e = (int)ph - ((int)fb - PL_LEAD);
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;

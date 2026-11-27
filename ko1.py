@@ -1447,7 +1447,7 @@ def cmd_install(argv):
                     help="with --from-source, mouse: which of fw/motion's C replaces stock's code, comma separated: groups sensor, queue, radio or single functions, or all (default: all but motion_cb, which breaks wireless on the mouse: plan/26; --stock-motion = none)")
     ap.add_argument("--phase-lock", type=int, default=None, metavar="LEAD_US",
                     help="with --from-source, mouse: hold each read at a fixed phase to the radio slot, so its motion is queued LEAD_US before the slot's frame build "
-                         "(plan/27, chain sync's first step; 45 = the measured 37 us read-to-queue + 8 margin). Off by default")
+                         "(plan/27, chain sync's first step; 50 = the measured p99 read-to-queue 45 us + 5; a 45 lead missed frames, 70 waited ~45 us). Off by default")
     ap.add_argument("--ram-shift", type=lambda v: int(v, 0), default=0, metavar="BYTES",
                     help="with --from-source, mouse: move all RAM behind the RAM code by BYTES (a multiple of 64): the hardware test that RAM may move (plan/27); "
                          "checked by the start-up copies and the chain simulator against the unmoved build")
