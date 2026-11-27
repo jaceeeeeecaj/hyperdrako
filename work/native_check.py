@@ -100,8 +100,8 @@ ENTRIES = [("button edge", 0x23000E10, lambda r: [r.randrange(7), r.randrange(2)
            ("engine timer start", 0x23000C60, lambda r: [r.choice([0, 1, 2, 3, 4, 0x82, 0x83]), r.choice([1, 8, 28])], 1), ("read tick", 0x0E07CC84, lambda r: [], 0), ("decode", 0x0E07CA04, lambda r: [sd.OUTB, 6], 0)]
 
 
-def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None):       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
-    on, opts = qb.YOURS; on = on + ["motion-queue"]; o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
+def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None, opts_extra={}):   # opts_extra: options of both builds (ko1 --motion-queue)       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
+    on, opts = qb.YOURS; on = on + ["motion-queue"]; opts = dict(opts, **opts_extra); o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
     comp = mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, o2)
     if ref:                                                # the passes after the modules (irq level, clock) on the composed build, as ko1 install runs them
         import ko1_flash, tempfile, irq_level_patch as ip, apply_patch as ap_, json, os
