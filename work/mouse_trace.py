@@ -30,9 +30,21 @@ def link_for(via):
     return kc.Link(dev, 0.02), 0 if pid == kc.PID_WIRED else 2
 
 
-def cmd(link, target, op, a=0, b=0):
+def cmd(link, target, op, a=0, b=0, wait=20.0):
+    """One trace command. Over the receiver, the dongle answers 0xA4 itself while the mouse is not linked (unplugged cable, asleep, just flashed):
+    retried until `wait` seconds have passed."""
     import ko1_cfg as kc
-    n = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, op, a, b), rounds=4, poll=30)
+    t_end, said = time.monotonic() + wait, False
+    while True:
+        try:
+            n = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, op, a, b), rounds=4, poll=30)
+            break
+        except kc.CfgError as e:
+            if time.monotonic() > t_end:
+                raise SystemExit(f"mouse_trace: {e}\n  (0xA4 is the dongle saying the mouse is not linked: unplug the mouse's cable, move it, and run again)")
+            if not said:
+                print("waiting for the mouse on the radio link (unplug its cable, move it) ...", flush=True); said = True
+            time.sleep(0.5)
     if n[3] != REP or n[6] != MARK or n[7] != op:
         raise SystemExit("the mouse does not answer the trace command: not a source build with --trace (or asleep)")
     return bytes(n)
