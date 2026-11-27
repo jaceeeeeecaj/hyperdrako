@@ -87,7 +87,7 @@ def test_install_build_b_from_source_dry_run(monkeypatch):
     for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
 
 
-def test_source_build_default_keeps_stock_motion_cb():
-    """fw/motion's motion_cb broke wireless on the mouse (plan/26): the source build links the other 16, motion_cb stays stock's unit."""
+def test_source_build_default_is_all_ours_from_ram():
+    """plan/27: our motion_cb works from RAM (it broke wireless from flash): the default is all of fw/motion's C, the hot path in RAM."""
     import ko1
-    assert "motion_cb" not in ko1.SOURCE_MOTION and set(ko1.SOURCE_MOTION) >= {"queue", "radio"}
+    assert ko1.SOURCE_MOTION is True

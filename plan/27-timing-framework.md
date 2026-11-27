@@ -20,5 +20,11 @@ cannot be the gate: each step gets a budget against the radio slot, and three to
    motion_cb fault on the mouse is not a race with the slot over the queue. Pitfalls found: a cut list shorter than the path hides outcomes.
    First trace (source build, 4 kHz): read -> motion queued 35 us median; SPI end -> decode 3..6 us, decode -> motion_cb 3..4 us (flash code); the
    stock-side trace build (wrappers in flash in the radio interrupts) lost the link: flash code does not belong in the radio path.
+**Checkpoint (2026-11-27): the source build's default is all 17 of fw/motion's functions as our C with the whole hot path in RAM** (`ko1 install mouse
+--from-source`; RAM moves by 0x600: the first moved-RAM image, it runs on the mouse). Our motion_cb works from RAM (38 motion entries, nothing refused, no
+weirdness); from flash it broke wireless: its location, not its logic. Measured (4 kHz reads, 8 kHz slots, 125.35 us): motion reaches the queue ~37 us after
+its read; the slot's frame is built at ~115 us after the slot boundary; the read's phase in the slot is set at each start (71, 87, 123 us seen), so motion
+either makes the next frame (queue wait ~14 us) or misses it by a few us (~120 us): up to a slot of latency decided per boot. Next: the phase lock (chain
+sync's first step) and the trace's own cost subtracted.
 3. **Cycle model in the chain simulator.** Costs per memory region from the trace; chain-sync designs tried offline at real resolution.
 4. Then the first design change measured with all three: the hot path from RAM.

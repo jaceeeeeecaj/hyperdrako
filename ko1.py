@@ -767,7 +767,7 @@ def attach_manifest(dev, src, info, skip_tests=False):
     return out
 
 
-SOURCE_MOTION = ("spi_end_isr", "paw_decode", "spi_burst", "paw_tick", "read_isr", "queue", "radio")   # fw/motion's mouse C in the source build: all but motion_cb (plan/26: it breaks wireless on the mouse, cause open)
+SOURCE_MOTION = True                                       # fw/motion's mouse C in the source build: all 17 (plan/27: motion_cb broke wireless only from flash; the hot path runs from RAM)
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
@@ -1448,8 +1448,8 @@ def cmd_install(argv):
     ap.add_argument("--ram-shift", type=lambda v: int(v, 0), default=0, metavar="BYTES",
                     help="with --from-source, mouse: move all RAM behind the RAM code by BYTES (a multiple of 64): the hardware test that RAM may move (plan/27); "
                          "checked by the start-up copies and the chain simulator against the unmoved build")
-    ap.add_argument("--hot-ram", action="store_true",
-                    help="with --from-source, mouse: the SPI end interrupt and the decode in the RAM code instead of flash (plan/27 step 4), RAM layout unchanged")
+    ap.add_argument("--hot-ram", action=argparse.BooleanOptionalAction, default=True,
+                    help="with --from-source, mouse: the whole hot path (our C, the modules' functions on it, stock's units on it) in the RAM code; RAM behind it moves (plan/27). Default on; --no-hot-ram for flash")
     ap.add_argument("--trace", action="store_true",
                     help="with --from-source, mouse: the hot-path timestamp trace (plan/27): TIMER022, a RAM ring above stock's RAM; read it with work/mouse_trace.py")
     ap.add_argument("--motion-variant", type=int, choices=(0, 1, 2, 3), default=0,
