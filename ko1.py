@@ -797,7 +797,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     N1 = mk(info)
     out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
-    print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}")
+    print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}  (before the manifest: sha256 {info['pre_sha256'][:16]})")
     if skip_tests:
         return out
     import manifest_src_check as msc
