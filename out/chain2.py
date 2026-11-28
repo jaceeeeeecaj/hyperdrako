@@ -426,6 +426,7 @@ class Sim2:
         d.lines = [("slot", 0, vec(d, 40), (), d.timers[TMR].line, T["irq"]), ("radio", 1, vec(d, 44), (), d.radio.line, T["irq"]),
                    ("sof", 4, d.A(0x23001908), (), lambda: "sof" in d.edge, T["irq_zephyr"]), ("usb", 4, None, (), lambda: "usb" in d.edge, T["usb_isr"]), ("egu", 6, d.A(0x23000E6C), (0,), lambda: "egu" in d.edge, T["irq_zephyr"])]
         self.direct = direct
+        self.sofcap = None                                 # (the sof module's SOF capture in the USB interrupt is not modelled: the servo model is not faithful enough to add it, 2026-11-28)
         # TIMER021 / 022 and GPIOTE130 (modules: click-irq, eager-wake, crashlog): vector, or the software ISR table's entry when the vector is the common wrapper
         for q, b in ((41, 0x53029000), (42, 0x5302A000)):
             m.timers[b] = Timer(m, b, 8, self.drift); m.timers[b].on = False

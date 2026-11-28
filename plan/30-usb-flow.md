@@ -51,3 +51,22 @@ Expected, from today's numbers: the 55..90 us a report now waits after it is arm
 1. The gaps above (static reading, no flash).
 2. chain2's dwc2 EP1 + host poll model; the takeover in C (fw/dongle), behind `--usb-direct`, against it.
 3. Hardware with the dongle trace: arm phase, arm-to-poll, misses; then the servo in C (5).
+
+## Status (2026-11-28): built, simulated, checked; first hardware run next
+
+`ko1 install dongle --from-source ... --usb-direct` (fw/dongle/usbdirect.c; drops chainstat). Gaps answered: the USB interrupt wrapped
+(udc_dwc2_isr_handler, its software-ISR entry); no hibernation flag needed (the arm is scheduled only from a SOF); the endpoint learned from Zephyr's
+first TX start (IN, interrupt, 8-byte packet = the boot-mouse interface, the stock image's descriptors); the other HID interface (ring 4, device at
+0x2300296C + 0x5C) stays Zephyr's; IRQ 41's software-ISR entry (table 0x0E0C6C9C) ours; the state at 0x23028600 (stock's RAM layout unchanged:
+a .bss of ours moved stock's no-init RAM and broke the simulator and the check), cleared at boot from xtal_start.
+
+Simulator (chain2 with the endpoint at register level): the dongle's processing tail is gone (frame -> host collection p99 - p50 ~1.5 us);
+sensor -> host age equal or better at every rate (8 kHz seed 2: 287 -> 172 us mean; 4 kHz p99 327 -> 202). Found on the way: a rate gate counted
+from the last arm locks into a late phase (every report one microframe late at 4 kHz, three at 1 kHz): removed, the mouse paces the reports.
+The remaining cost is the radio's phase to the arm point (8 kHz seed 1: frames land just after it, a microframe each): step 5, the servo held to
+it, is to be built on the hardware's measurements (the simulator's servo model is not faithful with the sof module: the capture in the USB
+interrupt is not modelled, and adding it changed the stock path's results).
+Checks: dongle_native_check passes against a patched reference without chainstat (usbdirect's own state block masked); tests/test_usbdirect.py.
+
+First hardware run: `ko1 cfg usbdirect` (endpoint learned, on, armed = collected), the dongle trace (events 12 arm, 14 collected, 15 SOF; the
+reader's "usbdirect:" lines: the arm's and the poll's place after the SOF interrupt, frame -> collected).

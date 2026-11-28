@@ -837,6 +837,18 @@ class Mouse:
             raise CfgError("shift is limited to -60..60 us")
         self._rs_req(0x68, 1 if on else 0, shift % 250)
 
+    def usbdirect(self, off=None):
+        """plan/30 (dongle --usb-direct): group 6 cmd 0x7C -> the state and counters; off: the arm's offset after the SOF, 20..122 us (until power-off)."""
+        try:
+            n = self.l.xfer(pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: not a source dongle with --usb-direct") from None
+        if n[6] != 0x55:
+            raise CfgError("the receiver did not answer: not a source dongle with --usb-direct")
+        w = lambda k: struct.unpack_from("<I", n, 11 + 4 * k)[0]
+        return {"endpoint": n[7], "on": bool(n[8]), "arm_offset_us": n[9], "busy": bool(n[10]), "sofs": w(0), "armed": w(1), "collected": w(2),
+                "skipped (still on the bus)": w(3), "merged (queue full)": w(4)}
+
     def rxservo_status(self):
         n = self._rs_req(0x69)
         return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
@@ -3816,6 +3828,8 @@ def build_parser():
     lk2 = sub.add_parser("lock-on", help="time sensor reads just before each radio frame (ABLODLOCK/ABLODSTATS; "
                                           "on after power-up)")
     lk2.add_argument("--lead", type=int, help="microseconds between read and frame build (default 80)")
+    ud = sub.add_parser("usbdirect", help="dongle --usb-direct (plan/30): whether the dongle arms the mouse's endpoint itself, its counters; --offset US sets the arm's place after the SOF")
+    ud.add_argument("--offset", type=int, default=None, metavar="US")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
@@ -4171,6 +4185,10 @@ def main(argv=None):
                 m.radiolog_stop()
                 for line in radiolog_text(m.radiolog_read(), a.rate):
                     print(line)
+        elif a.cmd == "usbdirect":
+            if a.offset is not None and not 20 <= a.offset <= 122:
+                raise CfgError("--offset: 20..122 us")
+            print(m.usbdirect(a.offset))
         elif a.cmd == "rxservo" and a.action == "fine":
             if a.state in ("on", "off"):
                 m.rxservo_fine(a.setpoint if a.state == "on" else 0, a.adaptive and a.state == "on", a.measure and a.state == "on")

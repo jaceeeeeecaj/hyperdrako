@@ -64,7 +64,7 @@ __attribute__((used)) void ud_boot(void)                    /* start-up (fw/dong
     U->magic = 0x55440001u;
 }
 
-__attribute__((used)) int ud_is_on(void) { return U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
+__attribute__((used)) int ud_is_on(void) { return U->magic == 0x55440001u && U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
 
 static s32 clamp16(s32 v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 static s32 clamp8(s32 v) { return v > 127 ? 127 : v < -127 ? -127 : v; }
@@ -136,9 +136,9 @@ static void t021_init(void)
 
 __attribute__((used)) void ud_sof(void)                     /* the USB interrupt's SOF branch */
 {
-    ud_sofn++;
-    if (U->magic != 0x55440001u)
+    if (U->magic != 0x55440001u)                           /* (not booted with us: nothing touched) */
         return;
+    ud_sofn++;
     u32 e = ud_ep;
     if (!e)
         return;
@@ -169,7 +169,14 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
     u32 e = ud_ep;
     if (!ud_on || !e)
         return;
-    if (ud_busy || (IEP(e, 0) & EPENA)) {                  /* (the last one not collected yet: it goes when the host takes it) */
+    u32 ctl = IEP(e, 0);
+    if (!(ctl & USBACTEP)) {                               /* (a bus reset since the SOF: an inactive endpoint has no FIFO; Zephyr's warning: writing it can
+                                                              corrupt another endpoint's) */
+        ud_on = 0;
+        ud_busy = 0;
+        return;
+    }
+    if (ud_busy || (ctl & EPENA)) {                        /* (the last one not collected yet: it goes when the host takes it) */
         ud_n_skip++;
         return;
     }

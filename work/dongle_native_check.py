@@ -72,8 +72,10 @@ def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the
     t = lambda a: blt(*struct.unpack("<HH", P.get(a, 4)), a)
     lit = lambda a: struct.unpack("<I", P.get(a, 4))[0] & ~1
     E = [("group 6", t(0x0E0B2E2A), y["group6"], g6, []), ("radio (vector 44)", 0x0E0B4AB0, N.A(0x0E0B4AB0), sd.d_irq, []), ("slot timer (vector 40)", 0x0E0B4AE4, N.A(0x0E0B4AE4), sd.d_slot, []),
-         ("generator", 0x23000E90, y["chanset_gen"], sd.d_next, []), ("SOF hook", t(0x0E0B80CE), y["usb_sof_hook"], sd.d_sof, [0, 0, 0, 0, 0x2301B400]), ("collect hook", t(0x0E0B817C), y["usb_col_hook"], lambda r, p: [], [0, 0, 0, 0, 0x2301B400]),
-         ("arm hook", t(0x0E0C1682), y["arm_hook"], lambda r, p: [], [0x2301A000, 0x2301B400, 7, 9]), ("report submit", 0x23000C88, N.cf[0x23000C88], sd.d_sub, []),
+         ("generator", 0x23000E90, y["chanset_gen"], sd.d_next, []), ("SOF hook", t(0x0E0B80CE), y["usb_sof_hook"], sd.d_sof, [0, 0, 0, 0, 0x2301B400])] + \
+        ([("collect hook", t(0x0E0B817C), y["usb_col_hook"], lambda r, p: [], [0, 0, 0, 0, 0x2301B400]),                  # (chainstat's: a usbdirect build has none,
+          ("arm hook", t(0x0E0C1682), y["arm_hook"], lambda r, p: [], [0x2301A000, 0x2301B400, 7, 9])] if "usb_col_hook" in y else []) + [   #  TIMER021 is usbdirect's)
+         ("report submit", 0x23000C88, N.cf[0x23000C88], sd.d_sub, []),
          ("SOF callback", 0x23001908, N.cf.get(0x23001908, N.A(0x23001908)), sd.d_sof, []), ("xtal", t(0x0E0B20B6), y["xtal_start"], lambda r, p: [], [])]
     bad = []
     for name, ea, eb, setup, args in E:
@@ -85,6 +87,7 @@ def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the
             ra, rb = bytearray(X["ram"]), bytearray(Y["ram"])
             for z in (ra, rb): z[0x7A0:0x26E0] = bytes(0x26E0 - 0x7A0)
             for i in differ: ra[i] = rb[i] = 0
+            if "ud_boot" in y: ra[0x28600:0x28680] = rb[0x28600:0x28680] = bytes(0x80)   # (usbdirect's own state, above stock's RAM: written by it, plan/30)
             for i in range(0, 0x40000, 4):
                 if ra[i:i + 4] != rb[i:i + 4]:
                     p_, q_ = struct.unpack_from("<I", ra, i)[0], struct.unpack_from("<I", rb, i)[0]
