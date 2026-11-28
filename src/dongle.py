@@ -48,6 +48,7 @@ def mods(on, channels=None, manifest=None, trace=False):
         import manifest as mf_
         p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
     if on & G6 or manifest or trace: M["calls"][0x0E0B2E2A] = "group6"
+    if trace: M["wraps"][0x0E0B768C] = "dtr_arm"           # (chain sync: the IN endpoint's arm, fw/dongle/dtrace.c)
     if on & {"sof", "chainstat"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
     if "chainstat" in on:
         M["sites"][0x0E0B817C] = (4, "usb_col_hook"); M["calls"][0x0E0C1682] = "arm_hook";  # (the HID write: our report_submit stamps it, fw/motion)

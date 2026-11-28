@@ -6,6 +6,17 @@
 #ifdef MOD_TRACE
 static u32 now(void) { R32(TR_TIMER + 0x40) = 1; return R32(TR_TIMER + 0x540); }
 
+/* the IN endpoint armed (2026-11-28, chain sync): Zephyr's dwc2 TX start (0x0E0B768C: DIEPTSIZ, then DIEPCTL |= EPENA | CNAK), wrapped:
+   10 at its entry, 11 at its return (the report collectable from the arm inside it) */
+extern u32 orig_0e0b768c(u32, u32, u32, u32);
+__attribute__((used)) u32 dtr_arm(u32 a, u32 b, u32 c, u32 d)
+{
+    TR(10, 0);
+    u32 r = orig_0e0b768c(a, b, c, d);
+    TR(11, 0);
+    return r;
+}
+
 int dtrace_cmd(void)
 {
     volatile u8 *p = REPLY;

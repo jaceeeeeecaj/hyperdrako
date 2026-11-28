@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 13: "cal"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 13: "cal"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 
@@ -66,6 +66,25 @@ def analyse(ev, mhz):
     for t in subs:
         j = bisect.bisect_right(incs, t)
         if j < len(incs) and incs[j] - t < 4000 * mhz: st.setdefault("report submitted -> host collected (IN complete)", []).append(us(incs[j] - t))
+    arms = [t for t, i, _ in ev if i == 11]                # (the IN endpoint armed: dwc2's TX start returned; trace builds from 2026-11-28)
+    ph = lambda t: (lambda j: usr(t - sofs[j]) if j >= 0 else None)(bisect.bisect_right(sofs, t) - 1)
+    for t, h in fr:
+        if h & 7 != 2: continue
+        j = bisect.bisect_right(arms, t)
+        if j < len(arms) and arms[j] - t < 2000 * mhz: st.setdefault("motion frame -> IN endpoint armed", []).append(us(arms[j] - t))
+    for t in subs:
+        j = bisect.bisect_right(arms, t)
+        if j < len(arms) and arms[j] - t < 2000 * mhz: st.setdefault("report submitted -> armed", []).append(us(arms[j] - t))
+        p = ph(t)
+        if p is not None and p < 200: st.setdefault("report submitted, phase in the microframe (us after SOF)", []).append(p)
+    for t in arms:
+        j = bisect.bisect_right(incs, t)
+        if j < len(incs) and incs[j] - t < 2000 * mhz: st.setdefault("armed -> IN complete", []).append(us(incs[j] - t))
+        p = ph(t)
+        if p is not None and p < 200: st.setdefault("armed, phase in the microframe (us after SOF)", []).append(p)
+    for t in incs:
+        p = ph(t)
+        if p is not None and p < 200: st.setdefault("IN complete, phase in the microframe (us after SOF)", []).append(p)
     st["SOF period"] = [usr(b - a) for a, b in zip(sofs, sofs[1:])]
     sl = [t for t, i, _ in ev if i == 5]; st["slot period"] = [usr(b - a) for a, b in zip(sl, sl[1:])]
     if cal: st["trace point cost (subtracted)"] = [c / mhz for c in cal]
