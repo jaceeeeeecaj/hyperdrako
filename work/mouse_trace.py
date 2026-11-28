@@ -145,6 +145,23 @@ def onsets(ev, mhz, usr):
     return out
 
 
+def timeline(ev, mhz):
+    """From 1 ms before the onset trigger to the end: reads, the sensor's motion byte (decode), motion_cb's flags (bit 0 motion, bit 1 lifted, trace v3
+    after 2026-11-28), motion puts, MOTION edges and the onset read's action."""
+    tr = [k for k, e in enumerate(ev) if e[1] == 19 and e[2] & 0x80] or [k for k, e in enumerate(ev) if e[1] == 19]
+    if not tr:
+        print("  timeline: no onset in this capture"); return
+    T = ev[tr[0]][0]
+    print("  timeline (us from the onset):")
+    for t, i, x in ev:
+        d = ((t - T) & 0xFFFFFFFF if t >= T else -((T - t) & 0xFFFFFFFF)) / mhz
+        if d < -1000 or i not in (1, 4, 5, 7, 19, 20, 11): continue
+        what = {1: "read", 4: f"sensor motion byte {x:#04x}" + (" (motion)" if x & 0x80 else ""), 5: "motion_cb" + (" motion" if x & 1 else "") + (" LIFTED" if x & 2 else ""),
+                7: f"queue put {'ok' if x & 0x10 else 'refused'}", 19: "MOTION edge" + (" (trigger)" if x & 0x80 else "") + (" armed" if x & 1 else ""),
+                20: "onset read: " + {1: "extra read", 2: "next read close", 3: "deferred", 4: "timer stopped"}.get(x, str(x)), 11: "radio"}[i]
+        print(f"    {d:9.1f}  {what}")
+
+
 def analyse(ev, mhz):
     cal = [((b[0] - a[0]) & 0xFFFFFFFF) for a, b in zip(ev, ev[1:]) if a[1] == 13 and b[1] == 13]
     over = sorted(cal)[len(cal) // 2] if cal else 0           # (one point's own cost, in ticks: each stage below spans one point more than its code)
@@ -211,6 +228,8 @@ def analyse(ev, mhz):
             gi += 1
         if gi < len(gets):
             stages["q_put->q_get (motion queue wait)"].append(us(gets[gi] - t)); gi += 1
+    lift = [t for t, i, x in ev if i == 5 and x & 2]
+    if lift: out["reads with the sensor's lift flag"] = len(lift)
     for k, v in onsets(ev, mhz, usr).items():
         stages[k] = v
     out["stages"] = stages
@@ -229,6 +248,10 @@ def main(argv=None):
     ap.add_argument("--json", help="write the raw events and the analysis here")
     ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
                                                          "pause before it and stops half a ring after it (--captures onsets)"),
+    ap.add_argument("--after", type=int, choices=range(1, 8), default=None, metavar="1..7", help="with --onset: how much of the ring follows the onset, in eighths (default 4)")
+    ap.add_argument("--quiet-radio", action="store_true", help="leave out the radio's per-slot events (slot, frame build, queue takes): a capture spans ~4x the reads")
+    ap.add_argument("--timeline", action="store_true", help="with --onset: print the reads, the sensor's motion byte, motion / lift flags, queue puts and MOTION edges "
+                                                            "from 1 ms before each onset to the capture's end"),
     ap.add_argument("--wired-readback", action="store_true", help="capture over the radio, then read the ring over the mouse's cable (plug it in when asked): "
                                                                    "seconds instead of minutes, no damaged pages. One capture")
     ap.add_argument("--read-only", action="store_true", help="with --wired-readback: no new capture, read what the ring holds (the cable already in)")
@@ -266,7 +289,7 @@ def main(argv=None):
     if a.onset and s1["version"] < 3:
         raise SystemExit("--onset: this build's trace is v%d, the onset trigger needs v3 (a source build with --trace, after 2026-11-27)" % s1["version"])
     for c in range(a.captures):
-        cmd(link, target, 1, 1 if a.onset else 0)
+        cmd(link, target, 1, 1 if a.onset else 0, (a.after or 0) | (8 if a.quiet_radio else 0))
         t_end = time.monotonic() + (60 if a.onset else 3)
         if a.onset: print(f"capture {c + 1}: hold the mouse still, then flick it ...", flush=True)
         while True:
@@ -282,6 +305,8 @@ def main(argv=None):
         allev.append(ev)
         print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty (is the mouse moving and on the radio?)")
     report(allev, mhz)
+    if a.timeline:
+        for ev in allev: timeline(ev, mhz)
     if a.json:
         json.dump({"mhz": mhz, "captures": allev}, open(a.json, "w"))
         print("wrote", a.json)
@@ -333,6 +358,8 @@ def report(allev, mhz):
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
         for n, c in res.get("diag", {}).items(): print(f"  {n}: {c}")
+        if res.get("reads with the sensor's lift flag"):
+            print("  reads with the sensor's lift flag set (last capture):", res["reads with the sensor's lift flag"])
         if res.get("onset read (armed edges)"):
             print("  onset read, what each armed edge did (last capture):", res["onset read (armed edges)"])
         if res.get("skipped builds"):

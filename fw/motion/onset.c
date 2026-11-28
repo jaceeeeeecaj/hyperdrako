@@ -102,7 +102,7 @@ __attribute__((used)) void on_gpiote(void)
             if (s == TR_WAIT) {                            /* the trigger: the first edge after TR_GAP without one, the stop half a ring later */
                 u32 t = tr_now();
                 if (!tr_stop && t - tr_last >= TR_GAP) {
-                    tr_stop = tr_head + 1 + TR_N / 2;
+                    tr_stop = tr_head + 1 + (tr_after ? tr_after * (TR_N / 8) : TR_N / 2);
                     arg |= 0x80;
                 }
                 tr_last = t;

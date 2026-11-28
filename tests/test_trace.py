@@ -53,13 +53,14 @@ def test_onset_probe_records_the_edge_and_hands_on():
     on, opts = selections.SELECTIONS["a"]
     N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"}, trace=True)
     y = relink_boot.sym(N); m = nc.M(N, N.A); G = 0x5F934000
-    ch_at = y["on_ch"]; e = y["on_gpiote"] & ~1; orig = y["orig_0e078c58"] & ~1
+    D = N.ramdelta                                         # (the harness takes stock's RAM addresses and moves them itself: ours given back by D)
+    ch_at = y["on_ch"] - D; e = y["on_gpiote"] & ~1; orig = y["orig_0e078c58"] & ~1
     from unicorn import UC_HOOK_CODE
     called = []
     m.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, _: called.append(a), begin=orig, end=orig)
     for ours in (True, False):
         called.clear()
-        X = m.run(e, 0, [], [(ch_at, bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1 if ours else 0)), (G + 0x100 + 4 * 5, struct.pack("<I", 1)),
+        X = m.run(e, 0, [], [(y["tr_mask"] - D, bytes(5)), (ch_at, bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1 if ours else 0)), (G + 0x100 + 4 * 5, struct.pack("<I", 1)),
                             (BASE, struct.pack("<II", ON, 0) + bytes(8))])
         h = struct.unpack_from("<I", X["ram"], BASE - 0x23000000 + 4)[0]
         assert not X["fault"] and called and h == (1 if ours else 0)
@@ -79,7 +80,8 @@ def test_onset_trigger():
     assert not X["fault"] and r[8] == 3 and struct.unpack_from("<I", X["ram"], BASE - 0x23000000)[0] == 0x54520003
     for last, trig in ((0, True), (None, False)):      # (the timer reads 0 in the harness: tr_last 0 -> no gap; far back -> the trigger)
         tl = (-200000) & 0xFFFFFFFF if trig else 0
-        X = m.run(y["on_gpiote"] & ~1, 0, [], [(y["on_ch"], bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1)), (BASE, struct.pack("<IIII", 0x54520003, 5, 0, tl))])
+        D = N.ramdelta
+        X = m.run(y["on_gpiote"] & ~1, 0, [], [(y["tr_mask"] - D, bytes(5)), (y["on_ch"] - D, bytes([4])), (G + 0x100 + 4 * 3, struct.pack("<I", 1)), (BASE, struct.pack("<IIII", 0x54520003, 5, 0, tl))])
         st, h, stop = struct.unpack_from("<III", X["ram"], BASE - 0x23000000)
         arg = X["ram"][BASE - 0x23000000 + 16 + 8 * 5 + 5]
         assert not X["fault"] and h == 6 and (stop == 6 + 512 if trig else stop == 0) and bool(arg & 0x80) == trig

@@ -24,7 +24,12 @@ void tr_cmd(volatile u8 *p)
         tr_head = 0;
         tr_stop = 0;
         tr_last = 0;
-        if (p[9] == 1) {                                   /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it half a ring later) */
+#if ON_WRAP
+        tr_mask = p[10] & 8 ? (1u << TR_SLOT | 1u << TR_QGET | 1u << TR_FRAME) : 0;   /* [10] bit 3: the radio's per-slot events left out */
+        tr_after = p[10] & 7;
+#endif
+        if (p[9] == 1) {                                   /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it, by
+                                                              default half a ring later; [10] bits 0..2: that share in eighths, 1..7) */
             tr_last = now();
             tr_state = TR_WAIT;
         } else {

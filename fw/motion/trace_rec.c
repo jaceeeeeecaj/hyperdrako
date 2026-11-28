@@ -8,6 +8,10 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
     R32(TR_TIMER + 0x40) = 1;                              /* TASKS_CAPTURE[0] */
     u32 t = R32(TR_TIMER + 0x540), h = tr_head;
     u32 s = tr_state;
+#if ON_WRAP
+    if (tr_mask >> (id & 31) & 1)                          /* (left out at arm: the radio's per-slot events, so a capture spans more reads) */
+        s = 0;
+#endif
     if (s == TR_ON && h < TR_N) {
         tr_ring[2 * h] = t;
         tr_ring[2 * h + 1] = id | arg << 8;
@@ -29,6 +33,9 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
 }
 
 #if ON_WRAP
+u32 tr_mask;
+u8 tr_after;
+
 __attribute__((used, noinline)) u32 tr_now(void)
 {
     u32 pm;

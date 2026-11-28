@@ -195,7 +195,7 @@ static inline u32 transport(void) { return EXT(0x0E06E448, u32 (*)(void))(); }
 
 #ifdef MOD_TRACE
 static void motion_cb_b(const volatile u8 *s);
-__attribute__((used)) void motion_cb(const volatile u8 *s) { TR(TR_MCB_IN, s[0]); motion_cb_b(s); TR(TR_MCB_OUT, 0); }
+__attribute__((used)) void motion_cb(const volatile u8 *s) { TR(TR_MCB_IN, (s[0] ? 1 : 0) | (s[1] ? 2 : 0)); motion_cb_b(s); TR(TR_MCB_OUT, 0); }
 static void motion_cb_b(const volatile u8 *s)
 #else
 __attribute__((used)) void motion_cb(const volatile u8 *s)

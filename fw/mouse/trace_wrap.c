@@ -34,7 +34,7 @@ __attribute__((used)) w trw_paw_decode(const volatile u8 *b, w n, w c, w d) { if
 #endif
 #if TRW_motion_cb
 extern void orig_0e0705f8(const volatile u8 *, w, w, w);
-__attribute__((used)) void trw_motion_cb(const volatile u8 *s, w b, w c, w d) { TR(TR_MCB_IN, s[0]); orig_0e0705f8(s, b, c, d); TR(TR_MCB_OUT, 0); }
+__attribute__((used)) void trw_motion_cb(const volatile u8 *s, w b, w c, w d) { TR(TR_MCB_IN, (s[0] ? 1 : 0) | (s[1] ? 2 : 0)); orig_0e0705f8(s, b, c, d); TR(TR_MCB_OUT, 0); }
 #endif
 #if TRW_q_put
 extern int orig_23003458(w, const u8 *, w, w);

@@ -24,8 +24,10 @@ enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QP
 #ifndef ON_WRAP
 #define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
 #endif
-void tr_rec(u32 id, u32 arg);
-u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
+void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
+u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */
+extern u32 tr_mask;                                        /* (the mouse: ids not recorded, bit per id; set at arm) */
+extern u8 tr_after;                                        /* (the mouse: the onset trigger's events after it, in eighths of the ring; 0 = half) */
 #define TR(id, arg) do { if (TR_REC(tr_state)) tr_rec((id), (arg)); } while (0)
 #define TRX(id, expr) TR((id), (expr))                     /* (the argument is only evaluated while recording) */
 #else
