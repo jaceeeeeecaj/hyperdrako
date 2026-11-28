@@ -1,0 +1,205 @@
+/* pll.c -- plan/31: the mouse's radio slot phase-locked to the host's SOF (module pll, `ko1 install ... --pll`, with usbdirect; the mouse's half
+   is in fw/motion/mouse_motion.c under MOD_PLL). Replaces stock's band servo (fw/motion/dongle_motion.c servo(): a kick only when the frame is
+   out of a 75 us band) while the mouse announces it (its connect message, PL_CAP); otherwise stock's servo runs as before.
+
+   The SOF grid (pl_sof, from usbdirect's SOF read): the SOF times on TIMER021 (16 MHz, the capture at our USB interrupt's entry) filtered to
+     the host's grid: a predicted SOF a period after the last, the residual pulled in fast when early (-1/2) and slowly when late (+1/16; an
+     interrupt can only be late), the period adapted by 1/256 of it. A residual outside -3..+5 us: not used (the prediction kept).
+   The frame's time (pl_frame, from rx_frame for each frame received new): CRCOK -> DPPIC020 channel 10 -> TIMER021 CAPTURE[3], in hardware
+     (plan/17 WP5's ruler: CRCOK fires for good received frames only, at a fixed point after the frame; stock's ADDRESS channel is not touched).
+   The law: e = the frame's phase on the SOF grid - the target (mod the SOF period); inside +-PL_DB nothing; else half of it, the fraction
+     carried, at most +-8 us a step, as 0xAB + a signed byte in the ACK (the mouse moves its grid by it in that slot, the same way it applies
+     stock's 0xAA). One correction in flight at a time: the next only after the mouse's frame acknowledges it (the payload toggle), so each
+     measurement already includes the last step. Off for the link (stock's servo back) when the error stays beyond PL_LOST us for PL_LOST_N
+     control frames once locked. */
+#include "dongle.h"
+#include "../motion/trace.h"
+#ifdef MOD_PLL
+#define T021 0x53029000u
+#define RADIO 0x5302C000u
+#define DPPIC 0x53022000u
+#define CH 10u
+#define PL_BASE 0x23028700u                                /* above stock's RAM, as usbdirect's block (0x23028600) */
+#define PL_MAGIC 0x504C4C31u                               /* "PLL1" */
+#define PL_CAP 0xC5                                        /* the mouse's connect message: the spare byte (short m[3], full m[10]) */
+#ifndef PL_TARGET
+#define PL_TARGET 110                                      /* us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
+                                                              SOF (~128..133 on this scale) */
+#endif
+#ifndef PL_DB
+#define PL_DB 12                                           /* ticks (0.75 us): the mouse's grid moves in 1 us; inside this no step */
+#endif
+#define PL_LOST 40
+#define PL_LOST_N 64
+
+struct pl {
+    u32 magic;
+    u8 cap, on, valid, code, tgt, locked, pad[2];
+    u32 g, p;                                              /* the SOF grid: the last grid point (ticks), the period (ticks, Q8) */
+    s32 carry;                                             /* the law's fraction (ticks) */
+    u32 n_sof, n_rej, n_frame, n_step, n_off, n_far;
+    s32 e_last, e_min, e_max;                              /* ticks: the last error, and the extremes since the last status read */
+    u32 lost;
+};
+#define P ((volatile struct pl *)(uintptr_t)PL_BASE)
+
+__attribute__((used)) void pl_boot(void)
+{
+    volatile u8 *b = (volatile u8 *)P;
+    for (u32 k = 0; k < sizeof(struct pl); k++) b[k] = 0;
+    P->magic = PL_MAGIC;
+}
+
+static int ok(void) { return P->magic == PL_MAGIC; }
+
+__attribute__((used)) int pl_on(void) { return ok() && P->on; }
+
+__attribute__((used)) void pl_cap(u32 v)                     /* the connect message's spare byte (rx_search) */
+{
+    if (!ok())
+        pl_boot();
+    P->cap = v == PL_CAP;
+    P->on = P->cap;
+    P->locked = 0;
+    P->lost = 0;
+    P->carry = 0;
+}
+
+__attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture (ticks), from usbdirect's SOF read */
+{
+    if (!ok())
+        return;
+    P->n_sof++;
+    if (!P->valid) {
+        P->g = c;
+        P->p = 2000u << 8;
+        P->valid = 1;
+        return;
+    }
+    u32 per = P->p >> 8;
+    u32 d = c - P->g;
+    u32 n = (d + per / 2) / per;                           /* (SOFs since the last grid point: 1, more when one was not seen) */
+    if (!n || n > 64) {                                    /* (a gap: a reset, a suspend) */
+        P->g = c;
+        P->valid = 1;
+        return;
+    }
+    u32 pred = P->g + n * per + (u32)((n * (P->p & 0xFF)) >> 8);
+    s32 r = (s32)(c - pred);
+    if (r < -48 || r > 80) {
+        P->g = pred;
+        P->n_rej++;
+        return;
+    }
+    P->g = pred + (u32)(r < 0 ? r / 2 : r / 16);
+    if (n == 1)
+        P->p = (u32)((s32)P->p + r);
+}
+
+static void arm_capture(void)                              /* CRCOK -> channel 10 -> TIMER021 CAPTURE[3] (re-armed when a link start rewrote it) */
+{
+    if (R32(RADIO + 0x32C) != (0x80000000u | CH)) {
+        R32(RADIO + 0x32C) = 0x80000000u | CH;
+        R32(T021 + 0x0CC) = 0x80000000u | CH;
+        R32(DPPIC + 0x504) = 1u << CH;
+    }
+}
+
+/* -> 1: the loop handled this frame (stock's servo not called), 0: stock's servo. pend: a correction in flight. */
+__attribute__((used)) int pl_frame(u32 pend)
+{
+    if (!ok() || !P->on)
+        return 0;
+    arm_capture();
+    if (!P->valid)
+        return 1;
+    P->n_frame++;
+    R32(T021 + 0x048) = 1;                                 /* CAPTURE[2]: now */
+    u32 now = R32(T021 + 0x548), a = R32(T021 + 0x54C);
+    if (now - a > 16u * 100) {                             /* (no fresh CRCOK: the capture not armed yet, or stale) */
+        P->n_far++;
+        return 1;
+    }
+    u32 per = P->p >> 8;
+    s32 ph = (s32)(a - P->g);
+    while (ph < 0) ph += (s32)per;
+    while (ph >= (s32)per) ph -= (s32)per;
+    u32 tgt = P->tgt ? P->tgt : PL_TARGET;
+    s32 e = ph - (s32)(16u * tgt);
+    if (e > (s32)per / 2) e -= (s32)per;
+    if (e < -(s32)per / 2) e += (s32)per;
+    P->e_last = e;
+    if (e < P->e_min) P->e_min = e;
+    if (e > P->e_max) P->e_max = e;
+    {
+        s32 q = e / 4;                                     /* (the trace's argument is a byte: the error in quarter us, saturated at +-31.75) */
+        TR(16, (u32)(q > 127 ? 127 : q < -127 ? -127 : q) & 0xFF);
+        (void)q;
+    }
+    if (e > -16 * PL_LOST && e < 16 * PL_LOST) {
+        P->locked = 1;
+        P->lost = 0;
+    } else if (P->locked && ++P->lost >= PL_LOST_N) {      /* (the mouse does not follow: stock's servo back for this link) */
+        P->on = 0;
+        P->n_off++;
+        return 0;
+    }
+    if (pend)
+        return 1;
+    if (e >= -PL_DB && e <= PL_DB) {
+        P->carry = 0;
+        return 1;
+    }
+    s32 c = P->carry - e / 2;
+    if (c > 16 * 8) c = 16 * 8;
+    if (c < -16 * 8) c = -16 * 8;
+    s32 d = c / 16;                                        /* us (toward zero) */
+    if (!d) {
+        P->carry = c;
+        return 1;
+    }
+    P->carry = c - 16 * d;
+    P->code = 0xAB;
+    R8(0x2300841B) = (u8)(s8)d;                            /* (stock's correction byte and its pending flag: ack_payload sends it until the mouse takes it) */
+    R8(0x2300841C) = 1;
+    R8(0x2300841A) = 0;
+    P->n_step++;
+    TR(17, (u32)(d & 0xFF));
+    return 1;
+}
+
+__attribute__((used)) u32 pl_code(void)                    /* ack_payload: the correction's code */
+{
+    if (ok() && P->code == 0xAB && P->on) return 0xAB;
+    return 0xAA;
+}
+
+__attribute__((used)) void pl_taken(void)                  /* the mouse took the correction */
+{
+    if (ok())
+        P->code = 0;
+}
+
+int pl_cmd(void)                                           /* group 6 cmd 0x7D: [6] op 0 status / 1 target ([7] us, 0 = the default) / 2 on ([7] 1) or off */
+{
+    volatile u8 *q = REPLY;
+    if (q[5] != 0x7D)
+        return 0;
+    if (!ok())
+        pl_boot();
+    if (q[6] == 1)
+        P->tgt = q[7];
+    if (q[6] == 2)
+        P->on = q[7] && P->cap;
+    q[6] = 0x50;
+    q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = P->locked;
+    s32 v[11] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_far, P->e_last, P->e_min, P->e_max,
+                  (s32)P->p, (s32)P->valid };
+    for (u32 k = 0; k < 11; k++)
+        for (u32 j = 0; j < 4; j++)
+            q[11 + 4 * k + j] = (u8)((u32)v[k] >> 8 * j);
+    P->e_min = 0x7FFFFFFF;
+    P->e_max = -0x7FFFFFFF;
+    return 1;
+}
+#endif

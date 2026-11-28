@@ -14,6 +14,13 @@ __attribute__((used, noinline)) void far_rate(u32 a) { EXT(0x23001700, void (*)(
 int ud_is_on(void);
 void ud_put(const u8 *r);
 #endif
+#ifdef MOD_PLL
+int pl_on(void);
+int pl_frame(u32 pend);
+u32 pl_code(void);
+void pl_taken(void);
+void pl_cap(u32 v);
+#endif
 /* modules (fw/dongle) */
 #ifdef MOD_CHANSET
 extern int chanset_single(void);
@@ -380,7 +387,11 @@ __attribute__((used)) void ack_payload(u8 *o)
     u32 n = 0;
     o[0] = 1;
     if (R8(0x2300841C)) {
+#ifdef MOD_PLL
+        o[2] = (u8)pl_code();                              /* (0xAB: the loop's signed fine step; 0xAA: stock's) */
+#else
         o[2] = 0xAA;
+#endif
         o[3] = R8(0x2300841B);
         o[0] = 3;
         return;
@@ -457,6 +468,9 @@ static void rx_search(volatile u8 *h)
         MOV4(0x23008410, h + 0x4C);
         R16(0x23008014) = (u16)v;
         R8(0x23008420) = sub;
+#ifdef MOD_PLL
+        pl_cap(h[0x53]);                                   /* (the full connect's spare byte: the mouse's plan/31 capability) */
+#endif
         u32 n = EXT(0x0E0BD63C, u32 (*)(u32))(0x23008410); /* CRC of the mouse's address: where in the 39-channel table to start */
         const volatile u8 *tab = (const volatile u8 *)0x23002E80;
         volatile u8 *c = (volatile u8 *)0x23002EA7;
@@ -506,6 +520,9 @@ static void rx_search(volatile u8 *h)
         u32 a = h[0x4B];
         R8(0x23008423) = R8(0x230083C6);
         R8(0x2300840D) = 1;
+#ifdef MOD_PLL
+        pl_cap(h[0x4C]);                                   /* (the short connect's third byte: the mouse's plan/31 capability) */
+#endif
         R8(0x2300841D) = (u8)a;
         RATE_SET(a);
     }
@@ -595,12 +612,33 @@ static FAR void far_link_up(volatile u8 *h)
     }
 }
 
+#ifdef MOD_PLL
+__attribute__((used, noinline)) u32 far_pll(volatile u8 *h)   /* -> 1: the loop handled the frame (fw/dongle/pll.c), 0: stock's servo */
+{
+    if (!pl_on())
+        return 0;
+    u32 pend = R8(0x2300841C);
+    if (pend && !(((R8(0x23008414) + 1) ^ h[0x10A] >> 1) & 1)) {
+        R8(0x2300841C) = 0;                                /* the mouse took the correction */
+        R8(0x2300841A) = 0;
+        pl_taken();
+        pend = 0;
+    }
+    return (u32)pl_frame(pend);                            /* (0: the loop gave up for this link) */
+}
+#endif
+
 /* a good frame: the ACK, the sequence bits, the frame to the dispatcher (EGU), the link's first frame */
 static void rx_frame(volatile u8 *h, u32 again)
 {
     copy((void *)(HB + 0x109), (void *)(HB + 0x149), h[0x149] + 1u);
     R8(0x23008418) = 0;
-    if (R8(0x230083C2) == 3 && !again) {
+    u32 done = 0;
+#ifdef MOD_PLL
+    if (!again)
+        done = far_pll(h);                                 /* plan/31: the slot phase-locked to the SOF instead of stock's servo (in flash: the RAM code is full) */
+#endif
+    if (!done && R8(0x230083C2) == 3 && !again) {
         u32 pend = R8(0x2300841C);
         if (pend && !(((R8(0x23008414) + 1) ^ h[0x10A] >> 1) & 1)) {
             R8(0x2300841C) = 0;                            /* the mouse took the correction */

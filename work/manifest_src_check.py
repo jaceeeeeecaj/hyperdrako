@@ -46,10 +46,12 @@ def dongle(trials=200, quiet=True, N0=None, N1=None, info=None):
     import relink_boot
     info = info or dict(INFO, dev="dongle")
     if N0 is None: N0, N1 = sdg.moved(), sdg.moved(manifest=info)
-    A, B = dnc.M(N0, N0.A), dnc.M(N1, N1.A); e0, e1 = relink_boot.sym(N0)["group6"], relink_boot.sym(N1)["group6"]
+    s0, s1 = dnc.shift_of(N0), dnc.shift_of(N1)            # (a build with its RAM moved: the reply buffer and the inputs where that build has them)
+    A, B = dnc.M(N0, N0.A, s0), dnc.M(N1, N1.A, s1); e0, e1 = relink_boot.sym(N0)["group6"], relink_boot.sym(N1)["group6"]
+    R0, R1 = 0x6D08 + s0, 0x6D08 + s1
     bad = []; got = b""; p = 0
     while True:
-        q = bytes(5) + bytes([0x79, p]) + bytes(57); Y = B.run(e1, p, [], [(0x23006D08, q)]); z = Y["ram"][0x6D08:0x6D08 + 40]
+        q = bytes(5) + bytes([0x79, p]) + bytes(57); Y = B.run(e1, p, [], [(0x23000000 + R1, q)]); z = Y["ram"][R1:R1 + 40]
         if Y["fault"] or z[6] != 0x4D: bad.append(("page", p, bytes(z).hex())); break
         if z[7] == 0xEE: break
         if z[7] != p: bad.append(("page no", p, z[7])); break
@@ -62,8 +64,8 @@ def dongle(trials=200, quiet=True, N0=None, N1=None, info=None):
     d = 0
     for k in range(trials):
         r = random.Random(f"d{k}"); mem = []; put = lambda a, v: mem.append((a, v)); dnc.g6(r, put); dnc.blocks(r, put)
-        X, Y = A.run(e0, k, [], mem), B.run(e1, k, [], mem)
-        if X["fault"] or X["log"] != Y["log"] or X["ram"][0x6D08:0x6D48] != Y["ram"][0x6D08:0x6D48]: d += 1
+        X, Y = A.run(e0, k, [], [(dnc.mv(a, s0), v) for a, v in mem]), B.run(e1, k, [], [(dnc.mv(a, s1), v) for a, v in mem])
+        if X["fault"] or X["log"] != Y["log"] or X["ram"][R0:R0 + 0x40] != Y["ram"][R1:R1 + 0x40]: d += 1
     if d: bad.append(("other requests", d))
     if not quiet: print(f"dongle: {p} pages, {len(got)} bytes, manifest {'read back' if back == info else 'WRONG'}; other requests differ {d} of {trials}")
     return bad

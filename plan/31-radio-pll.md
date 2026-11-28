@@ -31,3 +31,22 @@ different place each lock).
    stock peer still works), with the fraction carried.
 4. Dongle: the PI loop replacing stock's servo when both sides have it; status in `ko1 cfg usbdirect`.
 5. Hardware traces: phase spread, lock time, the same place after re-link and reboot; then the computed target from the poll position.
+
+## Status (2026-11-28): built, simulated; first hardware run next
+
+`ko1 install mouse|dongle --from-source ... --pll` (dongle also --usb-direct). Mouse (fw/motion/mouse_motion.c, MOD_PLL): the capability
+byte 0xC5 in the connect message (short m[3], full m[10]); ACK code 0xAB + a signed byte (-8..8 us) moves the grid that slot exactly as
+stock's 0xAA does (grid_fine; the slot boundary restores the period as for 0xAA). Dongle (fw/dongle/pll.c, MOD_PLL): the capability read in
+rx_search; the SOF grid filtered from usbdirect's SOF captures; each new frame's CRCOK captured on TIMER021 by DPPI channel 10; the law
+(deadband 0.75 us, half the error with the fraction carried, +-8 us a step, one in flight) in rx_frame instead of servo(); the step sent
+through stock's correction byte and pending flag with code 0xAB. Off for the link (stock's servo) when the mouse is not capable or the
+error stays beyond 40 us for 64 frames once locked. `ko1 cfg pll [--target US] [--on|--off]`; dongle trace events 16 (error, 1/4 us) and
+17 (step, us). The experimental outer loop on stock's servo is removed.
+Simulator (both images, the CRCOK capture modelled, the mouse's crystal 40 ppm off): locked from +57 us in 8 steps of -8 then 4.8, 2.9,
+0.9 (no overshoot); after it the error stays within +0.13..+1.25 us (the mouse's 1 us grid), one 1 us step per ~25 ms of drift; every report
+delivered (tests/test_usbdirect.py test_pll_locks_the_frames_to_the_sof). Not modelled: the SOF capture's interrupt jitter (the grid
+filter's job; its rejects are counted in the status).
+RAM: the dongle's RAM code grew by 64 bytes with the loop's calls, so relink moves stock's .data/.bss/no-init (0x230026E0..0x23020000)
+up by 64, into free RAM (as the mouse's hot path does). dongle_native_check and manifest_src_check now translate a moved build's side
+(inputs forward; RAM, peripheral-write pointers, call arguments and registers back): every entry equal to the reference; a mutation
+(the ACK's 0xA8 -> 0xA9) is still caught.

@@ -837,10 +837,10 @@ class Mouse:
             raise CfgError("shift is limited to -60..60 us")
         self._rs_req(0x68, 1 if on else 0, shift % 250)
 
-    def usbdirect(self, off=None, arrival=None, phase=None):
+    def usbdirect(self, off=None, arrival=None):
         """plan/30 (dongle --usb-direct): group 6 cmd 0x7C -> the state and counters; off: the arm's offset after the SOF, 20..122 us (until power-off)."""
         try:
-            q = pkt(0, 2, 6, 0x7C, 3, phase) if phase is not None else pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0)
+            q = pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0)
             n = self.l.xfer(q, rounds=3, poll=5)
         except CfgError:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct") from None
@@ -848,9 +848,24 @@ class Mouse:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct")
         w = lambda k: struct.unpack_from("<I", n, 11 + 4 * k)[0]
         return {"endpoint": n[7], "on": bool(n[8]), "arm_offset_us": n[9], "busy": bool(n[10] & 1), "arm_on_arrival": bool(n[10] & 2), "sofs": w(0), "armed": w(1), "collected": w(2),
-                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7),
-                **({"phase loop": "not in this build"} if n[47] == 0xFF and len(n) > 49 and n[49] == 0 and n[48] == 0 else
-                   {"phase_target_us": n[47] if n[47] != 0xFF else "off", "phase_mean_us (last 32 frames)": n[48], "servo_shift": n[49] - 250 if n[49] > 125 else n[49], "phase_steps": w(8)})}
+                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7)}
+
+    def pll(self, target=None, on=None):
+        """plan/31 (mouse and dongle --pll): group 6 cmd 0x7D -> the loop's state; target: the frame's CRCOK in us after the SOF (0 = the default);
+        on: the loop on / off for this link (off: stock's servo). The error extremes are since the last read."""
+        q = pkt(0, 2, 6, 0x7D, 1, target) if target is not None else pkt(0, 2, 6, 0x7D, 2, int(on)) if on is not None else pkt(0, 2, 6, 0x7D, 0, 0)
+        try:
+            n = self.l.xfer(q, rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: not a source dongle with --pll") from None
+        if n[6] != 0x50:
+            raise CfgError("the receiver did not answer: not a source dongle with --pll")
+        w = lambda k: struct.unpack_from("<i", n, 11 + 4 * k)[0]
+        us = lambda v: round(v / 16, 2)
+        return {"mouse capable": bool(n[7]), "on": bool(n[8]), "target_us": n[9], "locked": bool(n[10]),
+                "error_us": {"last": us(w(6)), "min": us(w(7)) if w(7) != 0x7FFFFFFF else None, "max": us(w(8)) if w(8) != -0x7FFFFFFF else None},
+                "steps": w(3), "frames": w(2), "sofs": w(0), "sofs not used": w(1), "frames without a fresh capture": w(4 + 1), "gave up": w(4),
+                "sof period_us": round(w(9) / 256 / 16, 4), "grid valid": bool(w(10))}
 
     def rxservo_status(self):
         n = self._rs_req(0x69)
@@ -3831,10 +3846,13 @@ def build_parser():
     lk2 = sub.add_parser("lock-on", help="time sensor reads just before each radio frame (ABLODLOCK/ABLODSTATS; "
                                           "on after power-up)")
     lk2.add_argument("--lead", type=int, help="microseconds between read and frame build (default 80)")
+    pl = sub.add_parser("pll", help="mouse and dongle --pll (plan/31): the slot phase-locked to the SOF; --target US moves the frames, --on / --off")
+    pl.add_argument("--target", type=int, default=None, metavar="US")
+    pl.add_argument("--on", dest="pll_on", action="store_const", const=True, default=None)
+    pl.add_argument("--off", dest="pll_on", action="store_const", const=False)
     ud = sub.add_parser("usbdirect", help="dongle --usb-direct (plan/30): whether the dongle arms the mouse's endpoint itself, its counters; --offset US sets the arm's place after the SOF")
     ud.add_argument("--offset", type=int, default=None, metavar="US")
     ud.add_argument("--arrival", choices=("on", "off"), default=None, help="arm on the frame's arrival (default on) or only at SOF + offset")
-    ud.add_argument("--phase", default=None, metavar="US|off|default", help="the phase loop's target: the frames held this many us after the SOF (60..120; default 112), or off")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
@@ -4190,18 +4208,19 @@ def main(argv=None):
                 m.radiolog_stop()
                 for line in radiolog_text(m.radiolog_read(), a.rate):
                     print(line)
+        elif a.cmd == "pll":
+            if a.target is not None and not (a.target == 0 or 60 <= a.target <= 122):
+                raise CfgError("--target: 60..122 us, or 0 for the build's default")
+            if a.target is not None:
+                m.pll(target=a.target)
+            if a.pll_on is not None:
+                m.pll(on=a.pll_on)
+            print(m.pll())
         elif a.cmd == "usbdirect":
             if a.offset is not None and not 20 <= a.offset <= 122:
                 raise CfgError("--offset: 20..122 us")
             if a.arrival is not None:
                 m.usbdirect(arrival=a.arrival == "on")
-            if a.phase is not None:
-                ph = {"off": 0xFF, "default": 0}.get(a.phase)
-                if ph is None:
-                    ph = int(a.phase)
-                    if not 60 <= ph <= 120:
-                        raise CfgError("--phase: 60..120 us, off or default")
-                m.usbdirect(phase=ph)
             print(m.usbdirect(a.offset))
         elif a.cmd == "rxservo" and a.action == "fine":
             if a.state in ("on", "off"):

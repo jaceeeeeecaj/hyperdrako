@@ -15,12 +15,24 @@ def bl_target(img, a):
     return xp.bl_target(*struct.unpack("<HH", img.get(a, 4)), a)
 
 
+MV_LO, MV_HI = 0x230026E0, 0x23020000                      # stock's .data, .bss and no-init RAM: moved up together when the RAM code grows (work/relink.py)
+
+
+def shift_of(N):
+    """How far a source build moved stock's RAM (its RAM code grown past stock's block, plus any ramdelta asked for): 0 for most builds."""
+    return getattr(N, "ramdelta", 0) or 0                  # (relink's Moved: the RAM code's growth included)
+
+
+def mv(a, sh): return a + sh if sh and MV_LO <= a < MV_HI else a
+def unmv(a, sh): return a - sh if sh and MV_LO + sh <= a < MV_HI + sh else a
+
+
 class M(sd.Machine):
-    def __init__(self, img, A):
+    def __init__(self, img, A, sh=0):
         super().__init__("dongle", b""); self.A = A; self.inv = {A(a): n for a, n in STUBS.items()}
         for m in ((0, 0x10000), (0xE000E000, 0x1000), (0x2F000000, 0x1000000)): self.uc.mem_map(*m)
-        self.uc.mem_write(img.base, bytes(img.buf)); self.uc.mem_write(0x230007A0, img.get(0x230007A0, 0x230026E0 - 0x230007A0)); self.unicorn_fix()
-        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E0C63FC) - img.base; self.uc.mem_write(0x230026E0, bytes(img.buf[o:o + 0x1BF8]))
+        self.uc.mem_write(img.base, bytes(img.buf)); self.uc.mem_write(0x230007A0, img.get(0x230007A0, MV_LO + sh - 0x230007A0)); self.unicorn_fix()
+        o = (img.sym["d_databss"] if hasattr(img, "sym") else 0x0E0C63FC) - img.base; self.uc.mem_write(MV_LO + sh, bytes(img.buf[o:o + 0x1BF8]))
         self.snap = self.uc.mem_read(0x23000000, 0x40000)
 
     def _code(self, uc, a, size, _):
@@ -67,8 +79,21 @@ def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the
     if wrong:
         import relink as rl
         o = rl.c_replacements
-    A, B = M(P, lambda a: a), M(N, N.A)
-    differ = [i for i in range(0x40000) if A.snap[i] != B.snap[i]]       # pointers into flash in .data, where the images differ
+    sh = shift_of(N)                                       # (the source build's RAM moved: its side translated, inputs forward, RAM and logs back)
+    A, B = M(P, lambda a: a), M(N, N.A, sh)
+    def back(ram):                                         # (the source build's RAM as stock's layout)
+        z = bytearray(ram)
+        if sh:
+            z[0x7A0:MV_LO - 0x23000000 + sh] = bytes(MV_LO - 0x23000000 + sh - 0x7A0)
+            z[MV_LO - 0x23000000:MV_HI - 0x23000000] = bytes(ram[MV_LO - 0x23000000 + sh:MV_HI - 0x23000000 + sh])
+            z[MV_HI - 0x23000000:MV_HI - 0x23000000 + sh] = bytes(sh)
+        return z
+    def back_log(log):
+        if not sh: return log
+        return [(e[0], e[1], e[2], unmv(e[3], sh)) if e[0] == "w" and len(e) == 4 else (e[0], e[1], *[unmv(v, sh) for v in e[2:]]) if e[0] == "call" else e for e in log]
+    snapB = back(B.snap); snapA = bytearray(A.snap)
+    if sh: snapA[MV_HI - 0x23000000:MV_HI - 0x23000000 + sh] = bytes(sh)
+    differ = [i for i in range(0x40000) if snapA[i] != snapB[i]]         # pointers into flash in .data, where the images differ
     t = lambda a: blt(*struct.unpack("<HH", P.get(a, 4)), a)
     lit = lambda a: struct.unpack("<I", P.get(a, 4))[0] & ~1
     E = [("group 6", t(0x0E0B2E2A), y["group6"], g6, []), ("radio (vector 44)", 0x0E0B4AB0, N.A(0x0E0B4AB0), sd.d_irq, []), ("slot timer (vector 40)", 0x0E0B4AE4, N.A(0x0E0B4AE4), sd.d_slot, []),
@@ -83,15 +108,19 @@ def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the
         for k in range(trials):
             r = random.Random(f"{name}{k}"); mem = []; put = lambda a, v: mem.append((a, v))
             g = setup(r, put) or []; blocks(r, put)
-            X, Y = A.run(ea, k, args or g, mem), B.run(eb, k, args or g, mem)
-            ra, rb = bytearray(X["ram"]), bytearray(Y["ram"])
+            X, Y = A.run(ea, k, args or g, mem), B.run(eb, k, [mv(v, sh) for v in (args or g)], [(mv(a, sh), v) for a, v in mem])
+            Y = dict(Y, log=back_log(Y["log"]), regs=tuple(unmv(v, sh) for v in Y["regs"]))
+            ra, rb = bytearray(X["ram"]), back(Y["ram"])
+            if sh: ra[MV_HI - 0x23000000:MV_HI - 0x23000000 + sh] = bytes(sh)
             for z in (ra, rb): z[0x7A0:0x26E0] = bytes(0x26E0 - 0x7A0)
             for i in differ: ra[i] = rb[i] = 0
             if "ud_boot" in y: ra[0x28600:0x28680] = rb[0x28600:0x28680] = bytes(0x80)   # (usbdirect's own state, above stock's RAM: written by it, plan/30)
+            if "pl_boot" in y: ra[0x28700:0x28780] = rb[0x28700:0x28780] = bytes(0x80)   # (pll's own state, plan/31)
             for i in range(0, 0x40000, 4):
                 if ra[i:i + 4] != rb[i:i + 4]:
                     p_, q_ = struct.unpack_from("<I", ra, i)[0], struct.unpack_from("<I", rb, i)[0]
                     if (p_ & 1 and 0x0E0B1000 < p_ < 0x0E0E0000 or 0x230007A0 <= p_ < 0x230026E0) and q_ == (N.A(p_ & ~1) | (p_ & 1)): rb[i:i + 4] = ra[i:i + 4]
+                    elif sh and q_ == mv(p_, sh) and q_ != p_: rb[i:i + 4] = ra[i:i + 4]   # (a pointer into the moved RAM)
             why = [w for w in ("fault", "log", "regs") if X[w] != Y[w] and not (w == "regs" and name in ("group 6", "radio (vector 44)", "slot timer (vector 40)", "generator", "SOF callback", "report submit", "xtal"))] + (["ram"] if ra != rb else [])
             if why:
                 d += 1

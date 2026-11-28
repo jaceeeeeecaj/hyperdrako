@@ -28,10 +28,14 @@ static int manifest_cmd(void)                              /* cmd 0x79: [6] page
 int dtrace_cmd(void);                                      /* (cmd 0x7B: the trace, fw/dongle/dtrace.c) */
 #endif
 int ud_cmd(void);                                          /* (cmd 0x7C: usbdirect, fw/dongle/usbdirect.c) */
+int pl_cmd(void);                                          /* (cmd 0x7D: pll, fw/dongle/pll.c) */
 void group6(u32 a, u32 b, u32 c, u32 d)
 {
 #ifdef MOD_TRACE
     if (dtrace_cmd()) return;
+#endif
+#ifdef MOD_PLL
+    if (pl_cmd()) return;
 #endif
 #ifdef MOD_USBDIRECT
     if (ud_cmd()) return;

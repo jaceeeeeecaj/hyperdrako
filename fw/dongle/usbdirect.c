@@ -16,6 +16,10 @@
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_USBDIRECT
+#ifdef MOD_PLL
+void pl_sof(u32 c);
+void pl_boot(void);
+#endif
 #define USB 0x2F700000u
 #define IEP(n, o) R32(USB + 0x900 + 0x20u * (n) + (o))   /* +0 DIEPCTL, +8 DIEPINT, +0x10 DIEPTSIZ, +0x18 DTXFSTS */
 #define FIFO(n) R32(USB + 0x1000u * ((n) + 1))
@@ -24,19 +28,6 @@
 #define USBACTEP (1u << 15)
 #define DAINTMSK R32(USB + 0x81C)                         /* IN endpoint n: bit n */
 #define BUSYZ 0x23006D4Cu                                  /* the stock path's "a report is on the bus" (fw/motion/dongle_motion.c BUSY) */
-#ifndef UD_PHASE
-#define UD_PHASE 112                                       /* us after our SOF capture: where the frames are held. The host polls just after the next SOF (~128..133 in
-                                                              this measure); the frames' spread is about +-10 (4 kHz trace 2026-11-28): 112 keeps the poll ~15 us clear */
-#endif
-#ifndef UD_PH_DB
-#define UD_PH_DB 3                                         /* us: no step inside it (a 32-frame mean of a +-10 us spread is good to ~+-2) */
-#endif
-#ifndef UD_PH_SETTLE
-#define UD_PH_SETTLE 2                                     /* blocks skipped after a step: stock's servo moves the mouse's slot through the ACKs, not at once */
-#endif
-#ifndef UD_PH_N
-#define UD_PH_N 32                                         /* frames per step of the loop */
-#endif
 #ifndef UD_FREE
 #define UD_FREE 8                                          /* arms in a row without a SOF before the timer stops (1 ms) */
 #endif
@@ -54,10 +45,6 @@ struct ud {
     u8 q[4][8];
     u32 n_lost, n_zref, n_free;                            /* (appended: the offsets above are the simulator's, out/chain2.py) */
     u8 nosof, noarr;                                       /* noarr: 1 = the arm only on the timer (no arm on arrival) */
-    u8 ph_tgt, ph_n;                                       /* the phase loop: its target (us after our SOF capture; 0 = the default, 0xFF = off), frames in the sum */
-    s16 ph_sum;                                            /* the frames' phase errors summed */
-    u8 ph_mean, ph_settle;                                 /* the last block's mean phase (us); blocks still to skip after a step */
-    u32 ph_steps;
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -86,6 +73,9 @@ __attribute__((used)) void ud_boot(void)                    /* start-up (fw/dong
     volatile u8 *p = (volatile u8 *)U;
     for (u32 k = 0; k < sizeof(struct ud); k++) p[k] = 0;
     U->magic = 0x55440001u;
+#ifdef MOD_PLL
+    pl_boot();
+#endif
 }
 
 __attribute__((used)) int ud_is_on(void) { return U->magic == 0x55440001u && U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
@@ -103,53 +93,6 @@ static void build(u8 *r, u32 btn, s32 dx, s32 dy, s32 wh)
 }
 
 static void arm(u32 e, u32 radio);
-#ifdef MOD_SERVO
-/* plan/30 step 5, the phase loop: the frames' arrival held at UD_PHASE us after the SOF, where the host's poll is a fixed margin away. Stock's SOF
-   servo (fw/dongle/servo.c) steers the mouse's slot to the SOF capture moved by `shift`; it holds the frames anywhere in a band, a different place
-   each lock (4 kHz, shift -50: 112 one run, 91 the next). This loop measures each frame against our own SOF capture (TIMER021, the same clock as the
-   arm) and moves the shift 1 us per UD_PH_N frames toward the target (shift +1 = the frames 1 us later), only while stock's servo is running (state 3). */
-#define T131CC5 R32(0x5F9A3000u + 0x540 + 4 * 5)
-static void phase_loop(void)
-{
-    u32 tgt = U->ph_tgt;
-    if (!tgt || tgt == 0xFF || R8(0x230083C2u) != 3)     /* (off unless a target is set: an outer loop on stock's band servo, an experiment; plan/31 replaces it) */
-        return;
-    R32(T021 + 0x048) = 1;                                 /* CAPTURE[2]: now (CC1 = our last SOF) */
-    u32 d = (R32(T021 + 0x548) - R32(T021 + 0x544)) >> 4;  /* us after the SOF */
-    if (d >= 125 || U->nosof)                              /* (a SOF missed: no reference) */
-        return;
-    s32 e = (s32)d - (s32)tgt;
-    if (e < -62) e += 125;                                 /* (the error mod 125: the host polls every 125 us) */
-    if (e > 62) e -= 125;
-    U->ph_sum = (s16)(U->ph_sum + e);
-    U->ph_n = (u8)(U->ph_n + 1);
-    if (U->ph_n < UD_PH_N)
-        return;
-    s32 m = U->ph_sum / UD_PH_N;
-    U->ph_sum = 0;
-    U->ph_n = 0;
-    if (U->ph_settle) {                                    /* (the last step still taking effect: this block not used) */
-        U->ph_settle = (u8)(U->ph_settle - 1);
-        return;
-    }
-    U->ph_mean = (u8)(tgt + m);
-    TR(16, U->ph_mean);
-    if (m >= -UD_PH_DB && m <= UD_PH_DB)
-        return;
-    s32 k = m / 2;                                         /* half the error, 1..4 us a step: a few steps from far, 1 us near, no overshoot from the lag (settle) */
-    if (k > 4) k = 4;
-    if (k < -4) k = -4;
-    if (!k) k = m < 0 ? -1 : 1;
-    u32 c = T131CC5;
-    s32 sh = (s32)(c >> 8 & 0xFF) - k;                     /* (m < 0, frames early: the shift up = the frames later) */
-    if (sh < 0) sh += 250;                                 /* (mod 250, stock's slot) */
-    if (sh >= 250) sh -= 250;
-    T131CC5 = (c & ~0xFF00u) | (u32)sh << 8;
-    U->ph_settle = UD_PH_SETTLE;
-    U->ph_steps++;
-    TR(17, (u32)sh);
-}
-#endif
 __attribute__((used)) void ud_put(const u8 *r)               /* the radio interrupt (the highest priority here: nothing preempts it) */
 {
     u32 b = r[0];
@@ -171,10 +114,6 @@ __attribute__((used)) void ud_put(const u8 *r)               /* the radio interr
     acc_dx += (s16)(r[2] | r[3] << 8);
     acc_dy += (s16)(r[4] | r[5] << 8);
     acc_dirty = 1;
-#ifdef MOD_SERVO
-    if (ud_on)
-        phase_loop();
-#endif
     if (ud_on && ud_ep && !U->noarr)                       /* arm on arrival: the endpoint free -> the report in it now, not at SOF + ud_off. The host's next poll (just after
                                                               the next SOF) is then the only edge a frame can miss, not the timed arm before it (2026-11-28, 4 kHz shift -50:
                                                               frames at SOF + 99..125, the arm at ~120: 1-2 % a microframe late). The timed arm stays: leftovers, queued buttons */
@@ -242,6 +181,9 @@ static void ud_sof(void)                                   /* a SOF: read by our
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
     U->nosof = 0;
+#ifdef MOD_PLL
+    pl_sof(R32(T021 + 0x544));                             /* (plan/31: the SOF grid, fw/dongle/pll.c) */
+#endif
     TR(15, 0);
 }
 
@@ -367,18 +309,12 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
         U->off = p[7];
     if (p[6] == 2)
         U->noarr = !p[7];                                  /* op 2: arm on arrival [7] 1 on / 0 off */
-    if (p[6] == 3)
-        U->ph_tgt = p[7];                                  /* op 3: the phase loop's target [7] us (0 the default, 0xFF off) */
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = (u8)(ud_busy | (U->noarr ? 0 : 2));
-    u32 v[9] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free, U->ph_steps };
-    for (u32 k = 0; k < 9; k++)
+    u32 v[8] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free };
+    for (u32 k = 0; k < 8; k++)
         for (u32 j = 0; j < 4; j++)
             p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
-#ifdef MOD_SERVO
-    p[47] = U->ph_tgt ? U->ph_tgt : 0xFF; p[48] = U->ph_mean; p[49] = (u8)(T131CC5 >> 8);
-#else
-    p[47] = 0xFF;
-#endif
+
     return 1;
 }
 #endif

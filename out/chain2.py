@@ -151,7 +151,9 @@ class Radio:
         d, t = self.dev, self.dev.sim.now
         d.w(d.r32(RAD + 0xED0), f if ok else bytes([f[0]]) + bytes(x ^ 0x55 for x in f[1:]))
         d.w32(RAD + 0xE0C, int(ok)); d.w32(RAD + 0xE10, d.r8(0x2300B207 if d.kind == "mouse" else 0x23008417))
-        self.set(RXIDLE); self.frame = None; d.sim.rx_end(d, t, f, ok); self.ev(0x218, t); self.ev(0x21C, t); self.shorts_end(t)
+        self.set(RXIDLE); self.frame = None; d.sim.rx_end(d, t, f, ok)
+        if ok: self.ev(0x22C, t)                            # (CRCOK: at the end, received frames only; its PUBLISH at +0x32C)
+        self.ev(0x218, t); self.ev(0x21C, t); self.shorts_end(t)
 
     def line(self):
         d = self.dev
@@ -458,6 +460,7 @@ class Sim2:
         if self.ud:
             T21 = 0x53029000
             d.timers[T21] = Timer(d, T21, 8, 1 / 16); d.timers[T21].on = False
+            d.sub += [(T21 + o, T21 + 0x80 + o) for o in range(0x40, 0x60, 4)]   # (TIMER021's captures by DPPI: plan/31's CRCOK capture)
             arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
             d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]),
                         ("udusb", 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB at Zephyr's priority 1: above IRQ 41's 2, as on the hardware)

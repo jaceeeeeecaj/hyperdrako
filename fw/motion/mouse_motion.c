@@ -557,9 +557,16 @@ __attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4
         m[7] = (u8)(R16(LINK_OPS + 0x10) >> 8);
         m[8] = (u8)R16(LINK_OPS + 0x10);
         m[9] = 0xFF;
+#ifdef MOD_PLL
+        m[10] = 0xC5;                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
+#else
         m[10] = 0xFF;
+#endif
         m[0] = 0xA;
     } else {
+#ifdef MOD_PLL
+        m[3] = 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
+#endif
         m[7] = 0xFF;
         m[0] = 3;
     }
@@ -1280,6 +1287,20 @@ static __attribute__((noinline)) void grid_shift(void)     /* 0xAA: the dongle m
     grid_tail(t[0x54C / 4] - 0x10, 0, 0);
 }
 
+#ifdef MOD_PLL
+static __attribute__((noinline)) void grid_fine(void)      /* 0xAB (plan/31): the dongle's phase-locked loop moves our grid by a signed step (-8..8 us), as 0xAA does */
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    s32 d = (s8)R8(0x2300B357);
+    if (d < -8 || d > 8)
+        return;
+    t[0x54C / 4] = (u32)((s32)R16(0x2300A962) + d);
+    t[0x548 / 4] = t[0x54C / 4] - 0x11;
+    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+}
+#endif
+
 static void ack_linked(void)
 {
     volatile u8 *g = (volatile u8 *)0x2300B20E;
@@ -1330,6 +1351,12 @@ static void ack_linked(void)
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_shift();
             R8(0x2300B173) = 1;
+#ifdef MOD_PLL
+        } else if (g[0x148] == 0xAB) {
+            R8(0x2300B203) = (u8)(t ^ 1);
+            grid_fine();
+            R8(0x2300B173) = 1;
+#endif
         } else if (g[0x148] != 0xA8 && !R8(0x2300B3A7)) {
             R8(0x2300B203) = (u8)(R8(0x2300B203) ^ 1);
             copy_cold((void *)0x2300B1B5, g + 0x148, 5);

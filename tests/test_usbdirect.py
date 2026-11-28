@@ -58,31 +58,33 @@ def test_chain_direct_path_host_polls_right_after_the_arm():
     assert s.ud and r["sensed"] == r["delivered"] and r["reports"] > 200 and arm - done <= 1
 
 
-def test_phase_loop_moves_the_shift_toward_the_target():
-    """plan/30 step 5 on the real code (emulated): frames 20 us before the target -> the servo's shift up (frames later), one step per 32 frames;
-    at the target -> no step; 20 us after -> down; off (0xFF) -> nothing; stock's servo not running (state != 3) -> nothing."""
-    import relink_boot, stockdiff as sd
-    N = _dongle(); y = relink_boot.sym(N)
-    m = sd.Machine("dongle", b""); m.uc.mem_write(N.base, bytes(N.buf)); m.uc.mem_write(0x230007A0, N.get(0x230007A0, 0x2000)); sd.map_nvic(m.uc)
-    for base in (0x53029000, 0x5F9A3000, 0x2F700000):
-        try: m.uc.mem_map(base, 0x1000)
-        except Exception: pass  # noqa: BLE001
-    st = bytearray(0x80); st[0:4] = struct.pack("<I", 0x55440001); st[4] = 0; st[5] = 1   # (on, no endpoint: no arm)
-    def run(phase_us, n, tgt=112, servo_state=3, cc5=(10 << 8) | 1):
-        regs = [(0x53029000 + 0x544, struct.pack("<I", 1000)), (0x53029000 + 0x548, struct.pack("<I", 1000 + 16 * phase_us))]
-        s = bytearray(st); s[0x62] = tgt
-        for _ in range(n):
-            X = m.run(y["ud_put"] & ~1, 0, [0x2301A000], [(UD, bytes(s)), (0x2301A000, bytes(8)), (0x230083C2, bytes([servo_state])),
-                                                         (0x5F9A3000 + 0x554, struct.pack("<I", cc5)), *regs])
-            assert not X["fault"], X["fault"]
-            s = bytearray(X["ram"][UD - 0x23000000: UD - 0x23000000 + 0x80])
-            cc5 = struct.unpack("<I", bytes(m.uc.mem_read(0x5F9A3000 + 0x554, 4)))[0]
-        return cc5 >> 8 & 0xFF, s
-    sh, _ = run(92, 32); assert sh == 14                    # (20 early: half the error, capped at 4, later)
-    sh, _ = run(92, 96); assert sh == 14                    # (one step, then two blocks skipped (settling): still one step)
-    sh, _ = run(92, 128); assert sh == 18                   # (the fourth block: the next step)
-    sh, _ = run(114, 64); assert sh == 10                   # (inside the deadband)
-    sh, _ = run(5, 32); assert sh == 6                      # (5 = 130 mod 125: 18 late, earlier by 4)
-    sh, _ = run(108, 32); assert sh == 12                   # (4 early: half of it, 2)
-    sh, _ = run(92, 64, tgt=0xFF); assert sh == 10          # (off)
-    sh, _ = run(92, 64, servo_state=0); assert sh == 10     # (stock's servo not running)
+
+PL = 0x23028700
+
+
+def _pll_sim(seed=2, drift=40.0, run=60000):
+    import mouse_build as sb, selections, chain2, dongle
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=45, grid125=True, pll=True)
+    D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True)
+    def tw(s):                                             # (linked from the start in the simulator: the connect message's capability as the mouse would send it)
+        raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([1, 1]) + bytes(0x7A))
+    s = chain2.Sim2(M, D, period=125, seed=seed, hops=[78] * 5, drift=drift, tweak=tw)
+    return s
+
+
+def test_pll_locks_the_frames_to_the_sof():
+    """plan/31 in the whole chain: the mouse (--pll) and the dongle (usbdirect + pll), the mouse's crystal 40 ppm off: the loop steps the mouse's grid
+    (0xAB), the frame's phase error ends within +-1.5 us of the target, every report delivered, the loop never gives up."""
+    s = _pll_sim(); raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+    s.run(40000)
+    raw.mem_write(PL + 0x34, struct.pack("<ii", 0x7FFFFFFF, -0x7FFFFFFF))      # (the extremes from here: e_min, e_max)
+    s.run(80000); r = s.result()
+    b = bytes(raw.mem_read(PL, 0x50))
+    n_sof, n_rej, n_frame, n_step, n_off, n_far = struct.unpack_from("<6I", b, 0x18)
+    e_last, e_min, e_max = struct.unpack_from("<3i", b, 0x30)
+    print("pll", dict(sofs=n_sof, rej=n_rej, frames=n_frame, steps=n_step, off=n_off, far=n_far, e=(e_last / 16, e_min / 16, e_max / 16)), r["stages"].get("rx_to_col"))
+    assert b[5] == 1 and n_off == 0 and n_step > 0 and n_frame > 200
+    assert -24 <= e_min <= e_max <= 24
+    assert r["sensed"] == r["delivered"]

@@ -7,8 +7,8 @@ import ko1_flash, relink  # noqa: E402
 
 YOURS = ["sof", "servo", "linkstat", "chanset", "chainstat", "display", "xtal"]
 FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"], "chainstat": ["fw/dongle/chainstat.c"],
-         "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"]}
-G6 = {"display", "chainstat", "chanset", "linkstat", "servo", "usbdirect"}
+         "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"]}
+G6 = {"display", "chainstat", "chanset", "linkstat", "servo", "usbdirect", "pll"}
 SWISR41 = 0x0E0C6C9C + 8 * 41 + 4                         # the software-ISR table's IRQ 41 handler word (TIMER021; stock: z_irq_spurious)
 
 
@@ -27,6 +27,7 @@ def mods(on, channels=None, manifest=None, trace=False):
     import cbuild
     on = set(on)
     if "usbdirect" in on and "chainstat" in on: raise SystemExit("usbdirect: TIMER021 is chainstat's: not with chainstat")
+    if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
     defs = [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u"] if trace else [])   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
