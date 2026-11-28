@@ -70,3 +70,15 @@ Checks: dongle_native_check passes against a patched reference without chainstat
 
 First hardware run: `ko1 cfg usbdirect` (endpoint learned, on, armed = collected), the dongle trace (events 12 arm, 14 collected, 15 SOF; the
 reader's "usbdirect:" lines: the arm's and the poll's place after the SOF interrupt, frame -> collected).
+
+## First hardware run (2026-11-28): one report, then none; fixed
+
+`ko1 cfg usbdirect`: endpoint 1, on, armed 1, collected 0, busy for good: the mouse dead. The arm set `busy` after the FIFO words. The USB
+interrupt (Zephyr's priority 1) is above the arm's (IRQ 41, priority 2), and the host polled at once after the arm (at SOF + 118 us). So the
+completion was handled before `busy` was set, our check skipped it, and Zephyr's handler took it (no buffer: an error event). Then `busy` was
+set and never cleared. The simulator had the two priorities the wrong way round and polled only at a fixed time after the SOF.
+Fixed: the arm takes the report, clears DIEPINT, sets `busy`, then writes DIEPTSIZ, DIEPCTL and the FIFO, all with interrupts off, so the USB
+interrupt sees the transfer only once it is whole and marked busy. Any XFERCOMPL on our endpoint is ours while the takeover is on. A watchdog
+in the SOF branch frees `busy` if the transfer has left the endpoint (EPENA clear) but no completion was seen for 64 SOFs (counted, "lost
+completions" in `ko1 cfg usbdirect`). The simulator now has USB above IRQ 41, and `ud_poll_now` polls the instant the FIFO is written;
+tests/test_usbdirect.py reproduces the hardware failure on the old code (2 reports delivered) and passes on the fixed one.

@@ -371,7 +371,7 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
@@ -450,7 +450,7 @@ class Sim2:
         self.rxq, self.pending, self.rx_last, self.armed_at, self.sub = collections.deque(), None, 0.0, 1e18, None
         # plan/30 usbdirect: the dongle arms the mouse's IN endpoint itself (fw/dongle/usbdirect.c); modelled at register level: TIMER021 + IRQ 41,
         # the USB interrupt's SOF branch (ud_sof), the endpoint's DIEPCTL / DIEPINT / FIFO, the host's poll collecting what is armed
-        self.ud = None
+        self.ud, self.ud_poll_now = None, ud_poll_now          # ud_poll_now: the host's poll right after the arm's last FIFO word (a host that polls late in the microframe)
         if hasattr(dimg, "A"):
             import relink_boot
             yd = relink_boot.sym(dimg)
@@ -459,14 +459,16 @@ class Sim2:
             T21 = 0x53029000
             d.timers[T21] = Timer(d, T21, 8, 1 / 16); d.timers[T21].on = False
             arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
-            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]), ("udsof", 4, self.ud["ud_sof"] & ~1, (), lambda: "udsof" in d.edge, T["irq"]),
-                        ("udusb", 4, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]
+            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]), ("udsof", 1, self.ud["ud_sof"] & ~1, (), lambda: "udsof" in d.edge, T["irq"]),
+                        ("udusb", 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB at Zephyr's priority 1: above IRQ 41's 2, as on the hardware)
             raw = d.uc._uc if isinstance(d.uc, MovedRam) else d.uc
             try: raw.mem_map(0x2F700000, 0x10000)
             except Exception: pass  # noqa: BLE001  (mapped already)
             self.ud_fifo, self.ud_arm_t = [], 0.0
             def fifo(u, acc, a, size, v, _):
-                if (a - 0x2F700000) // 0x1000 - 1 == raw.mem_read(UD_BASE + 4, 1)[0]: self.ud_fifo.append(v & 0xFFFFFFFF); self.ud_arm_t = d.t
+                if (a - 0x2F700000) // 0x1000 - 1 == raw.mem_read(UD_BASE + 4, 1)[0]:
+                    self.ud_fifo.append(v & 0xFFFFFFFF); self.ud_arm_t = d.t
+                    if self.ud_poll_now and len(self.ud_fifo) >= 2: self.at(d.t, self.collect)
             from unicorn import UC_HOOK_MEM_WRITE
             raw.hook_add(UC_HOOK_MEM_WRITE, fifo, begin=0x2F701000, end=0x2F708FFF)
             d.stubs.update({0x0E0B8034: lambda x: 0, 0x0E0B5B88: lambda x: 0, 0x0E0B5B44: lambda x: 0})      # (stock addresses: translated below; Zephyr's USB handler not modelled)

@@ -23,6 +23,9 @@
 #define CNAK (1u << 26)
 #define USBACTEP (1u << 15)
 #define BUSYZ 0x23006D4Cu                                  /* the stock path's "a report is on the bus" (fw/motion/dongle_motion.c BUSY) */
+#ifndef UD_LOST
+#define UD_LOST 64                                         /* SOFs (8 ms) with a transfer armed and gone from the endpoint without its XFERCOMPL: counted as lost, freed */
+#endif
 #ifndef UD_OFF
 #define UD_OFF 118                                         /* us after the SOF: the arm, just before the next SOF (the host polls a few us after it); the next SOF reschedules it, so at most ~120 */
 #endif
@@ -35,6 +38,7 @@ struct ud {
     u32 sofn, last, n_arm, n_done, n_merge, n_skip;
     s32 dx, dy, wh;
     u8 q[4][8];
+    u32 n_lost;                                            /* (appended: the offsets above are the simulator's, out/chain2.py) */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -49,6 +53,7 @@ struct ud {
 #define ud_n_done (U->n_done)
 #define ud_n_merge (U->n_merge)
 #define ud_n_skip (U->n_skip)
+#define ud_n_lost (U->n_lost)
 #define acc_dx   (U->dx)
 #define acc_dy   (U->dy)
 #define acc_wh   (U->wh)
@@ -156,6 +161,11 @@ __attribute__((used)) void ud_sof(void)                     /* the USB interrupt
         }
         ud_on = 1;
     }
+    if (ud_busy && ud_sofn - ud_last > UD_LOST && !(IEP(e, 0) & EPENA)) {   /* the transfer went, its XFERCOMPL not seen: free again (the endpoint
+                                                              stays ours; a missed completion would otherwise stop the mouse for good) */
+        ud_busy = 0;
+        ud_n_lost++;
+    }
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
     TR(15, 0);
@@ -183,16 +193,19 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
     u8 r[8] __attribute__((aligned(4)));
     u32 pm;
     __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
-    int have = take(r);
+    int have = take(r);                                    /* interrupts off from the take to the last FIFO word: the USB interrupt (above this one) */
+    if (have) {                                            /* sees the transfer only once it is whole and marked busy: the host collects it at once when */
+        IEP(e, 8) = 1;                                     /* it polls right after the arm, its XFERCOMPL then the next USB interrupt's (2026-11-28: busy set */
+        ud_busy = 1;                                       /* after the FIFO, that completion went to Zephyr, busy stayed: one report, then none) */
+        ud_last = ud_sofn;
+        IEP(e, 0x10) = 1u << 29 | 1u << 19 | 8;           /* DIEPTSIZ: MC 1, PKTCNT 1, XFERSIZE 8 */
+        IEP(e, 0) = IEP(e, 0) | EPENA | CNAK;
+        FIFO(e) = r[0] | r[1] << 8 | r[2] << 16 | (u32)r[3] << 24;
+        FIFO(e) = r[4] | r[5] << 8 | r[6] << 16 | (u32)r[7] << 24;
+    }
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
     if (!have)
         return;
-    IEP(e, 0x10) = 1u << 29 | 1u << 19 | 8;               /* DIEPTSIZ: MC 1, PKTCNT 1, XFERSIZE 8 */
-    IEP(e, 0) = IEP(e, 0) | EPENA | CNAK;
-    FIFO(e) = r[0] | r[1] << 8 | r[2] << 16 | (u32)r[3] << 24;
-    FIFO(e) = r[4] | r[5] << 8 | r[6] << 16 | (u32)r[7] << 24;
-    ud_busy = 1;
-    ud_last = ud_sofn;
     ud_n_arm++;
     TR(12, r[0]);
 }
@@ -201,11 +214,13 @@ extern void orig_0e0b8034(const void *dev);
 __attribute__((used)) void ud_usb_isr(const void *dev)    /* Zephyr's USB interrupt */
 {
     u32 e = ud_ep;
-    if (ud_busy && e && (IEP(e, 8) & 1)) {                 /* our transfer collected */
+    if (ud_on && e && (IEP(e, 8) & 1)) {                   /* our transfer collected (the endpoint ours: Zephyr has none there, its completion never Zephyr's) */
         IEP(e, 8) = 1;
-        ud_busy = 0;
-        ud_n_done++;
-        TR(14, 0);
+        if (ud_busy) {
+            ud_busy = 0;
+            ud_n_done++;
+            TR(14, 0);
+        }
     }
     orig_0e0b8034(dev);
 }
@@ -243,8 +258,8 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     if (p[6] == 1 && p[7] >= 20 && p[7] <= 122)
         U->off = p[7];
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = ud_busy;
-    u32 v[5] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge };
-    for (u32 k = 0; k < 5; k++)
+    u32 v[6] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost };
+    for (u32 k = 0; k < 6; k++)
         for (u32 j = 0; j < 4; j++)
             p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
     return 1;

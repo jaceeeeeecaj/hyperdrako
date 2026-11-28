@@ -44,3 +44,15 @@ def test_chain_direct_path():
     s = chain2.Sim2(M, _dongle(), period=125, seed=2, hops=[78] * 5); s.run(40000); r = s.result()
     st = r["stages"]["rx_to_col"]
     assert s.ud and r["sensed"] == r["delivered"] and r["reports"] > 200 and st["p99"] - st["p50"] < 5
+
+
+def test_chain_direct_path_host_polls_right_after_the_arm():
+    """The host's poll at once after the arm (hardware 2026-11-28: armed 1, collected 0, busy for good): the USB interrupt, above the arm's, takes the
+    completion while the arm's interrupt is still running; it must be ours and the endpoint free again, every report delivered."""
+    import mouse_build as sb, selections, chain2
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=45, grid125=True)
+    s = chain2.Sim2(M, _dongle(), period=125, seed=2, hops=[78] * 5, ud_poll_now=True); s.run(40000); r = s.result()
+    raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+    arm, done = struct.unpack("<II", raw.mem_read(UD + 0x18, 8))
+    assert s.ud and r["sensed"] == r["delivered"] and r["reports"] > 200 and arm - done <= 1
