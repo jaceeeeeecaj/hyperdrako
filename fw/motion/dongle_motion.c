@@ -3,6 +3,13 @@
 #include "m33.h"
 #include "trace.h"                                          /* (plan/27: the dongle's points; ids: 1 ADDRESS, 2 END (arg: link state), 3 frame (arg: its header:
                                                                type | fin << 3 | seq << 4), 4 slot miss, 5 slot boundary, 6 report submitted, 7 IN complete, 8 SOF, 9 ACK payload) */
+#ifdef MOD_GRID125                                         /* plan/29: 2 and 1 kHz on 4 kHz's radio (the 125 us grid; the reads, the host's rate: the mouse's own, the code kept in 0x2300841D).
+                                                              In flash (far_: the connect path, not hot; the RAM code is full with the trace) */
+__attribute__((used, noinline)) void far_rate(u32 a) { EXT(0x23001700, void (*)(u32))(a == 0x20 || a == 0x10 ? 0x40u : a); }
+#define RATE_SET(a) far_rate(a)
+#else
+#define RATE_SET(a) EXT(0x23001700, void (*)(u32))(a)
+#endif
 /* modules (fw/dongle) */
 #ifdef MOD_CHANSET
 extern int chanset_single(void);
@@ -435,7 +442,7 @@ static void rx_search(volatile u8 *h)
         R8(0x23008414) = 0;
         u32 v = __builtin_bswap16(*(volatile u16 *)(h + 0x50));
         R8(0x2300841D) = (u8)a;
-        EXT(0x23001700, void (*)(u32))(a);
+        RATE_SET(a);
         u8 sub = h[0x52];
         MOV4(0x23008410, h + 0x4C);
         R16(0x23008014) = (u16)v;
@@ -490,7 +497,7 @@ static void rx_search(volatile u8 *h)
         R8(0x23008423) = R8(0x230083C6);
         R8(0x2300840D) = 1;
         R8(0x2300841D) = (u8)a;
-        EXT(0x23001700, void (*)(u32))(a);
+        RATE_SET(a);
     }
 }
 

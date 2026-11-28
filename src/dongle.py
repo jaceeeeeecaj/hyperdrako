@@ -71,13 +71,14 @@ def link8k(path):
     f = os.path.join(tempfile.mkdtemp(prefix="link8k_"), "link8k.hex"); kf.write_hex(f, base_, bytes(b)); return f
 
 
-def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False, link8k_=False):
+def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False, link8k_=False, grid125=False):
     base = base or clocked('dongle', clock)
     if link8k_:
         base = link8k(base or os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex"))
     m = mods(on, channels if "chanset" in on else None, manifest, trace)
-    C = relink.c_replacements("dongle", defines=m["defines"], more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
-    return relink.Moved("dongle", pad, order, C, ramdelta, base, m)
+    C = relink.c_replacements("dongle", defines=m["defines"] + (["MOD_GRID125=1"] if grid125 else []), more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
+    M = relink.Moved("dongle", pad, order, C, ramdelta, base, m); M.grid125 = grid125
+    return M
 
 
 if __name__ == "__main__":

@@ -1119,6 +1119,23 @@ __attribute__((used)) void read_isr(void)
     EXT(0x0E073384, void (*)(void))();
 }
 
+#ifdef MOD_GRID125                                         /* plan/29: 2 and 1 kHz on 4 kHz's radio set-up (the 125 us grid); the dongle the same (fw/motion/dongle_motion.c).
+                                                              Stock's rate function (0x230023D0, wrapped: src/mouse_build.py) reads the code at 0x2300B39A; the code
+                                                              stays the true one for everything else (the reads, the connect frame; the other readers test bit 7 only) */
+extern void orig_230023d0(void);
+__attribute__((used)) void rate_radio(void)
+{
+    u32 c = R8(0x2300B39A);
+    if (c == 0x20 || c == 0x10) {
+        R8(0x2300B39A) = 0x40;
+        orig_230023d0();
+        R8(0x2300B39A) = (u8)c;
+    } else {
+        orig_230023d0();
+    }
+}
+#endif
+
 #ifdef MOD_TRACE                                           /* the traced entries of the functions above (plan/27) */
 __attribute__((used)) int q_put(u32 i, const u8 *d, u32 n) { int r = q_put_b(i, d, n); TR(TR_QPUT, i | (r ? 0x10 : 0)); return r; }
 __attribute__((used)) int q_get(u32 i, u8 *d, u32 n) { int r = q_get_b(i, d, n); TR(TR_QGET, i | (r ? 0x10 : 0)); return r; }

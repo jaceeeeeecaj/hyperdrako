@@ -16,7 +16,7 @@ TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x230
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False):   # onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False):   # grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
@@ -48,6 +48,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         more = more + [("fw/motion/onset.c", {})]
     elif onset:
         raise SystemExit("onset: vector 105 is a module's (buttons, click-irq or eager-wake): not with those")
+    if grid125:
+        tdefs += ["MOD_GRID125=1"]; mods["wraps"][0x230023D0] = "rate_radio"
 
     def edit(f, text):
         if not f.endswith("scripts.h"): return text

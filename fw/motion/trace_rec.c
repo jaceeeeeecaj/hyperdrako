@@ -14,7 +14,9 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
         tr_head = h + 1;
         if (h + 1 == TR_N)
             tr_state = TR_FULL;
-    } else if (s == TR_WAIT) {                             /* (the ring wraps; the head counts every event) */
+    }
+#if ON_WRAP                                                  /* (the onset trigger's mode: the mouse with its MOTION probe only) */
+    else if (s == TR_WAIT) {                               /* (the ring wraps; the head counts every event) */
         u32 k = h & (TR_N - 1);
         tr_ring[2 * k] = t;
         tr_ring[2 * k + 1] = id | arg << 8;
@@ -22,9 +24,11 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
         if (h + 1 == tr_stop)
             tr_state = TR_FULL;
     }
+#endif
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
 }
 
+#if ON_WRAP
 __attribute__((used, noinline)) u32 tr_now(void)
 {
     u32 pm;
@@ -34,4 +38,5 @@ __attribute__((used, noinline)) u32 tr_now(void)
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
     return t;
 }
+#endif
 #endif

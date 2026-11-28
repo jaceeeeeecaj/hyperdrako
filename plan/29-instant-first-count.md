@@ -19,7 +19,14 @@ The dongle does not hold a report (hardware trace, 4 and 8 kHz: frame -> submit 
 
 ## Three parts
 
-1. **The 125 us radio grid at every rate** (to do): 2 and 1 kHz get 4 kHz's radio set-up on both sides; reads stay at the rate.
+1. **The 125 us radio grid at every rate** (done, `--grid125`, mouse and dongle together): 2 and 1 kHz get 4 kHz's radio set-up on both sides; reads
+   stay at the rate. What the rate functions set differs between 4, 2 and 1 kHz only in radio and link values (emulated, every RAM byte: mouse slot
+   0x2300A962, link-loss limits A954 / A956, idle counts B397 / B39B, B398, listen mode B399; dongle PERIOD / WINDOW, 0x2300800E / 8010). The mouse
+   wraps its rate function (0x230023D0: the code at 0x2300B39A is 0x40 during the call, the true one before and after; the other readers of B39A
+   test bit 7 only); the dongle maps the code it hands its rate function at the connect frame (fw/motion/dongle_motion.c RATE_RADIO), keeping
+   the true code at 0x2300841D (read back by a getter, 0x0E0B4D10: what the host is told). Not mouse-only: the dongle takes the rate from the
+   mouse's connect frame, and a mouse sending 0x40 would make the dongle report 4 kHz. Both must be flashed together: one side alone loses the
+   link at 2 and 1 kHz.
 2. **The onset read** (done, `--onset-read`, fw/motion/onset.c): after ON_IDLE (4) reads without motion the sensor's MOTION pin (P0.09) falling edge
    is armed, one shot; the edge pends one extra read (vector 418) unless a read is in flight (then that read's motion_cb pends it if it had no
    motion), the next regular read is under ON_GUARD (30 us) away, or the read timer does not count (asleep: eager-wake's request-mode freeze of
@@ -35,6 +42,10 @@ The dongle does not hold a report (hardware trace, 4 and 8 kHz: frame -> submit 
 | 4 kHz | 368..408 / 514..562 | 301..335 / 391..487 |
 | 2 kHz (125 grid) | 484 / 799 | 298..334 / 390..422 |
 | 1 kHz (125 grid) | 724 / 1220 | 292..335 / 362..390 |
+
+The 2 and 1 kHz rows again with `--grid125` itself (the true rate code, the wrapper, the mapping; chain2 calls them as the images do): the same.
+Stock's own 2 / 1 kHz radio (250 / 500 us slots) does not run in the chain simulator (the link is lost at 15 ms: its start state is 125 us's).
+Hardware, 4 kHz, one flick each (2026-11-28): MOTION edge -> frame on the air 86 us with the onset read, 231 us without.
 
 Two seeds each; all motion delivered. With five channels, the first frame after a pause can land on a channel the dongle left (the two sides
 hop during idle on their own counts; stock, every rate): a retry or three later. One channel (the user's dongle, chanset single mode) has none.
