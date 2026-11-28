@@ -65,3 +65,17 @@ SPI end, motion put, the frame build taking it, the radio after it. Not seen: th
 (its only reader). The first `--grid125` wrapped the rate function with the code 0x40 during the call, so the mouse told the dongle "4 kHz" at
 every low rate (the dongle would report 4 kHz to the host). The rate function is now ours (fw/motion rate_set) with the grid inside it: the radio
 values of 0x40, 0x2300B39B the true code; the dongle maps it itself (fw/motion/dongle_motion.c far_rate). The wrapper is gone.
+
+## The slot wait is the host's poll (2026-11-28, chain simulator): sending the onset frame at once does not help
+
+Tried: the onset frame sent when it is ready instead of at the next slot. The mouse started its TX ramp at the MOTION edge (40 us, in parallel
+with the read), cut the slot short when the onset read's motion was queued (build and wrap 14..18 us later, the slot's compares restored at the
+wrap), and the dongle took a frame after an idle stretch as on its grid (its rx_window accepts a motion frame only within ~12 us of the grid's
+place, first half, or ending by 170 us, the retry half; only 3-byte click frames anywhere). Result: the frames all arrived (after the dongle
+change), the onset -> host mean unchanged (1 kHz 292 -> 310 us, 4 kHz 301 -> 313, 8 kHz 298 -> 316) and every later count slower (age p50
+177 -> 251 us: the reads' phase lock had to catch the moved grid).
+
+Why: the dongle's SOF servo holds the radio grid at the host's 125 us polls, so a frame on the grid is ready just before a poll (report armed
+-> host collection p50 13.5 us); an early frame lands at a random place between polls and waits for the next (p50 73.6 us). The 0..125 us
+"slot wait" of a first count is the host's poll interval, which firmware cannot shorten. With the onset read, the first count's path is at its
+floor: edge -> read 3 us, read 29, the wait for the next poll-aligned slot (mean ~62), radio + dongle + USB fixed. Not committed (code removed).
