@@ -31,6 +31,9 @@ T = dict(ns_ram=6.0, ns_flash=9.0, apb=0.06, apb_global=0.35,                  #
          sub_arm=15.5, msg=4.5, usb_isr=1.5, dwc2=8.5, usbd=14.0, col=7.5)             # HID write -> armed behind the message thread; collection -> IN complete in three hops (F); SOF -> collection (M)
 
 
+UD_BASE = 0x23028600                                    # fw/dongle/usbdirect.c's state (magic, ep, on, busy, ...)
+
+
 class Job:
     __slots__ = ("name", "level", "entry", "args", "spin", "regs", "started", "fn", "line")
     def __init__(self, name, level, entry=None, args=(), spin=0.0, fn=None, line=None): self.name, self.level, self.entry, self.args, self.spin, self.fn, self.regs, self.started, self.line = name, level, entry, args, spin, fn, None, False, line
@@ -444,6 +447,29 @@ class Sim2:
         d.stubs = {0x0E0BCFE8: alloc, 0x0E0C29CE: append, 0x0E0BBC6C: qget, 0x0E0C3064: lambda x: 0, 0x0E0BFF3C: self.submit, 0x0E0C2692: self.wait_us, 0x23001098: lambda x: self.lost("dongle"), 0x23001570: lambda x: 0,
                    0x0E0B4A74: lambda x: 0, 0x0E0B1DCC: lambda x: 0}
         self.rxq, self.pending, self.rx_last, self.armed_at, self.sub = collections.deque(), None, 0.0, 1e18, None
+        # plan/30 usbdirect: the dongle arms the mouse's IN endpoint itself (fw/dongle/usbdirect.c); modelled at register level: TIMER021 + IRQ 41,
+        # the USB interrupt's SOF branch (ud_sof), the endpoint's DIEPCTL / DIEPINT / FIFO, the host's poll collecting what is armed
+        self.ud = None
+        if hasattr(dimg, "A"):
+            import relink_boot
+            yd = relink_boot.sym(dimg)
+            if "ud_sof" in yd: self.ud = yd
+        if self.ud:
+            T21 = 0x53029000
+            d.timers[T21] = Timer(d, T21, 8, 1 / 16); d.timers[T21].on = False
+            arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
+            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]), ("udsof", 4, self.ud["ud_sof"] & ~1, (), lambda: "udsof" in d.edge, T["irq"]),
+                        ("udusb", 4, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]
+            raw = d.uc._uc if isinstance(d.uc, MovedRam) else d.uc
+            try: raw.mem_map(0x2F700000, 0x10000)
+            except Exception: pass  # noqa: BLE001  (mapped already)
+            self.ud_fifo, self.ud_arm_t = [], 0.0
+            def fifo(u, acc, a, size, v, _):
+                if (a - 0x2F700000) // 0x1000 - 1 == raw.mem_read(UD_BASE + 4, 1)[0]: self.ud_fifo.append(v & 0xFFFFFFFF); self.ud_arm_t = d.t
+            from unicorn import UC_HOOK_MEM_WRITE
+            raw.hook_add(UC_HOOK_MEM_WRITE, fifo, begin=0x2F701000, end=0x2F708FFF)
+            d.stubs.update({0x0E0B8034: lambda x: 0, 0x0E0B5B88: lambda x: 0, 0x0E0B5B44: lambda x: 0})      # (stock addresses: translated below; Zephyr's USB handler not modelled)
+            raw.mem_write(UD_BASE, struct.pack("<I", 0x55440001) + b"\1" + bytes(0x50)); d.w32(0x2F700900 + 0x20, 1 << 15)   # (booted; the mouse's endpoint as Zephyr's first report would teach it; active)
         for x in (m, d): x.stubs = {x.A(k): v for k, v in x.stubs.items()}
         d.w32(0x23006E0C, d.A(0x23000CD4) | 1)
         if tweak: tweak(self)
@@ -576,7 +602,9 @@ class Sim2:
 
     def sof(self):
         d = self.d; self.nsof += 1; self.soft.append(self.now)
-        d.edge.add("sof"); d.irqs()
+        d.edge.add("sof")
+        if self.ud: d.edge.add("udsof")
+        d.irqs()
         miss = self.miss and self.hrng.random() < self.miss
         if not miss: self.at(self.now + max(1.0, T["col"] + self.hrng.gauss(0, self.jitter)), self.collect)
         else: self.stat["polls missed"] += 1
@@ -584,6 +612,16 @@ class Sim2:
 
     def collect(self):
         d = self.d
+        if self.ud:                                        # (usbdirect: what our arm put into the endpoint)
+            raw = d.uc._uc if isinstance(d.uc, MovedRam) else d.uc
+            ep = raw.mem_read(UD_BASE + 4, 1)[0]; ctl_a = 0x2F700900 + 0x20 * ep; ctl = d.r32(ctl_a)
+            if ctl & (1 << 31) and len(self.ud_fifo) >= 2:
+                r = struct.pack("<II", *self.ud_fifo[-2:]); self.ud_fifo = []
+                d.w32(ctl_a, ctl & ~(1 << 31)); d.w32(ctl_a + 8, d.r32(ctl_a + 8) | 1)
+                self.host.append((self.now, r)); self.stage.append((self.rx_last, self.ud_arm_t, self.ud_arm_t, self.now, self.rx_last))
+                d.edge.add("udusb"); d.irqs()
+            else: self.stat["empty polls"] += 1
+            return
         if self.pending is not None and self.armed_at <= self.now:
             r, self.pending = self.pending, None
             self.host.append((self.now, r)); self.stage.append((self.sub_rx, self.sub_at, self.armed_at, self.now, self.sub_last)); self.armed_at = 1e18

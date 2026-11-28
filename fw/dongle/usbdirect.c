@@ -1,0 +1,245 @@
+/* usbdirect.c -- plan/30: the mouse's HID IN endpoint armed on the USB clock, motion as state (module usbdirect, `ko1 install dongle --usb-direct`).
+
+   Zephyr keeps the USB device: enumeration, EP0, configuration, the other interfaces, reset, suspend, hibernation. The mouse interface's IN
+   endpoint is taken over once its index is known:
+     ud_txw     Zephyr's TX start (dwc2_tx_fifo_write, 0x0E0B768C) wrapped: the first IN interrupt endpoint with an 8-byte packet it starts is the
+                mouse's (the boot-mouse interface); its index learned
+     ud_put     the radio interrupt's report (fw/motion/dongle_motion.c rx_dispatch: [buttons, wheel, dx16, dy16, 0, 0]) into the state: dx, dy and
+                the wheel summed; a change of the buttons closes the pending state into a short queue first (no click is merged away)
+     ud_sof     the SOF branch of the USB interrupt (fw/dongle/hooks.S usb_sof_hook): the microframe count; the arm scheduled on TIMER021 (16 MHz)
+                at SOF + ud_off us. Only from a SOF: no SOF (suspend, hibernation) = no register access
+     ud_arm_isr TIMER021 COMPARE[0], IRQ 41 (its software-ISR entry ours): the endpoint active and idle, a report pending (no rate gate:
+                the mouse sends a frame per report interval itself; a gate counted from the last arm locks into a late phase) -> DIEPTSIZ, DIEPCTL |= EPENA | CNAK, the report into the endpoint's FIFO (the controller runs in completer mode)
+     ud_usb_isr Zephyr's USB interrupt (udc_dwc2_isr_handler, 0x0E0B8034) wrapped: our endpoint's XFERCOMPL taken and cleared first (Zephyr never
+                sees it: it has no transfer there), then Zephyr's handler
+   Status: group 6 cmd 0x7C (fw/dongle/group6.c): [6] op 0 status / 1 set the offset ([7] us) -> counters. */
+#include "dongle.h"
+#include "../motion/trace.h"
+#ifdef MOD_USBDIRECT
+#define USB 0x2F700000u
+#define IEP(n, o) R32(USB + 0x900 + 0x20u * (n) + (o))   /* +0 DIEPCTL, +8 DIEPINT, +0x10 DIEPTSIZ, +0x18 DTXFSTS */
+#define FIFO(n) R32(USB + 0x1000u * ((n) + 1))
+#define EPENA (1u << 31)
+#define CNAK (1u << 26)
+#define USBACTEP (1u << 15)
+#define BUSYZ 0x23006D4Cu                                  /* the stock path's "a report is on the bus" (fw/motion/dongle_motion.c BUSY) */
+#ifndef UD_OFF
+#define UD_OFF 118                                         /* us after the SOF: the arm, just before the next SOF (the host polls a few us after it); the next SOF reschedules it, so at most ~120 */
+#endif
+
+/* the state: above stock's RAM (as linkstat, chanset, chainstat: stock's own RAM layout stays as it is), cleared at boot (ud_boot) */
+#define UD_BASE 0x23028600u
+struct ud {
+    u32 magic;
+    u8 ep, on, busy, qn, qh, off, init, btn, dirty, pad[3];
+    u32 sofn, last, n_arm, n_done, n_merge, n_skip;
+    s32 dx, dy, wh;
+    u8 q[4][8];
+};
+#define U ((volatile struct ud *)(uintptr_t)UD_BASE)
+#define ud_ep    (U->ep)
+#define ud_on    (U->on)
+#define ud_busy  (U->busy)
+#define ud_qn    (U->qn)
+#define ud_qh    (U->qh)
+#define ud_init  (U->init)
+#define ud_sofn  (U->sofn)
+#define ud_last  (U->last)
+#define ud_n_arm (U->n_arm)
+#define ud_n_done (U->n_done)
+#define ud_n_merge (U->n_merge)
+#define ud_n_skip (U->n_skip)
+#define acc_dx   (U->dx)
+#define acc_dy   (U->dy)
+#define acc_wh   (U->wh)
+#define acc_btn  (U->btn)
+#define acc_dirty (U->dirty)
+#define ud_q     (U->q)
+#define ud_off   (U->off ? U->off : UD_OFF)
+
+__attribute__((used)) void ud_boot(void)                    /* start-up (fw/dongle/xtal.c xtal_start, or ud_start below) */
+{
+    volatile u8 *p = (volatile u8 *)U;
+    for (u32 k = 0; k < sizeof(struct ud); k++) p[k] = 0;
+    U->magic = 0x55440001u;
+}
+
+__attribute__((used)) int ud_is_on(void) { return U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
+
+static s32 clamp16(s32 v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
+static s32 clamp8(s32 v) { return v > 127 ? 127 : v < -127 ? -127 : v; }
+
+static void build(u8 *r, u32 btn, s32 dx, s32 dy, s32 wh)
+{
+    r[0] = (u8)btn;
+    r[1] = (u8)wh;
+    r[2] = (u8)dx; r[3] = (u8)(dx >> 8);
+    r[4] = (u8)dy; r[5] = (u8)(dy >> 8);
+    r[6] = 0; r[7] = 0;
+}
+
+__attribute__((used)) void ud_put(const u8 *r)               /* the radio interrupt (the highest priority here: nothing preempts it) */
+{
+    u32 b = r[0];
+    if (acc_dirty && b != acc_btn) {                       /* the buttons change: the pending state closed first */
+        if (ud_qn < 4) {
+            u32 k = (ud_qh + ud_qn) & 3;
+            s32 dx = clamp16(acc_dx), dy = clamp16(acc_dy), wh = clamp8(acc_wh);
+            u8 b8[8];
+            build(b8, acc_btn, dx, dy, wh);
+            for (u32 j = 0; j < 8; j++) ud_q[k][j] = b8[j];
+            acc_dx -= dx; acc_dy -= dy; acc_wh -= wh;
+            ud_qn = (u8)(ud_qn + 1);
+        } else {
+            ud_n_merge++;                                  /* (the queue full: merged; the old buttons lost) */
+        }
+    }
+    acc_btn = (u8)b;
+    acc_wh += (s8)r[1];
+    acc_dx += (s16)(r[2] | r[3] << 8);
+    acc_dy += (s16)(r[4] | r[5] << 8);
+    acc_dirty = 1;
+}
+
+static int take(u8 *r)                                     /* interrupts off around it: the radio interrupt writes the state */
+{
+    if (ud_qn) {
+        const volatile u8 *q = ud_q[ud_qh];
+        for (u32 k = 0; k < 8; k++) r[k] = q[k];
+        ud_qh = (u8)((ud_qh + 1) & 3);
+        ud_qn = (u8)(ud_qn - 1);
+        return 1;
+    }
+    if (!acc_dirty)
+        return 0;
+    s32 dx = clamp16(acc_dx), dy = clamp16(acc_dy), wh = clamp8(acc_wh);
+    build(r, acc_btn, dx, dy, wh);
+    acc_dx -= dx; acc_dy -= dy; acc_wh -= wh;
+    acc_dirty = acc_dx || acc_dy || acc_wh;                /* (a remainder past the clamp: the next report) */
+    return 1;
+}
+
+static void t021_init(void)
+{
+    R32(T021 + 0x004) = 1;                                 /* STOP */
+    R32(T021 + 0x00C) = 1;                                 /* CLEAR */
+    R32(T021 + 0x504) = 0;                                 /* MODE timer */
+    R32(T021 + 0x508) = 3;                                 /* BITMODE 32 */
+    R32(T021 + 0x510) = 0;                                 /* PRESCALER 0: 16 MHz */
+    R32(T021 + 0x200) = 0;                                 /* no shortcuts */
+    R32(T021 + 0x140) = 0;                                 /* EVENTS_COMPARE[0] */
+    R32(T021 + 0x304) = 1u << 16;                          /* INTENSET COMPARE[0] */
+    R32(T021 + 0x000) = 1;                                 /* START */
+    EXT(0x0E0B5B88, void (*)(u32, u32, u32))(41, 2, 0);   /* arm_irq_priority_set: below the radio, above the threads */
+    EXT(0x0E0B5B44, void (*)(u32))(41);                    /* arm_irq_enable */
+}
+
+__attribute__((used)) void ud_sof(void)                     /* the USB interrupt's SOF branch */
+{
+    ud_sofn++;
+    if (U->magic != 0x55440001u)
+        return;
+    u32 e = ud_ep;
+    if (!e)
+        return;
+    if (!(IEP(e, 0) & USBACTEP)) {                         /* not configured (reset, a new configuration): off, Zephyr's path back */
+        ud_on = 0;
+        ud_busy = 0;
+        return;
+    }
+    if (!ud_on) {
+        if (a_load(BUSYZ) || (IEP(e, 0) & EPENA))          /* (a report of the stock path still on the bus) */
+            return;
+        if (!ud_init) {
+            t021_init();
+            ud_init = 1;
+        }
+        ud_on = 1;
+    }
+    R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
+    R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
+    TR(15, 0);
+}
+
+__attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its software-ISR entry) */
+{
+    (void)arg;
+    R32(T021 + 0x140) = 0;
+    (void)R32(T021 + 0x140);
+    u32 e = ud_ep;
+    if (!ud_on || !e)
+        return;
+    if (ud_busy || (IEP(e, 0) & EPENA)) {                  /* (the last one not collected yet: it goes when the host takes it) */
+        ud_n_skip++;
+        return;
+    }
+    u8 r[8] __attribute__((aligned(4)));
+    u32 pm;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+    int have = take(r);
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    if (!have)
+        return;
+    IEP(e, 0x10) = 1u << 29 | 1u << 19 | 8;               /* DIEPTSIZ: MC 1, PKTCNT 1, XFERSIZE 8 */
+    IEP(e, 0) = IEP(e, 0) | EPENA | CNAK;
+    FIFO(e) = r[0] | r[1] << 8 | r[2] << 16 | (u32)r[3] << 24;
+    FIFO(e) = r[4] | r[5] << 8 | r[6] << 16 | (u32)r[7] << 24;
+    ud_busy = 1;
+    ud_last = ud_sofn;
+    ud_n_arm++;
+    TR(12, r[0]);
+}
+
+extern void orig_0e0b8034(const void *dev);
+__attribute__((used)) void ud_usb_isr(const void *dev)    /* Zephyr's USB interrupt */
+{
+    u32 e = ud_ep;
+    if (ud_busy && e && (IEP(e, 8) & 1)) {                 /* our transfer collected */
+        IEP(e, 8) = 1;
+        ud_busy = 0;
+        ud_n_done++;
+        TR(14, 0);
+    }
+    orig_0e0b8034(dev);
+}
+
+extern u32 orig_0e0b768c(u32, u32, u32, u32);
+__attribute__((used)) u32 ud_txw(u32 dev, u32 cfg, u32 buf, u32 d)   /* Zephyr's TX start: the mouse endpoint learned */
+{
+    if (U->magic == 0x55440001u && !ud_ep && cfg) {
+        u32 addr = R8(cfg + 0x18), att = R8(cfg + 0x19), mps = R16(cfg + 0x1A) & 0x7FF;
+        if ((addr & 0x80) && (att & 3) == 3 && mps == 8 && (addr & 0xF))
+            ud_ep = (u8)(addr & 0xF);
+    }
+#ifdef MOD_TRACE
+    TR(10, 0);
+#endif
+    u32 r = orig_0e0b768c(dev, cfg, buf, d);
+#ifdef MOD_TRACE
+    TR(11, 0);
+#endif
+    return r;
+}
+
+extern u32 S_0x0E0B1F74(void);
+__attribute__((used)) u32 ud_start(void)                   /* the start-up call site's own (without the xtal module) */
+{
+    ud_boot();
+    return S_0x0E0B1F74();
+}
+
+int ud_cmd(void)                                           /* group 6 cmd 0x7C */
+{
+    volatile u8 *p = REPLY;
+    if (p[5] != 0x7C)
+        return 0;
+    if (p[6] == 1 && p[7] >= 20 && p[7] <= 122)
+        U->off = p[7];
+    p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = ud_busy;
+    u32 v[5] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge };
+    for (u32 k = 0; k < 5; k++)
+        for (u32 j = 0; j < 4; j++)
+            p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
+    return 1;
+}
+#endif

@@ -10,6 +10,10 @@ __attribute__((used, noinline)) void far_rate(u32 a) { EXT(0x23001700, void (*)(
 #else
 #define RATE_SET(a) EXT(0x23001700, void (*)(u32))(a)
 #endif
+#ifdef MOD_USBDIRECT
+int ud_is_on(void);
+void ud_put(const u8 *r);
+#endif
 /* modules (fw/dongle) */
 #ifdef MOD_CHANSET
 extern int chanset_single(void);
@@ -204,6 +208,12 @@ __attribute__((used)) u32 rx_dispatch(void)
         }
         if (!LINKED)
             return 2;
+#ifdef MOD_USBDIRECT                                       /* plan/30: into the state, armed on the USB clock (fw/dongle/usbdirect.c) */
+        if (ud_is_on()) {
+            ud_put(e.b);
+            return 1;
+        }
+#endif
         push_msg(2, e.b, 8);
         return 1;
     }
