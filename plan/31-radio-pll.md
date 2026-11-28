@@ -22,8 +22,10 @@ Result: the same phase on every link and every boot, the frame-to-poll wait fixe
 different place each lock).
 
 ## Steps
-1. Read stock's servo path on both sides: the dongle's SOF state machine (0x0E0B4A74 start, 0x0E0B4ACC stop, state 0x230083C2), where it
-   writes the 0xAA byte into the ACK payload; the mouse's ACK handler (0x2300212C / 0x2300229C) and slot end (0x23002954 / 0x23002A32).
+1. (Done: both sides are our C, active in the source builds.) Dongle fw/motion/dongle_motion.c: servo() compares the frame's arrival with
+   the last SOF capture on TIMER131 (1 us, 8 bits): 0..74 us no correction (the band), 75..94 a kick of 200 - arrival, 95..124 a fixed 40,
+   each after two out-of-band frames in a row; ack_payload() sends it as 0xAA + byte. Mouse fw/motion/mouse_motion.c: grid_shift() sets
+   TIMER020 CC3 = slot + byte for one slot (the grid moved by the byte), slot_boundary() puts it back. All in 1 us units.
 2. Dongle: the hardware capture (DPPI channel from RADIO ADDRESS to TIMER021 CAPTURE[3]) and the phase error per frame, traced (no control yet).
 3. Mouse: accept a per-slot signed adjustment in the ACK (the existing byte, new meaning under a flag both sides agree on at link-up, so a
    stock peer still works), with the fraction carried.
