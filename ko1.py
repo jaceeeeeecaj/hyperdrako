@@ -771,7 +771,7 @@ SOURCE_MOTION = True                                       # fw/motion's mouse C
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
-def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="a", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False):
+def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="a", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None):
     """The image linked from source (plan/26: src/mouse_build.py, src/dongle.py) with its build manifest in C (src/manifest.py) -> its path. The mouse: the
     whole image; the dongle: the radio core (the application core still comes from the patch pipeline). Checked, unless skip_tests, by emulation against
     the patch pipeline's build of the same selection (work/native_check.py, work/own_check.py; the dongle against `ref`, the patched radio core with the
@@ -788,6 +788,9 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         import selections
         on, opts = selections.SELECTIONS[selection]
         if motion_queue and "motion-queue" in on: opts = dict(opts, **{"motion-queue": str(motion_queue)})
+        if fps:
+            if "fps-fixed" not in on: sys.exit(f"--fps: selection {selection} has no fps-fixed")
+            opts = dict(opts, **{"fps-fixed": fps})
         mv = motion if motion in (True, False) else {n for g in motion for n in sb.MOTION_GROUPS.get(g, (g,))}
         mk = lambda m=None: sb.moved(on, opts, clock=mhz, irq_level=irq_level, manifest=m, motion=mv, motion_defines=[f"MCB_VARIANT={variant}"] if variant else [], trace=trace, to_ram=sb.HOT_RAM if hot_ram else (), ramdelta=ram_shift, phase_lock=phase_lock, onset=onset, grid125=grid125)
         info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {}), **({"trace": True} if trace else {}), **({"hot_ram": list(sb.HOT_RAM)} if hot_ram else {}), **({"ram_shift": ram_shift} if ram_shift else {}), **({"phase_lock_us": phase_lock} if phase_lock is not None else {}), **({"motion_queue": motion_queue} if motion_queue else {}), **({"onset_read": True} if onset else {}), **({"grid125": True} if grid125 else {})))
@@ -798,7 +801,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
-    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}{f'_F{fps}' if fps else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
     print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}  (before the manifest: sha256 {info['pre_sha256'][:16]})")
     if skip_tests:
@@ -840,7 +843,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     elif name == "mouse":
         import native_check as nc
         import own_check as oc
-        F += nc.check(150, True, ref=bool(irq_level), build_kw=dict(irq_level=irq_level), N=N1, opts_extra={"motion-queue": str(motion_queue)} if motion_queue else {})
+        F += nc.check(150, True, ref=bool(irq_level), build_kw=dict(irq_level=irq_level), N=N1, opts_extra=dict(({"motion-queue": str(motion_queue)} if motion_queue else {}), **({"fps-fixed": fps} if fps else {})))
         F += oc.check(60)
     else:
         import dongle_native_check as dnc
@@ -1112,7 +1115,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -1138,7 +1141,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         outs, rc = list(stocks), 0
     elif source and mouse:
         opts = {"clock": clock, "irq_level": irq_level, "from_source": True}
-        outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests, selection=source_selection, motion=motion, variant=motion_variant, trace=trace, hot_ram=hot_ram, ram_shift=ram_shift, phase_lock=phase_lock, motion_queue=motion_queue, onset=onset, grid125=grid125)], 0
+        outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests, selection=source_selection, motion=motion, variant=motion_variant, trace=trace, hot_ram=hot_ram, ram_shift=ram_shift, phase_lock=phase_lock, motion_queue=motion_queue, onset=onset, grid125=grid125, fps=fps)], 0
     elif mouse and selection:
         rc, o = build_mouse_selection(selection["plan"], stocks[0], skip_tests)
         outs = [o]
@@ -1467,6 +1470,9 @@ def cmd_install(argv):
     ap.add_argument("--onset-read", action="store_true",
                     help="with --from-source, mouse: after a pause the sensor's MOTION edge asks for one extra read now instead of at the next read tick "
                          "(fw/motion/onset.c, plan/29): the first count at 1, 2, 4 kHz as fast as at 8 kHz (chain simulator); the grid and the phase lock untouched")
+    ap.add_argument("--fps", metavar="PRESET", default=None,
+                    help="with --from-source, mouse: the sensor's frame rate, a fps-fixed preset (default selection a's 13.3k-b, the 75 us frame): "
+                         "20k .. 4k, 13.3k, 13.3k-b, 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
     ap.add_argument("--grid125", action="store_true",
                     help="with --from-source, mouse and dongle: every rate below 4 kHz (2 k, 1 k, 500, 250, 125 Hz) on 4 kHz's radio set-up (the 125 us grid; reads and the reported rate stay the chosen one; "
                          "plan/29). Flash both (install all): a mouse with it and a dongle without (or the reverse) lose the link below 4 kHz")
@@ -1489,6 +1495,12 @@ def cmd_install(argv):
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
+        if a.fps:
+            sys.path.insert(0, os.path.join(base_dir(), "out"))
+            import debounce_patch as _dp
+            names = [x[0] for x in _dp.FPS_PRESETS]
+            if a.fps not in names:
+                ap.error(f"--fps {a.fps}: one of " + ", ".join(names))
         if a.grid125 and a.target != "all":
             print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost below 4 kHz "
                   "(4 and 8 kHz are unchanged). Flash the other one the same way, or use `install all`.")
@@ -1559,7 +1571,7 @@ def cmd_install(argv):
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")
