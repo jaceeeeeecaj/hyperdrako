@@ -830,9 +830,11 @@ class Mouse:
             raise CfgError("the receiver did not answer: it is not running RXSERVO (`ko1 patch RXSERVO ...`)") from None
 
     def rxservo_set(self, on, shift=0):
-        """shift in us, band later (+) or earlier (-), -30..30. Held in the timer: lost at power-off, then the build's default applies (on in RXSERVO, off in RXSERVOOFF)."""
-        if not -30 <= shift <= 30:
-            raise CfgError("shift is limited to -30..30 us: the measured cliff is close")
+        """shift in us, band later (+) or earlier (-), -60..60. Held in the timer: lost at power-off, then the build's default applies (on in RXSERVO, off in RXSERVOOFF).
+        (2026-11-28, dongle trace with the arm point, 4 kHz: +30 took 30 us off every report and the missed polls fell 3.4 -> 1.4 %; the old -30..30 cliff
+        was the older chain's)"""
+        if not -60 <= shift <= 60:
+            raise CfgError("shift is limited to -60..60 us")
         self._rs_req(0x68, 1 if on else 0, shift % 250)
 
     def rxservo_status(self):
@@ -3831,7 +3833,7 @@ def build_parser():
     rs = sub.add_parser("rxservo", help="the host-SOF servo at 4 kHz (receiver builds RXSERVO, RXSERVOOFF): on, off, status; not saved, a replug goes back to the build's default; README_rxservo.md")
     rs.add_argument("action", choices=("on", "off", "status", "fine"))
     rs.add_argument("state", nargs="?", choices=("on", "off", "status", "watch"), help="after `fine`: the fine servo (receiver builds RXFINE, RXFINEOFF), default off; on, off, status, or watch: sample the hold for --seconds. README_rxfine.md")
-    rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -30..30 us, default 0")
+    rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -60..60 us, default 0 (4 kHz, 2026-11-28: +30 = 30 us off every report)")
     rs.add_argument("--seconds", type=float, default=10.0, help="fine watch: how long to sample, default 10")
     rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, d, estimate, error, state, integrator, counters, last byte, link-ups, channel, magic)")
     rs.add_argument("--setpoint", type=int, default=30, metavar="D", help="fine on: arrival to hold, in d units (arrival - SOF, us), 15..50, default 30. It changes behaviour on the air and is off after every power-up")
