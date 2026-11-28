@@ -568,6 +568,20 @@ class Mouse:
         """Write one sensor register (page:reg <- value). Not stored; a power cycle undoes it."""
         self._research(4, page, reg, value, what="poke")
 
+    def peek_any(self, page, reg, wait=1.0):
+        """Read any sensor register (page:reg) through the sensor thread (source builds with lod, 2026-11-28): the read, then its result."""
+        self._research(5, page, reg, 0, 0, what="register read")
+        t_end = time.monotonic() + wait
+        while True:
+            time.sleep(0.03)
+            n = self.l.xfer(pkt(self.t, 10, 1, 0x96, 1, 0x50))
+            if n[6] == 0x50 and n[7] == 1 and n[9] == page and n[10] == reg:
+                return n[8]
+            if n[6] != 0x50:
+                raise CfgError("the mouse does not answer the register read: a source build (--from-source) from 2026-11-28 or later is needed for PAGE:REG")
+            if time.monotonic() > t_end:
+                raise CfgError("the sensor thread did not read the register (is the sensor up? move the mouse and try again)")
+
     def select_peek(self, reg):
         """Choose which page-0 sensor register GET 0x96 reports (0x07 = SQUAL, the stock one)."""
         self._research(3, reg, 0, what="peek-select")
@@ -3877,7 +3891,7 @@ def build_parser():
     lp = sub.add_parser("lod-poke", help="write ANY value 0..255 straight to the LOD register 0x18:0x7A "
                                          "(research build; not saved)")
     lp.add_argument("value")
-    pe = sub.add_parser("peek", help="read one page-0 sensor register: peek REG (research build)")
+    pe = sub.add_parser("peek", help="read one sensor register: peek REG (page 0) or peek PAGE:REG (any page, source builds), e.g. peek 0x0C:0x4D")
     pe.add_argument("reg")
     wa = sub.add_parser("watch", help="live view of SQUAL (works on stock) or other page-0 registers")
     wa.add_argument("regs", nargs="*", default=["0x07"])
@@ -4316,6 +4330,10 @@ def main(argv=None):
             m.poke(0x18, 0x7A, v)
             print(f"LOD register 0x18:0x7A <- 0x{v:02X} ({v})  (not saved: a replug, a sensor re-init or "
                   "changing LOD in the panel/`set lod` puts the saved LOD back)")
+        elif a.cmd == "peek" and ":" in a.reg:
+            pg, rg = (parse_byte(x, "page:reg") for x in a.reg.split(":", 1))
+            v = m.peek_any(pg, rg)
+            print(f"0x{pg:02X}:0x{rg:02X} = 0x{v:02X} ({v})")
         elif a.cmd == "peek":
             r = parse_byte(a.reg, "reg")
             if r > 0x7F:

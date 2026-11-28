@@ -73,9 +73,24 @@ static void set_mode(u32 mode, u32 b)
     }
 }
 
+#ifdef MOD_LOD
+volatile u8 paw_peek[4];                                   /* the last read of any register: [0] 1 = done, [1] the value, [2] page, [3] reg (fw/mouse/settings_cmd.c) */
+#endif
+
 static void set_lod(u32 a)
 {
-#ifdef MOD_LOD                                             /* module lod: any register (page, reg, value), raw codes as they are */
+#ifdef MOD_LOD                                             /* module lod: any register (page, reg, value), raw codes as they are; 1 << 24 | page << 16 | reg << 8: read it */
+    if (a >> 24 == 1) {
+        volatile u8 v = 0;
+        wr(0x7F, a >> 16 & 0xFF);
+        rd(a >> 8 & 0xFF, &v);
+        wr(0x7F, 0);
+        paw_peek[1] = v;
+        paw_peek[2] = (u8)(a >> 16);
+        paw_peek[3] = (u8)(a >> 8);
+        paw_peek[0] = 1;
+        return;
+    }
     if (a > 0xFF) {
         wr(0x7F, a >> 16 & 0xFF);
         page0(a >> 8 & 0xFF, a & 0xFF);

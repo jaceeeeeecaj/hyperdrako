@@ -184,6 +184,12 @@ static void set_lod(u32 i)
             S_0x0E07C8D4((u32)PKT[7] << 16 | (u32)PKT[8] << 8 | PKT[9]);
             return reply(2);
         }
+        if (PKT[3] == 5) {                                 /* read any register (page [7], reg [8]): the sensor thread reads it; GET 0x96 length 10 'P' the result */
+            extern volatile u8 paw_peek[4];
+            paw_peek[0] = 0;
+            S_0x0E07C8D4(1u << 24 | (u32)PKT[7] << 16 | (u32)PKT[8] << 8);
+            return reply(2);
+        }
         if (PKT[3] == 3) {
             R8(0x2300BD2E) = (u8)(PKT[7] - 7);
             return reply(2);
@@ -283,6 +289,17 @@ __attribute__((used)) void settings_command(void)
                 for (u32 k = 0; k < 14; k++)
                     PKT[8 + k] = manifest[14 * page + k];
             }
+            return reply(16);
+        }
+#endif
+#ifdef MOD_LOD                                             /* the register read (set_lod length 5): request length 10, [7] 'P' -> [7] done, [8] value, [9] page, [10] reg */
+        if (PKT[3] == 10 && PKT[7] == 0x50) {
+            extern volatile u8 paw_peek[4];
+            PKT[6] = 0x50;
+            PKT[7] = paw_peek[0];
+            PKT[8] = paw_peek[1];
+            PKT[9] = paw_peek[2];
+            PKT[10] = paw_peek[3];
             return reply(16);
         }
 #endif

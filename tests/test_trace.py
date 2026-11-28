@@ -113,3 +113,21 @@ def test_phase_lock_is_in_the_image(trace):
     on, opts = selections.SELECTIONS["a"]
     y = relink_boot.sym(sb.moved(on, opts, irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, trace=trace, phase_lock=45))
     assert "pl_nom" in y and "pl_set" in y
+
+
+def test_register_read_command():
+    """ko1 cfg peek PAGE:REG (2026-11-28): SET 8 length 5 posts {read, page, reg} to the sensor thread (1 << 24 | page << 16 | reg << 8) and clears
+    the result; GET 0x96 length 10 'P' returns it ([7] done, [8] value, [9] page, [10] reg)."""
+    import mouse_build as sb, selections, native_check as nc, relink_boot
+    from unicorn import UC_HOOK_CODE
+    on, opts = selections.SELECTIONS["a"]
+    N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"})
+    y = relink_boot.sym(N); m = nc.M(N, N.A); e = N.cf[0x0E06EE3C]; D = N.ramdelta; pk_at = y["paw_peek"] - D
+    posted = []
+    m.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, _: posted.append(m.reg("r0")), begin=N.A(0x0E07C8D4), end=N.A(0x0E07C8D4))
+    base = lambda pk: [(0x23009CE4, pk), (0x2300BD2D, b"\1"), (0x23009D24, b"\3"), (pk_at, bytes([1, 0x33, 1, 2]))]     # (the driver up; sensor 3, the PAW3950)
+    X = m.run(e, 0, [], base(bytes([0, 0, 0, 5, 1, 8, 1, 0x0C, 0x4D]) + bytes(55)))
+    assert not X["fault"] and 0x010C4D00 in posted and X["ram"][y["paw_peek"] - D - 0x23000000] == 0
+    X = m.run(e, 0, [], base(bytes([0, 0, 0, 10, 1, 0x96, 1, 0x50]) + bytes(56)))
+    r = X["ram"][0x9CE4:0x9CE4 + 12]
+    assert not X["fault"] and r[6] == 0x50 and tuple(r[7:11]) == (1, 0x33, 1, 2)
