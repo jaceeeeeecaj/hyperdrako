@@ -837,17 +837,20 @@ class Mouse:
             raise CfgError("shift is limited to -60..60 us")
         self._rs_req(0x68, 1 if on else 0, shift % 250)
 
-    def usbdirect(self, off=None, arrival=None):
+    def usbdirect(self, off=None, arrival=None, phase=None):
         """plan/30 (dongle --usb-direct): group 6 cmd 0x7C -> the state and counters; off: the arm's offset after the SOF, 20..122 us (until power-off)."""
         try:
-            n = self.l.xfer(pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0), rounds=3, poll=5)
+            q = pkt(0, 2, 6, 0x7C, 3, phase) if phase is not None else pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0)
+            n = self.l.xfer(q, rounds=3, poll=5)
         except CfgError:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct") from None
         if n[6] != 0x55:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct")
         w = lambda k: struct.unpack_from("<I", n, 11 + 4 * k)[0]
         return {"endpoint": n[7], "on": bool(n[8]), "arm_offset_us": n[9], "busy": bool(n[10] & 1), "arm_on_arrival": bool(n[10] & 2), "sofs": w(0), "armed": w(1), "collected": w(2),
-                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7)}
+                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7),
+                **({"phase loop": "not in this build"} if n[47] == 0xFF and len(n) > 49 and n[49] == 0 and n[48] == 0 else
+                   {"phase_target_us": n[47] if n[47] != 0xFF else "off", "phase_mean_us (last 32 frames)": n[48], "servo_shift": n[49] - 250 if n[49] > 125 else n[49], "phase_steps": w(8)})}
 
     def rxservo_status(self):
         n = self._rs_req(0x69)
@@ -3831,6 +3834,7 @@ def build_parser():
     ud = sub.add_parser("usbdirect", help="dongle --usb-direct (plan/30): whether the dongle arms the mouse's endpoint itself, its counters; --offset US sets the arm's place after the SOF")
     ud.add_argument("--offset", type=int, default=None, metavar="US")
     ud.add_argument("--arrival", choices=("on", "off"), default=None, help="arm on the frame's arrival (default on) or only at SOF + offset")
+    ud.add_argument("--phase", default=None, metavar="US|off|default", help="the phase loop's target: the frames held this many us after the SOF (60..120; default 112), or off")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
@@ -4191,6 +4195,13 @@ def main(argv=None):
                 raise CfgError("--offset: 20..122 us")
             if a.arrival is not None:
                 m.usbdirect(arrival=a.arrival == "on")
+            if a.phase is not None:
+                ph = {"off": 0xFF, "default": 0}.get(a.phase)
+                if ph is None:
+                    ph = int(a.phase)
+                    if not 60 <= ph <= 120:
+                        raise CfgError("--phase: 60..120 us, off or default")
+                m.usbdirect(phase=ph)
             print(m.usbdirect(a.offset))
         elif a.cmd == "rxservo" and a.action == "fine":
             if a.state in ("on", "off"):

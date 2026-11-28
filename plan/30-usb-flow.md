@@ -98,3 +98,13 @@ Now nothing of the mouse's report path goes through Zephyr:
 - A Zephyr write to the endpoint while it is ours is refused (-EBUSY: Zephyr returns the buffer with an error, the endpoint not left busy).
 Zephyr keeps enumeration, EP0, the other interfaces, reset and suspend. The simulator's stand-in for Zephyr's handler now also takes the
 endpoint's XFERCOMPL, as on the hardware; 250 of 250 armed collected, the arm at SOF + 121.
+
+## Arm on arrival, and step 5: the phase loop (2026-11-28)
+
+Arm on arrival (c1f761a), 4 kHz hardware: frame -> endpoint 1.66 us median, p99 3.7, max 4.3; armed = collected (39 808); lost 0; Zephyr
+writes refused 0. Left: the wait in the endpoint for the host's poll, set by where the frames land in the microframe, and stock's servo locks
+anywhere in a band (shift -50: 112 one run, 91 the next).
+The phase loop (usbdirect.c phase_loop, with the servo module): each frame's arrival on TIMER021 against our SOF capture; per 32 frames, the
+mean error to the target (default 112 us; the host polls at ~128..133 in this measure) moves stock's shift (TIMER131 CC5 bits 8..15) by 1 us,
+deadband +-1, only while stock's servo runs (state 3). It owns the shift: `ko1 cfg rxservo --shift` is overwritten while it is on.
+`ko1 cfg usbdirect --phase US|off|default`; status: target, last mean, shift, steps.

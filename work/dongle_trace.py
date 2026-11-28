@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "phase mean", 17: "phase step (shift)"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 
@@ -103,6 +103,10 @@ def analyse(ev, mhz):
         if j < len(ucol) and ucol[j] - t < 4000 * mhz: st.setdefault("usbdirect: motion frame -> completion seen (the poll is ~1 microframe earlier)", []).append(us(ucol[j] - t))
         p = uph(t)
         if p is not None and p < 200: st.setdefault("usbdirect: motion frame received, us after the SOF interrupt", []).append(p)
+    pm = [a for _, i, a in ev if i == 16]
+    if pm: st["phase loop: block mean, us after the SOF (the target 112 unless set)"] = pm
+    ps = [a for _, i, a in ev if i == 17]
+    if ps: st["phase loop: shift after each step"] = ps
     st["SOF period"] = [usr(b - a) for a, b in zip(sofs, sofs[1:])]
     sl = [t for t, i, _ in ev if i == 5]; st["slot period"] = [usr(b - a) for a, b in zip(sl, sl[1:])]
     if cal: st["trace point cost (subtracted)"] = [c / mhz for c in cal]
