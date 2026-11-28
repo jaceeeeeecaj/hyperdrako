@@ -22,9 +22,10 @@
 #define EPENA (1u << 31)
 #define CNAK (1u << 26)
 #define USBACTEP (1u << 15)
+#define DAINTMSK R32(USB + 0x81C)                         /* IN endpoint n: bit n */
 #define BUSYZ 0x23006D4Cu                                  /* the stock path's "a report is on the bus" (fw/motion/dongle_motion.c BUSY) */
-#ifndef UD_LOST
-#define UD_LOST 64                                         /* SOFs (8 ms) with a transfer armed and gone from the endpoint without its XFERCOMPL: counted as lost, freed */
+#ifndef UD_FREE
+#define UD_FREE 8                                          /* arms in a row without a SOF before the timer stops (1 ms) */
 #endif
 #ifndef UD_OFF
 #define UD_OFF 118                                         /* us after the SOF: the arm, just before the next SOF (the host polls a few us after it); the next SOF reschedules it, so at most ~120 */
@@ -38,7 +39,8 @@ struct ud {
     u32 sofn, last, n_arm, n_done, n_merge, n_skip;
     s32 dx, dy, wh;
     u8 q[4][8];
-    u32 n_lost;                                            /* (appended: the offsets above are the simulator's, out/chain2.py) */
+    u32 n_lost, n_zref, n_free;                            /* (appended: the offsets above are the simulator's, out/chain2.py) */
+    u8 nosof;
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -130,7 +132,7 @@ static void t021_init(void)
     R32(T021 + 0x00C) = 1;                                 /* CLEAR */
     R32(T021 + 0x504) = 0;                                 /* MODE timer */
     R32(T021 + 0x508) = 3;                                 /* BITMODE 32 */
-    R32(T021 + 0x510) = 0;                                 /* PRESCALER 0: 16 MHz */
+    R32(T021 + 0x510) = 1;                                 /* PRESCALER 1: 16 MHz (the timer's clock is 32 MHz: prescaler 0 put the arm at SOF + 59, hardware 2026-11-28; chainstat's the same) */
     R32(T021 + 0x200) = 0;                                 /* no shortcuts */
     R32(T021 + 0x140) = 0;                                 /* EVENTS_COMPARE[0] */
     R32(T021 + 0x304) = 1u << 16;                          /* INTENSET COMPARE[0] */
@@ -139,7 +141,7 @@ static void t021_init(void)
     EXT(0x0E0B5B44, void (*)(u32))(41);                    /* arm_irq_enable */
 }
 
-__attribute__((used)) void ud_sof(void)                     /* the USB interrupt's SOF branch */
+static void ud_sof(void)                                   /* a SOF: read by our wrapper of the USB interrupt, before any of Zephyr's code runs */
 {
     if (U->magic != 0x55440001u)                           /* (not booted with us: nothing touched) */
         return;
@@ -161,13 +163,12 @@ __attribute__((used)) void ud_sof(void)                     /* the USB interrupt
         }
         ud_on = 1;
     }
-    if (ud_busy && ud_sofn - ud_last > UD_LOST && !(IEP(e, 0) & EPENA)) {   /* the transfer went, its XFERCOMPL not seen: free again (the endpoint
-                                                              stays ours; a missed completion would otherwise stop the mouse for good) */
-        ud_busy = 0;
-        ud_n_lost++;
-    }
+    if (DAINTMSK & (1u << e))                              /* our endpoint's interrupt kept from Zephyr (it would take our completion: no buffer, an error event to the
+                                                              stack); Zephyr sets it again at a new configuration, so each SOF */
+        DAINTMSK = DAINTMSK & ~(1u << e);
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
+    U->nosof = 0;
     TR(15, 0);
 }
 
@@ -179,6 +180,13 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
     u32 e = ud_ep;
     if (!ud_on || !e)
         return;
+    if (U->nosof < UD_FREE) {                              /* the next arm a microframe on, in case its SOF is not seen (it came while Zephyr's loop was running for
+                                                              something else, and that loop cleared it); a SOF puts it back on the SOF. Without SOFs (suspend) it stops */
+        U->nosof = (u8)(U->nosof + 1);
+        R32(T021 + 0x540) = R32(T021 + 0x540) + 16u * 125;
+        if (U->nosof > 1)
+            U->n_free++;
+    }
     u32 ctl = IEP(e, 0);
     if (!(ctl & USBACTEP)) {                               /* (a bus reset since the SOF: an inactive endpoint has no FIFO; Zephyr's warning: writing it can
                                                               corrupt another endpoint's) */
@@ -186,9 +194,19 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
         ud_busy = 0;
         return;
     }
-    if (ud_busy || (ctl & EPENA)) {                        /* (the last one not collected yet: it goes when the host takes it) */
+    if (ctl & EPENA) {                                     /* (the last one not collected yet: it goes when the host takes it) */
         ud_n_skip++;
         return;
+    }
+    if (ud_busy) {                                         /* the last one gone: the endpoint disabled itself with no packet left. The completion read from the endpoint
+                                                              here, not from its interrupt: the host polls just after the SOF, inside the USB interrupt's SOF pass, and
+                                                              Zephyr's loop re-reads its status (2026-11-28: XFERCOMPL taken by Zephyr, one report per 8 ms) */
+        ud_busy = 0;
+        if (IEP(e, 0x10) & 0x1FF80000u)                    /* (PKTCNT left: disabled without sending, Zephyr's NAK-effective path) */
+            ud_n_lost++;
+        else
+            ud_n_done++;
+        TR(14, 0);
     }
     u8 r[8] __attribute__((aligned(4)));
     u32 pm;
@@ -213,14 +231,13 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
 extern void orig_0e0b8034(const void *dev);
 __attribute__((used)) void ud_usb_isr(const void *dev)    /* Zephyr's USB interrupt */
 {
-    u32 e = ud_ep;
-    if (ud_on && e && (IEP(e, 8) & 1)) {                   /* our transfer collected (the endpoint ours: Zephyr has none there, its completion never Zephyr's) */
-        IEP(e, 8) = 1;
-        if (ud_busy) {
-            ud_busy = 0;
-            ud_n_done++;
-            TR(14, 0);
-        }
+    if (U->magic == 0x55440001u) {
+        if (R32(USB + 0x014) & R32(USB + 0x018) & (1u << 3))   /* GINTSTS & GINTMSK: SOF. Ours read first (Zephyr clears it in its own pass, it keeps its SOF handling) */
+            ud_sof();
+        u32 e = ud_ep;
+        if (ud_on && e && (IEP(e, 8) & 1))                 /* our endpoint's latched XFERCOMPL cleared before Zephyr's handler (its interrupt masked: another endpoint's
+                                                              interrupt would make Zephyr's loop see it); the completion itself is read at the arm */
+            IEP(e, 8) = 1;
     }
     orig_0e0b8034(dev);
 }
@@ -233,8 +250,14 @@ __attribute__((used)) u32 ud_txw(u32 dev, u32 cfg, u32 buf, u32 d)   /* Zephyr's
         if ((addr & 0x80) && (att & 3) == 3 && mps == 8 && (addr & 0xF))
             ud_ep = (u8)(addr & 0xF);
     }
+    if (ud_on && cfg && (R8(cfg + 0x18) & 0x8F) == (0x80 | ud_ep)) {   /* a Zephyr write to the endpoint we own: refused (Zephyr returns the buffer with an error, the
+                                                              endpoint not marked busy: dwc2_handle_xfer_next) */
+        U->n_zref++;
+        TR(10, 0x80 | ud_ep);
+        return (u32)-16;
+    }
 #ifdef MOD_TRACE
-    TR(10, 0);
+    TR(10, cfg ? R8(cfg + 0x18) : 0);
 #endif
     u32 r = orig_0e0b768c(dev, cfg, buf, d);
 #ifdef MOD_TRACE
@@ -258,8 +281,8 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     if (p[6] == 1 && p[7] >= 20 && p[7] <= 122)
         U->off = p[7];
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = ud_busy;
-    u32 v[6] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost };
-    for (u32 k = 0; k < 6; k++)
+    u32 v[8] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free };
+    for (u32 k = 0; k < 8; k++)
         for (u32 j = 0; j < 4; j++)
             p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
     return 1;

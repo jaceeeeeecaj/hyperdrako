@@ -847,7 +847,7 @@ class Mouse:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct")
         w = lambda k: struct.unpack_from("<I", n, 11 + 4 * k)[0]
         return {"endpoint": n[7], "on": bool(n[8]), "arm_offset_us": n[9], "busy": bool(n[10]), "sofs": w(0), "armed": w(1), "collected": w(2),
-                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost completions": w(5)}
+                "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7)}
 
     def rxservo_status(self):
         n = self._rs_req(0x69)

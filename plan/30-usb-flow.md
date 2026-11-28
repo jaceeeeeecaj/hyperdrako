@@ -82,3 +82,19 @@ interrupt sees the transfer only once it is whole and marked busy. Any XFERCOMPL
 in the SOF branch frees `busy` if the transfer has left the endpoint (EPENA clear) but no completion was seen for 64 SOFs (counted, "lost
 completions" in `ko1 cfg usbdirect`). The simulator now has USB above IRQ 41, and `ud_poll_now` polls the instant the FIFO is written;
 tests/test_usbdirect.py reproduces the hardware failure on the old code (2 reports delivered) and passes on the fixed one.
+
+## Second hardware run (2026-11-28): "2 fps"; the report path taken from Zephyr entirely
+
+`ko1 cfg usbdirect`: armed 2049, collected 239, lost 1810. Trace: the arm at SOF + 61 (not 118) and no completion seen by us. Two causes:
+- TIMER021's clock is 32 MHz: prescaler 0 halved the offset (chainstat uses prescaler 1).
+- The host polls a few us after the SOF, while the USB interrupt is still in its SOF pass. Zephyr's handler loops, re-reading its status,
+  and took our XFERCOMPL (no buffer: an error event to the stack). Each report then waited for the 8 ms watchdog.
+Now nothing of the mouse's report path goes through Zephyr:
+- SOF: read by our wrapper of the USB interrupt (GINTSTS & GINTMSK bit 3) before Zephyr's code; the hook inside Zephyr's SOF branch is no
+  longer used for it. If a SOF is missed (it came during a Zephyr pass for something else), the arm timer runs on a microframe at a time,
+  at most 8 times (no SOFs = suspend: it stops).
+- Completion: read from the endpoint at the next arm (EPENA clear; PKTCNT 0 = sent, else counted as lost). The endpoint's interrupt is
+  masked in DAINTMSK while ours (re-masked each SOF: Zephyr sets it at a configuration); a latched XFERCOMPL is cleared before Zephyr's handler.
+- A Zephyr write to the endpoint while it is ours is refused (-EBUSY: Zephyr returns the buffer with an error, the endpoint not left busy).
+Zephyr keeps enumeration, EP0, the other interfaces, reset and suspend. The simulator's stand-in for Zephyr's handler now also takes the
+endpoint's XFERCOMPL, as on the hardware; 250 of 250 armed collected, the arm at SOF + 121.

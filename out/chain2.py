@@ -454,12 +454,12 @@ class Sim2:
         if hasattr(dimg, "A"):
             import relink_boot
             yd = relink_boot.sym(dimg)
-            if "ud_sof" in yd: self.ud = yd
+            if "ud_usb_isr" in yd: self.ud = yd
         if self.ud:
             T21 = 0x53029000
             d.timers[T21] = Timer(d, T21, 8, 1 / 16); d.timers[T21].on = False
             arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
-            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]), ("udsof", 1, self.ud["ud_sof"] & ~1, (), lambda: "udsof" in d.edge, T["irq"]),
+            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]),
                         ("udusb", 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB at Zephyr's priority 1: above IRQ 41's 2, as on the hardware)
             raw = d.uc._uc if isinstance(d.uc, MovedRam) else d.uc
             try: raw.mem_map(0x2F700000, 0x10000)
@@ -471,8 +471,8 @@ class Sim2:
                     if self.ud_poll_now and len(self.ud_fifo) >= 2: self.at(d.t, self.collect)
             from unicorn import UC_HOOK_MEM_WRITE
             raw.hook_add(UC_HOOK_MEM_WRITE, fifo, begin=0x2F701000, end=0x2F708FFF)
-            d.stubs.update({0x0E0B8034: lambda x: 0, 0x0E0B5B88: lambda x: 0, 0x0E0B5B44: lambda x: 0})      # (stock addresses: translated below; Zephyr's USB handler not modelled)
-            raw.mem_write(UD_BASE, struct.pack("<I", 0x55440001) + b"\1" + bytes(0x50)); d.w32(0x2F700900 + 0x20, 1 << 15)   # (booted; the mouse's endpoint as Zephyr's first report would teach it; active)
+            d.stubs.update({0x0E0B8034: lambda x: x.w32(0x2F700014, x.r32(0x2F700014) & ~8) or x.w32(0x2F700928, 0) or 0, 0x0E0B5B88: lambda x: 0, 0x0E0B5B44: lambda x: 0})   # (stock addresses: translated below; Zephyr's USB handler: its SOF pass clearing the SOF, and its loop taking endpoint 1's XFERCOMPL, as on the hardware)
+            raw.mem_write(UD_BASE, struct.pack("<I", 0x55440001) + b"\1" + bytes(0x50)); d.w32(0x2F700900 + 0x20, 1 << 15); d.w32(0x2F700018, 8)   # (booted; the mouse's endpoint as Zephyr's first report would teach it; active)
         for x in (m, d): x.stubs = {x.A(k): v for k, v in x.stubs.items()}
         d.w32(0x23006E0C, d.A(0x23000CD4) | 1)
         if tweak: tweak(self)
@@ -606,7 +606,7 @@ class Sim2:
     def sof(self):
         d = self.d; self.nsof += 1; self.soft.append(self.now)
         d.edge.add("sof")
-        if self.ud: d.edge.add("udsof")
+        if self.ud: d.w32(0x2F700014, d.r32(0x2F700014) | 8); d.edge.add("udusb")   # (the SOF: GINTSTS bit 3, the USB interrupt; our wrapper reads it first)
         d.irqs()
         miss = self.miss and self.hrng.random() < self.miss
         if not miss: self.at(self.now + max(1.0, T["col"] + self.hrng.gauss(0, self.jitter)), self.collect)
@@ -620,7 +620,7 @@ class Sim2:
             ep = raw.mem_read(UD_BASE + 4, 1)[0]; ctl_a = 0x2F700900 + 0x20 * ep; ctl = d.r32(ctl_a)
             if ctl & (1 << 31) and len(self.ud_fifo) >= 2:
                 r = struct.pack("<II", *self.ud_fifo[-2:]); self.ud_fifo = []
-                d.w32(ctl_a, ctl & ~(1 << 31)); d.w32(ctl_a + 8, d.r32(ctl_a + 8) | 1)
+                d.w32(ctl_a, ctl & ~(1 << 31)); d.w32(ctl_a + 0x10, d.r32(ctl_a + 0x10) & 0x60000000); d.w32(ctl_a + 8, d.r32(ctl_a + 8) | 1)   # (sent: EPENA, PKTCNT and XFERSIZE 0)
                 self.host.append((self.now, r)); self.stage.append((self.rx_last, self.ud_arm_t, self.ud_arm_t, self.now, self.rx_last))
                 d.edge.add("udusb"); d.irqs()
             else: self.stat["empty polls"] += 1

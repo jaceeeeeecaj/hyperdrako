@@ -15,9 +15,6 @@ usb_sof_hook:                                              @ was: movs r3, #5; l
 #ifdef MOD_SOF
     bl sof_capture
 #endif
-#ifdef MOD_USBDIRECT
-    bl ud_sof                                              @ plan/30: the arm scheduled on the USB clock
-#endif
     pop {r4}
     msr apsr_nzcvq, r4
     pop {r0, r1, r2, r3, r4, ip, lr}
