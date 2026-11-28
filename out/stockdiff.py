@@ -26,7 +26,7 @@ class Fn:
 
 # externals: address -> (argument names compared, answers).  'm8@1' = 8 bytes at r1
 EXT = {
-    "mouse": {0x0E07B370: (["r0"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
+    "mouse": {0x0E07B370: (["r0"], None), 0x0E0737EC: (["r0"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
               0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
               0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
               0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
@@ -34,6 +34,15 @@ EXT = {
                0x0E0B22FC: (["r0", "r1"], None), 0x230007EC: (["r0", "m@1"], None), 0x0E0B1DCC: ([], None), 0x0E0BFF3C: (["r0", "r1", "r2", "m8@2"], [0, 0, 5]),
                0x23001700: (["r0"], None), 0x23000E90: ([], None), 0x0E0C2692: (["r0"], None), 0x0E0B4A74: ([], None), 0x23001098: ([], None), 0x23001570: ([], None)},
 }
+
+RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_channel", "radio_stop", "radio_off_ch3", "link_set_up", "link_lost", "connect_msg",
+                         "search_tick", "search_reset", "long_pick", "ka_frame")}   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+
+
+def map_nvic(uc):
+    """the NVIC page (radio_stop clears pending interrupts), unless a harness built on Machine has it already"""
+    try: uc.mem_map(0xE000E000, 0x1000)
+    except Exception: pass  # noqa: BLE001
 
 
 def u8(v): return bytes([v & 255])
@@ -138,6 +147,32 @@ def m_irq(r, put):
     put(0x2300B202, r.randbytes(1)); put(0x2300B173, r.randbytes(1)); put(0x2300B1B4, r.randbytes(6)); put(0x23009E64, u32(r.choice([0, 0x2301B101]))); put(0x2300A958, r.randbytes(6)); put(0x2300A962, u16(r.choice([125, 250, 1000])))
     put(0x23009E00, u32(0)); put(0x23009E08, u32(r.choice([0, 1]))); put(0x23009E0C, u32(0)); put(0x23009E14, u32(5)); put(0x23009E90, r.randbytes(8)); put(0x5302C400, r.randbytes(4)); put(0x5302C70C, r.randbytes(4)); put(0x5302854C, u32(r.randrange(100, 2000))); return []
 
+# ---- the link's control (plan/26 step 5)
+def ops(r, put):                                          # the link's ops table: hooks either empty or a stub that returns (the scratch's bx lr)
+    for o in (0x38, 0x3C, 0x40): put(0x23009E20 + o, u32(r.choice([0, 0, 0x2301B301])))
+    put(0x23009E20 + 0xE, u16(r.choice([0, 1, 2, 5, 300, r.randrange(65536)]))); put(0x23009E20 + 0x10, u16(r.randrange(65536))); put(0x23009E20 + 0x18, r.randbytes(4))
+def m_hook(r, put): ops(r, put); return []
+def m_hook40(r, put): ops(r, put); mq(r, put); put(0x2300B1B4, u8(r.choice([0, 1, 5, 12, 20]))); put(0x2300B1B5, r.randbytes(24)); return []
+def m_chan(r, put): put(0x5302C70C, r.randbytes(4)); return [r.choice([2, 26, 40, 60, 76, 78, r.randrange(256)])]
+def m_rstop(r, put):
+    for o in list(range(0x140, 0x15C, 4)) + list(range(0x540, 0x560, 4)): put(0x53028000 + o, r.randbytes(4))
+    return []
+def m_none(r, put): return []
+def m_lflags(r, put): rb(r, put, 0x2300B20E, 0x2300B20F, 0x2300B210, 0x2300B211, 0x2300B212); return []
+def m_lost(r, put):
+    m_rstop(r, put); rb(r, put, 0x2300B20E, 0x2300B20F, 0x2300B210, 0x2300B211, 0x2300B212, 0x2300B394, 0x2300B204, 0x2300B203, vals=(0, 1, 1, 2, 4, 8))
+    put(0x23009E18, r.randbytes(4)); put(0x23009E04, r.randbytes(4)); return []
+def m_conn(r, put): ops(r, put); rb(r, put, 0x2300B39B); put(OUTB, r.randbytes(16)); return [r.choice([0, 1, 2]), OUTB]
+def m_search(r, put):
+    ops(r, put); rb(r, put, 0x2300B213, 0x23004767, vals=(0, 1, 1, 9, 12)); n = r.choice([0, 1, 3, 10, 600]); put(0x23009E20 + 0xE, u16(n))
+    put(0x23009E94, u32(r.choice([0, 2 * n - 2, 2 * n - 1, 2 * n, r.getrandbits(32)]) & 0xFFFFFFFF)); return []
+def m_long(r, put):
+    mq(r, put); rb(r, put, 0x2300B1F8, vals=(0, 0, 0, 3, 5))
+    if r.random() < .3:                                    # (a third: queues 3..6 all empty)
+        for i in range(3, 7): put(0x2300B4E9 + 0x12A * i, bytes([0, 1, 0, 0, 8, 20]))
+    return []
+def m_ka(r, put): put(OUTB, r.randbytes(8)); return [OUTB]
+def m_qflag(r, put): put(0x2300B3A7, r.randbytes(0x142 * 7)); return [r.randrange(7)]
 def m_read(r, put):
     put(0x5F9A2140, u32(r.choice([0, 1, 1, 1, 1]))); put(0x23009D28, u32(r.choice([0, OUTB + 0x100, OUTB + 0x100, OUTB + 0x100]))); put(OUTB + 0x140, u32(r.choice([0, 0x2301B301, 0x2301B301])))
     put(0x2300AE8A, u8(r.choice([0, 1, 1, 2, 255])) + u8(r.choice([0, 0, 1, 254, 255]))); put(0x2300AACB, u8(r.choice([0, 1, 2, 8])) + u8(r.choice([0, 1, 6, 7, 255]))); put(0x2300AAC9, u8(r.choice([0, 1, 4, 255])))
@@ -215,7 +250,12 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("frame_build", 0x23002BC4, 0x11C, m_fb, 1), Fn("slot_timer", 0x23003230, 0xE2, m_slot),
                  Fn("slot_start", 0x23002D10, 0x4E8, m_start),
                  Fn("slot_boundary", 0x23002954, 0x20C, m_bound), Fn("radio_irq", 0x23001E58, 0x4D6, m_irq),
-                 Fn("spi_burst", 0x0E06BF3C, 0xA2, m_burst, 1), Fn("paw_tick", 0x0E07CC84, 0x9E, m_tick), Fn("read_isr", 0x0E06C0A8, 0x7A, m_read)],
+                 Fn("spi_burst", 0x0E06BF3C, 0xA2, m_burst, 1), Fn("paw_tick", 0x0E07CC84, 0x9E, m_tick), Fn("read_isr", 0x0E06C0A8, 0x7A, m_read),
+                 Fn("link_hook38", 0x23001C5C, 0xE, m_hook, 1), Fn("link_hook3c", 0x23001C70, 0xE, m_hook, 1), Fn("link_hook40", 0x23001C84, 0x1A, m_hook40, 1),
+                 Fn("set_channel", 0x23001CA8, 0x18, m_chan), Fn("radio_stop", 0x23001CC4, 0x70, m_rstop), Fn("radio_off_ch3", 0x23001D3C, 0x12, m_none),
+                 Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
+                 Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
+                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1)],                                                # (q_flag 0x2300369C stays stock: its unit carries a veneer that 0x230014C8 jumps through)
        "dongle": [Fn("ring_put", 0x23000B74, 0x8C, d_put, 1), Fn("ring_peek", 0x23000C04, 0x44, d_peek, 1), Fn("ring_pop", 0x23000C4C, 0x38, d_pop, 1),
                   Fn("ring_take", 0x0E0B4D50, 0x8C, d_take, 1), Fn("push_msg", 0x230007A0, 0x48, d_push, 1), Fn("frame_get", 0x230016C8, 0x34, d_get, 1),
                   Fn("rx_dispatch", 0x23000CD4, 0x17A, d_disp, 1), Fn("report_build", 0x23000898, 0x100, d_rb, 1), Fn("report_submit", 0x23000C88, 0x42, d_sub, 1),
@@ -337,6 +377,7 @@ def build(dev, mut=None, cc="gcc"):
 def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"):
     blob, at, sec = build(dev, mut, cc)
     m = Machine(dev, blob)
+    map_nvic(m.uc)
     import capstone
     cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
     bad, table = [], []
@@ -356,7 +397,7 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                          "r0": (A["r0"], B["r0"]), "fault": (A["fault"], B["fault"]), "regs": (A["regs"], B["regs"])}
                     bad.append(f"{f.name} trial {k}: {why} " + " ".join(str(d.get(w, "")) for w in why))
         # (literal pools and jump tables inside a function are not code; 0x23002C86 is the skipped-or-not `rsbs` of an IT block, which the hook does not see)
-        DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001CA8, 0x23001D10), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88)]
+        DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88)]
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

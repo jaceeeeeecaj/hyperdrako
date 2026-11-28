@@ -194,7 +194,7 @@ def _try(dev, only, mut, path, room):
 def build(dev, only=None, mut=None, path=None, room=()):
     img = Img(dev, path)
     skip, changed_by = excluded(dev, img, room) if path else (set(), set())
-    fns = [f for f in sd.FNS[dev] if f.name not in skip]
+    fns = [f for f in sd.FNS[dev] if f.name not in skip and f.name not in sd.RELINK_ONLY.get(dev, ())]   # (relink-only: the source build's; this image keeps stock's)
     st = {img.run(int(r["addr"], 16)) for r in csv.DictReader(open(os.path.join(ROOT, "out", "analysis", "zmap", f"functions_{dev}.csv")))}
     img.entries = st | {f.addr for f in fns}
     own = {f.name: extent(img, f.addr) for f in fns}
@@ -405,6 +405,7 @@ def check(dev, new, trials, only=None):
     """Every replaced entry of the patched image, at its stock address, against stock (stockdiff's comparison)."""
     S = sd.Machine(dev, b"")
     P = sd.Machine(dev, b"")
+    sd.map_nvic(S.uc); sd.map_nvic(P.uc)
     P.uc.mem_write(new.base, bytes(new.buf))
     fl, ram, n = sd.IMG[dev]
     if new.path != stock_hex(dev):                         # (a module build: it is the reference)
@@ -415,7 +416,7 @@ def check(dev, new, trials, only=None):
     cr = set(range(0)) ; bad = []
     import random
     for f in sd.FNS[dev]:
-        if only and f.name not in only or f.name in getattr(new, "skip", ()): continue
+        if only and f.name not in only or f.name in getattr(new, "skip", ()) or f.name in sd.RELINK_ONLY.get(dev, ()): continue
         d = 0; sa = sb = worst = 0
         for k in range(trials):
             rng, mem = random.Random(f"{f.name}{k}"), []

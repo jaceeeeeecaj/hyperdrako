@@ -419,7 +419,15 @@ __attribute__((used)) void slot_timer(void)
 #define HOPCNT R32(0x23009E90)
 #define STATE R8(0x2300B394)
 
-static __attribute__((noinline)) void set_channel(u32 ch)  /* 0x23001CA8 */
+#if !defined(MOTION_IMAGE) || defined(SRC_TREE)              /* the link's control as ours (plan/26 step 5): the source build (relink) and stockdiff's comparison;
+                                                                 the patched image's C (out/motion_patch.py) keeps stock's: in its holes they do not fit */
+#define LINK_C 1
+#endif
+#if LINK_C
+__attribute__((used, noinline)) void set_channel(u32 ch)   /* 0x23001CA8: the radio's channel (FREQUENCY), its task */
+#else
+static __attribute__((noinline)) void set_channel(u32 ch)
+#endif
 {
     volatile u32 *r = (volatile u32 *)0x5302C000;
     BASE(r);
@@ -462,6 +470,142 @@ static inline void keepalive(void)                         /* 0x23002D04 */
     b[2] = 0xA8;
     b[0] = 7;
 }
+
+#if LINK_C
+/* ---- the link's control (plan/26 step 5, 2026-11-28): stock's small RAM-code functions around the radio interrupt and the slot timer */
+#define LINK_OPS 0x23009E20u                               /* the link's ops table: +0x0E search limit, +0x10 the dongle's id, +0x18 the address, +0x38.. hooks */
+typedef void (*vfn)(void);
+
+__attribute__((used)) int link_hook38(void)              /* 0x23001C5C */
+{
+    vfn f = (vfn)(uintptr_t)R32(LINK_OPS + 0x38);
+    if (f) f();
+    return 1;
+}
+
+__attribute__((used)) int link_hook3c(void)              /* 0x23001C70 */
+{
+    vfn f = (vfn)(uintptr_t)R32(LINK_OPS + 0x3C);
+    if (f) f();
+    return 1;
+}
+
+__attribute__((used)) int link_hook40(void)              /* 0x23001C84: the long message at 0x2300B1B4 (length, bytes) to stock's 0x230035C0, then the hook */
+{
+    EXT(0x230035C0, void (*)(u32, const volatile u8 *, u32))(0, (const volatile u8 *)0x2300B1B5, R8(0x2300B1B4));
+    vfn f = (vfn)(uintptr_t)R32(LINK_OPS + 0x40);
+    if (f) f();
+    return 1;
+}
+
+__attribute__((used)) void radio_stop(void)              /* 0x23001CC4: both radio interrupts off and not pending, the slot timer stopped and cleared, the radio
+                                                              disabled, the radio's DPPI channels off (stock 0x0E0720A8, tail) */
+{
+    EXT(0x0E0737EC, void (*)(u32))(40);                    /* arm_irq_disable */
+    R32(0xE000E284) = 0x100;                               /* NVIC ICPR1: IRQ 40 */
+    EXT(0x0E0737EC, void (*)(u32))(44);
+    R32(0xE000E284) = 0x1000;                              /* IRQ 44 */
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    t[0x004 / 4] = 1;                                      /* STOP */
+    t[0x00C / 4] = 1;                                      /* CLEAR */
+    t[0x14C / 4] = 0; t[0x140 / 4] = 0; t[0x148 / 4] = 0; t[0x144 / 4] = 0; t[0x150 / 4] = 0; t[0x154 / 4] = 0; t[0x158 / 4] = 0;
+    t[0x54C / 4] = 0; t[0x548 / 4] = 0; t[0x544 / 4] = 0; t[0x540 / 4] = 0; t[0x550 / 4] = 0; t[0x554 / 4] = 0; t[0x558 / 4] = 0;
+    R32(0x5302C010) = 1;                                   /* RADIO DISABLE */
+    EXT(0x0E0720A8, void (*)(void))();
+}
+
+__attribute__((used)) void radio_off_ch3(void)           /* 0x23001D3C: the radio disabled, DPPI channel 3 off */
+{
+    R32(0x5302C010) = 1;
+    DPPI_CLR = 8;
+}
+
+__attribute__((used)) void link_set_up(void)             /* 0x23001D54 */
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    g[2] = 1;
+    g[4] = 0;
+}
+
+__attribute__((used)) int link_lost(void)               /* 0x23001D64: linked -> everything stopped, the link state back to "searching"; 3 when not linked */
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    BASE(g);
+    if (!g[0])
+        return 3;
+    radio_stop();
+    R8(0x2300B204) = 0;
+    g[2] = 0;
+    R8(0x2300B203) = 0;
+    g[3] = 1;
+    g[4] = 0;
+    g[0x186] = 0;
+    g[1] = 0;
+    EXT(0x0E07DA5E, void (*)(u32, u32))(0x23009E18, 0);    /* atomic_set */
+    EXT(0x0E07DA5E, void (*)(u32, u32))(0x23009E04, 1);
+    return 1;                                              /* (stock returns r1 as atomic_set leaves it: the value, 1) */
+}
+
+__attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4: the connect request (0xDA), with the address and the dongle's id when full */
+{
+    m[0] = 1;
+    m[1] = 0xDA;
+    m[2] = R8(0x2300B39B);
+    if (full) {
+        ((volatile struct un32 *)(m + 3))->v = R32(LINK_OPS + 0x18);
+        m[7] = (u8)(R16(LINK_OPS + 0x10) >> 8);
+        m[8] = (u8)R16(LINK_OPS + 0x10);
+        m[9] = 0xFF;
+        m[10] = 0xFF;
+        m[0] = 0xA;
+    } else {
+        m[7] = 0xFF;
+        m[0] = 3;
+    }
+}
+
+__attribute__((used)) void search_tick(void)            /* 0x23001DFC: searching with a limit: past twice the limit, the link down (stock 0x0E0724DC(0)), state 12 */
+{
+    if (!R8(0x2300B20E + 5))
+        return;
+    u32 n = R16(LINK_OPS + 0xE);
+    if (!n)
+        return;
+    u32 c = R32(0x23009E94) + 1;
+    R32(0x23009E94) = c;
+    if (c < 2 * n)
+        return;
+    EXT(0x0E0724DC, void (*)(u32))(0);
+    R8(0x23004767) = 0xC;
+}
+
+__attribute__((used)) void search_reset(void)           /* 0x23001E38 */
+{
+    R8(0x2300B20E + 5) = 0;
+    R32(0x23009E94) = 0;
+    R8(0x23004767) = 9;
+}
+
+__attribute__((used)) void long_pick(void)              /* 0x23002930: no long message in progress: the first of queues 3..6 with an entry */
+{
+    if (R8(0x2300B1F8))
+        return;
+    for (u32 i = 3; i < 7; i++)
+        if (q_count(i)) {
+            R8(0x2300B1F8) = (u8)i;
+            return;
+        }
+}
+
+__attribute__((used)) int ka_frame(volatile u8 *b)     /* 0x23002D04: the keep-alive frame */
+{
+    b[2] = 0xA8;
+    b[0] = 7;
+    return 1;
+}
+
+#endif
 
 static __attribute__((noinline)) void listen_mode1(void)
 {
