@@ -19,14 +19,16 @@ OUTB = 0x2301A000                                          # scratch the callers
 
 
 class Fn:
-    """stock address, size, argument builder(rng, put) -> [r0..], state builder(rng, put), externals, returns"""
-    def __init__(self, name, addr, size, setup, ret=False):
-        self.name, self.addr, self.size, self.setup, self.ret = name, addr, size, setup, ret
+    """stock address, size, argument builder(rng, put) -> [r0..], state builder(rng, put), externals, returns; stop {external: n}: a thread's loop,
+    the run ends at that external's n-th call (its callee-saved registers then hold locals: not compared)"""
+    def __init__(self, name, addr, size, setup, ret=False, stop=None):
+        self.name, self.addr, self.size, self.setup, self.ret, self.stop = name, addr, size, setup, ret, stop or {}
 
 
 # externals: address -> (argument names compared, answers).  'm8@1' = 8 bytes at r1
 EXT = {
-    "mouse": {0x0E07B370: (["r0"], None), 0x0E0737EC: (["r0"], None), 0x0E0737D0: (["r0"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
+    "mouse": {0x0E07B370: (["r0"], None), 0x0E0737EC: (["r0"], None), 0x0E0737D0: (["r0"], None), 0x0E07B000: (["r0", "m4@1"], [0, 0, 0, 1]), 0x0E082A86: (["r0"], None),
+              0x0E07B3D8: (["r0"], [0]), 0x0E07B17C: (["r0"], [0]), 0x0E07B26C: (["r0"], [0]), 0x0E07BEE0: (["r0", "r1"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
               0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
               0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
               0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
@@ -36,7 +38,7 @@ EXT = {
 }
 
 RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_channel", "radio_stop", "radio_off_ch3", "link_set_up", "link_lost", "connect_msg",
-                         "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now")}   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread")}   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -149,7 +151,7 @@ def m_irq(r, put):
 
 # ---- the link's control (plan/26 step 5)
 def ops(r, put):                                          # the link's ops table: hooks either empty or a stub that returns (the scratch's bx lr)
-    for o in (0x2C, 0x38, 0x3C, 0x40): put(0x23009E20 + o, u32(r.choice([0, 0, 0x2301B301])))
+    for o in (0x24, 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40): put(0x23009E20 + o, u32(r.choice([0, 0, 0x2301B301])))
     put(0x23009E20 + 0xE, u16(r.choice([0, 1, 2, 5, 300, r.randrange(65536)]))); put(0x23009E20 + 0x10, u16(r.randrange(65536))); put(0x23009E20 + 0x18, r.randbytes(4))
 def m_hook(r, put): ops(r, put); return []
 def m_hook40(r, put): ops(r, put); mq(r, put); put(0x2300B1B4, u8(r.choice([0, 1, 5, 12, 20]))); put(0x2300B1B5, r.randbytes(24)); return []
@@ -187,6 +189,32 @@ def m_now(r, put):
     put(0x5302C520, u32(r.choice([0, 0, 0, 1, 3]))); put(0x5302C400, r.randbytes(4)); put(0x23009E90, u32(r.choice([0, 1, 5])))
     rb(r, put, 0x2300B20D, 0x2300B39F, 0x2300B204, 0x2300B203, vals=(0, 1, 2, 0x13, 0x3F)); put(0x2300B39A, u8(r.choice(CODES))); put(0x2300B2D4, r.randbytes(16))
     return [r.choice([0, 1, 2, 0x10, 0x1F, 0xFF])]
+def rrings(r, put):
+    for i in range(3):
+        cap = r.choice([0, 1, 2, 5, 24]); h, tl = (r.randrange(cap) if cap else 0), (r.randrange(cap) if cap else 0)
+        put(0x2300B3A7 + 0x142 * i, bytes([r.choice([0, 0, 1]), r.choice([0, 0, 1]), h, tl, cap]) + bytes(r.choice([0, 1, 5, 12]) if k % 13 == 5 else r.randrange(256) for k in range(0x13D)))
+def m_rput(r, put): rrings(r, put); put(OUTB, r.randbytes(16)); return [r.randrange(3), r.choice([0, OUTB, OUTB]), r.choice([0, 1, 5, 12])]
+def m_rget(r, put): rrings(r, put); put(OUTB, r.randbytes(16)); return [r.randrange(3), r.choice([0, OUTB, OUTB, OUTB]), r.choice([0, OUTB + 0x80, OUTB + 0x80])]
+def m_take(r, put):
+    rrings(r, put); rb(r, put, 0x2300B20E, 0x2300B20F, vals=(0, 1, 1, 1)); put(OUTB + 0x100, u32(r.choice([0, OUTB, OUTB]))); put(OUTB, r.randbytes(16))
+    return [r.choice([0, OUTB + 0x100, OUTB + 0x100])]
+def m_ldone(r, put): rb(r, put, 0x2300AE67, vals=(0, 0, 1)); put(OUTB, r.randbytes(64)); put(0x23009CE4, r.randbytes(64)); return [OUTB, r.choice([0, 1, 7, 20, 64])]
+def m_post(r, put): put(0x2300855C, u32(r.choice([0, 1, 1]))); put(OUTB, r.randbytes(4)); return [OUTB]
+def m_lthread(r, put):
+    m_lstart(r, put)
+    for a_, v in ((0x23009E04, (0, 0, 1)), (0x23009E18, (0, 1, 2, 5)), (0x23009E0C, (0, 0, 1, 7)), (0x23009E08, (0, 1)), (0x23009E1C, (0, 98, 99, 100)),
+                  (0x23009E00, (0, 1)), (0x23009E14, (0, 8, 9, 10)), (0x23009DFC, (0, 1)), (0x23009E10, (0, 8, 9, 12))):
+        put(a_, u32(r.choice(v)))
+    return []
+def m_lmsg(r, put):
+    rrings(r, put); rb(r, put, 0x2300B20E, 0x2300B20F, vals=(1, 1, 1, 0)); rb(r, put, 0x2300AE67, vals=(0, 0, 1)); put(0x2300855C, u32(r.choice([0, 1, 1])))
+    b = 0x2300B3A7                                         # (ring 0's next entry: a message with a header)
+    cap = r.choice([2, 5, 24]); tl = r.randrange(cap); n = r.choice([1, 2, 4, 6, 12])
+    hdr = r.choice([4, 5, 5, 3]) | r.choice([0, 8]) << 0 | r.choice([1, 1, 2, 3, 9]) << 4
+    put(b, bytes([0, 0, (tl + 1) % cap, tl, cap])); put(b + 13 * tl + 0xA, bytes([n + 1, hdr]) + r.randbytes(n + 2))
+    for a_ in (0x2300B0E4, 0x2300B0E5, 0x2300B0E6, 0x2300B0E7): put(a_, u8(r.choice([0, 0, 3, 10, 30, 70])))
+    put(0x2300B0E8, bytes([r.randrange(80), r.choice([0, 1, 1])]) + r.randbytes(6)); put(0x2300B12D, u8(r.randrange(80))); put(0x23009D9D, u8(r.choice([0, 6, 20, 64, 255])))
+    return []
 def m_read(r, put):
     put(0x5F9A2140, u32(r.choice([0, 1, 1, 1, 1]))); put(0x23009D28, u32(r.choice([0, OUTB + 0x100, OUTB + 0x100, OUTB + 0x100]))); put(OUTB + 0x140, u32(r.choice([0, 0x2301B301, 0x2301B301])))
     put(0x2300AE8A, u8(r.choice([0, 1, 1, 2, 255])) + u8(r.choice([0, 0, 1, 254, 255]))); put(0x2300AACB, u8(r.choice([0, 1, 2, 8])) + u8(r.choice([0, 1, 6, 7, 255]))); put(0x2300AAC9, u8(r.choice([0, 1, 4, 255])))
@@ -270,7 +298,10 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
                  Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
-                 Fn("link_start", 0x23002508, 0x1A8, m_lstart), Fn("send_now", 0x23003344, 0xDA, m_now, 1)],                                                # (q_flag 0x2300369C stays stock: its unit carries a veneer that 0x230014C8 jumps through)
+                 Fn("link_start", 0x23002508, 0x1A8, m_lstart), Fn("send_now", 0x23003344, 0xDA, m_now, 1),
+                 Fn("rring_put", 0x230035C0, 0x64, m_rput, 1), Fn("rring_get", 0x23003628, 0x6E, m_rget, 1), Fn("msg_take", 0x2300239C, 0x30, m_take, 1),
+                 Fn("long_done", 0x230018D8, 0x32, m_ldone), Fn("msg_post", 0x2300188C, 0x44, m_post, 1),
+                 Fn("long_thread", 0x23001918, 0x194, m_lmsg, stop={0x0E07B3D8: 2}), Fn("link_thread", 0x23002714, 0xEA, m_lthread, stop={0x0E07BEE0: 1})],                                                # (q_flag 0x2300369C stays stock: its unit carries a veneer that 0x230014C8 jumps through)
        "dongle": [Fn("ring_put", 0x23000B74, 0x8C, d_put, 1), Fn("ring_peek", 0x23000C04, 0x44, d_peek, 1), Fn("ring_pop", 0x23000C4C, 0x38, d_pop, 1),
                   Fn("ring_take", 0x0E0B4D50, 0x8C, d_take, 1), Fn("push_msg", 0x230007A0, 0x48, d_push, 1), Fn("frame_get", 0x230016C8, 0x34, d_get, 1),
                   Fn("rx_dispatch", 0x23000CD4, 0x17A, d_disp, 1), Fn("report_build", 0x23000898, 0x100, d_rb, 1), Fn("report_submit", 0x23000C88, 0x42, d_sub, 1),
@@ -302,6 +333,7 @@ class Machine:
 
     def reg(self, k): return self.uc.reg_read(getattr(self.C, "UC_ARM_REG_" + k.upper()))
 
+    stop = {}
     radio_model = False                                    # (the per-function checks: the radio's DISABLE sets EVENTS_DISABLED at once; the simulators model it)
     def _mem(self, uc, acc, a, size, v, _):
         from unicorn import UC_MEM_WRITE
@@ -325,6 +357,9 @@ class Machine:
                 else:
                     args.append(self.reg(s))
             self.log.append(("call", a, tuple(args), self.reg("basepri")))
+            self.ncall[a] += 1
+            if self.ncall[a] >= self.stop.get(a, 1 << 30):  # (a thread: one pass of its loop)
+                self.done = True; uc.emu_stop(); return
             ans = spec[1]
             if ans:
                 i = self.cnt[a]; self.cnt[a] += 1
@@ -356,6 +391,7 @@ class Machine:
         for a, d in mem: uc.mem_write(a, d)
         self.pages |= {a & ~0xFFF for a, _ in mem if a >= 0x50000000}
         self.log, self.cnt, self.seed, self.done, self.steps, self.seen, self.entry = [], collections.Counter(), seed, False, 0, set(), entry
+        self.ncall = collections.Counter()
         for k in range(13): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), 0x11110000 + k)
         for k, v in enumerate(args): uc.reg_write(getattr(C, f"UC_ARM_REG_R{k}"), v)
         uc.reg_write(C.UC_ARM_REG_SP, SP); uc.reg_write(C.UC_ARM_REG_LR, RET | 1); uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
@@ -404,7 +440,9 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
         for k in range(trials):
             rng = random.Random(f"{f.name}{k}"); mem = []
             args = f.setup(rng, lambda a, d: mem.append((a, d)))
+            m.stop = f.stop
             A, B = m.run(f.addr, k, args, mem), m.run(at[f.name], k, args, mem)
+            if f.stop: A["regs"] = B["regs"] = None
             seen |= A["seen"]; sa += A["steps"]; sb += B["steps"]; worse = max(worse, B["steps"] - A["steps"])
             why = [w for w in ("fault", "log", "regs", "ram") if A[w] != B[w]] + (["r0"] if f.ret and A["r0"] != B["r0"] else []) + (["stock fault"] if A["fault"] else [])
             if why:

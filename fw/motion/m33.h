@@ -2,7 +2,7 @@
 #ifndef M33_H
 #define M33_H
 #include <stdint.h>
-typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int16_t s16;
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
 /* image builds: code that is not time-critical and runs from flash though its caller runs from RAM (a pointer call); elsewhere an ordinary function */
 #if defined(MOTION_IMAGE) && defined(__GNUC__) && !defined(__clang__)
 #define FAR __attribute__((noinline, noclone, long_call))

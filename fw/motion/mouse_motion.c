@@ -723,6 +723,194 @@ __attribute__((used)) void link_start(void)
     }
 }
 
+/* ---- the receive side (2026-11-28): the rings of what the dongle sends (blocks of 0x142 at 0x2300B3A7: [0] full, [1] empty, [2] head, [3] tail,
+   [4] size; entries of 13 bytes from the block: +0xA length, +0xB data), the hand-over to the settings command and the message queue */
+#define RRING(i) ((volatile u8 *)(uintptr_t)(0x2300B3A7u + 0x142u * (i)))
+
+__attribute__((used)) u32 rring_put(u32 i, const u8 *src, u32 len)   /* 0x230035C0 */
+{
+    volatile u8 *b = RRING(i);
+    BASE(b);
+    if (b[0] || !src || !len)
+        return 0;
+    u32 e = 13u * b[2];
+    b[e + 0xA] = (u8)len;
+    copy(b + e + 0xB, src, len);
+    u32 n = b[2] + 1u, s = b[4];
+    n = (u8)(s ? n % s : n);                               /* (stock's udiv by 0 is 0: the head goes on) */
+    b[2] = (u8)n;
+    if (b[3] == n)
+        b[0] = 1;
+    b[1] = 0;
+    return 1;
+}
+
+__attribute__((used)) u32 rring_get(u32 i, u8 *dst, u8 *lenp)   /* 0x23003628 */
+{
+    volatile u8 *b = RRING(i);
+    BASE(b);
+    if (b[1] || !dst || !lenp)
+        return 0;
+    u32 e = 13u * b[3];
+    *lenp = b[e + 0xA];
+    e = 13u * b[3];
+    copy(dst, b + e + 0xB, b[e + 0xA]);
+    u32 n = (u8)(b[3] + 1u);
+    if (b[4] <= n)
+        n = 0;
+    b[3] = (u8)n;
+    if (b[2] == n)
+        b[1] = 1;
+    b[0] = 0;
+    return 1;
+}
+
+__attribute__((used)) u32 msg_take(volatile u32 *p)   /* 0x2300239C: the next message from the dongle into *p (its length byte, then the data) */
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    if (!g[0])
+        return 3;
+    if (!g[1])
+        return 7;
+    if (!p)
+        return 5;
+    u8 *d = (u8 *)(uintptr_t)*p;
+    if (!d)
+        return 6;
+    return rring_get(0, d + 1, d) ? 1 : 6;
+}
+
+__attribute__((used)) void long_done(const u8 *src, u32 len)   /* 0x230018D8: a whole long message to the settings command's buffer, its thread woken */
+{
+    if (R8(0x2300AE67))
+        return;
+    volatile u8 *p = (volatile u8 *)0x23009CE4;
+    for (u32 k = 0; k < 0x40; k++) p[k] = 0;
+    copy(p, src, len);
+    R8(0x2300AE67) = 1;
+    EXT(0x0E07B370, void (*)(u32))(0x23005C44);            /* k_sem_give */
+}
+
+__attribute__((used)) u32 msg_post(const volatile u8 *m)   /* 0x2300188C: one byte to the message queue 0x230084D4 (full: purged, then again) */
+{
+    if (!__atomic_load_n((u32 *)0x2300855C, __ATOMIC_ACQUIRE))
+        return 0;
+    u32 k = irq_lock();
+    u32 v = *m;
+    irq_unlock(k);
+    while (EXT(0x0E07B000, int (*)(u32, u32 *, u32, u32))(0x230084D4, &v, 0, 0))   /* k_msgq_put, no wait */
+        EXT(0x0E082A86, void (*)(u32))(0x230084D4);       /* k_msgq_purge */
+    return 1;
+}
+
+/* 0x23001918: the long-message thread. Each message from the dongle ([0] length, [1] header: type & 7 | last << 3 | number << 4, then data) of type 5
+   (to the settings command: long_done) or 4 (to the message queue when its +1 byte is 1: msg_post) is gathered into its buffer; number 1 starts over */
+typedef struct { u32 cnt, len, buf, lim; } lm_t;            /* (addresses: the bytes gathered, the bytes counted, the buffer (its [0] the total), the limit byte) */
+static __attribute__((noinline)) void lm_part(u32 cnt, u32 len, u32 buf, const u8 *src, u32 n, u32 num, u32 last, u32 type)
+{
+    if (num == 1) {
+        R8(cnt) = 0;
+        R8(len) = 0;
+        R8(buf) = 0;
+    }
+    u32 c = R8(cnt), l = R8(len);
+    u8 *dst = (u8 *)(uintptr_t)(buf + c + 1);
+    if (!last) {
+        copy(dst, src, n);
+        R8(buf) = (u8)(R8(buf) + n);
+        R8(cnt) = (u8)(c + n);
+        R8(len) = (u8)(l + n);
+        return;
+    }
+    u32 room = (u8)(R8(0x23009D9D) - l), tot;
+    if (room && n > room) {
+        copy(dst, src, room);
+        tot = R8(buf) + room;
+    } else {
+        copy(dst, src, n);
+        tot = R8(buf) + n;
+    }
+    if (type == 5) {
+        R8(buf) = (u8)tot;
+        R8(cnt) = 0;
+        R8(len) = 0;
+        long_done((const u8 *)(uintptr_t)(buf + 1), (u8)tot);
+    } else {
+        R8(cnt) = 0;
+        R8(len) = 0;
+        R8(buf) = (u8)tot;
+        if (R8(buf + 1) == 1)
+            msg_post((const volatile u8 *)(uintptr_t)(buf + 2));
+    }
+}
+
+__attribute__((used, noreturn)) void long_thread(void)
+{
+    u8 m[0x4C] __attribute__((aligned(4)));
+    volatile u32 p = 0;
+    for (;;) {
+        EXT(0x0E07B3D8, int (*)(u32, s64))(0x23005C64, -1);         /* k_sem_take, forever */
+        p = (u32)(uintptr_t)m;
+        EXT(0x0E07B17C, int (*)(u32, s64))(0x23009D5C, -1);         /* k_mutex_lock */
+        u32 r = msg_take(&p);
+        EXT(0x0E07B26C, int (*)(u32))(0x23009D5C);                  /* k_mutex_unlock */
+        if (r != 1)
+            continue;
+        u32 h = m[1], n = (u8)(m[0] - 1), type = h & 7, last = h >> 3 & 1, num = h >> 4;
+        if (type == 4)
+            lm_part(0x2300B0E5, 0x2300B0E4, 0x2300B0E8, m + 2, n, num, last, 4);
+        else if (type == 5)
+            lm_part(0x2300B0E7, 0x2300B0E6, 0x2300B12D, m + 2, n, num, last, 5);
+    }
+}
+
+/* 0x23002714: the link's thread: a requested (re)start (twice in a row), then the ops table's events by their counters; a pass every 32 ticks */
+__attribute__((used, noreturn)) void link_thread(void)
+{
+    vfn f;
+    for (;;) {
+        u32 s = a_load(0x23009E04);
+        if (s) {
+            __atomic_fetch_add((u32 *)0x23009E18, 1, __ATOMIC_ACQ_REL);
+            if ((int)a_load(0x23009E18) > 1) {
+                link_start();
+                a_set(0x23009E04, 0);
+                a_set(0x23009E18, 0);
+            }
+        } else if (a_load(0x23009E0C)) {
+            R16(0x2300A940) = 0;
+            R8(0x2300AACE) = 1;
+            if ((f = (vfn)(uintptr_t)R32(LINK_OPS + 0x24))) f();
+            a_set(0x23009E0C, 0);
+        } else if (a_load(0x23009E08)) {
+            __atomic_fetch_add((u32 *)0x23009E1C, 1, __ATOMIC_ACQ_REL);
+            if ((int)a_load(0x23009E1C) > 0x63) {
+                if ((f = (vfn)(uintptr_t)R32(LINK_OPS + 0x28))) {
+                    f();
+                    a_set(0x23009E08, 0);
+                    a_set(0x23009E1C, 0);
+                }
+                R8(0x2300B20D) = 0;
+            }
+        } else if (a_load(0x23009E00)) {
+            __atomic_fetch_add((u32 *)0x23009E14, 1, __ATOMIC_ACQ_REL);
+            if ((int)a_load(0x23009E14) > 9) {
+                if ((f = (vfn)(uintptr_t)R32(LINK_OPS + 0x30))) f();
+                a_set(0x23009E00, 0);
+                a_set(0x23009E14, 0);
+            }
+        } else if (a_load(0x23009DFC)) {
+            __atomic_fetch_add((u32 *)0x23009E10, 1, __ATOMIC_ACQ_REL);
+            if ((int)a_load(0x23009E10) > 9) {
+                if ((f = (vfn)(uintptr_t)R32(LINK_OPS + 0x34))) f();
+                a_set(0x23009DFC, 0);
+                a_set(0x23009E10, 0);
+            }
+        }
+        EXT(0x0E07BEE0, s32 (*)(s64))(32);                 /* k_sleep */
+    }
+}
+
 /* 0x23003344: a frame now, mid-slot (stock's fast path from the button interrupt, 0x230014C8): the byte v, when the radio is idle and the slot has
    more than 0x55 + 10 us left; the radio straight to TXEN, the frame [3, header, 2, (v | 0x2300B20D) & 0x1F] -> 1 */
 __attribute__((used)) int send_now(u32 v)
