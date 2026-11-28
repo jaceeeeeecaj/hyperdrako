@@ -865,7 +865,7 @@ class Mouse:
         return {"mouse capable": bool(n[7]), "on": bool(n[8]), "target_us": n[9], "locked": bool(n[10]),
                 "error_us": {"last": us(w(6)), "min": us(w(7)) if w(7) != 0x7FFFFFFF else None, "max": us(w(8)) if w(8) != -0x7FFFFFFF else None},
                 "steps": w(3), "frames": w(2), "sofs": w(0), "sofs not used": w(1), "frames without a fresh capture": w(4 + 1), "gave up": w(4),
-                "sof period_us": round(w(9) / 256 / 16, 4), "grid valid": bool(w(10))}
+                "sof period_us": round(w(9) / 256 / 16, 4), "grid valid": bool(w(10)), "frames not used (far off)": w(11)}
 
     def rxservo_status(self):
         n = self._rs_req(0x69)

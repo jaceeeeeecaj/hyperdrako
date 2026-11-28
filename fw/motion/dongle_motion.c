@@ -624,7 +624,16 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h)   /* -> 1: the loop 
         pl_taken();
         pend = 0;
     }
-    return (u32)pl_frame(pend);                            /* (0: the loop gave up for this link) */
+    volatile u8 *q = RQ(1);                                /* a message for the mouse queued (ack_payload's own test): no step now, the message goes first; the vendor
+                                                              channel's requests wait on these (2026-11-28: steps every second frame starved it) */
+    u32 n = 0;
+    if (q[0])
+        n = (u8)(q[4] - 1);
+    else if (!q[1]) {
+        int c = q[4];
+        n = (u8)((c + q[2] - q[3]) % c);
+    }
+    return (u32)pl_frame(pend || n);                       /* (0: the loop gave up for this link) */
 }
 #endif
 

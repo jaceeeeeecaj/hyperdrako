@@ -74,17 +74,25 @@ def _pll_sim(seed=2, drift=40.0, run=60000):
     return s
 
 
-def test_pll_locks_the_frames_to_the_sof():
-    """plan/31 in the whole chain: the mouse (--pll) and the dongle (usbdirect + pll), the mouse's crystal 40 ppm off: the loop steps the mouse's grid
-    (0xAB), the frame's phase error ends within +-1.5 us of the target, every report delivered, the loop never gives up."""
-    s = _pll_sim(); raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
-    s.run(40000)
-    raw.mem_write(PL + 0x34, struct.pack("<ii", 0x7FFFFFFF, -0x7FFFFFFF))      # (the extremes from here: e_min, e_max)
-    s.run(80000); r = s.result()
+def _pl_read(raw):
     b = bytes(raw.mem_read(PL, 0x50))
     n_sof, n_rej, n_frame, n_step, n_off, n_far = struct.unpack_from("<6I", b, 0x18)
     e_last, e_min, e_max = struct.unpack_from("<3i", b, 0x30)
-    print("pll", dict(sofs=n_sof, rej=n_rej, frames=n_frame, steps=n_step, off=n_off, far=n_far, e=(e_last / 16, e_min / 16, e_max / 16)), r["stages"].get("rx_to_col"))
-    assert b[5] == 1 and n_off == 0 and n_step > 0 and n_frame > 200
-    assert -24 <= e_min <= e_max <= 24
-    assert r["sensed"] == r["delivered"]
+    return dict(on=b[5], frames=n_frame, steps=n_step, off=n_off, e=(e_last / 16, e_min / 16, e_max / 16))
+
+
+def test_pll_locks_the_frames_to_the_sof():
+    """plan/31 in the whole chain (one continuous run: the simulator's sensor model stalls when run() is called in pieces), the mouse's slot clock
+    40 and 500 ppm off the host's: locked by 20 ms, then the error within +-3 us, the loop never gives up, every report delivered."""
+    for drift in (40.0, 500.0):
+        s = _pll_sim(drift=drift); raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        mark = {}
+        def at20():
+            mark["a"] = _pl_read(raw); raw.mem_write(PL + 0x34, struct.pack("<ii", 0x7FFFFFFF, -0x7FFFFFFF))   # (the extremes from here: e_min, e_max)
+        s.at(20000, at20)
+        s.run(60000); r = s.result(); a, b = mark["a"], _pl_read(raw)
+        frames, steps = b["frames"] - a["frames"], b["steps"] - a["steps"]
+        print("pll", drift, a, b, "after lock: frames", frames, "steps", steps, "reports", r["reports"])
+        assert b["on"] == 1 and b["off"] == 0 and frames > 100
+        assert -3 <= b["e"][1] <= b["e"][2] <= 3
+        assert r["sensed"] == r["delivered"]

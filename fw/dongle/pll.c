@@ -7,11 +7,11 @@
      interrupt can only be late), the period adapted by 1/256 of it. A residual outside -3..+5 us: not used (the prediction kept).
    The frame's time (pl_frame, from rx_frame for each frame received new): CRCOK -> DPPIC020 channel 10 -> TIMER021 CAPTURE[3], in hardware
      (plan/17 WP5's ruler: CRCOK fires for good received frames only, at a fixed point after the frame; stock's ADDRESS channel is not touched).
-   The law: e = the frame's phase on the SOF grid - the target (mod the SOF period); inside +-PL_DB nothing; else half of it, the fraction
-     carried, at most +-8 us a step, as 0xAB + a signed byte in the ACK (the mouse moves its grid by it in that slot, the same way it applies
-     stock's 0xAA). One correction in flight at a time: the next only after the mouse's frame acknowledges it (the payload toggle), so each
-     measurement already includes the last step. Off for the link (stock's servo back) when the error stays beyond PL_LOST us for PL_LOST_N
-     control frames once locked. */
+   The law: e = the frame's phase on the SOF grid - the target (mod the SOF period). Acquisition: steps of half of it, at most 8 us, until
+     within 3 us. Locked: e filtered (a quarter a frame; a frame more than 16 us from the filter not used), a step of half the filtered error
+     (at most 4 us) when it leaves +-1.5 us, the step then taken off the filter (the frames after it include it). A step is 0xAB + a signed
+     byte in the ACK; the mouse applies it at its next slot boundary with the slot's own layout. One step in flight at a time (the payload
+     toggle). Off for the link (stock's servo back) after PL_LOST_N frames in a row not usable once locked. */
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_PLL
@@ -23,23 +23,26 @@
 #define PL_MAGIC 0x504C4C31u                               /* "PLL1" */
 #define PL_CAP 0xC5                                        /* the mouse's connect message: the spare byte (short m[3], full m[10]) */
 #ifndef PL_TARGET
-#define PL_TARGET 110                                      /* us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
-                                                              SOF (~128..133 on this scale) */
+#define PL_TARGET 96                                       /* us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
+                                                              SOF (~128..133 on this scale). The report is in the endpoint ~21 us after the frame's end (hardware 2026-11-28:
+                                                              END -> dispatch 17, -> armed 21): 96 puts it at ~117 */
 #endif
 #ifndef PL_DB
-#define PL_DB 12                                           /* ticks (0.75 us): the mouse's grid moves in 1 us; inside this no step */
+#define PL_DB 24                                           /* ticks (1.5 us) of the filtered error: no step inside it (the mouse's grid moves in 1 us; a frame's own error spreads +-1..2 us) */
 #endif
-#define PL_LOST 40
+#define PL_GAP 4                                           /* frames between steps at least: the ACK payload stays free for messages (4 frames, up to 4 us: ~4000 ppm of slot clock offset followed) */
+#define PL_OUT (16 * 16)                                   /* ticks: a frame this far from the filtered error, once locked, is not used (counted) */
 #define PL_LOST_N 64
 
 struct pl {
     u32 magic;
     u8 cap, on, valid, code, tgt, locked, pad[2];
     u32 g, p;                                              /* the SOF grid: the last grid point (ticks), the period (ticks, Q8) */
-    s32 carry;                                             /* the law's fraction (ticks) */
+    s32 ef;                                                /* the filtered error (ticks): a quarter of each frame's error a frame */
     u32 n_sof, n_rej, n_frame, n_step, n_off, n_far;
     s32 e_last, e_min, e_max;                              /* ticks: the last error, and the extremes since the last status read */
-    u32 lost;
+    u32 lost, n_out;
+    u8 since;                                              /* frames since the last step (at least PL_GAP between steps) */
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
 
@@ -62,7 +65,7 @@ __attribute__((used)) void pl_cap(u32 v)                     /* the connect mess
     P->on = P->cap;
     P->locked = 0;
     P->lost = 0;
-    P->carry = 0;
+    P->ef = 0;
 }
 
 __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture (ticks), from usbdirect's SOF read */
@@ -105,7 +108,7 @@ static void arm_capture(void)                              /* CRCOK -> channel 1
     }
 }
 
-/* -> 1: the loop handled this frame (stock's servo not called), 0: stock's servo. pend: a correction in flight. */
+/* -> 1: the loop handled this frame (stock's servo not called), 0: stock's servo. pend: no step now (a step in flight, or a message for the mouse queued). */
 __attribute__((used)) int pl_frame(u32 pend)
 {
     if (!ok() || !P->on)
@@ -136,34 +139,42 @@ __attribute__((used)) int pl_frame(u32 pend)
         TR(16, (u32)(q > 127 ? 127 : q < -127 ? -127 : q) & 0xFF);
         (void)q;
     }
-    if (e > -16 * PL_LOST && e < 16 * PL_LOST) {
-        P->locked = 1;
-        P->lost = 0;
-    } else if (P->locked && ++P->lost >= PL_LOST_N) {      /* (the mouse does not follow: stock's servo back for this link) */
-        P->on = 0;
-        P->n_off++;
-        return 0;
-    }
-    if (pend)
-        return 1;
-    if (e >= -PL_DB && e <= PL_DB) {
-        P->carry = 0;
+    if (P->locked && (e - P->ef > PL_OUT || P->ef - e > PL_OUT)) {   /* (one frame far from the rest: not used; the loop gives up only if it persists) */
+        P->n_out++;
+        if (++P->lost >= PL_LOST_N) {
+            P->on = 0;
+            P->n_off++;
+            return 0;
+        }
         return 1;
     }
-    s32 c = P->carry - e / 2;
-    if (c > 16 * 8) c = 16 * 8;
-    if (c < -16 * 8) c = -16 * 8;
-    s32 d = c / 16;                                        /* us (toward zero) */
-    if (!d) {
-        P->carry = c;
-        return 1;
+    P->lost = 0;
+    if (!P->locked) {                                      /* acquisition: the frame's own error, steps of up to 8 us */
+        P->ef = e;
+        if (e >= -16 * 3 && e <= 16 * 3)
+            P->locked = 1;
+    } else {
+        P->ef += (e - P->ef) / 4;
     }
-    P->carry = c - 16 * d;
+    if (P->since < 255)
+        P->since++;
+    if (pend || (P->locked && P->since < PL_GAP))
+        return 1;
+    s32 f = P->ef;
+    if (f >= -PL_DB && f <= PL_DB)
+        return 1;
+    s32 d = -f / 32;                                       /* half the filtered error, in us */
+    if (!d) d = f < 0 ? 1 : -1;
+    s32 lim = P->locked ? 4 : 8;
+    if (d > lim) d = lim;
+    if (d < -lim) d = -lim;
+    P->ef += 16 * d;                                       /* (the step already counted: the next frames' errors include it, the filter must not act on it again) */
     P->code = 0xAB;
     R8(0x2300841B) = (u8)(s8)d;                            /* (stock's correction byte and its pending flag: ack_payload sends it until the mouse takes it) */
     R8(0x2300841C) = 1;
     R8(0x2300841A) = 0;
     P->n_step++;
+    P->since = 0;
     TR(17, (u32)(d & 0xFF));
     return 1;
 }
@@ -193,9 +204,9 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
         P->on = q[7] && P->cap;
     q[6] = 0x50;
     q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = P->locked;
-    s32 v[11] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_far, P->e_last, P->e_min, P->e_max,
-                  (s32)P->p, (s32)P->valid };
-    for (u32 k = 0; k < 11; k++)
+    s32 v[12] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_far, P->e_last, P->e_min, P->e_max,
+                  (s32)P->p, (s32)P->valid, (s32)P->n_out };
+    for (u32 k = 0; k < 12; k++)
         for (u32 j = 0; j < 4; j++)
             q[11 + 4 * k + j] = (u8)((u32)v[k] >> 8 * j);
     P->e_min = 0x7FFFFFFF;

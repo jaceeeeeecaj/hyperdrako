@@ -50,3 +50,18 @@ RAM: the dongle's RAM code grew by 64 bytes with the loop's calls, so relink mov
 up by 64, into free RAM (as the mouse's hot path does). dongle_native_check and manifest_src_check now translate a moved build's side
 (inputs forward; RAM, peripheral-write pointers, call arguments and registers back): every entry equal to the reference; a mutation
 (the ACK's 0xA8 -> 0xA9) is still caught.
+
+## First hardware run (2026-11-28) and the fixes
+
+Locked (capable, on, locked, never gave up) but: (1) the target put the frames at SOF + 126, just after the host's poll (the report reaches
+the endpoint ~21 us after the frame's end, not ~3: END -> dispatch 17 us); (2) a +1 us step about every second frame: the mouse's slot clock
+runs ~2000 ppm off the host (its timers on the open-loop FLL, as the dongle's were before the xtal module), and the frames between steps
+are its payload acknowledgements, not losses; (3) host-side USB stalls: most likely the ACK payload, the only dongle -> mouse channel, busy
+with steps, so the vendor channel's messages to the mouse starved.
+Fixed on the dongle only (the mouse firmware unchanged): target 96 (the arm at ~117); the error filtered (1/4 a frame), deadband 1.5 us,
+steps of half the filtered error (at most 4 us locked, 8 acquiring), taken off the filter; a frame 16 us from the filter not used; no step
+while a message for the mouse is queued and at least 4 frames between steps (up to ~4000 ppm followed).
+Tried and dropped: a frequency term in the mouse (it wound up on the acquisition steps), and applying the step at the slot boundary
+(judged broken on a simulator artefact: run() called in pieces stalls the simulator's sensor model; the test now runs continuously).
+Simulator, one run: 40 ppm, after lock -1.0..+0.4 us, no steps in 250 frames; 500 ppm (the simulator's link fails above ~500, stock's too)
++0.8..+1.9 us, one step per 16 frames; every report delivered.
