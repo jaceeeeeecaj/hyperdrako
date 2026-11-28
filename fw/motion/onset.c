@@ -1,7 +1,7 @@
 /* onset.c -- the MOTION pin's channel and its handler (fw/motion/onset.h; plan/29). In the RAM code (fw/motion/), like the read path it feeds.
 
    on_gpiote: vector 105 (GPIOTE130), wrapped in front of stock's handler (0x0E078C58): our channel's event is cleared before stock's handler looks,
-   then stock's handler runs as before. The edge: recorded (TR_ONSET, arg = 0 not armed, else 1 | why << 4), and when armed, the edge action:
+   then stock's handler runs as before. The edge: recorded (TR_ONSET, bit 0 armed, bit 7 the trace's trigger), and when armed, the edge action (TR_ONWHY after it):
      the read timer's count captured (CC3): a read in flight (its tick op called, its motion_cb not yet: why 3, deferred to that motion_cb: an extra read if it had no motion) or too close to the next (< ON_GUARD: why 2) -> nothing
      (that read takes the motion); a timer that does not count (the mouse asleep: stock stops it and powers the read path down, a read pended then
      stalls the bus: eager-wake's request mode, 2026-11-19) -> nothing (why 4); else on_req = 1 and vector 418 pended (why 1): read_isr
@@ -92,18 +92,14 @@ __attribute__((used)) void on_gpiote(void)
         if (*ev) {
             *ev = 0;
             (void)*ev;
-            u32 arg = 0;
+            u32 arg = 0;                                   /* TR_ONSET first (the extra read preempts this handler at once: recorded after it, the edge's time
+                                                              would be its whole read path late): bit 0 armed, bit 7 the trigger; then TR_ONWHY, the action */
 #ifdef MOD_ONSET
-            if (on_armed) {
-                on_armed = 0;
-                on_idle = 0;
-                arg = 1 | edge() << 4;
-            }
+            arg = on_armed;
 #endif
-            (void)arg;
 #ifdef MOD_TRACE
             u32 s = tr_state;
-            if (s == TR_WAIT) {                            /* the trigger: the first edge after TR_GAP without one (arg bit 7), the stop half a ring later */
+            if (s == TR_WAIT) {                            /* the trigger: the first edge after TR_GAP without one, the stop half a ring later */
                 u32 t = tr_now();
                 if (!tr_stop && t - tr_last >= TR_GAP) {
                     tr_stop = tr_head + 1 + TR_N / 2;
@@ -112,6 +108,18 @@ __attribute__((used)) void on_gpiote(void)
                 tr_last = t;
             }
             TR(TR_ONSET, arg);
+#endif
+#ifdef MOD_ONSET
+            if (on_armed) {
+                on_armed = 0;
+                on_idle = 0;
+                u32 why = edge();
+                TR(TR_ONWHY, why);
+                (void)why;
+            }
+#endif
+            (void)arg;
+#ifdef MOD_TRACE
             if (!TR_REC(s))
 #endif
                 R32(ON_GPIOTE + 0x358) = 1u << (c - 1);    /* one shot (re-armed by the idle count), unless the trace records every edge */

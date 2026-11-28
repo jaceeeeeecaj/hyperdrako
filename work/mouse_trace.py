@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset", 20: "onset_why"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -128,9 +128,11 @@ def onsets(ev, mhz, usr):
             continue
         j = bisect.bisect_right(ts, t)
         first = {}
-        back = bisect.bisect_left(ts, t - 15 * mhz)        # (the onset read runs inside the edge's handler, at a higher priority: its read event comes first)
-        for tt, i, arg in ev[back:j]:
-            if i == 1: first["r"] = t; j = ev.index((tt, i, arg)) + 1; break
+        x = next(a_ for tt, i, a_ in ev if tt == t and i == 19)
+        if x >> 4 & 7 == 1:                                # (the v3 build of 2026-11-27: the edge recorded after its action, and the extra read preempts the
+            back = bisect.bisect_left(ts, t - 80 * mhz)    #  handler at once: the read's events come first; the edge's time is then late, its read path)
+            rd = [k for k in range(back, j) if ev[k][1] == 1]
+            if rd: first["r"] = ev[rd[-1]][0]; t = ev[rd[-1]][0]; j = rd[-1] + 1
         for tt, i, arg in ev[j:j + 400]:
             if i == 1 and "r" not in first: first["r"] = tt
             elif i == 3 and "r" in first and "s" not in first: first["s"] = tt
@@ -215,7 +217,7 @@ def analyse(ev, mhz):
     out["counts"] = {NAMES.get(i, str(i)): sum(1 for e in ev if e[1] == i) for i in sorted({e[1] for e in ev})}
     out["refused motion puts"] = sum(1 for e in ev if e[1] == 7 and e[2] == MOTION_Q)
     WHY = {1: "extra read", 2: "next read close", 3: "deferred to the read in flight", 4: "read timer stopped"}
-    armed = Counter(WHY.get(x >> 4 & 7, str(x >> 4 & 7)) for t, i, x in ev if i == 19 and x & 1)
+    armed = Counter(WHY.get(x, str(x)) for t, i, x in ev if i == 20) or Counter(WHY.get(x >> 4 & 7, str(x >> 4 & 7)) for t, i, x in ev if i == 19 and x & 1)
     if armed: out["onset read (armed edges)"] = dict(armed)
     return out
 
