@@ -48,8 +48,9 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         more = more + [("fw/motion/onset.c", {})]
     elif onset:
         raise SystemExit("onset: vector 105 is a module's (buttons, click-irq or eager-wake): not with those")
-    if grid125:
-        tdefs += ["MOD_GRID125=1"]; mods["wraps"][0x230023D0] = "rate_radio"
+    if grid125:                                            # (plan/29: in our rate_set, fw/motion/mouse_motion.c)
+        if motion is not True: raise SystemExit("--grid125: in fw/motion's rate_set: not with --stock-motion / --motion-c")
+        tdefs += ["MOD_GRID125=1"]
 
     def edit(f, text):
         if not f.endswith("scripts.h"): return text

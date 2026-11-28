@@ -396,10 +396,7 @@ class Sim2:
                 (b.uc._uc if isinstance(b.uc, MovedRam) else b.uc).mem_write(b.ram, b.image.get(b.ram, n_))
             b.unicorn_fix()
         del base
-        rr = getattr(mimg, "_rate_radio", None)
-        if rr is None and hasattr(mimg, "A"):
-            import relink_boot; rr = relink_boot.sym(mimg).get("rate_radio"); mimg._rate_radio = rr
-        m.w(0x2300B39A, bytes([code])); m.call(rr & ~1 if rr else 0x230023D0)       # (plan/29 grid125: the mouse's wrapper, the dongle's mapping, as the images do it)
+        m.w(0x2300B39A, bytes([code])); m.call(0x230023D0)                         # (the image's own: with --grid125 fw/motion's rate_set)
         d.call(0x23001700, 0x40 if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01) else code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions
         assert int.from_bytes(m.uc.mem_read(0x2300A962, 2), "little") == int.from_bytes(d.uc.mem_read(0x2300801A, 2), "little") == (125 if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01) else slot)
         if code != 0x80: d.w(0x230083C2, b"\0"); d.w(0x230083C5, b"\0")      # (the SOF servo is stock's for 8 kHz only)

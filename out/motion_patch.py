@@ -405,7 +405,7 @@ def check(dev, new, trials, only=None):
     """Every replaced entry of the patched image, at its stock address, against stock (stockdiff's comparison)."""
     S = sd.Machine(dev, b"")
     P = sd.Machine(dev, b"")
-    sd.map_nvic(S.uc); sd.map_nvic(P.uc)
+    sd.map_nvic(S.uc); sd.map_nvic(P.uc); S.radio_model = P.radio_model = True
     P.uc.mem_write(new.base, bytes(new.buf))
     fl, ram, n = sd.IMG[dev]
     if new.path != stock_hex(dev):                         # (a module build: it is the reference)

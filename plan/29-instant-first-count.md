@@ -60,3 +60,8 @@ SPI end, motion put, the frame build taking it, the radio after it. Not seen: th
 0x01 slot 500 = 1 kHz, the code the user's 1 kHz setting sends; 0x02 500 Hz, 0x04 250 Hz, 0x08 125 Hz, slot 1000; 0x10 slot 500 too). The first
 `--grid125` mapped 0x20 and 0x10 only: on the hardware 2 kHz ran on the 125 us grid (slot period 125, onset -> radio 117 us) and 1 kHz did not (slot
 500). Now every code below 4 kHz maps to 0x40.
+
+**Fix (2026-11-28): the code the dongle is told.** The rate function also stores the code at 0x2300B39B, which connect_msg sends to the dongle
+(its only reader). The first `--grid125` wrapped the rate function with the code 0x40 during the call, so the mouse told the dongle "4 kHz" at
+every low rate (the dongle would report 4 kHz to the host). The rate function is now ours (fw/motion rate_set) with the grid inside it: the radio
+values of 0x40, 0x2300B39B the true code; the dongle maps it itself (fw/motion/dongle_motion.c far_rate). The wrapper is gone.

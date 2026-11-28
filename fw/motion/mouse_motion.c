@@ -605,6 +605,156 @@ __attribute__((used)) int ka_frame(volatile u8 *b)     /* 0x23002D04: the keep-a
     return 1;
 }
 
+
+/* 0x230023D0: the rate's radio set-up from the rate code (0x2300B39A). Two code sets: 0x80 / 0x40 / 0x20 / 0x10 and 0x08 / 0x04 / 0x02 / 0x01 (= 0x10).
+   MOD_GRID125 (plan/29): every rate below 4 kHz on 4 kHz's values (the 125 us grid); the code the dongle is told (0x2300B39B) stays the true one. */
+__attribute__((used)) void rate_set(void)
+{
+    u32 c = R8(0x2300B39A), r = c;
+    u32 slot, hop, b398, b399, b39d, b397, lim, lim2;
+#ifdef MOD_GRID125
+    if (c == 0x20 || c == 0x10 || c == 0x08 || c == 0x04 || c == 0x02 || c == 0x01)
+        r = 0x40;
+#endif
+    switch (r) {
+    case 0x80: slot = 125;  hop = 4;  b398 = 3; b399 = 1; b39d = 1; b397 = 0x40; lim = 96;  lim2 = 72; break;
+    case 0x40: slot = 125;  hop = 4;  b398 = 3; b399 = 1; b39d = 2; b397 = 0x40; lim = 96;  lim2 = 72; break;
+    case 0x20: slot = 250;  hop = 4;  b398 = 2; b399 = 2; b39d = 2; b397 = 0x20; lim = 60;  lim2 = 48; break;
+    case 0x10: case 0x01:
+               slot = 500;  hop = 4;  b398 = 2; b399 = 2; b39d = 2; b397 = 0x10; lim = 30;  lim2 = 10; break;
+    case 0x02: slot = 1000; hop = 6;  b398 = 4; b399 = 2; b39d = 2; b397 = 8;    lim = 30;  lim2 = 20; break;
+    case 0x04: slot = 1000; hop = 8;  b398 = 2; b399 = 2; b39d = 4; b397 = 8;    lim = 50;  lim2 = 40; break;
+    case 0x08: slot = 1000; hop = 12; b398 = 2; b399 = 2; b39d = 8; b397 = 8;    lim = 100; lim2 = 90; break;
+    default: return;
+    }
+    R16(0x2300A962) = (u16)slot;
+    R32(0x23009E8C) = hop;
+    R8(0x2300B39D) = (u8)b39d;
+    R8(0x2300B398) = (u8)b398;
+    R8(0x2300B397) = (u8)b397;
+    R8(0x2300B399) = (u8)b399;
+    R16(0x2300A956) = (u16)lim;
+    R16(0x2300A954) = (u16)lim2;
+    R8(0x2300B39B) = (u8)c;
+    R16(0x2300A960) = 250;
+}
+
+/* 0x2300284C: a message of `len` bytes as 5-byte chunks into the radio's queue `type` (stock 0x0E072608), each with its header (type | last << 3 |
+   number << 4); stops at the first the queue refuses -> 0, else the last put's result */
+__attribute__((used)) u32 send_chunks(u32 type, const u8 *d, u32 len)
+{
+    u32 n = (u16)((len + 4) / 5 - 1), i = 0, rem = len, r = 0;
+    for (;;) {
+        u32 last = i == n, k = last ? rem : 5;
+        u8 b[16] __attribute__((aligned(4)));
+        for (u32 j = 1; j < 16; j++) b[j] = 0;
+        b[0] = (u8)(type | last << 3 | (i + 1) << 4);
+        copy(b + 1, d, k);
+        r = EXT(0x0E072608, u32 (*)(u32, const u8 *, u32))(type, b, (u8)(k + 1));
+        if (!r)
+            return 0;
+        i = (u8)(i + 1);
+        d += k;
+        rem = (u16)(rem - k);
+        if (i > n)
+            return r;
+    }
+}
+
+/* 0x23002508: the link's start (searching or linked, by g[5]): the radio disabled, the link's bookkeeping cleared, the rate, the connect message,
+   the radio and the slot timer programmed, both interrupts on; then the ops table's +0x2C hook when linked */
+__attribute__((used)) void link_start(void)
+{
+    volatile u8 *g = (volatile u8 *)0x2300B20E;
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(g);
+    if (!g[0] || !g[3])
+        return;
+    RADIO(0x220) = 0;
+    RADIO(0x10) = 1;
+    while (!RADIO(0x220))
+        ;
+    g[3] = 0;
+    R8(0x2300B1FF) = 0; R8(0x2300B200) = 0; g[4] = 1; R8(0x2300B396) = 0; R8(0x2300B1FE) = 0; R8(0x2300B3A6) = 0; R8(0x2300B1FA) = 0;
+    R8(0x2300B1F9) = 0; R8(0x2300B39C) = 0; R8(0x2300B1F5) = 0; R8(0x2300B1F7) = 0; R8(0x2300B1F6) = 0; R8(0x2300B1F4) = 0; R8(0x2300B39E) = 0;
+    RADIO(0xED0) = 0x2300B294;
+    rate_set();
+    connect_msg(g[5], (volatile u8 *)0x2300B214);
+    copy((void *)0x2300B294, (void *)0x2300B214, g[6] + 1u);
+    BASE(t);
+    if (g[5]) {
+        R8(0x2300B207) = 0;
+        RADIO(0xE3C) = 0;
+        RADIO(0xE40) = 1;
+        RADIO(0x710) = 3;
+        RADIO(0x708) = R8(0x2300476C + R8(0x2300B3A6));
+        t[0x54C / 4] = 500;
+    } else {
+        R8(0x2300B207) = 1;
+        RADIO(0xE3C) = 1;
+        RADIO(0xE40) = 2;
+        RADIO(0x710) = 0x1C;
+        RADIO(0x708) = R8(0x23004768 + 2u * R8(0x2300B206) + R8(0x2300B3A6));
+        t[0x54C / 4] = R16(0x2300A960);
+    }
+    t[0x540 / 4] = t[0x54C / 4] - 0x64;
+    t[0x548 / 4] = t[0x54C / 4] - 0x11;
+    t[0x544 / 4] = 0;
+    t[0x550 / 4] = 0;
+    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
+    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+    DPPI_SET = 2;
+    DPPI_CLR = 1;
+    DPPI_SET = 8;
+    DPPI_SET = 0x10;
+    RADIO(0x400) |= 4;
+    RADIO(0x400) |= 0x40000;
+    EXT(0x0E0737D0, void (*)(u32))(44);                    /* arm_irq_enable */
+    RADIO(0) = 1;                                          /* TXEN */
+    g[0x186] = 1;
+    t[0x308 / 4] = 0x100000;
+    t[0x304 / 4] = 0x200000;
+    t[0x00C / 4] = 1;
+    t[0x000 / 4] = 1;
+    EXT(0x0E0737D0, void (*)(u32))(40);
+    if (g[5]) {
+        vfn f = (vfn)(uintptr_t)R32(LINK_OPS + 0x2C);
+        if (f) f();
+    }
+}
+
+/* 0x23003344: a frame now, mid-slot (stock's fast path from the button interrupt, 0x230014C8): the byte v, when the radio is idle and the slot has
+   more than 0x55 + 10 us left; the radio straight to TXEN, the frame [3, header, 2, (v | 0x2300B20D) & 0x1F] -> 1 */
+__attribute__((used)) int send_now(u32 v)
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    R8(0x2300B20B) = (u8)v;
+    t[0x5C / 4] = 1;                                       /* CAPTURE[7] */
+    if (RADIO(0x520) != 0)
+        return 1;
+    if ((u32)(R16(0x2300A962) - t[0x55C / 4] - 10) <= 0x55)
+        return 1;
+    RADIO(0) = 1;
+    RADIO(0x400) |= 0x20000;
+    RADIO(0x400) &= ~4u;
+    DPPI_CLR = 8;
+    t[0x308 / 4] = 0x100000;
+    RADIO(0xED0) = 0x2300B354;
+    volatile u8 *b = (volatile u8 *)TXB;
+    BASE(b);
+    b[0] = 2;
+    b[2] = 2;
+    b[3] = (u8)((R8(0x2300B20D) | R8(0x2300B20B)) & 0x1F);
+    b[0] = (u8)(b[0] + 1);
+    if (HOPCNT && !R8(0x2300B39F) && !(R8(0x2300B39A) & 0x80))
+        HOPCNT = HOPCNT - 1;
+    R8(0x2300B39F) = 0;
+    tx_frame(HOPCNT);
+    R8(0x2300B20E + 0x186) = 4;
+    R8(0x2300B208) = 1;
+    return 1;
+}
 #endif
 
 static __attribute__((noinline)) void listen_mode1(void)
@@ -1263,23 +1413,6 @@ __attribute__((used)) void read_isr(void)
     EXT(0x0E073384, void (*)(void))();
 }
 
-#ifdef MOD_GRID125                                         /* plan/29: every rate below 4 kHz on 4 kHz's radio set-up (the 125 us grid); the dongle the same (fw/motion/dongle_motion.c).
-                                                              Stock's rate function (0x230023D0, wrapped: src/mouse_build.py) reads the code at 0x2300B39A; the code
-                                                              stays the true one for everything else (the reads, the connect frame; the other readers test bit 7 only) */
-#define GRID_LOW(c) ((c) == 0x20 || (c) == 0x10 || (c) == 0x08 || (c) == 0x04 || (c) == 0x02 || (c) == 0x01)   /* every rate below 4 kHz: 2 k, 1 k (0x10 and 0x01), 500, 250, 125 Hz */
-extern void orig_230023d0(void);
-__attribute__((used)) void rate_radio(void)
-{
-    u32 c = R8(0x2300B39A);
-    if (GRID_LOW(c)) {
-        R8(0x2300B39A) = 0x40;
-        orig_230023d0();
-        R8(0x2300B39A) = (u8)c;
-    } else {
-        orig_230023d0();
-    }
-}
-#endif
 
 #ifdef MOD_TRACE                                           /* the traced entries of the functions above (plan/27) */
 __attribute__((used)) int q_put(u32 i, const u8 *d, u32 n) { int r = q_put_b(i, d, n); TR(TR_QPUT, i | (r ? 0x10 : 0)); return r; }
