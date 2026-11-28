@@ -85,22 +85,22 @@ def analyse(ev, mhz):
     for t in incs:
         p = ph(t)
         if p is not None and p < 200: st.setdefault("IN complete, phase in the microframe (us after SOF)", []).append(p)
-    # plan/30 usbdirect: the dongle arms the endpoint itself (12) at a place after its SOF interrupt (15); 14 = the transfer collected (the host's poll)
+    # plan/30 usbdirect: the dongle arms the endpoint itself (12) at a place after its SOF interrupt (15); 14 = the last transfer seen sent, recorded at the next arm (since 44d8c37: not the poll itself)
     usofs = [t for t, i, _ in ev if i == 15]; uarm = [t for t, i, _ in ev if i == 12]; ucol = [t for t, i, _ in ev if i == 14]
     uph = lambda t: (lambda j: usr(t - usofs[j]) if j >= 0 else None)(bisect.bisect_right(usofs, t) - 1)
-    for name, xs in (("usbdirect: armed, us after its SOF interrupt", uarm), ("usbdirect: collected (XFERCOMPL), us after its SOF interrupt", ucol)):
+    for name, xs in (("usbdirect: armed, us after its SOF interrupt", uarm), ("usbdirect: completion seen (at the next arm), us after its SOF interrupt", ucol)):
         for t in xs:
             p = uph(t)
             if p is not None and p < 200: st.setdefault(name, []).append(p)
     for t in uarm:
         j = bisect.bisect_right(ucol, t)
-        if j < len(ucol) and ucol[j] - t < 2000 * mhz: st.setdefault("usbdirect: armed -> collected", []).append(us(ucol[j] - t))
+        if j < len(ucol) and ucol[j] - t < 2000 * mhz: st.setdefault("usbdirect: armed -> completion seen (at the next arm: ~125, not the poll)", []).append(us(ucol[j] - t))
     for t, h in fr:
         if h & 7 != 2: continue
         j = bisect.bisect_right(uarm, t)
         if j < len(uarm) and uarm[j] - t < 2000 * mhz: st.setdefault("usbdirect: motion frame -> armed", []).append(us(uarm[j] - t))
         j = bisect.bisect_right(ucol, t)
-        if j < len(ucol) and ucol[j] - t < 4000 * mhz: st.setdefault("usbdirect: motion frame -> collected", []).append(us(ucol[j] - t))
+        if j < len(ucol) and ucol[j] - t < 4000 * mhz: st.setdefault("usbdirect: motion frame -> completion seen (the poll is ~1 microframe earlier)", []).append(us(ucol[j] - t))
         p = uph(t)
         if p is not None and p < 200: st.setdefault("usbdirect: motion frame received, us after the SOF interrupt", []).append(p)
     st["SOF period"] = [usr(b - a) for a, b in zip(sofs, sofs[1:])]
