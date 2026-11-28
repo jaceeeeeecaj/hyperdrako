@@ -55,3 +55,8 @@ hop during idle on their own counts; stock, every rate): a retry or three later.
 The trace's onset probe (trace version 2): every MOTION falling edge while the trace records, `TR_ONSET` (arg 1 | why << 4 when it was armed:
 1 read pended, 2 the next read close, 3 deferred to the read in flight, 4 timer stopped). `work/mouse_trace.py`: per pause (>= 3 ms) onset -> read,
 SPI end, motion put, the frame build taking it, the radio after it. Not seen: the sensor's own time from the hand's motion to the edge.
+
+**Correction (2026-11-28, the hardware):** stock's rate codes are two sets: 0x80 / 0x40 / 0x20 / 0x10 and 0x08 / 0x04 / 0x02 / 0x01 (emulated:
+0x01 slot 500 = 1 kHz, the code the user's 1 kHz setting sends; 0x02 500 Hz, 0x04 250 Hz, 0x08 125 Hz, slot 1000; 0x10 slot 500 too). The first
+`--grid125` mapped 0x20 and 0x10 only: on the hardware 2 kHz ran on the 125 us grid (slot period 125, onset -> radio 117 us) and 1 kHz did not (slot
+500). Now every code below 4 kHz maps to 0x40.

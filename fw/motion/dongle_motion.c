@@ -3,9 +3,9 @@
 #include "m33.h"
 #include "trace.h"                                          /* (plan/27: the dongle's points; ids: 1 ADDRESS, 2 END (arg: link state), 3 frame (arg: its header:
                                                                type | fin << 3 | seq << 4), 4 slot miss, 5 slot boundary, 6 report submitted, 7 IN complete, 8 SOF, 9 ACK payload) */
-#ifdef MOD_GRID125                                         /* plan/29: 2 and 1 kHz on 4 kHz's radio (the 125 us grid; the reads, the host's rate: the mouse's own, the code kept in 0x2300841D).
+#ifdef MOD_GRID125                                         /* plan/29: every rate below 4 kHz on 4 kHz's radio (the 125 us grid; the reads, the host's rate: the mouse's own, the code kept in 0x2300841D).
                                                               In flash (far_: the connect path, not hot; the RAM code is full with the trace) */
-__attribute__((used, noinline)) void far_rate(u32 a) { EXT(0x23001700, void (*)(u32))(a == 0x20 || a == 0x10 ? 0x40u : a); }
+__attribute__((used, noinline)) void far_rate(u32 a) { EXT(0x23001700, void (*)(u32))(a == 0x20 || a == 0x10 || a == 0x08 || a == 0x04 || a == 0x02 || a == 0x01 ? 0x40u : a); }   /* (every rate below 4 kHz: 2 k, 1 k (0x10 and 0x01), 500, 250, 125 Hz) */
 #define RATE_SET(a) far_rate(a)
 #else
 #define RATE_SET(a) EXT(0x23001700, void (*)(u32))(a)

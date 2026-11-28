@@ -379,7 +379,7 @@ class Sim2:
         # the link's state in RAM: the zero-time loop's start state (chain.Sim), taken over
         rp = radio or period                                # (radio: the rate whose radio set-up both images get, reads still every `period` (plan/29: the 125 us grid at 1 and 2 kHz))
         slot = {125: 125, 250: 125, 500: 250, 1000: 500}[rp]; code = {125: 0x80, 250: 0x40, 500: 0x20, 1000: 0x10}[rp]      # (the images' own rate set-up, below)
-        if getattr(dimg, "grid125", False) and code in (0x20, 0x10): slot = 125          # (plan/29: 4 kHz's radio set-up at 2 and 1 kHz)
+        if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01): slot = 125          # (plan/29: 4 kHz's radio set-up at 2 and 1 kHz)
         base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8, hops=hops)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
         for a, b in ((base.m, m), (base.d, d)):
@@ -400,8 +400,8 @@ class Sim2:
         if rr is None and hasattr(mimg, "A"):
             import relink_boot; rr = relink_boot.sym(mimg).get("rate_radio"); mimg._rate_radio = rr
         m.w(0x2300B39A, bytes([code])); m.call(rr & ~1 if rr else 0x230023D0)       # (plan/29 grid125: the mouse's wrapper, the dongle's mapping, as the images do it)
-        d.call(0x23001700, 0x40 if getattr(dimg, "grid125", False) and code in (0x20, 0x10) else code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions
-        assert int.from_bytes(m.uc.mem_read(0x2300A962, 2), "little") == int.from_bytes(d.uc.mem_read(0x2300801A, 2), "little") == (125 if getattr(dimg, "grid125", False) and code in (0x20, 0x10) else slot)
+        d.call(0x23001700, 0x40 if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01) else code); d.w(0x2300841D, bytes([code]))      # the rate: slot, hop, resend and idle limits of both, by their own functions
+        assert int.from_bytes(m.uc.mem_read(0x2300A962, 2), "little") == int.from_bytes(d.uc.mem_read(0x2300801A, 2), "little") == (125 if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01) else slot)
         if code != 0x80: d.w(0x230083C2, b"\0"); d.w(0x230083C5, b"\0")      # (the SOF servo is stock's for 8 kHz only)
         m.call(0x0E0720D0); d.call(0x0E0B4814)              # the images' DPPI set-up
         for q in range(7): m.call(0x0E0725C0, q)            # and the radio queues' (its own depths)

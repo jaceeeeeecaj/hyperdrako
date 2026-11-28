@@ -1119,14 +1119,15 @@ __attribute__((used)) void read_isr(void)
     EXT(0x0E073384, void (*)(void))();
 }
 
-#ifdef MOD_GRID125                                         /* plan/29: 2 and 1 kHz on 4 kHz's radio set-up (the 125 us grid); the dongle the same (fw/motion/dongle_motion.c).
+#ifdef MOD_GRID125                                         /* plan/29: every rate below 4 kHz on 4 kHz's radio set-up (the 125 us grid); the dongle the same (fw/motion/dongle_motion.c).
                                                               Stock's rate function (0x230023D0, wrapped: src/mouse_build.py) reads the code at 0x2300B39A; the code
                                                               stays the true one for everything else (the reads, the connect frame; the other readers test bit 7 only) */
+#define GRID_LOW(c) ((c) == 0x20 || (c) == 0x10 || (c) == 0x08 || (c) == 0x04 || (c) == 0x02 || (c) == 0x01)   /* every rate below 4 kHz: 2 k, 1 k (0x10 and 0x01), 500, 250, 125 Hz */
 extern void orig_230023d0(void);
 __attribute__((used)) void rate_radio(void)
 {
     u32 c = R8(0x2300B39A);
-    if (c == 0x20 || c == 0x10) {
+    if (GRID_LOW(c)) {
         R8(0x2300B39A) = 0x40;
         orig_230023d0();
         R8(0x2300B39A) = (u8)c;

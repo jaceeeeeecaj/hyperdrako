@@ -1468,8 +1468,8 @@ def cmd_install(argv):
                     help="with --from-source, mouse: after a pause the sensor's MOTION edge asks for one extra read now instead of at the next read tick "
                          "(fw/motion/onset.c, plan/29): the first count at 1, 2, 4 kHz as fast as at 8 kHz (chain simulator); the grid and the phase lock untouched")
     ap.add_argument("--grid125", action="store_true",
-                    help="with --from-source, mouse and dongle: 2 and 1 kHz on 4 kHz's radio set-up (the 125 us grid; reads and the reported rate stay the chosen one; "
-                         "plan/29). Flash both (install all): a mouse with it and a dongle without (or the reverse) lose the link at 2 and 1 kHz")
+                    help="with --from-source, mouse and dongle: every rate below 4 kHz (2 k, 1 k, 500, 250, 125 Hz) on 4 kHz's radio set-up (the 125 us grid; reads and the reported rate stay the chosen one; "
+                         "plan/29). Flash both (install all): a mouse with it and a dongle without (or the reverse) lose the link below 4 kHz")
     ap.add_argument("--ram-shift", type=lambda v: int(v, 0), default=0, metavar="BYTES",
                     help="with --from-source, mouse: move all RAM behind the RAM code by BYTES (a multiple of 64): the hardware test that RAM may move (plan/27); "
                          "checked by the start-up copies and the chain simulator against the unmoved build")
@@ -1490,7 +1490,7 @@ def cmd_install(argv):
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
         if a.grid125 and a.target != "all":
-            print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost at 2 and 1 kHz "
+            print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost below 4 kHz "
                   "(4 and 8 kHz are unchanged). Flash the other one the same way, or use `install all`.")
         bad = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--features-file", a.features_file), ("--fine-setpoint", a.fine_setpoint),
                               ("--build", a.build if a.build != "main" else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
