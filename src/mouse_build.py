@@ -43,6 +43,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_TRACE=1"] + [f"TRW_{n}=1" for n in stock]          # (+=: the phase lock's defines are in it already)
         more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
+        mods["wraps_optional"] = set(mods.get("wraps_optional", ())) | {TRACED[n] for n in stock}   # (with some of our C in, a traced stock function may have no caller left)
     if (trace or onset) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
         tdefs += ["ON_WRAP=1"] + (["MOD_ONSET=1"] if onset else []); mods["wraps"][GPIOTE105] = "on_gpiote"
         more = more + [("fw/motion/onset.c", {})]

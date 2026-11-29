@@ -461,7 +461,7 @@ def apply_mods(s, asm, mods):
         for i, x in enumerate(L):
             if x == f"L_{a:08x}:": L[i] = f"\t.thumb_func\n\t.global orig_{a:08x}\norig_{a:08x}:\nL_{a:08x}:"; break
         else: raise SystemExit(f"wrap {a:#x}: not a function")
-        assert n, f"wrap {a:#x}: nothing refers to it"
+        assert n or a in mods.get("wraps_optional", ()), f"wrap {a:#x}: nothing refers to it"   # (a trace wrap of a stock function our C made unused: nothing to trace there)
     for a, sy in mods.get("ptrs", {}).items():             # a pool word that holds a function's address: ours instead
         i = mods["lines"][a]; assert L[i].lstrip().startswith((".word", ".4byte")) and "+ 1" in L[i], (hex(a), L[i]); L[i] = f"\t.4byte {sy}\t@ module"
     for a, (n, sy) in mods.get("sites", {}).items():       # n bytes of straight-line instructions: one call of ours, which does what they did
