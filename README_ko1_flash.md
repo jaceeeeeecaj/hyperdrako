@@ -181,6 +181,16 @@ Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
 
 ## Safety
 
+> **⚠ BRICK RISK: code that runs before USB is up.** On both the mouse and the receiver, the bootloader can only be entered by
+> the running radio-core (Cpurad) image. If an image crashes before USB enumerates, nothing on the host can reach the device
+> again: no `ko1`, no bootloader, nothing on the cable. Recovery then needs the nRF54H20's debug port (opening the device,
+> a 1.8 V SWD probe), and may not be possible at all if the vendor's debug protection is on.
+> **This happened on 2026-11-29:** a trace build with the boot recorder (plan/32), which hooked the first start-up
+> function, left a mouse dead on its first boot. Any build that adds or changes code on the start-up path (before USB and
+> the link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash
+> command is given. If you are not told a build is safe in this respect, ask.
+
+
 * Plug the mouse straight into the computer, on AC power, and don't let the machine sleep during a flash.
 * **Once it prints `erasing...` don't unplug or press Ctrl-C.**
 * The tool never leaves the bootloader after a failed write or a failed verify. If a flash fails, the mouse
