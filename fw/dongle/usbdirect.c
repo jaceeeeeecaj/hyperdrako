@@ -210,8 +210,10 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
         else {                                             /* (the slip trigger: a frame came and the host has not polled the last report. Recorded first: the
                                                               endpoint's DIEPCTL bits 17 NAKSTS (the core NAKs the host though it has data) and 31 EPENA, DIEPINT
                                                               bits 4 INTKNTXFEMP (an IN token found the FIFO empty), 6 INEPNAKEFF, and its TX FIFO's free words) */
-            TR(20, (ctl >> 17 & 1) | (IEP(e, 8) >> 3 & 2) | (IEP(e, 8) >> 4 & 4));
+            u32 di = IEP(e, 8), ts = IEP(e, 0x10);
+            TR(20, (ctl >> 17 & 1) | (di >> 4 & 1) << 1 | (di >> 5 & 1) << 2 | (di >> 6 & 1) << 3 | (di >> 13 & 1) << 4 | (di & 1) << 5 | (ctl >> 31 & 1) << 6);
             TR(21, IEP(e, 0x18) & 0xFF);
+            TR(22, (ts >> 19 & 0xF) << 4 | (ts & 0xF));    /* (DIEPTSIZ: PKTCNT, XFERSIZE low bits: what the core still has to send) */
             dtr_trigger(3);
         }
 #endif
@@ -230,7 +232,8 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
     u8 r[8] __attribute__((aligned(4)));
     int have = take(r);                                    /* (interrupts off, arm below: the USB interrupt (above the timer's) */
     if (have) {                                            /* sees the transfer only once it is whole and marked busy: the host collects it at once when */
-        IEP(e, 8) = 1;                                     /* it polls right after the arm, its XFERCOMPL then the next USB interrupt's (2026-11-28: busy set */
+        IEP(e, 8) = 1u | 1u << 4 | 1u << 5 | 1u << 13;    /* it polls right after the arm, its XFERCOMPL then the next USB interrupt's (2026-11-28: busy set;
+                                                              also INTKNTXFEMP, INTKNEPMIS and NAK cleared: at a slip they say whether an IN token came at all */
         ud_busy = 1;                                       /* after the FIFO, that completion went to Zephyr, busy stayed: one report, then none) */
         ud_last = ud_sofn;
         IEP(e, 0x10) = 1u << 29 | 1u << 19 | 8;           /* DIEPTSIZ: MC 1, PKTCNT 1, XFERSIZE 8 */

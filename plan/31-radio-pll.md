@@ -134,3 +134,11 @@ Every slip caught (loop on and off; buttons 0x1C in six = the user's hand, 0x00 
 NAKSTS 0 (not refusing), and the host's polls after the next two SOFs did not take it. Next, the PC's side: Linux's HID driver keeps one URB
 on the endpoint and resubmits it after each report; the host controller polls only while one is queued. work/usbmon_gaps.py measures the
 completion -> resubmission delay and the report intervals from usbmon.
+
+## The host's URB is always queued (2026-11-29, usbmon)
+
+work/usbmon_gaps.py, 10 s at 4 kHz, 33 880 reports: completion -> resubmission median 4 us, p99.9 17, max 36; none later than 100 us. So
+the host driver always has a URB on the endpoint: the "the PC resubmits late" hypothesis is refuted. Open: whether IN tokens reach the
+endpoint at a slip. The arm now clears DIEPINT INTKNTXFEMP (4), INTKNEPMIS (5) and NAK (13, a NAK sent); the not-polled trigger records
+them with XFERCOMPL, EPENA and NAKSTS (event 20) and DIEPTSIZ's PKTCNT / XFERSIZE (event 22): NAK set = tokens came and the core refused,
+none = no token came.
