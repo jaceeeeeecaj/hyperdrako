@@ -3,6 +3,10 @@
 firmware does to the motion, measured, not felt (plan/31, 2026-11-29: "feels like acceleration when starting / slowing", "inconsistent").
 
     sudo python3 work/pair_rec.py rec OUT.json [--seconds 20] [--ref endgame]   # move both as one: starts, stops, slow and fast strokes
+
+Slide the pair along a straight edge (a ruler or a book held down), back and forth, with full stops between strokes: side by side, any
+rotation moves the two sensors by different amounts (they are at different points), most of all in slow, fine motion (2026-11-29: free
+hand motion read a 12..14 deg angle between them and per-stroke ratios of 0.82..1.54, so a "19 % more at slow speed" was not the firmware).
     python3 work/pair_rec.py show OUT.json [OUT2.json ...]
 
 Both mice from evdev in one loop (the kernel's timestamps, one clock). `show`:
@@ -146,6 +150,22 @@ def show(path):
         j = ost[np.searchsorted(ost, s - 8):]              # (from 1 ms before the reference's start: stray rounding counts earlier are not a start)
         if len(j) and j[0] - s < 400: dd.append((j[0] - s) * dt / 1000)
     print(f"   starts: our first counts after the reference's, ms  {q(dd)}")
+    # per stroke (still >= 30 ms on both between strokes): our whole displacement / the reference's mapped, by the stroke's peak speed. No
+    # delay in it; with straight-edge strokes it is the linearity check that hand rotation cannot fake
+    act2 = (np.abs(F).sum(1) > 0) | (np.abs(O).sum(1) > 0); ix = np.flatnonzero(act2)
+    if len(ix):
+        cs = [ix[0]] + [c for a_, c in zip(ix, ix[1:]) if c - a_ >= 240]; ce = [a_ for a_, c in zip(ix, ix[1:]) if c - a_ >= 240] + [ix[-1]]
+        rw = []
+        for s_, e_ in zip(cs, ce):
+            df = Fm[s_:e_ + 1].sum(0); L = np.hypot(*df)
+            if L < 20 or e_ - s_ < 64: continue
+            pk = np.max(np.hypot(*bins(Fm[s_:e_ + 1], 32).T)) / 4
+            rw.append((pk, np.hypot(*O[s_:e_ + 1].sum(0)) / L))
+        rw = np.array(rw)
+        print(f"   per stroke (from still to still): our displacement / the reference's, by peak speed ({len(rw)} strokes; flat = linear):")
+        if len(rw) >= 4:
+            for part in np.array_split(np.argsort(rw[:, 0]), 4):
+                r = rw[part]; print(f"     peak {r[:, 0].min():6.1f} .. {r[:, 0].max():6.1f} counts/ms   ratio med {np.median(r[:, 1]):.3f}  (p10 {np.quantile(r[:, 1], .1):.3f}, p90 {np.quantile(r[:, 1], .9):.3f}, strokes {len(r)})")
     Po, Pf = np.cumsum(O, 0), np.cumsum(Fm, 0)             # (positions, ours' scale, no delay applied)
     def progress(P, a, u): return (P - P[a]) @ u           # (along the direction u, from cell a)
     def first(p, a, v, lim=3200):                          # the first cell at or after a where p reaches v
