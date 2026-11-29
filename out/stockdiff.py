@@ -31,7 +31,7 @@ EXT = {
               0x0E07B3D8: (["r0"], [0]), 0x0E07B17C: (["r0"], [0]), 0x0E07B26C: (["r0"], [0]), 0x0E07BEE0: (["r0", "r1"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
               0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
               0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
-              0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
+              0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
     "dongle": {0x0E0BCFE8: (["r0"], [0, 0x2301C000, 0x2301C000, 0x2301C000]), 0x0E0C29CE: (["r0", "r1"], None),
                0x0E0B22FC: (["r0", "r1"], None), 0x230007EC: (["r0", "m@1"], None), 0x0E0B1DCC: ([], None), 0x0E0BFF3C: (["r0", "r1", "r2", "m8@2"], [0, 0, 5]),
                0x23001700: (["r0"], None), 0x23000E90: ([], None), 0x0E0C2692: (["r0"], None), 0x0E0B4A74: ([], None), 0x23001098: ([], None), 0x23001570: ([], None)},
@@ -177,6 +177,21 @@ def m_ka(r, put): put(OUTB, r.randbytes(8)); return [OUTB]
 def m_qflag(r, put): put(0x2300B3A7, r.randbytes(0x142 * 7)); return [r.randrange(7)]
 CODES = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x03, 0x07, 0, 0xFF]
 def m_rate(r, put): put(0x2300B39A, u8(r.choice(CODES))); return []
+def m_wheel(r, put):                                       # (the wheel, 0x0E06A9C4: the profile's mode and timeout, the pins, the history, the hold and flag state)
+    p = r.randrange(5); put(0x230064F4, u8(p)); base = 0x230064F0 + 0xD6 * p
+    put(base + 0x14, u8(r.choice([0, 0, 1, 1, 2, 2, 3, 3, 4, 7]))); put(base + 0x15, u16(r.choice([0, 1, 5, 100, 0xFFFF])))
+    put(0x5F93820C, u32(r.choice([0, 4, 8, 12]) | r.getrandbits(32) & ~0xC))
+    put(0x2300AE86, u8(r.randrange(4))); put(0x2300AE87, u8(r.choice([0, 1, 2, 3, 3, 0])))
+    put(0x2300AE85, u8(r.choice([0x07, 0x38, 0x34, 0x0B, 0x0D, 0x1C, 0x01, 0x0E, 0x32, r.getrandbits(8)])))
+    put(0x2300A922, u16(r.choice([0, 1, 1]))); put(0x2300A9CC, u8(r.choice([0, 2, 3, 3, 4]))); put(0x2300A9CB, u8(r.choice([0, 1])))
+    put(0x2300A920, u16(r.choice([0, 1, 5, 99, 100, 101, 0xFFFF])))
+    put(0x2300452D + 0x53, u8(r.randrange(4))); put(0x2300452D + 0x4C, u8(r.randrange(4))); put(0x2300AE77, u8(r.randrange(3)))
+    put(0x2300AA21, r.randbytes(7 * 3 + 16 * 4))
+    if r.random() < .25:                                   # (a step held to a detent with the "recent" flag still valid: mode 1 / 3's flagged sends)
+        last = r.choice([0, 3]); put(0x2300AE86, u8(last)); put(0x2300AE87, u8(last)); put(0x5F93820C, u32(0xC if last == 3 else 0))
+        put(0x2300AE85, u8(0x01 if last == 3 else 0x0E)); put(0x2300A922, u16(1)); put(0x2300A9CC, u8(3)); put(0x2300A9CB, u8(1))
+        put(base + 0x14, u8(r.choice([1, 3]))); put(base + 0x15, u16(0xFFFF)); put(0x2300A920, u16(r.choice([0, 5])))
+    return [r.getrandbits(32)]
 def m_chunks(r, put):
     mq(r, put); put(OUTB, r.randbytes(80)); return [r.randrange(8), OUTB, r.choice([1, 2, 4, 5, 6, 9, 10, 11, 14, 23, 40])]
 def m_lstart(r, put):
@@ -297,7 +312,7 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("set_channel", 0x23001CA8, 0x18, m_chan), Fn("radio_stop", 0x23001CC4, 0x70, m_rstop), Fn("radio_off_ch3", 0x23001D3C, 0x12, m_none),
                  Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
-                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
+                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
                  Fn("link_start", 0x23002508, 0x1A8, m_lstart), Fn("send_now", 0x23003344, 0xDA, m_now, 1),
                  Fn("rring_put", 0x230035C0, 0x64, m_rput, 1), Fn("rring_get", 0x23003628, 0x6E, m_rget, 1), Fn("msg_take", 0x2300239C, 0x30, m_take, 1),
                  Fn("long_done", 0x230018D8, 0x32, m_ldone), Fn("msg_post", 0x2300188C, 0x44, m_post, 1),

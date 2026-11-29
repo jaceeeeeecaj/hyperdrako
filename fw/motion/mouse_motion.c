@@ -1456,6 +1456,88 @@ __attribute__((used)) void radio_irq(void)
     }
 }
 
+#if LINK_C
+/* ---- 0x0E06A9C4: the wheel (from the read interrupt, every read the divider lets through). The encoder's two pins (GPIO P2 IN 0x5F93820C,
+   bits 3 and 2) as a 2-bit state; a 6-bit history of states (0x2300AE85) is matched against one detent's sequences: 0x07 / 0x38 a step up
+   (the profile's button +0x53), 0x34 / 0x0B a step down (+0x4C), each sent as its button code to the dispatcher (0x230016AC, click-core's
+   wrap when in), from the profile's button table 0x2300AA21 (7 bytes per button, 16 per profile slot).
+   The mode is the profile's +0x14: 0 every edge at once; 1..3 and others a change held for 4 reads, taken at a detent (both pins equal):
+   1 up and down through the "recent" flag (0x2300A9CB, the first after its timeout, the profile's +0x15, only arms it; 0x2300A920 counts
+   elsewhere), 2 down through it, up at once, 3 up through it, down at once, others both at once. After a held change the history restarts
+   from the state. */
+static inline __attribute__((always_inline)) void wheel_send(u32 off)   /* the up (+0x53) or down (+0x4C) button of the profile slot (0x2300AE77) */
+{
+    u32 b = R8(0x2300452D + off), k = R8(0x2300AE77);
+    volatile u8 *t = (volatile u8 *)(0x2300AA21 + 7 * k + 16 * b);
+    EXT(0x230016AC, void (*)(u32, u32, u32, volatile u8 *))(t[2], 1, b, t + 4);
+}
+
+__attribute__((used)) void wheel(u32 unused)
+{
+    (void)unused;
+    volatile u8 *P = (volatile u8 *)0x230064F0;
+    BASE(P);
+    volatile u8 *prof = P + 0xD6u * P[4];
+    u32 mode = prof[0x14], last = R8(0x2300AE87);
+    u32 g0 = R32(0x5F93820C), g1 = R32(0x5F93820C);        /* (two reads, as stock: bit 3 from the first, bit 2 from the second) */
+    u32 s = (g0 >> 2 & 2) | (g1 >> 2 & 1);
+    R8(0x2300AE86) = (u8)s;
+    if (!mode) {
+        if (s == last)
+            return;
+        R8(0x2300AE87) = (u8)s;
+        u32 h = (u8)(s | R8(0x2300AE85) << 2);
+        R8(0x2300AE85) = (u8)h;
+        h &= 0x3F;
+        if (h == 0x34 || h == 0x0B)
+            wheel_send(0x4C);
+        else if (h == 0x07 || h == 0x38)
+            wheel_send(0x53);
+        return;
+    }
+    if (s != last) {                                       /* a change: held from here */
+        R8(0x2300AE87) = (u8)s;
+        R16(0x2300A922) = 0;
+        R8(0x2300A9CC) = 0;
+        if ((R8(0x2300AE85) & 3) != s)
+            R16(0x2300A922) = 1;
+        return;
+    }
+    if (R8(0x2300A9CB) && *(const volatile u16 *)(prof + 0x15) <= R16(0x2300A920)) {   /* (the "recent" flag's timeout) */
+        R8(0x2300A9CB) = 0;
+        R16(0x2300A920) = 0;
+    }
+    if (!R16(0x2300A922))
+        return;
+    u32 n = (u8)(R8(0x2300A9CC) + 1);
+    R8(0x2300A9CC) = (u8)n;
+    if (n <= 3)
+        return;
+    R8(0x2300A9CC) = 0;
+    R16(0x2300A922) = 0;
+    u32 h = (u8)(last | R8(0x2300AE85) << 2);
+    R8(0x2300AE85) = (u8)h;
+    if (!(9u >> last & 1))                                 /* (not at a detent: 00 or 11) */
+        return;
+    h &= 0x3F;
+    u32 up = h == 0x07 || h == 0x38, down = h == 0x34 || h == 0x0B;
+    u32 up_flag = mode == 1 || mode == 3, down_flag = mode == 1 || mode == 2;
+    u32 off = up ? 0x53 : down ? 0x4C : 0;
+    if (off) {
+        if (up ? up_flag : down_flag) {
+            if (!R8(0x2300A9CB)) {                         /* (the first after the timeout: arms the flag only) */
+                R16(0x2300A920) = 0;
+                R8(0x2300A9CB) = 1;
+                return;
+            }
+            R16(0x2300A920) = 0;
+        }
+        wheel_send(off);
+    }
+    R8(0x2300AE85) = R8(0x2300AE86);                       /* (the history restarts from the state) */
+}
+#endif
+
 /* ---- the read chain: 0x0E06C0A8 (vector 418), 0x0E07CC84 (the driver's tick op), 0x0E06BF3C (burst start). The dispatcher 0x0E0709B4 is part of the
    interrupt here; with no driver up its own fallback (stock) runs. */
 TRB(int, spi_burst)(u32 reg, u32 n)

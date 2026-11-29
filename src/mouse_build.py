@@ -5,7 +5,7 @@ import argparse, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
 import re
 MOTION_GROUPS = {"sensor": ("spi_end_isr", "paw_decode", "motion_cb", "spi_burst", "paw_tick", "read_isr"), "queue": ("q_put", "q_get", "q_get_len", "q_count"),
-                 "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq")}
+                 "radio": ("radio_state", "radio_send", "frame_build", "slot_timer", "slot_start", "slot_boundary", "radio_irq"), "wheel": ("wheel",)}
 HOT_RAM = ("read_isr", "spi_burst", "paw_tick", "spi_end_isr", "paw_decode", "motion_cb")   # plan/27 step 4: the whole hot path in the RAM code (RAM behind it moves); motion_cb when ours
 HOT_MOD = ("path_wpth", "ck_poll", "ck_core", "ck_pin", "ck_edge", "ck_dispatch", "ck_tstart",     # the modules' functions on it (the read tick, the direct path, the buttons;
            "s_read_isr", "ew_wewv", "ew_wewi", "ew_wewa", "ci_wciq", "ci_wctq", "cl_whrt")       #  build B: eager-wake's read interrupt and hooks, click-irq's, crashlog's tick front)
