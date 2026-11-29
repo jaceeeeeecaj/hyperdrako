@@ -382,15 +382,23 @@ def sampler_run(link, target, a):
     status(link, target, 3)
     n = s_["head"] * 8; npg = (n + PAGE - 1) // PAGE
     page = lambda p: cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
-    raw = []
-    for p in range(npg):
-        a_, b_ = page(p), page(p)
-        for _ in range(6):
-            if a_ == b_: break
-            a_, b_ = b_, page(p)
-        raw.append(a_)
-    blob = b"".join(raw)[:n]
-    recs = [list(struct.unpack_from("<8H", blob, 16 * k)) for k in range(n // 16)]
+    raw = [page(p) for p in range(npg)]                    # (once; a record that does not look like one marks its pages, which are read again)
+    def bad_recs(blob):
+        R = [struct.unpack_from("<8H", blob, 16 * k) for k in range(n // 16)]
+        bad = set()
+        for k, r in enumerate(R):
+            dt = (r[7] - R[k - 1][7]) & 0xFFFF if k else 0
+            if r[0] != 64 or r[1] > 64 or r[3] < r[2] or (k and not 0 < dt < 200): bad.add(k)
+        return R, bad
+    for _ in range(4):
+        R, bad = bad_recs(b"".join(raw)[:n])
+        pages_ = sorted({p for k in bad for p in range((16 * k) // PAGE, (16 * k + 15) // PAGE + 1)})
+        if not pages_: break
+        print(f"  re-reading {len(pages_)} pages ({len(bad)} records looked damaged)", flush=True)
+        for p in pages_: raw[p] = page(p)
+    R, bad = bad_recs(b"".join(raw)[:n])
+    if bad: print(f"  {len(bad)} records still damaged: left out")
+    recs = [list(r) for k, r in enumerate(R) if k not in bad]
     d = {"sampler": recs}
     if a.json: json.dump(d, open(a.json, "w")); print("wrote", a.json)
     return sampler_report(d)
