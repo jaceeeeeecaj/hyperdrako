@@ -1509,6 +1509,9 @@ def cmd_install(argv):
             names = [x[0] for x in _dp.FPS_PRESETS]
             if a.fps not in names:
                 ap.error(f"--fps {a.fps}: one of " + ", ".join(names))
+        if getattr(a, "from_source", False) and not a.hot_ram and not a.stock_motion and a.motion_c in (None, "all") and a.target in ("mouse", "all"):
+            sys.exit("--no-hot-ram: our C motion path (motion_cb) breaks the radio link when it runs from flash (plan/27: equal to stock in every check, "
+                     "wireless lost all the same; 2026-11-29 again). Keep the hot path in RAM, or use --stock-motion")
         if a.grid125 and a.target != "all":
             print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost below 4 kHz "
                   "(4 and 8 kHz are unchanged). Flash the other one the same way, or use `install all`.")
