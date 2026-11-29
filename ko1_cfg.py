@@ -862,10 +862,14 @@ class Mouse:
             raise CfgError("the receiver did not answer: not a source dongle with --pll")
         w = lambda k: struct.unpack_from("<i", n, 11 + 4 * k)[0]
         us = lambda v: round(v / 16, 2)
-        return {"mouse capable": bool(n[7]), "on": bool(n[8]), "target_us": n[9], "locked": bool(n[10]),
+        host = (w(9) / 256 - 2000) / 2000 * 1e6            # (the SOF period on the dongle's TIMER021: the host's clock against the dongle's)
+        mouse = w(10) / (w(11) * 2000) * 1e6 if w(11) > 0 else None   # (frame intervals without a step in them: the mouse's slot clock against the dongle's)
+        return {"mouse capable": bool(n[7]), "on": bool(n[8]), "target_us": n[9], "locked": bool(n[10] & 1), "grid valid": bool(n[10] & 2),
                 "error_us": {"last": us(w(6)), "min": us(w(7)) if w(7) != 0x7FFFFFFF else None, "max": us(w(8)) if w(8) != -0x7FFFFFFF else None},
-                "steps": w(3), "frames": w(2), "sofs": w(0), "sofs not used": w(1), "frames without a fresh capture": w(4 + 1), "gave up": w(4),
-                "sof period_us": round(w(9) / 256 / 16, 4), "grid valid": bool(w(10)), "frames not used (far off)": w(11)}
+                "steps": w(3), "frames": w(2), "frames not used (far off)": w(5), "gave up": w(4), "sofs": w(0), "sofs not used": w(1),
+                "sof period_us": round(w(9) / 256 / 16, 4),
+                "clocks_ppm (since the last read)": {"host SOF vs dongle": round(host, 1), "mouse slot vs dongle": round(mouse, 1) if mouse is not None else None,
+                                                     "mouse vs host": round(mouse - host, 1) if mouse is not None else None, "slots measured": w(11)}}
 
     def rxservo_status(self):
         n = self._rs_req(0x69)

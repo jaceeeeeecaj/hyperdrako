@@ -43,6 +43,11 @@ struct pl {
     s32 e_last, e_min, e_max;                              /* ticks: the last error, and the extremes since the last status read */
     u32 lost, n_out;
     u8 since;                                              /* frames since the last step (at least PL_GAP between steps) */
+    u8 ck_have, ck_skip;                                   /* the clock measure: a previous CRCOK kept; the next interval spans an applied step */
+    u32 ck_last;                                           /* the previous frame's CRCOK (ticks) */
+    s32 ck_sum;                                            /* sum of (interval - k slots of 2000 ticks) over intervals without a step: the mouse's slot clock against ours */
+    u32 ck_n;                                              /* sum of k (slots) */
+    u32 gf;                                                /* the SOF grid point's fraction (Q8: 0..255; without it a period anywhere within 1 tick fitted, 0..500 ppm, 2026-11-29) */
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
 
@@ -84,19 +89,26 @@ __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture 
     u32 n = (d + per / 2) / per;                           /* (SOFs since the last grid point: 1, more when one was not seen) */
     if (!n || n > 64) {                                    /* (a gap: a reset, a suspend) */
         P->g = c;
+        P->gf = 0;
         P->valid = 1;
         return;
     }
-    u32 pred = P->g + n * per + (u32)((n * (P->p & 0xFF)) >> 8);
-    s32 r = (s32)(c - pred);
-    if (r < -48 || r > 80) {
+    u32 t = P->gf + n * P->p;                              /* the prediction, Q8 from the grid point (n <= 64: fits) */
+    u32 pred = P->g + (t >> 8), pf = t & 0xFF;
+    s32 r = (s32)((c - pred) << 8) - (s32)pf;              /* the residual, Q8 ticks */
+    if (r < -48 * 256 || r > 80 * 256) {                   /* (-3..+5 us: an interrupt late, or a SOF missed and another taken) */
         P->g = pred;
+        P->gf = pf;
         P->n_rej++;
         return;
     }
-    P->g = pred + (u32)(r < 0 ? r / 2 : r / 16);
+    s32 u = r < 0 ? r / 2 : r / 16;                        /* (pulled in fast when early, slowly when late: an interrupt can only be late) */
+    s32 q = (s32)pf + u;                                   /* the new grid point = the prediction + u, kept as ticks + fraction */
+    s32 w = q >> 8;                                        /* (arithmetic shift: floor) */
+    P->g = pred + (u32)w;
+    P->gf = (u32)(q - (w << 8));
     if (n == 1)
-        P->p = (u32)((s32)P->p + r);
+        P->p = (u32)((s32)P->p + r / 256);
 }
 
 static void arm_capture(void)                              /* CRCOK -> channel 10 -> TIMER021 CAPTURE[3] (re-armed when a link start rewrote it) */
@@ -122,6 +134,20 @@ __attribute__((used)) int pl_frame(u32 pend)
     if (now - a > 16u * 100) {                             /* (no fresh CRCOK: the capture not armed yet, or stale) */
         P->n_far++;
         return 1;
+    }
+    {                                                      /* the clock measure: consecutive frames' CRCOKs, k nominal 125 us slots apart; intervals with a step in them
+                                                              left out. (interval - k * 2000) / (k * 2000) = the mouse's slot clock against this timer's */
+        u32 dt = a - P->ck_last, k = (dt + 1000) / 2000;
+        if (P->ck_have && !P->ck_skip && k >= 1 && k <= 16) {
+            s32 r = (s32)(dt - 2000 * k);
+            if (r > -64 && r < 64) {                       /* (within 4 us of k slots: a plain interval) */
+                P->ck_sum += r;
+                P->ck_n += k;
+            }
+        }
+        P->ck_last = a;
+        P->ck_have = 1;
+        P->ck_skip = 0;
     }
     u32 per = P->p >> 8;
     s32 ph = (s32)(a - P->g);
@@ -187,8 +213,10 @@ __attribute__((used)) u32 pl_code(void)                    /* ack_payload: the c
 
 __attribute__((used)) void pl_taken(void)                  /* the mouse took the correction */
 {
-    if (ok())
+    if (ok()) {
         P->code = 0;
+        P->ck_skip = 1;                                    /* (the frame that acknowledged it was sent after the step: its interval is not the clock's) */
+    }
 }
 
 int pl_cmd(void)                                           /* group 6 cmd 0x7D: [6] op 0 status / 1 target ([7] us, 0 = the default) / 2 on ([7] 1) or off */
@@ -203,14 +231,16 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
     if (q[6] == 2)
         P->on = q[7] && P->cap;
     q[6] = 0x50;
-    q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = P->locked;
-    s32 v[12] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_far, P->e_last, P->e_min, P->e_max,
-                  (s32)P->p, (s32)P->valid, (s32)P->n_out };
+    q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = (u8)(P->locked | P->valid << 1);
+    s32 v[12] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
+                  (s32)P->p, P->ck_sum, (s32)P->ck_n };
     for (u32 k = 0; k < 12; k++)
         for (u32 j = 0; j < 4; j++)
             q[11 + 4 * k + j] = (u8)((u32)v[k] >> 8 * j);
     P->e_min = 0x7FFFFFFF;
     P->e_max = -0x7FFFFFFF;
+    P->ck_sum = 0;                                         /* (the clock measure: since the last status read) */
+    P->ck_n = 0;
     return 1;
 }
 #endif

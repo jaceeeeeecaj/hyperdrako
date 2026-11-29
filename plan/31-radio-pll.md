@@ -73,3 +73,14 @@ Trace (3 captures, ~53 ms): phase error -1.75..-0.5 us (p99 -0.5), 1 step; frame
 SOF + 110 median (the trace's SOF reference is the interrupt, which jitters; the loop's grid is filtered), armed at SOF + 113, before the
 poll; repeats 0 / 0 / 2. The mouse's slot clock offset was much smaller than in the first run (it wanders: FLL).
 Open: 8 kHz; whether the host-side stalls are gone.
+
+## Measure, not guess (2026-11-29)
+
+The mouse's clock: out/xtal_patch.py and out/analysis/lean_lock.md 9-11 (2026-11-05, measured): both radio cores carry Nordic's fll16m driver,
+never requested, so FLL16M stays in open loop (~2000 ppm off, wandering on the mouse); the mouse module `xtal` (in selection a) puts it in
+bypass from the crystal, measured on the read timer (TIMER130). Not measured: which clock the mouse's slot timer TIMER020 counts. Now
+measured by the dongle (`ko1 cfg pll`, since the last read): the mouse's slot clock from frame intervals without a step in them, the host's
+SOF period, both against the dongle's TIMER021, and their difference.
+Found with it: the SOF grid dropped the period's fraction one SOF ahead, so any period within 1 tick fitted (0..500 ppm; the hardware's
+"125.06 us" was this, not the host). The grid point keeps its fraction now: the simulator's exact host reads -16..-20 ppm, the mouse's
+40 / 500 ppm read 40.1 / 500.0.

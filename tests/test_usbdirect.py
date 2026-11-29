@@ -75,10 +75,13 @@ def _pll_sim(seed=2, drift=40.0, run=60000):
 
 
 def _pl_read(raw):
-    b = bytes(raw.mem_read(PL, 0x50))
+    b = bytes(raw.mem_read(PL, 0x54))
     n_sof, n_rej, n_frame, n_step, n_off, n_far = struct.unpack_from("<6I", b, 0x18)
     e_last, e_min, e_max = struct.unpack_from("<3i", b, 0x30)
-    return dict(on=b[5], frames=n_frame, steps=n_step, off=n_off, e=(e_last / 16, e_min / 16, e_max / 16))
+    ck_sum, ck_n = struct.unpack_from("<iI", b, 0x4C)
+    p = struct.unpack_from("<I", b, 0x10)[0]
+    return dict(on=b[5], frames=n_frame, steps=n_step, off=n_off, e=(e_last / 16, e_min / 16, e_max / 16),
+                mouse_ppm=ck_sum / (ck_n * 2000) * 1e6 if ck_n else None, host_ppm=(p / 256 - 2000) / 2000 * 1e6)
 
 
 def test_pll_locks_the_frames_to_the_sof():
@@ -96,3 +99,4 @@ def test_pll_locks_the_frames_to_the_sof():
         assert b["on"] == 1 and b["off"] == 0 and frames > 100
         assert -3 <= b["e"][1] <= b["e"][2] <= 3
         assert r["sensed"] == r["delivered"]
+        assert abs(b["mouse_ppm"] - drift) < 30 and abs(b["host_ppm"]) < 30     # (the clock measure: the mouse's slot clock as the simulator runs it, the host exact)
