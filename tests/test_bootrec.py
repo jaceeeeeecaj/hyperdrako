@@ -9,6 +9,7 @@ BR, ON, DONE, RING = 0x2302C800, 0x42520001, 0x42520002, 0x2302C800 + 0x280
 
 @pytest.fixture(scope="module")
 def img():
+    os.environ["KO1_BOOTREC_EMULATOR_ONLY"] = "1"
     import mouse_build as sb, selections, native_check as nc, relink_boot
     on, opts = selections.SELECTIONS["a"]
     N = sb.moved(on, opts, irq_level=4, clock=128, motion={n for g in sb.MOTION_GROUPS.values() for n in g} - {"motion_cb"}, trace=True)
