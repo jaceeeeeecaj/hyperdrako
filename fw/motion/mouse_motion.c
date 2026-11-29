@@ -1538,6 +1538,201 @@ __attribute__((used)) void wheel(u32 unused)
 }
 #endif
 
+#if LINK_C
+/* ---- small vendor functions on the paths our C calls (2026-11-29, each equal to stock in out/stockdiff.py) */
+__attribute__((used)) u32 flag_ae83(void) { return R8(0x2300AE83); }   /* 0x0E06E448 */
+
+__attribute__((used)) void dppi_off04(void)                 /* 0x0E0720A8: DPPIC020 channels 0..4 off, one CHENCLR write each, in order */
+{
+    R32(0x53022508) = 1;                                   /* (written out: the loop cost 24 instructions for stock's 12) */
+    R32(0x53022508) = 2;
+    R32(0x53022508) = 4;
+    R32(0x53022508) = 8;
+    R32(0x53022508) = 0x10;
+}
+
+__attribute__((used)) void paw_kick(void)                   /* 0x0E07CC54: the sensor thread's message {10, 0, 0}, not waiting; the queue full: purged, again */
+{
+    if (!R8(0x2300BD2D))
+        return;
+    u32 m[3] = { 10, 0, 0 };
+    while (EXT(0x0E07C7D8, int (*)(void *, u64))(m, 0))
+        EXT(0x0E07C7CC, void (*)(void))();
+}
+
+__attribute__((used)) u32 evt_post(u32 type, const u8 *d, u32 n)   /* 0x0E06C2F8: a block (type, up to 16 bytes) onto the queue 0x23005CC4, when on */
+{
+    if (!R8(0x2300AE84) || !d || !n)
+        return 0;
+    u8 *b = EXT(0x0E07C688, u8 *(*)(u32))(0x18);
+    if (!b)
+        return 0;
+    u32 k = n < 0x10 ? n : 0x10;
+    b[4] = (u8)k;
+    b[5] = (u8)type;
+    EXT(0x0E084CA4, void *(*)(void *, const void *, u32))(b + 6, d, k);
+    EXT(0x0E082C3C, void (*)(u32, void *))(0x23005CC4, b);
+    return 1;
+}
+
+__attribute__((used)) u32 boot_mode(void)                 /* 0x0E06B964: the device ready -> the retained magic (0x2FC0FFF4 = 0x13572468) starts mode 1;
+                                                              else the reset cause 8 -> the profile's +0x10 (0xFFFF: none), any other -> mode 30 */
+{
+    u32 r = EXT(0x0E07D826, u32 (*)(u32))(0x230084BC);
+    if (r)
+        return r;
+    if (R32(0x2FC0FFF4) == 0x13572468u)
+        return EXT(0x0E06B688, u32 (*)(u32))(1);
+    if (EXT(0x0E084E98, u32 (*)(void))() != 8)
+        return EXT(0x0E06B688, u32 (*)(u32))(0x1E);
+    volatile u8 *P = (volatile u8 *)0x230064F0;
+    BASE(P);
+    u32 v = *(const volatile u16 *)(P + 0xD6u * P[4] + 0x10);
+    if (v == 0xFFFF)
+        return v;
+    return EXT(0x0E06B810, u32 (*)(u32))(v);
+}
+
+__attribute__((used)) u32 link_mode(u32 m)                 /* 0x0E0724DC: 1 -> on (0x0E072360); 0 -> off: the link's state cleared, link_lost, the two events */
+{
+    if (m == 1)
+        return EXT(0x0E072360, u32 (*)(u32))(1);
+    if (m)
+        return m;
+    R32(0x23009E94) = 0;
+    R8(0x2300B20E + 5) = 0;
+    R8(0x23004767) = 11;
+    EXT(0x23001D64, void (*)(void))();
+    EXT(0x0E07DA5E, void (*)(u32, u32))(0x23009DFC, 1);
+    return EXT(0x0E07DA5E, u32 (*)(u32, u32))(0x23009E10, 0);
+}
+
+__attribute__((used)) void q_reset(u32 i)                  /* 0x0E072688: the radio's queue i (0x2300B3A7, 0x142 each) empty: 24 entries of 12 bytes. Only reached by a tail branch,
+                                                              so the relinker counts it in bring_put's unit: converted with it (2026-11-29: bring_put alone left it undefined) */
+{
+    volatile u8 *q = (volatile u8 *)(0x2300B3A7 + 0x142u * i);
+    q[1] = 1;
+    q[0] = 0;
+    q[3] = 0;
+    q[2] = 0;
+    q[4] = 0x18;
+    q[5] = 0x0C;
+}
+
+__attribute__((used)) u32 bring_put(u32 i, const u8 *src, u32 n)   /* 0x0E072608: one entry (n bytes, its length stored) into ring i of 0x2300B4E9 (0x12A each:
+                                                              +0 full, +1 cleared on a put, +2 write, +3 read, +4 count; 12-byte entries from +0xA) under irq_lock */
+{
+    volatile u8 *r = (volatile u8 *)(0x2300B4E9 + 0x12Au * i);
+    if (r[0])
+        return 0;
+    if (!src || !n)
+        return 0;
+    u32 k = irq_lock(), w = r[2];
+    r[0xA + 12 * w] = (u8)n;
+    EXT(0x0E084CA4, void *(*)(void *, const void *, u32))((void *)(r + 0xB + 12 * w), src, n);
+    u32 w2 = (u8)(r[2] + 1);
+    if (r[4] <= w2)
+        w2 = 0;
+    r[2] = (u8)w2;
+    if (r[3] == w2)
+        r[0] = 1;
+    r[1] = 0;
+    irq_unlock(k);
+    return 1;
+}
+#endif
+
+#if LINK_C
+/* ---- 0x0E0709B4: the read dispatcher (from the read interrupt). Every 0x2300AE8A-th read: the sensor's tick op if there is one; without it
+   (mode 0, 0x2300AE83 = 0) the buttons / wheel state as an 8-byte event (type 3: [1] the button byte 0x2300AE88 + 0x2300AB84, [2..3] 0x2300A94E,
+   [4..5] 0x2300A94C) to evt_post, then the counts cleared (and the button events with the bits that sent it); mode 1 the same through the other
+   channel (0x0E084EA0: type 8 the button byte, type 9 the counts), then boot_mode. Its stack message has bytes stock never writes (out/stockdiff.py
+   compares the ones it does). */
+#define EV_PEEK(a) a_load(a)                               /* (0x0E07D932 atomic_get, 0x0E07D938 atomic_and: inline, as their callers' register use assumes) */
+#define EV_CLR(a, m) a_and(a, m)
+#define CH_SEND EXT(0x0E084EA0, u32 (*)(u32, volatile u8 *))
+__attribute__((used)) void read_disp(void)
+{
+    u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
+    R8(0x2300AE8B) = (u8)c;
+    if (c < d || !d)
+        return;
+    R8(0x2300AE8B) = 0;
+    u32 q = R32(0x23009D28), f = q ? R32(q + 0x40) : 0;
+    if (f) {
+        ((void (*)(void))(uintptr_t)f)();
+        return;
+    }
+    if (!EXT(0x0E06E448, u32 (*)(void))()) {
+        volatile u8 *b = (volatile u8 *)0x2300AE68;
+        BASE(b);
+        *(volatile u32 *)b = 0;                            /* (stock's eight byte stores as two words: RAM only, 0x2300AE68 word aligned) */
+        *(volatile u32 *)(b + 4) = 0;
+        u32 bits;
+        if (EV_PEEK(0x23009D44) & 2)
+            bits = 1;
+        else
+            bits = EV_PEEK(0x23009C74) & 0x10;
+        if (bits) {
+            b[1] = (u8)(R8(0x2300AE88) + R8(0x2300AB84));
+        } else {
+            b[1] = 0;
+            if (!*(volatile s16 *)0x2300A94E && !*(volatile s16 *)0x2300A94C)
+                return;
+        }
+        *(volatile u16 *)(b + 2) = (u16)*(volatile s16 *)0x2300A94E;
+        *(volatile u16 *)(b + 4) = R16(0x2300A94C);
+        if (!EXT(0x0E06C2F8, u32 (*)(u32, const volatile u8 *, u32))(3, b, 8))
+            return;
+        R16(0x2300A94C) = 0;
+        R16(0x2300A94E) = 0;
+        if (!bits)
+            return;
+        R8(0x2300AE88) = 0;
+        EV_CLR(0x23009D44, ~2u);
+        EV_CLR(0x23009C74, ~0x10u);
+        R8(0x2300AB84) = 0;
+        return;
+    }
+    if (EXT(0x0E06E448, u32 (*)(void))() != 1)
+        return;
+    if (EXT(0x0E084E98, u32 (*)(void))() == 7) {
+        R16(0x2300A94C) = 0;
+        R16(0x2300A94E) = 0;
+        if (!(EV_PEEK(0x23009D44) & 2) && !(EV_PEEK(0x23009C74) & 0x10))
+            return;
+        R8(0x2300AE88) = 0;
+        R8(0x2300AB84) = 0;
+        EV_CLR(0x23009C74, ~0x10u);
+        EV_CLR(0x23009D44, ~2u);
+        return;
+    }
+    volatile u8 m[8];                                      /* (stock's message on its stack: [3] the button byte, [4..5] 0x2300A94E, [6..7] 0x2300A94C) */
+    if ((EV_PEEK(0x23009D44) & 2) || (EV_PEEK(0x23009C74) & 0x10)) {
+        m[3] = (u8)(R8(0x2300AE88) + R8(0x2300AB84));
+        if (CH_SEND(8, m) == 1) {
+            R8(0x2300AE88) = 0;
+            EV_CLR(0x23009D44, ~2u);
+            R8(0x2300AB84) = 0;
+            EV_CLR(0x23009C74, ~0x10u);
+            if (!*(volatile s16 *)0x2300A94E && !*(volatile s16 *)0x2300A94C) {
+                EXT(0x0E06B964, u32 (*)(void))();
+                return;
+            }
+        }
+    }
+    if (!*(volatile s16 *)0x2300A94E && !*(volatile s16 *)0x2300A94C)
+        return;
+    *(volatile u16 *)(m + 4) = (u16)*(volatile s16 *)0x2300A94E;
+    *(volatile u16 *)(m + 6) = R16(0x2300A94C);
+    if (CH_SEND(9, m) == 1) {
+        R16(0x2300A94C) = 0;
+        R16(0x2300A94E) = 0;
+    }
+    EXT(0x0E06B964, u32 (*)(void))();
+}
+#endif
+
 /* ---- the read chain: 0x0E06C0A8 (vector 418), 0x0E07CC84 (the driver's tick op), 0x0E06BF3C (burst start). The dispatcher 0x0E0709B4 is part of the
    interrupt here; with no driver up its own fallback (stock) runs. */
 TRB(int, spi_burst)(u32 reg, u32 n)

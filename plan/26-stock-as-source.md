@@ -53,3 +53,15 @@ A change is then: edit / add C, link. Anything may grow, shrink or move; what no
 4. **Zephyr / nrfx from source** instead of units (named functions: 603 / 544), where the rebuilt reference matches; the rest stays as units.
 5. C for the vendor's critical parts: link and pairing, rates, long messages, wheel, sleep, settings, battery, buttons; same differential tests, same cost rule.
 6. First run of a relinked image on hardware (the user's call): the stock-identical one needs no test; a shifted one does.
+
+## Vendor code to C, batch of 2026-11-29
+
+The vendor functions our C still called on its paths (Zephyr's kernel, libgcc and libc left as they are), each in fw/motion/mouse_motion.c and
+in out/stockdiff.py's registry (0 differences on 2000..3000 random states each; peripheral accesses in order, RAM, calls and their arguments):
+* wheel (0x0E06A9C4): the encoder's quadrature decoder, modes 0..3+, the "recent" flag; 100 % of stock reached; group `wheel`.
+* read_disp (0x0E0709B4): the read dispatcher (divider, tick op, mode-0 / mode-1 button and count events); 99.4 % (the miss: an alignment nop).
+  Stock's message on its stack has bytes it never writes: the stub compares the ones it does (stub spec `m<n>@<reg>+<off>|r0=<v>`).
+  Its atomics (0x0E07D932 atomic_get, 0x0E07D938 atomic_and) are inline in ours: stock's register use assumes their clobbers (IPA-RA).
+* flag_ae83 (0x0E06E448), dppi_off04 (0x0E0720A8), paw_kick (0x0E07CC54), evt_post (0x0E06C2F8), boot_mode (0x0E06B964), link_mode
+  (0x0E0724DC), bring_put (0x0E072608): 100 % each.
+Costs: on average equal or cheaper; worst paths +0..+7 instructions. Mutations planted in the wheel and the dispatcher caught. Not run on hardware.

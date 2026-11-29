@@ -21,8 +21,10 @@ OUTB = 0x2301A000                                          # scratch the callers
 class Fn:
     """stock address, size, argument builder(rng, put) -> [r0..], state builder(rng, put), externals, returns; stop {external: n}: a thread's loop,
     the run ends at that external's n-th call (its callee-saved registers then hold locals: not compared)"""
-    def __init__(self, name, addr, size, setup, ret=False, stop=None):
+    def __init__(self, name, addr, size, setup, ret=False, stop=None, stubs=None):
         self.name, self.addr, self.size, self.setup, self.ret, self.stop = name, addr, size, setup, ret, stop or {}
+        self.stubs = stubs or {}                           # (externals for this function's test only: a global one changes other functions' tests, where
+                                                           #  stock reaches the same function another way, or an existing entry is redefined, 2026-11-29)
 
 
 # externals: address -> (argument names compared, answers).  'm8@1' = 8 bytes at r1
@@ -31,7 +33,7 @@ EXT = {
               0x0E07B3D8: (["r0"], [0]), 0x0E07B17C: (["r0"], [0]), 0x0E07B26C: (["r0"], [0]), 0x0E07BEE0: (["r0", "r1"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
               0x0E068B64: ([], None), 0x0E068B9C: ([], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r1", "r2"], [0, 1]),
               0x2300284C: (["r0", "r1", "r2"], [0, 1]), 0x23002D10: ([], None), 0x23001D64: ([], None), 0x23002954: ([], None),
-              0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
+              0x0E07CC54: ([], None), 0x0E06A9C4: (["r0"], None), 0x2301B300: ([], None), 0x23001DFC: ([], None), 0x23002930: ([], None), 0x2301B000: (["r0", "r1"], None), 0x2301B100: ([], None), 0x2301B200: ([], None)},
     "dongle": {0x0E0BCFE8: (["r0"], [0, 0x2301C000, 0x2301C000, 0x2301C000]), 0x0E0C29CE: (["r0", "r1"], None),
                0x0E0B22FC: (["r0", "r1"], None), 0x230007EC: (["r0", "m@1"], None), 0x0E0B1DCC: ([], None), 0x0E0BFF3C: (["r0", "r1", "r2", "m8@2"], [0, 0, 5]),
                0x23001700: (["r0"], None), 0x23000E90: ([], None), 0x0E0C2692: (["r0"], None), 0x0E0B4A74: ([], None), 0x23001098: ([], None), 0x23001570: ([], None)},
@@ -177,6 +179,28 @@ def m_ka(r, put): put(OUTB, r.randbytes(8)); return [OUTB]
 def m_qflag(r, put): put(0x2300B3A7, r.randbytes(0x142 * 7)); return [r.randrange(7)]
 CODES = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x03, 0x07, 0, 0xFF]
 def m_rate(r, put): put(0x2300B39A, u8(r.choice(CODES))); return []
+def m_ae83(r, put): put(0x2300AE83, r.randbytes(1)); return []
+def m_dppi(r, put): put(0x53022508, u32(0)); return []
+def m_kick(r, put): put(0x2300BD2D, u8(r.choice([0, 1, 1, 1]))); return []
+def m_evt(r, put):
+    put(0x2300AE84, u8(r.choice([0, 1, 1, 1]))); put(OUTB, r.randbytes(32)); put(0x2301B800, r.randbytes(0x20))
+    return [r.getrandbits(8), r.choice([OUTB, OUTB, 0]), r.choice([0, 1, 5, 16, 17, 40])]
+def m_boot(r, put):
+    put(0x2FC0FFF4, u32(r.choice([0x13572468, 0, r.getrandbits(32)]))); p = r.randrange(5); put(0x230064F4, u8(p))
+    put(0x230064F0 + 0xD6 * p + 0x10, u16(r.choice([0xFFFF, 0, 3, 1000]))); return []
+def m_lmode(r, put):
+    put(0x23009E94, r.randbytes(4)); put(0x2300B20E, r.randbytes(8)); put(0x23004767, r.randbytes(1)); return [r.choice([0, 0, 1, 1, 2, 7])]
+def m_qreset(r, put): put(0x2300B3A7, r.randbytes(0x142 * 7)); return [r.randrange(7)]
+def m_bring(r, put):
+    i = r.randrange(3); b = 0x2300B4E9 + 0x12A * i; cnt = r.choice([2, 5, 8, 24])
+    put(b, u8(r.choice([0, 0, 0, 1])) + u8(r.randrange(2)) + u8(r.randrange(cnt)) + u8(r.randrange(cnt)) + u8(cnt) + r.randbytes(0x12A - 5)); put(OUTB, r.randbytes(16))
+    return [i, r.choice([OUTB, OUTB, 0]), r.choice([0, 1, 4, 9, 12])]
+def m_disp(r, put):                                       # (the read dispatcher, 0x0E0709B4: the divider, the tick op, the mode, the counts and the button byte)
+    put(0x2300AE8A, u8(r.choice([0, 1, 1, 2, 3])) + u8(r.choice([0, 0, 1, 2, 254])))
+    put(0x23009D28, u32(r.choice([0, OUTB + 0x100, OUTB + 0x100]))); put(OUTB + 0x140, u32(r.choice([0, 0, 0x2301B301])))
+    put(0x2300AE68, r.randbytes(8)); put(0x2300A94C, u16(r.choice([0, 0, 1, 0xFFFF, 300]))); put(0x2300A94E, u16(r.choice([0, 0, 2, 0xFFFE, 1000])))
+    put(0x2300AE88, r.randbytes(1)); put(0x2300AB84, r.randbytes(1))
+    put(0x23009D44, u32(r.choice([0, 0, 2, 3, 0x12, r.getrandbits(32)]))); put(0x23009C74, u32(r.choice([0, 0, 0x10, 0x11, r.getrandbits(32)]))); return []
 def m_wheel(r, put):                                       # (the wheel, 0x0E06A9C4: the profile's mode and timeout, the pins, the history, the hold and flag state)
     p = r.randrange(5); put(0x230064F4, u8(p)); base = 0x230064F0 + 0xD6 * p
     put(base + 0x14, u8(r.choice([0, 0, 1, 1, 2, 2, 3, 3, 4, 7]))); put(base + 0x15, u16(r.choice([0, 1, 5, 100, 0xFFFF])))
@@ -312,7 +336,10 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("set_channel", 0x23001CA8, 0x18, m_chan), Fn("radio_stop", 0x23001CC4, 0x70, m_rstop), Fn("radio_off_ch3", 0x23001D3C, 0x12, m_none),
                  Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
-                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
+                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel, stubs={0x230016AC: (["r0", "r1", "r2", "r3"], None)}),
+                 Fn("flag_ae83", 0x0E06E448, 0x6, m_ae83, True), Fn("dppi_off04", 0x0E0720A8, 0x22, m_dppi), Fn("paw_kick", 0x0E07CC54, 0x2A, m_kick, stubs={0x0E07C7D8: (["m12@0", "r2", "r3"], [0, 0, 5]), 0x0E07C7CC: ([], None)}),
+                 Fn("evt_post", 0x0E06C2F8, 0x46, m_evt, True, stubs={0x0E07C688: (["r0"], [0, 0x2301B800, 0x2301B800]), 0x0E082C3C: (["r0", "r1"], None)}), Fn("boot_mode", 0x0E06B964, 0x4A, m_boot, True, stubs={0x0E07D826: (["r0"], [0, 0, 0, 1, 0xFFFFFFEA]), 0x0E06B688: (["r0"], [0, 3]), 0x0E06B810: (["r0"], [0, 7])}), Fn("link_mode", 0x0E0724DC, 0x3A, m_lmode, True, stubs={0x0E072360: (["r0"], [0, 1]), 0x0E07DA5E: (["r0", "r1"], [0, 1])}),
+                 Fn("bring_put", 0x0E072608, 0x7A, m_bring, True), Fn("q_reset", 0x0E072688, 0x20, m_qreset), Fn("read_disp", 0x0E0709B4, 0x1B4, m_disp, stubs={0x0E084EA0: (["r0", "m1@1+3|r0=8", "m4@1+4|r0=9"], [1, 1, 0]), 0x0E06C2F8: (["r0", "m8@1", "r2"], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E084E98: ([], [8, 8, 0, 3, 7, 7])}), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
                  Fn("link_start", 0x23002508, 0x1A8, m_lstart), Fn("send_now", 0x23003344, 0xDA, m_now, 1),
                  Fn("rring_put", 0x230035C0, 0x64, m_rput, 1), Fn("rring_get", 0x23003628, 0x6E, m_rget, 1), Fn("msg_take", 0x2300239C, 0x30, m_take, 1),
                  Fn("long_done", 0x230018D8, 0x32, m_ldone), Fn("msg_post", 0x2300188C, 0x44, m_post, 1),
@@ -326,6 +353,7 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
 
 
 class Machine:
+    stubs_local = {}
     def __init__(self, dev, blob):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
         from unicorn.arm_const import UC_CPU_ARM_CORTEX_M33
@@ -336,6 +364,9 @@ class Machine:
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
         uc.mem_map(0x0E060000, 0xB0000); uc.mem_write(base, buf); uc.mem_write(CODE, blob)
+        if dev == "mouse":                                  # (retained RAM: the boot magic at 0x2FC0FFF4, boot_mode)
+            try: uc.mem_map(0x2FC0F000, 0x1000)
+            except Exception: pass  # noqa: BLE001  (a harness on top maps it as part of a larger region)
         uc.mem_map(0x23000000, 0x40000); uc.mem_map(0x50000000, 0x10000000)
         fl, self.ram, self.n = IMG[dev]
         uc.mem_write(self.ram, buf[fl - base:fl - base + self.n])
@@ -361,14 +392,16 @@ class Machine:
             return
         if a == RET:
             self.done = True; uc.emu_stop(); return
-        spec = EXT[self.dev].get(a)
+        spec = self.stubs_local.get(a) or EXT[self.dev].get(a)
         if spec and a != self.entry:
             args = []
             for s in spec[0]:
-                if s.startswith("m"):
-                    n, r = re.match(r"m(\d*)@(\d)", s).groups()
+                if s.startswith("m"):                      # m<n>@<reg>[+<offset>][|r0=<v>]: n bytes at reg + offset, compared only when r0 is v
+                    n, r, off, cond = re.match(r"m(\d*)@(\d)(?:\+(\d+))?(?:\|r0=(\d+))?$", s).groups()
+                    if cond is not None and self.reg("r0") != int(cond):
+                        args.append(None); continue
                     n = int(n) if n else self.reg("r2")
-                    args.append((n, bytes(uc.mem_read(self.reg("r" + r), min(n, 64)))))
+                    args.append((n, bytes(uc.mem_read(self.reg("r" + r) + int(off or 0), min(n, 64)))))
                 else:
                     args.append(self.reg(s))
             self.log.append(("call", a, tuple(args), self.reg("basepri")))
@@ -455,7 +488,7 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
         for k in range(trials):
             rng = random.Random(f"{f.name}{k}"); mem = []
             args = f.setup(rng, lambda a, d: mem.append((a, d)))
-            m.stop = f.stop
+            m.stop = f.stop; m.stubs_local = f.stubs
             A, B = m.run(f.addr, k, args, mem), m.run(at[f.name], k, args, mem)
             if f.stop: A["regs"] = B["regs"] = None
             seen |= A["seen"]; sa += A["steps"]; sb += B["steps"]; worse = max(worse, B["steps"] - A["steps"])
