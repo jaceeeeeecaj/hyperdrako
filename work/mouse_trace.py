@@ -388,7 +388,7 @@ def sampler_run(link, target, a):
         bad = set()
         for k, r in enumerate(R):
             dt = (r[7] - R[k - 1][7]) & 0xFFFF if k else 0
-            if r[0] != 64 or r[1] > 64 or r[3] < r[2] or (k and not 0 < dt < 200): bad.add(k)
+            if (r[0] != 64 and not r[0] & 0x8000) or r[1] > 64 or r[3] < r[2] or (k and not 0 < dt < 200): bad.add(k)
         return R, bad
     for _ in range(4):
         R, bad = bad_recs(b"".join(raw)[:n])
@@ -415,6 +415,10 @@ def sampler_report(d):
         print(f"  {name:44s} min {xs[0]:7.2f}  p10 {p(.1):7.2f}  med {p(.5):7.2f}  p90 {p(.9):7.2f}  max {xs[-1]:7.2f} us")
     s("queue wait, window mean", [q4(r[2]) for r in mov]); s("queue wait, window max", [q4(r[3]) for r in mov])
     s("read -> queue, window mean", [q4(r[4]) for r in mov]); s("read phase in the slot, window mean", [q4(r[5]) for r in mov])
+    if all(r[0] & 0x8000 for r in R):                     # (newer records: the read interval's range per window instead of the read count)
+        rg = [q4(r[0] & 0x7FFF) for r in mov]
+        s("read interval range in a window (max - min)", rg)
+        print(f"  windows with a read interval off by more than 5 us: {sum(1 for x in rg if x > 5)} of {len(rg)}; by more than 15 us: {sum(1 for x in rg if x > 15)}")
     w = [q4(r[2]) for r in mov]
     dif = [abs(b - a_) for a_, b in zip(w, w[1:])]
     print(f"  queue wait: change from one window to the next  med {st_.median(dif):.2f}  max {max(dif):.2f} us   (a slow drift: small steps, a wide range)")

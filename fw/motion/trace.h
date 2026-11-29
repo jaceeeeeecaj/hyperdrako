@@ -36,8 +36,9 @@ enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QP
 /* the sampler: per TR_SW reads one record in the ring (two of its 8-byte slots), from the same trace points as the events (our C and stock's wrapped
    functions alike): the motion entries' queue wait (q_put of queue 2 -> its q_get), read -> q_put, the read's phase after the slot boundary, the counts */
 #define TR_SW 64
-struct tr_srec { u16 reads, puts, wait_mean, wait_max, r2p_mean, ph_mean, counts, t_ms; };   /* (times in 1/4 us; t_ms: the window's end, ms, wrapping) */
-struct tr_sacc { u32 t_read, t_slot, fifo[4]; u8 fn, fh, have_r, have_s; u32 reads, puts, gets, w_sum, w_max, r2p_sum, ph_sum, ph_n, counts; };
+struct tr_srec { u16 per_range, puts, wait_mean, wait_max, r2p_mean, ph_mean, counts, t_ms; };   /* (times in 1/4 us; per_range: 0x8000 | the window's longest read
+                                                              interval minus its shortest (the reads all TR_SW apart: a phase lock's correction is a read period off); t_ms: its end) */
+struct tr_sacc { u32 t_read, t_slot, fifo[4]; u8 fn, fh, have_r, have_s; u32 reads, puts, gets, w_sum, w_max, r2p_sum, ph_sum, ph_n, counts, iv_min, iv_max; };
 #define tr_sacc_p ((volatile struct tr_sacc *)(uintptr_t)(TR_BASE + 16 + 8 * TR_N))   /* (behind the ring) */
 #endif
 void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */

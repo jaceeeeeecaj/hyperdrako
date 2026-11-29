@@ -23,16 +23,23 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
     else if (tr_state == TR_SAMP) {                        /* the sampler: sums per window, a record per TR_SW reads (tr_mask not applied: all the points it needs) */
         volatile struct tr_sacc *A = tr_sacc_p;
         if (id == TR_READ) {
+            if (A->have_r) {                               /* (the read interval: its range in the window) */
+                u32 iv = t - A->t_read;
+                if (!A->iv_min || iv < A->iv_min) A->iv_min = iv;
+                if (iv > A->iv_max) A->iv_max = iv;
+            }
             A->t_read = t; A->have_r = 1;
             if (A->have_s && t - A->t_slot < 32u * 4000) { A->ph_sum += t - A->t_slot; A->ph_n++; }
             if (++A->reads >= TR_SW) {
                 volatile struct tr_srec *r = (volatile struct tr_srec *)(uintptr_t)&tr_ring[2 * h];
                 u32 g = A->gets ? A->gets : 1, pu = A->puts ? A->puts : 1, pn = A->ph_n ? A->ph_n : 1;
-                r->reads = (u16)A->reads; r->puts = (u16)A->puts;
+                u32 rg = A->iv_max > A->iv_min ? (A->iv_max - A->iv_min) / 8 : 0;
+                r->per_range = (u16)(0x8000u | (rg > 0x7FFF ? 0x7FFF : rg)); r->puts = (u16)A->puts;
                 r->wait_mean = (u16)(A->w_sum / g / 8); r->wait_max = (u16)(A->w_max / 8 > 0xFFFF ? 0xFFFF : A->w_max / 8);
                 r->r2p_mean = (u16)(A->r2p_sum / pu / 8); r->ph_mean = (u16)(A->ph_sum / pn / 8);
                 r->counts = (u16)(A->counts > 0xFFFF ? 0xFFFF : A->counts); r->t_ms = (u16)(t / 32000);
                 A->reads = 0; A->puts = 0; A->gets = 0; A->w_sum = 0; A->w_max = 0; A->r2p_sum = 0; A->ph_sum = 0; A->ph_n = 0; A->counts = 0;
+                A->iv_min = 0; A->iv_max = 0;
                 tr_head = h + 2;
                 if (h + 4 > TR_N)
                     tr_state = TR_FULL;

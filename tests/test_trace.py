@@ -155,4 +155,5 @@ def test_sampler_records_windows_in_the_chain():
     recs = [struct.unpack_from("<8H", bytes(raw.mem_read(TRB + 16, head * 8)), 16 * k) for k in range(head // 2)]
     assert st == 0x54520004 and len(recs) >= 5 and r["sensed"] == r["delivered"]
     mv = [x for x in recs if x[1] >= 8]
-    assert mv and all(x[0] == 64 for x in recs) and all(0 < x[2] / 4 < 600 and x[3] >= x[2] for x in mv)
+    assert mv and all(x[0] & 0x8000 for x in recs) and all(0 < x[2] / 4 < 600 and x[3] >= x[2] for x in mv)
+    assert all((x[0] & 0x7FFF) / 4 < 60 for x in recs)    # (the read interval's range per window: the simulated read timer is steady)
