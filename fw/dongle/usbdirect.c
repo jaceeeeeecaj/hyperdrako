@@ -207,8 +207,13 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
         if (!radio)
             ud_n_skip++;
 #ifdef MOD_TRACE
-        else
-            dtr_trigger(3);                                /* (the slip trigger: a frame came and the host has not polled the last report) */
+        else {                                             /* (the slip trigger: a frame came and the host has not polled the last report. Recorded first: the
+                                                              endpoint's DIEPCTL bits 17 NAKSTS (the core NAKs the host though it has data) and 31 EPENA, DIEPINT
+                                                              bits 4 INTKNTXFEMP (an IN token found the FIFO empty), 6 INEPNAKEFF, and its TX FIFO's free words) */
+            TR(20, (ctl >> 17 & 1) | (IEP(e, 8) >> 3 & 2) | (IEP(e, 8) >> 4 & 4));
+            TR(21, IEP(e, 0x18) & 0xFF);
+            dtr_trigger(3);
+        }
 #endif
         return;
     }

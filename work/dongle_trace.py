@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll", 19: "TRIGGER"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll", 19: "TRIGGER", 20: "ep state (1 NAKSTS, 2 INTKNTXFEMP, 4 INEPNAKEFF)", 21: "ep tx fifo free words"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 

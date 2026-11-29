@@ -118,3 +118,12 @@ loop's target by > 3 us while locked, 2 a frame interval off the slot grid by > 
 endpoint (the host did not poll it); then half a ring more; the reason and the events 1.5 ms before to 0.5 ms after it are printed.
 Simulator: trace builds with RAM moved do not run in chain2 (start state from stock's RAM with pointers into RAM code that moved; the build
 on the hardware, c659ffa, fails there too while it runs on the dongle): a harness limit; the dongle check and the tests pass.
+
+## Slips caught (2026-11-29, `dongle_trace.py --trigger`, 4 kHz)
+
+Loop on, 3 captures, all reason 2: a frame of the mouse's other kind (header 0x14, then 0x2C: a message, longer than a motion frame, sent
+on to the host on endpoint 0x82) has its CRCOK later after its start: read as -5 us, a false +1 us step each time. Fixed: the loop and
+the clock measure use motion frames only (fixed length).
+Stock's servo, 2 captures, both reason 3: a report armed 30 us into a microframe was still in the endpoint when the next frame came
+~250 us later: two of the host's polls (~10 us after each SOF) did not take it. Whether the host did not poll or the endpoint NAKed is
+recorded now at that trigger (events 20: DIEPCTL NAKSTS, DIEPINT INTKNTXFEMP / INEPNAKEFF; 21: the TX FIFO's free words).

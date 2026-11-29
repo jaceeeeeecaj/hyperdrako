@@ -16,7 +16,7 @@ void ud_put(const u8 *r);
 #endif
 #ifdef MOD_PLL
 int pl_on(void);
-int pl_frame(u32 pend);
+int pl_frame(u32 arg);
 u32 pl_code(void);
 void pl_taken(void);
 void pl_cap(u32 v);
@@ -633,7 +633,7 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h)   /* -> 1: the loop 
         int c = q[4];
         n = (u8)((c + q[2] - q[3]) % c);
     }
-    return (u32)pl_frame(pend || n);                       /* (0: the loop gave up for this link) */
+    return (u32)pl_frame((pend || n) | ((h[0x10B] & 7) == 2 ? 2u : 0u));   /* (0: the loop gave up for this link; bit 1: a motion frame) */
 }
 #endif
 

@@ -166,14 +166,21 @@ static void arm_capture(void)                              /* CRCOK -> channel 1
     }
 }
 
-/* -> 1: the loop handled this frame (stock's servo not called), 0: stock's servo. pend: no step now (a step in flight, or a message for the mouse queued). */
-__attribute__((used)) int pl_frame(u32 pend)
+/* -> 1: the loop handled this frame (stock's servo not called), 0: stock's servo. arg bit 0: no step now (a step in flight, or a message for the
+   mouse queued); bit 1: a motion frame. Only motion frames are measured: they have one length, so their CRCOK is a fixed time after their start
+   (2026-11-29: the mouse's longer message frames read 5 us early, each a false step and a false trigger) */
+__attribute__((used)) int pl_frame(u32 arg)
 {
+    u32 pend = arg & 1;
     if (!ok() || !P->on)
         return 0;
     arm_capture();
     if (!P->valid)
         return 1;
+    if (!(arg & 2)) {
+        P->ck_have = 0;                                    /* (the clock measure: the next interval starts at the next motion frame) */
+        return 1;
+    }
     P->n_frame++;
     R32(T021 + 0x048) = 1;                                 /* CAPTURE[2]: now */
     u32 now = R32(T021 + 0x548), a = R32(T021 + 0x54C);
