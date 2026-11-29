@@ -142,3 +142,16 @@ def test_pll_off_hands_back_cleanly_and_on_restarts():
     assert r[RAMOFF(0x2300841C)] == 0 and r[RAMOFF(0x2300841B)] == 0 and r[PL - 0x23000000 + 5] == 0 and r[PL - 0x23000000 + 7] == 0
     r = cmd(1, [(PL, bytes(r[PL - 0x23000000:PL - 0x23000000 + 0x80]))])
     assert r[PL - 0x23000000 + 5] == 1 and r[PL - 0x23000000 + 9] == 0                                    # (on, acquiring)
+
+
+def test_poll_probe_finds_the_hosts_poll():
+    """The poll probe (usbdirect, `ko1 cfg usbdirect --probe on`) in the whole chain: the simulated host polls at SOF + 7.5 us (+-0.6); the probe's
+    figures (against our SOF capture, a little after the SOF) say so, and every report is still delivered."""
+    import chain2
+    s = _pll_sim(drift=40.0); raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+    raw.mem_write(UD + 0x62, b"\1")
+    s.run(40000); r = s.result()
+    b = bytes(raw.mem_read(UD, 0x74)); n, sm = struct.unpack_from("<II", b, 0x68); mn, mx = struct.unpack_from("<HH", b, 0x70)
+    print("probe", n, sm / n / 16 if n else None, mn / 16, mx / 16)
+    assert n >= 10 and abs(sm / n / 16 - (chain2.T["col"] - 1.5)) < 2 and mn / 16 > 2 and mx / 16 < 12
+    assert r["sensed"] == r["delivered"]

@@ -97,3 +97,13 @@ MHz against the PC. The loop is not better than stock's servo at the host in the
 Fixed: on -> acquisition again; off / give-up -> our pending step cleared from stock's byte (both atomic); the host's clock measured from
 the controller's microframe count (DSTS.SOFFN) between not-late SOF captures ~1 s apart (emulated: +150 / -80 ppm read within 3 ppm with
 late-only jitter and 1 % SOFs missed).
+
+## The clocks are fine; the poll position was assumed (2026-11-29)
+
+Measured (`ko1 cfg pll`): host SOF vs the dongle +18.1 ppm (96 000 microframes), +17.9 (8000); the mouse's slot vs the dongle -0.3 / 0.0 ppm
+(85 207 slots): the mouse against the host -18 ppm. No clock is 2000 ppm off. rec_c2 (stock's servo running, arm on arrival off): +1745 ppm,
+2665 slips (7.9 %) again, against rec_b's 17 with arrival on: the timed arm at SOF + 118 races the host's poll, so the poll is not "just
+after the SOF" as assumed (the target 96 and the arm offset were set from that assumption). motion_rec's "report clock" there is the fit of
+reports landing a microframe late or early, not a clock.
+The poll probe (usbdirect, `ko1 cfg usbdirect --probe on`, trace event 18): after an arm, once per 16, the endpoint watched until the host
+takes the report (at most 120 us, CC5); its time after our SOF capture. Simulator: the host's poll at SOF + 7.5 read 4.6..8.8, mean 6.1.

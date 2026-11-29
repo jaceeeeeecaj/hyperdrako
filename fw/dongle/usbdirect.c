@@ -45,6 +45,10 @@ struct ud {
     u8 q[4][8];
     u32 n_lost, n_zref, n_free;                            /* (appended: the offsets above are the simulator's, out/chain2.py) */
     u8 nosof, noarr;                                       /* noarr: 1 = the arm only on the timer (no arm on arrival) */
+    u8 probe, probe_k;                                     /* the poll probe (diagnostic, `ko1 cfg usbdirect --probe on`): on; arms since the last probe */
+    u16 pr_pad;
+    u32 pr_n, pr_sum;                                      /* polls seen, and their phases summed (ticks after our SOF capture) */
+    u16 pr_min, pr_max;                                    /* (ticks; saturating) */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -253,6 +257,28 @@ __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its softw
             U->n_free++;
     }
     arm(e, 0);
+    if (U->probe && (IEP(e, 0) & EPENA) && ++U->probe_k >= 16) {
+        /* the poll probe: after the arm, a report in the endpoint (just armed, or waiting since its arrival) -> watch it until the host takes it (EPENA
+           clears), at most 120 us, once per 16 arms: the next poll wherever it is in the microframe; the time against our SOF capture is where the host polls in the microframe (2026-11-29: assumed "just after the SOF", never measured;
+           the timed arm at SOF + 118 slipped 8 % of the reports). CC5 is the probe's own (the radio interrupt captures into CC2 and can come between) */
+        U->probe_k = 0;
+        R32(T021 + 0x054) = 1;
+        u32 t0 = R32(T021 + 0x554), t;
+        do {
+            R32(T021 + 0x054) = 1;
+            t = R32(T021 + 0x554);
+        } while ((IEP(e, 0) & EPENA) && t - t0 < 16u * 120);
+        if (!(IEP(e, 0) & EPENA)) {
+            u32 ph = t - R32(T021 + 0x544);                /* (after the latest SOF capture: one may have come during the watch) */
+            if (ph < 16u * 250) {
+                U->pr_n++;
+                U->pr_sum += ph;
+                if (!U->pr_min || ph < U->pr_min) U->pr_min = (u16)ph;
+                if (ph > U->pr_max) U->pr_max = (u16)ph;
+                TR(18, ph / 16 > 255 ? 255 : ph / 16);
+            }
+        }
+    }
 }
 
 extern void orig_0e0b8034(const void *dev);
@@ -309,9 +335,14 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
         U->off = p[7];
     if (p[6] == 2)
         U->noarr = !p[7];                                  /* op 2: arm on arrival [7] 1 on / 0 off */
+    if (p[6] == 4) {                                       /* op 4: the poll probe [7] 1 on (its figures cleared) / 0 off */
+        U->probe = p[7] ? 1 : 0;
+        U->pr_n = 0; U->pr_sum = 0; U->pr_min = 0; U->pr_max = 0;
+    }
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = (u8)(ud_busy | (U->noarr ? 0 : 2));
-    u32 v[8] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free };
-    for (u32 k = 0; k < 8; k++)
+    u32 v[11] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free, U->pr_n, U->pr_sum,
+                  (u32)U->pr_min | (u32)U->pr_max << 16 };
+    for (u32 k = 0; k < 11; k++)
         for (u32 j = 0; j < 4; j++)
             p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
 
