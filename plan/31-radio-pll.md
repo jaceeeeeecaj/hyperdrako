@@ -65,3 +65,11 @@ Tried and dropped: a frequency term in the mouse (it wound up on the acquisition
 (judged broken on a simulator artefact: run() called in pieces stalls the simulator's sensor model; the test now runs continuously).
 Simulator, one run: 40 ppm, after lock -1.0..+0.4 us, no steps in 250 frames; 500 ppm (the simulator's link fails above ~500, stock's too)
 +0.8..+1.9 us, one step per 16 frames; every report delivered.
+
+## Second hardware run (2026-11-29, 4 kHz, c82e029): locked and quiet
+
+`ko1 cfg pll` between two reads: error -2.06..-0.94 us, 4 steps; never gave up; no frame rejected; SOF captures not used 1.7 %.
+Trace (3 captures, ~53 ms): phase error -1.75..-0.5 us (p99 -0.5), 1 step; frame -> armed 2.25 us median, p99 3.2; frame received at
+SOF + 110 median (the trace's SOF reference is the interrupt, which jitters; the loop's grid is filtered), armed at SOF + 113, before the
+poll; repeats 0 / 0 / 2. The mouse's slot clock offset was much smaller than in the first run (it wanders: FLL).
+Open: 8 kHz; whether the host-side stalls are gone.
