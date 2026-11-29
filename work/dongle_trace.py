@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll", 19: "TRIGGER"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 
@@ -25,7 +25,7 @@ def cmd(link, op, a=0, b=0):
 
 
 def status(link, op=0):
-    n = cmd(link, op); return dict(state=n[8], head=n[9] | n[10] << 8, now=struct.unpack_from("<I", n, 11)[0], host=time.monotonic())
+    n = cmd(link, op); return dict(state=n[8], head=n[9] | n[10] << 8 | n[17] << 16 | n[18] << 24, now=struct.unpack_from("<I", n, 11)[0], host=time.monotonic())
 
 
 def read_ring(link, head):
@@ -131,6 +131,9 @@ def analyse(ev, mhz):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dongle_trace.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--captures", type=int, default=3); ap.add_argument("--json"); ap.add_argument("--from-json"); ap.add_argument("--mhz", type=float)
+    ap.add_argument("--trigger", action="store_true", help="each capture: the ring wraps until a slip (a frame off the loop's target by > 3 us, an interval "
+                    "off the slot grid, or a report the host did not poll), then holds ~10 ms before and after it (--wait s per capture, default 60)")
+    ap.add_argument("--wait", type=float, default=60.0)
     a = ap.parse_args(argv)
     if a.from_json:
         d = json.load(open(a.from_json)); caps, mhz = [[tuple(e) for e in c] for c in d["captures"]], a.mhz or d["mhz"]
@@ -143,12 +146,21 @@ def main(argv=None):
         print(f"timer {mhz:.3f} MHz")
         caps = []
         for c in range(a.captures):
-            status(link, 1); t_end = time.monotonic() + 3
+            status(link, 4 if a.trigger else 1); t_end = time.monotonic() + (a.wait if a.trigger else 3)
             while True:
                 s = status(link)
                 if s["state"] == 2 or time.monotonic() > t_end: break
-                time.sleep(0.02)
-            ev = read_ring(link, s["head"] if s["state"] else 1024); caps.append(ev)
+                time.sleep(0.05 if a.trigger else 0.02)
+            if a.trigger:
+                if s["state"] != 2:
+                    status(link, 3); print(f"capture {c + 1}: no slip in {a.wait:.0f} s"); continue
+                ring = read_ring(link, 1024); h = s["head"]
+                ev = ring[h % 1024:] + ring[:h % 1024] if h > 1024 else ring[:h]    # (the wrapped ring in time order: the last 1024 events)
+                tg = [e for e in ev if e[1] == 19]
+                print(f"capture {c + 1}: triggered ({NAMES.get(19)} reason {tg[0][2] if tg else '?'}: 1 frame off target, 2 interval off grid, 3 report not polled)")
+            else:
+                ev = read_ring(link, s["head"] if s["state"] else 1024)
+            caps.append(ev)
             print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty")
     allst, outs = {}, []
     for ev in caps:
@@ -157,6 +169,13 @@ def main(argv=None):
     for k, v in allst.items(): print(f"  {k:48s} {q(v)}")
     for o in outs:
         print("  " + "; ".join(f"{k}: {v}" for k, v in o.items() if k != "counts")); print("    events:", o["counts"])
+    for c, ev in enumerate(caps):                          # (a triggered capture: what happened around the trigger, 1.5 ms before to 0.5 ms after)
+        tg = [k for k, e in enumerate(ev) if e[1] == 19]
+        if not tg: continue
+        t0 = ev[tg[0]][0]
+        win = [e for e in ev if -1500 <= (((e[0] - t0) & 0xFFFFFFFF) - (1 << 32 if (e[0] - t0) & 0x80000000 else 0)) / mhz <= 500]
+        print(f"  capture {c + 1} around the trigger (us from it):")
+        print("    " + " ".join(f"{NAMES.get(i, i)}({x:02x})@{(((t - t0) & 0xFFFFFFFF) - (1 << 32 if (t - t0) & 0x80000000 else 0)) / mhz:.1f}" for t, i, x in win))
     if a.json: json.dump({"mhz": mhz, "captures": caps}, open(a.json, "w")); print("wrote", a.json)
     return 0
 

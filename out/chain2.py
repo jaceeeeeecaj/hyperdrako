@@ -182,7 +182,10 @@ class Cpu(chain.Dev):
         if getattr(image, "ramdelta", 0):                   # the image's RAM is elsewhere: what still goes to the old place is a missed address
             from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
             lo, hi = image.s.rhi, 0x23024000 if dev == "mouse" else 0x23020000; D = image.ramdelta     # (stock's RAM behind its RAM code: the harness's addresses, moved)
-            self.uc.mem_map(0x23000000 + (D & ~0xFFF), 0x41000); raw = self.uc
+            for pg in range(0x23000000 + (D & ~0xFFF), 0x23000000 + (D & ~0xFFF) + 0x41000, 0x1000):   # (page by page: a small move overlaps what is mapped)
+                try: self.uc.mem_map(pg, 0x1000)
+                except Exception: pass  # noqa: BLE001  (mapped already)
+            raw = self.uc
             lo_cpu = max(lo, getattr(image, "ramcode_end", lo))                                            # (the CPU's: the RAM code can reach past stock's block)
             raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _: self.timed and self.stray.append((hex(self.reg("pc")), hex(a))), begin=lo_cpu, end=hi - 1)
             self.uc = MovedRam(raw, lo, hi, D); self.R = lambda v: v + D if lo <= v < hi else v
@@ -461,6 +464,10 @@ class Sim2:
             T21 = 0x53029000
             d.timers[T21] = Timer(d, T21, 8, 1 / 16); d.timers[T21].on = False
             d.sub += [(T21 + o, T21 + 0x80 + o) for o in range(0x40, 0x60, 4)]   # (TIMER021's captures by DPPI: plan/31's CRCOK capture)
+            T22 = 0x5302A000                                # (TIMER022, 32 MHz: the dongle trace's clock, fw/motion/trace.h)
+            try: (d.uc._uc if isinstance(d.uc, MovedRam) else d.uc).mem_map(T22, 0x1000)
+            except Exception: pass  # noqa: BLE001  (mapped already)
+            d.timers[T22] = Timer(d, T22, 8, 1 / 32)
             arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
             d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]),
                         ("udusb", 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB at Zephyr's priority 1: above IRQ 41's 2, as on the hardware)

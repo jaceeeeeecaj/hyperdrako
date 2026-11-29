@@ -15,6 +15,12 @@
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_PLL
+#ifdef MOD_TRACE
+void dtr_trigger(u32 why);
+#define TRIG(w) dtr_trigger(w)
+#else
+#define TRIG(w) ((void)0)
+#endif
 #define T021 0x53029000u
 #define RADIO 0x5302C000u
 #define DPPIC 0x53022000u
@@ -183,6 +189,8 @@ __attribute__((used)) int pl_frame(u32 pend)
             if (r > -64 && r < 64) {                       /* (within 4 us of k slots: a plain interval) */
                 P->ck_sum += r;
                 P->ck_n += k;
+            } else if (P->locked) {
+                TRIG(2);                                   /* (the slip trigger: an interval off the slot grid) */
             }
         }
         P->ck_last = a;
@@ -198,6 +206,8 @@ __attribute__((used)) int pl_frame(u32 pend)
     if (e > (s32)per / 2) e -= (s32)per;
     if (e < -(s32)per / 2) e += (s32)per;
     P->e_last = e;
+    if (P->locked && (e > 16 * 3 || e < -16 * 3))
+        TRIG(1);                                           /* (the slip trigger: a frame off the target by more than 3 us) */
     if (e < P->e_min) P->e_min = e;
     if (e > P->e_max) P->e_max = e;
     {

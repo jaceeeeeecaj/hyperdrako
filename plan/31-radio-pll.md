@@ -107,3 +107,14 @@ after the SOF" as assumed (the target 96 and the arm offset were set from that a
 reports landing a microframe late or early, not a clock.
 The poll probe (usbdirect, `ko1 cfg usbdirect --probe on`, trace event 18): after an arm, once per 16, the endpoint watched until the host
 takes the report (at most 120 us, CC5); its time after our SOF capture. Simulator: the host's poll at SOF + 7.5 read 4.6..8.8, mean 6.1.
+
+## The poll, measured (2026-11-29)
+
+`ko1 cfg usbdirect --probe on`, 4 kHz, 364 polls: the host takes the report 7.44..25.94 us after our SOF capture, mean 10.22. So the host does
+poll just after the SOF: the conclusion of the entry above (that it does not) was wrong; the arm at SOF + 118 is ~14 us before the next
+poll, and rec_c2's slips are not explained by the poll position. Not measured yet: what happens at a slip.
+The slip trigger (dongle trace, ON_WRAP now compiled for the dongle): `dongle_trace.py --trigger`: the ring wraps until 1 a frame off the
+loop's target by > 3 us while locked, 2 a frame interval off the slot grid by > 4 us, or 3 a frame finding the last report still in the
+endpoint (the host did not poll it); then half a ring more; the reason and the events 1.5 ms before to 0.5 ms after it are printed.
+Simulator: trace builds with RAM moved do not run in chain2 (start state from stock's RAM with pointers into RAM code that moved; the build
+on the hardware, c659ffa, fails there too while it runs on the dongle): a harness limit; the dongle check and the tests pass.

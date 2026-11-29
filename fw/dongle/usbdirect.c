@@ -16,6 +16,9 @@
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_USBDIRECT
+#ifdef MOD_TRACE
+void dtr_trigger(u32 why);
+#endif
 #ifdef MOD_PLL
 void pl_sof(u32 c);
 void pl_boot(void);
@@ -203,6 +206,10 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
     if (ctl & EPENA) {                                     /* (the last one not collected yet: it goes when the host takes it) */
         if (!radio)
             ud_n_skip++;
+#ifdef MOD_TRACE
+        else
+            dtr_trigger(3);                                /* (the slip trigger: a frame came and the host has not polled the last report) */
+#endif
         return;
     }
     if (ud_busy) {                                         /* the last one gone: the endpoint disabled itself with no packet left. The completion read from the endpoint
