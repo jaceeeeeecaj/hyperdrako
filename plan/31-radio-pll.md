@@ -127,3 +127,10 @@ the clock measure use motion frames only (fixed length).
 Stock's servo, 2 captures, both reason 3: a report armed 30 us into a microframe was still in the endpoint when the next frame came
 ~250 us later: two of the host's polls (~10 us after each SOF) did not take it. Whether the host did not poll or the endpoint NAKed is
 recorded now at that trigger (events 20: DIEPCTL NAKSTS, DIEPINT INTKNTXFEMP / INEPNAKEFF; 21: the TX FIFO's free words).
+
+## At a slip the dongle is ready (2026-11-29, 8 captures)
+
+Every slip caught (loop on and off; buttons 0x1C in six = the user's hand, 0x00 in the last two): the report in the endpoint, its FIFO full,
+NAKSTS 0 (not refusing), and the host's polls after the next two SOFs did not take it. Next, the PC's side: Linux's HID driver keeps one URB
+on the endpoint and resubmits it after each report; the host controller polls only while one is queued. work/usbmon_gaps.py measures the
+completion -> resubmission delay and the report intervals from usbmon.
