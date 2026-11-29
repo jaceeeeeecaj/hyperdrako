@@ -75,13 +75,13 @@ def _pll_sim(seed=2, drift=40.0, run=60000):
 
 
 def _pl_read(raw):
-    b = bytes(raw.mem_read(PL, 0x54))
+    b = bytes(raw.mem_read(PL, 0x6C))
     n_sof, n_rej, n_frame, n_step, n_off, n_far = struct.unpack_from("<6I", b, 0x18)
     e_last, e_min, e_max = struct.unpack_from("<3i", b, 0x30)
     ck_sum, ck_n = struct.unpack_from("<iI", b, 0x4C)
-    p = struct.unpack_from("<I", b, 0x10)[0]
+    hs_sum, hs_n = struct.unpack_from("<iI", b, 0x64)
     return dict(on=b[5], frames=n_frame, steps=n_step, off=n_off, e=(e_last / 16, e_min / 16, e_max / 16),
-                mouse_ppm=ck_sum / (ck_n * 2000) * 1e6 if ck_n else None, host_ppm=(p / 256 - 2000) / 2000 * 1e6)
+                mouse_ppm=ck_sum / (ck_n * 2000) * 1e6 if ck_n else None, host_ppm=hs_sum / (hs_n * 2000) * 1e6 if hs_n else None)
 
 
 def test_pll_locks_the_frames_to_the_sof():
@@ -99,4 +99,46 @@ def test_pll_locks_the_frames_to_the_sof():
         assert b["on"] == 1 and b["off"] == 0 and frames > 100
         assert -3 <= b["e"][1] <= b["e"][2] <= 3
         assert r["sensed"] == r["delivered"]
-        assert abs(b["mouse_ppm"] - drift) < 30 and abs(b["host_ppm"]) < 30     # (the clock measure: the mouse's slot clock as the simulator runs it, the host exact)
+        assert abs(b["mouse_ppm"] - drift) < 5             # (the mouse's slot clock as the simulator runs it; the host's needs > 8000 microframes: its own test below)
+
+
+def test_host_clock_from_the_microframe_count():
+    """plan/31 (fw/dongle/pll.c pl_sof, the real code emulated): SOF captures of a host clock off by +150 / -80 ppm, each capture late by an interrupt's
+    latency at random (0..12.5 us, never early), 1 % of SOFs not seen, the controller's microframe number (DSTS.SOFFN) counting all: the host
+    clock measured within 3 ppm (the adaptive period alone read 0..500 ppm off, 2026-11-29)."""
+    import random, relink_boot, stockdiff as sd, dongle
+    N = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True); y = relink_boot.sym(N)
+    m = sd.Machine("dongle", b""); m.uc.mem_write(N.base, bytes(N.buf)); m.uc.mem_write(0x230007A0, N.get(0x230007A0, 0x2000)); sd.map_nvic(m.uc)
+    try: m.uc.mem_map(0x2F700000, 0x1000)
+    except Exception: pass  # noqa: BLE001
+    for ppm in (150.0, -80.0):
+        st = bytearray(0x80); st[0:4] = struct.pack("<I", 0x504C4C31); ram = bytes(st); rng = random.Random(int(ppm))
+        for k in range(30000):
+            if rng.random() < .01: continue
+            c = int(5000 + k * 2000 * (1 + ppm * 1e-6) + rng.choice([0, 0, 0, 1, 3, 8, 16, 40, 100, 200])) & 0xFFFFFFFF
+            X = m.run(y["pl_sof"] & ~1, 0, [c], [(PL, ram), (0x2F700808, struct.pack("<I", (k & 0x3FFF) << 8))])
+            assert not X["fault"], X["fault"]
+            ram = bytes(X["ram"][PL - 0x23000000:PL - 0x23000000 + 0x80])
+        hs_sum, hs_n = struct.unpack_from("<iI", ram, 0x64)
+        got = hs_sum / (hs_n * 2000) * 1e6
+        print("host clock", ppm, "->", round(got, 2), "over", hs_n, "microframes")
+        assert hs_n > 20000 and abs(got - ppm) < 3
+
+
+def test_pll_off_hands_back_cleanly_and_on_restarts():
+    """plan/31 (pl_cmd, emulated): off with a fine step pending -> stock's correction byte and flag cleared (else stock would send it as its own
+    0xAA stretch); on again -> acquisition (not locked), so a phase moved meanwhile is not rejected frame by frame (2026-11-29: gave up at once)."""
+    import relink_boot, stockdiff as sd, dongle
+    N = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True); y = relink_boot.sym(N)
+    m = sd.Machine("dongle", b""); m.uc.mem_write(N.base, bytes(N.buf)); m.uc.mem_write(0x230007A0, N.get(0x230007A0, 0x2000)); sd.map_nvic(m.uc)
+    RAMOFF = lambda a: a - 0x23000000 + N.ramdelta if 0x230026E0 <= a < 0x23020000 else a - 0x23000000   # (the build's RAM moved: stock's bytes where it has them)
+    st = bytearray(0x80); st[0:4] = struct.pack("<I", 0x504C4C31); st[4] = 1; st[5] = 1; st[7] = 0xAB; st[9] = 1     # (capable, on, our step pending, locked)
+    def cmd(on, ram):
+        q = bytes(5) + bytes([0x7D, 2, on]) + bytes(56)
+        X = m.run(y["pl_cmd"] & ~1, 0, [], ram + [(0x23006D08 + (RAMOFF(0x23006D08) - (0x6D08)), q)])
+        assert not X["fault"], X["fault"]
+        return X["ram"]
+    r = cmd(0, [(PL, bytes(st)), (0x2300841C + RAMOFF(0x2300841C) - 0x841C, b"\1"), (0x2300841B + RAMOFF(0x2300841B) - 0x841B, b"\xFC")])
+    assert r[RAMOFF(0x2300841C)] == 0 and r[RAMOFF(0x2300841B)] == 0 and r[PL - 0x23000000 + 5] == 0 and r[PL - 0x23000000 + 7] == 0
+    r = cmd(1, [(PL, bytes(r[PL - 0x23000000:PL - 0x23000000 + 0x80]))])
+    assert r[PL - 0x23000000 + 5] == 1 and r[PL - 0x23000000 + 9] == 0                                    # (on, acquiring)

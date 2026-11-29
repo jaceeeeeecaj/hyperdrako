@@ -48,6 +48,10 @@ struct pl {
     s32 ck_sum;                                            /* sum of (interval - k slots of 2000 ticks) over intervals without a step: the mouse's slot clock against ours */
     u32 ck_n;                                              /* sum of k (slots) */
     u32 gf;                                                /* the SOF grid point's fraction (Q8: 0..255; without it a period anywhere within 1 tick fitted, 0..500 ppm, 2026-11-29) */
+    u32 hs_c, hs_fn;                                       /* the host clock measure: a SOF's capture and its microframe number (the controller's DSTS.SOFFN), the base */
+    u8 hs_have, hs_pad[3];
+    s32 hs_sum;                                            /* sum of (ticks between two bases - 2000 per microframe) */
+    u32 hs_n;                                              /* sum of microframes */
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
 
@@ -62,15 +66,33 @@ static int ok(void) { return P->magic == PL_MAGIC; }
 
 __attribute__((used)) int pl_on(void) { return ok() && P->on; }
 
+static void hand_back(void)                                /* the loop off: a step of ours still pending in stock's correction byte would go out as stock's 0xAA, a big
+                                                              stretch (2026-11-29: after `pll --on` gave up, no servo held the link: reports slipped 8 %) */
+{
+    if (P->code == 0xAB) {
+        R8(0x2300841C) = 0;
+        R8(0x2300841A) = 0;
+        R8(0x2300841B) = 0;
+    }
+    P->code = 0;
+}
+
+static void restart(void)                                  /* the loop on again: acquisition from the frames' phase as it is now */
+{
+    P->locked = 0;
+    P->lost = 0;
+    P->ef = 0;
+    P->since = 255;
+}
+
 __attribute__((used)) void pl_cap(u32 v)                     /* the connect message's spare byte (rx_search) */
 {
     if (!ok())
         pl_boot();
+    hand_back();
     P->cap = v == PL_CAP;
     P->on = P->cap;
-    P->locked = 0;
-    P->lost = 0;
-    P->ef = 0;
+    restart();
 }
 
 __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture (ticks), from usbdirect's SOF read */
@@ -91,6 +113,7 @@ __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture 
         P->g = c;
         P->gf = 0;
         P->valid = 1;
+        P->hs_have = 0;
         return;
     }
     u32 t = P->gf + n * P->p;                              /* the prediction, Q8 from the grid point (n <= 64: fits) */
@@ -101,6 +124,23 @@ __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture 
         P->gf = pf;
         P->n_rej++;
         return;
+    }
+    if (r <= 16 * 256) {                                   /* the host clock measure: SOFs whose capture was not late (within 1 us of the grid) as bases, about 1 s apart;
+                                                              the microframes between them counted by the controller, so a SOF not seen costs nothing */
+        u32 fn = (R32(0x2F700808u) >> 8) & 0x3FFF;
+        if (!P->hs_have) {
+            P->hs_c = c; P->hs_fn = fn; P->hs_have = 1;
+        } else {
+            u32 m = (fn - P->hs_fn) & 0x3FFF;
+            if (m >= 8000) {
+                s32 x = (s32)(c - P->hs_c - 2000u * m);
+                if (x > -16 * 200 && x < 16 * 200) {      /* (within 200 us: else a reset or a wrap missed) */
+                    P->hs_sum += x;
+                    P->hs_n += m;
+                }
+                P->hs_c = c; P->hs_fn = fn;
+            }
+        }
     }
     s32 u = r < 0 ? r / 2 : r / 16;                        /* (pulled in fast when early, slowly when late: an interrupt can only be late) */
     s32 q = (s32)pf + u;                                   /* the new grid point = the prediction + u, kept as ticks + fraction */
@@ -168,6 +208,7 @@ __attribute__((used)) int pl_frame(u32 pend)
     if (P->locked && (e - P->ef > PL_OUT || P->ef - e > PL_OUT)) {   /* (one frame far from the rest: not used; the loop gives up only if it persists) */
         P->n_out++;
         if (++P->lost >= PL_LOST_N) {
+            hand_back();
             P->on = 0;
             P->n_off++;
             return 0;
@@ -228,19 +269,29 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
         pl_boot();
     if (q[6] == 1)
         P->tgt = q[7];
-    if (q[6] == 2)
-        P->on = q[7] && P->cap;
+    if (q[6] == 2) {                                       /* (a thread: the radio interrupt uses the same state, so with interrupts off) */
+        u32 on = q[7] && P->cap, pm;
+        __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+        if (on && !P->on)
+            restart();
+        if (!on && P->on)
+            hand_back();
+        P->on = on;
+        __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    }
     q[6] = 0x50;
     q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = (u8)(P->locked | P->valid << 1);
-    s32 v[12] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
-                  (s32)P->p, P->ck_sum, (s32)P->ck_n };
-    for (u32 k = 0; k < 12; k++)
+    s32 v[13] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
+                  P->hs_sum, P->ck_sum, (s32)P->ck_n, (s32)P->hs_n };   /* (11 + 52 = 63: the reply's 64 bytes) */
+    for (u32 k = 0; k < 13; k++)
         for (u32 j = 0; j < 4; j++)
             q[11 + 4 * k + j] = (u8)((u32)v[k] >> 8 * j);
     P->e_min = 0x7FFFFFFF;
     P->e_max = -0x7FFFFFFF;
-    P->ck_sum = 0;                                         /* (the clock measure: since the last status read) */
+    P->ck_sum = 0;                                         /* (the clock measures: since the last status read) */
     P->ck_n = 0;
+    P->hs_sum = 0;
+    P->hs_n = 0;
     return 1;
 }
 #endif

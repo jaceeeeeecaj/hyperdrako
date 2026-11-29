@@ -609,7 +609,9 @@ class Sim2:
     def sof(self):
         d = self.d; self.nsof += 1; self.soft.append(self.now)
         d.edge.add("sof")
-        if self.ud: d.w32(0x2F700014, d.r32(0x2F700014) | 8); d.edge.add("udusb")   # (the SOF: GINTSTS bit 3, the USB interrupt; our wrapper reads it first)
+        if self.ud:                                        # (the SOF: GINTSTS bit 3, the USB interrupt; our wrapper reads it first; DSTS.SOFFN the microframe number)
+            d.w32(0x2F700808, (d.r32(0x2F700808) & ~(0x3FFF << 8)) | ((((d.r32(0x2F700808) >> 8) + 1) & 0x3FFF) << 8))
+            d.w32(0x2F700014, d.r32(0x2F700014) | 8); d.edge.add("udusb")
         d.irqs()
         miss = self.miss and self.hrng.random() < self.miss
         if not miss: self.at(self.now + max(1.0, T["col"] + self.hrng.gauss(0, self.jitter)), self.collect)

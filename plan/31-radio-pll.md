@@ -84,3 +84,16 @@ SOF period, both against the dongle's TIMER021, and their difference.
 Found with it: the SOF grid dropped the period's fraction one SOF ahead, so any period within 1 tick fitted (0..500 ppm; the hardware's
 "125.06 us" was this, not the host). The grid point keeps its fraction now: the simulator's exact host reads -16..-20 ppm, the mouse's
 40 / 500 ppm read 40.1 / 500.0.
+
+## Host recordings (2026-11-29, work/motion_rec.py, 4 kHz, 10 s circles each)
+
+a (loop on): report clock +42 ppm vs the PC, offset from the grid -318..+185 us, 28 microframe slips (0.1 %) in zones ~1.0 s apart.
+b (loop off, stock's servo): 0 ppm, -3..+126 us, 17 slips, zones ~1.5 s apart. c (arm on arrival off): +2063 ppm, 2827 slips (8.1 %).
+c is not "arrival off": `pll --on` before it gave up at once (still "locked" from before, the phase moved 44 us by stock's servo meanwhile:
+64 frames far off), and the hand-back left our pending step in stock's correction byte (it would go out as stock's 0xAA). So c ran with
+no servo holding the link: the radio timing then runs 2063 ppm off the PC's clock (V, host side). Which clock is off is not settled:
+the dongle-side host figure was the period filter's (biased by late captures, 166..1326 ppm), and the trace's TIMER021 reads 32.000..32.008
+MHz against the PC. The loop is not better than stock's servo at the host in these numbers.
+Fixed: on -> acquisition again; off / give-up -> our pending step cleared from stock's byte (both atomic); the host's clock measured from
+the controller's microframe count (DSTS.SOFFN) between not-late SOF captures ~1 s apart (emulated: +150 / -80 ppm read within 3 ppm with
+late-only jitter and 1 % SOFs missed).
