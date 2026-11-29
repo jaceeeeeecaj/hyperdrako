@@ -871,7 +871,7 @@ class Mouse:
         mouse = w(10) / (w(11) * 2000) * 1e6 if w(11) > 0 else None   # (frame intervals without a step in them: the mouse's slot clock against the dongle's)
         return {"mouse capable": bool(n[7]), "on": bool(n[8]), "target_us": n[9], "locked": bool(n[10] & 1), "grid valid": bool(n[10] & 2),
                 "error_us": {"last": us(w(6)), "min": us(w(7)) if w(7) != 0x7FFFFFFF else None, "max": us(w(8)) if w(8) != -0x7FFFFFFF else None},
-                "steps": w(3), "frames": w(2), "frames not used (far off)": w(5), "gave up": w(4), "sofs": w(0), "sofs not used": w(1),
+                "steps": w(3), "frames": w(2), "frames not used (far off)": w(5), "re-locks (after a pause or a jump)": w(4), "sofs": w(0), "sofs not used": w(1),
                 "clocks_ppm (since the last read)": {"host SOF vs dongle": round(host, 1) if host is not None else None, "microframes measured": w(12),
                                                      "mouse slot vs dongle": round(mouse, 1) if mouse is not None else None, "slots measured": w(11),
                                                      "mouse vs host": round(mouse - host, 1) if mouse is not None and host is not None else None}}

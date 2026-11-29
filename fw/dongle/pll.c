@@ -11,7 +11,7 @@
      within 3 us. Locked: e filtered (a quarter a frame; a frame more than 16 us from the filter not used), a step of half the filtered error
      (at most 4 us) when it leaves +-1.5 us, the step then taken off the filter (the frames after it include it). A step is 0xAB + a signed
      byte in the ACK; the mouse applies it at its next slot boundary with the slot's own layout. One step in flight at a time (the payload
-     toggle). Off for the link (stock's servo back) after PL_LOST_N frames in a row not usable once locked. */
+     toggle). A new lock-in after a pause of PL_PAUSE without motion frames, or after PL_LOST_N frames in a row far from the filter (a jump). */
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_PLL
@@ -38,7 +38,10 @@ void dtr_trigger(u32 why);
 #endif
 #define PL_GAP 4                                           /* frames between steps at least: the ACK payload stays free for messages (4 frames, up to 4 us: ~4000 ppm of slot clock offset followed) */
 #define PL_OUT (16 * 16)                                   /* ticks: a frame this far from the filtered error, once locked, is not used (counted) */
-#define PL_LOST_N 64
+#define PL_LOST_N 16                                       /* frames in a row far from the filter: a jump, not a stray frame -> a new lock-in */
+#define PL_PAUSE (16u * 20000)                             /* ticks (20 ms) without a motion frame: no measurement, no step in it; the mouse's slot drifts against the host's
+                                                              SOF (~18 ppm measured: 180 us in 10 s), so the next frames are anywhere: a new lock-in (2026-11-29: after a pause
+                                                              64 frames read far off, and the loop gave up for the link) */
 
 struct pl {
     u32 magic;
@@ -58,6 +61,9 @@ struct pl {
     u8 hs_have, hs_pad[3];
     s32 hs_sum;                                            /* sum of (ticks between two bases - 2000 per microframe) */
     u32 hs_n;                                              /* sum of microframes */
+    u32 t_mot;                                             /* the last motion frame's CRCOK (ticks) */
+    u8 have_mot, rpad[3];
+    u32 n_reacq;                                           /* lock-ins started again: after a pause (no motion frame for PL_PAUSE) or a jump that persists */
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
 
@@ -188,6 +194,12 @@ __attribute__((used)) int pl_frame(u32 arg)
         P->n_far++;
         return 1;
     }
+    if (P->have_mot && a - P->t_mot > PL_PAUSE && P->locked) {
+        restart();                                         /* (after a pause: lock in again from where the frames are now) */
+        P->n_reacq++;
+    }
+    P->t_mot = a;
+    P->have_mot = 1;
     {                                                      /* the clock measure: consecutive frames' CRCOKs, k nominal 125 us slots apart; intervals with a step in them
                                                               left out. (interval - k * 2000) / (k * 2000) = the mouse's slot clock against this timer's */
         u32 dt = a - P->ck_last, k = (dt + 1000) / 2000;
@@ -222,13 +234,11 @@ __attribute__((used)) int pl_frame(u32 arg)
         TR(16, (u32)(q > 127 ? 127 : q < -127 ? -127 : q) & 0xFF);
         (void)q;
     }
-    if (P->locked && (e - P->ef > PL_OUT || P->ef - e > PL_OUT)) {   /* (one frame far from the rest: not used; the loop gives up only if it persists) */
+    if (P->locked && (e - P->ef > PL_OUT || P->ef - e > PL_OUT)) {   /* (one frame far from the rest: not used; if it persists, the frames have jumped: a new lock-in) */
         P->n_out++;
         if (++P->lost >= PL_LOST_N) {
-            hand_back();
-            P->on = 0;
-            P->n_off++;
-            return 0;
+            restart();
+            P->n_reacq++;
         }
         return 1;
     }
@@ -298,7 +308,7 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
     }
     q[6] = 0x50;
     q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = (u8)(P->locked | P->valid << 1);
-    s32 v[13] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_off, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
+    s32 v[13] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_reacq, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
                   P->hs_sum, P->ck_sum, (s32)P->ck_n, (s32)P->hs_n };   /* (11 + 52 = 63: the reply's 64 bytes) */
     for (u32 k = 0; k < 13; k++)
         for (u32 j = 0; j < 4; j++)

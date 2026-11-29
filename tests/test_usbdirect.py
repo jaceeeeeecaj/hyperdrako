@@ -167,3 +167,35 @@ def test_host_poll_count_per_microframe():
         frac = (mw & 0xFFFFFF) / valid if valid else None
         print("polls", miss, valid, mw & 0xFFFFFF, frac)
         assert valid > 60 and (mw & 0xFFFFFF == 0 if miss == 0 else 0.01 < frac < 0.15)   # (no host misses: none counted; 5 %: ~66 samples, a loose band)
+
+
+def test_pll_locks_in_again_after_a_pause():
+    """plan/31 (pl_frame, emulated): locked on target, then 1 s without motion frames and the frames 40 us off (the mouse's slot drifted while idle):
+    a new lock-in (not locked, counted) and a correction sent at once, not 64 rejected frames and the loop given up (hardware 2026-11-29)."""
+    import relink_boot, stockdiff as sd, dongle
+    N = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True); y = relink_boot.sym(N)
+    m = sd.Machine("dongle", b""); m.uc.mem_write(N.base, bytes(N.buf)); m.uc.mem_write(0x230007A0, N.get(0x230007A0, 0x2000)); sd.map_nvic(m.uc)
+    for b in (0x53029000, 0x5302C000, 0x53022000):
+        try: m.uc.mem_map(b, 0x1000)
+        except Exception: pass  # noqa: BLE001
+    RA = lambda a: a + N.ramdelta if 0x230026E0 <= a < 0x23020000 else a
+    st = bytearray(0x80); st[0:4] = struct.pack("<I", 0x504C4C31); st[4] = 1; st[5] = 1; st[6] = 1; st[9] = 1   # (capable, on, grid valid, locked)
+    struct.pack_into("<II", st, 0x0C, 0, 2000 << 8)       # (the SOF grid at 0, 125 us)
+    ram = bytes(st)
+    def frame(a):
+        nonlocal ram
+        regs = [(0x53029000 + 0x548, struct.pack("<I", a + 16 * 20)), (0x53029000 + 0x54C, struct.pack("<I", a)), (0x5302C32C, struct.pack("<I", 0x8000000A)),
+                (RA(0x2300841C), b"\0"), (RA(0x2300841B), b"\0")]
+        X = m.run(y["pl_frame"] & ~1, 0, [2], [(PL, ram), *regs])
+        assert not X["fault"], X["fault"]
+        ram = bytes(X["ram"][PL - 0x23000000:PL - 0x23000000 + 0x80])
+        return X["ram"][RA(0x2300841C) - 0x23000000], X["ram"][RA(0x2300841B) - 0x23000000]
+    t = 16 * 96                                            # (the CRCOK on target: 96 us after a SOF)
+    for k in range(10):
+        pend, d = frame(t + k * 4000)
+    assert ram[9] == 1 and pend == 0                       # (locked, nothing to correct)
+    t2 = t + 10 * 4000 + 16 * 1000000 + 16 * 40           # (1 s later, 40 us off)
+    pend, d = frame(t2)
+    n_reacq = struct.unpack_from("<I", ram, 0x74)[0]
+    assert n_reacq == 1 and ram[5] == 1, (n_reacq, ram[5])  # (a new lock-in, still on)
+    assert pend == 1 and struct.unpack("b", bytes([d]))[0] == -8   # (a full acquisition step at once: 40 us late -> 8 us earlier)

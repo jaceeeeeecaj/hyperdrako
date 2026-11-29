@@ -35,12 +35,12 @@ void tr_cmd(volatile u8 *p)
             tr_state = TR_SAMP;
         } else
 #endif
-        if (p[9] == 1) {                                   /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it, by
-                                                              default half a ring later; [10] bits 0..2: that share in eighths, 1..7) */
+        {                                                  /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it, by
+                                                              default half a ring later; [10] bits 0..2: that share in eighths, 1..7). tr_last set on every arm (only the
+                                                              wait mode reads it): one select, not a pair of IT blocks, which the emulator mis-runs (out/stockdiff.py
+                                                              unicorn_fix: it drops the instructions behind such a pair) */
             tr_last = now();
-            tr_state = TR_WAIT;
-        } else {
-            tr_state = TR_ON;
+            tr_state = p[9] == 1 ? TR_WAIT : TR_ON;
         }
         for (u32 k = 0; k < 8; k++)                        /* calibration: back-to-back points, the trace's own cost per point (the reader subtracts it) */
             TR(TR_CAL, k);

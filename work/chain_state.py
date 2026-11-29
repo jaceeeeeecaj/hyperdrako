@@ -59,7 +59,7 @@ def snap(out):
         res["poll probe (us after the SOF capture)"] = u.get("poll probe", {}).get("us after the SOF capture") if isinstance(u.get("poll probe"), dict) else None
         res["usbdirect"] = {k: u[k] for k in ("endpoint", "on", "arm_on_arrival", "lost (disabled, not sent)", "zephyr writes refused", "arms without a SOF") if k in u}
     if "pll" not in res:
-        p = m.pll(); res["pll"] = {k: p[k] for k in ("mouse capable", "on", "target_us", "locked", "error_us", "gave up", "frames not used (far off)", "clocks_ppm (since the last read)") if k in p}
+        p = m.pll(); res["pll"] = {k: p[k] for k in ("mouse capable", "on", "target_us", "locked", "error_us", "re-locks (after a pause or a jump)", "frames not used (far off)", "clocks_ppm (since the last read)") if k in p}
         res["pll"]["sofs not used %"] = round(100 * p["sofs not used"] / max(1, p["sofs"]), 2)
     print("clocks against the PC (3 s each) ...", flush=True)
     import dongle_trace as dt
