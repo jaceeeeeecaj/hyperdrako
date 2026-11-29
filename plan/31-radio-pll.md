@@ -151,3 +151,9 @@ queued (usbmon): the host controller did not poll it. Next: how often and in wha
 per microframe with on-time SOFs at both ends and the endpoint empty throughout, whether an IN token came (NAK / INTKNTXFEMP set, cleared at
 each SOF): `ko1 cfg usbdirect` "host polls" (microframes, without a poll, the longest run, runs of 2+); `--clear-polls`. Simulator: 0 %
 dropped -> 0 counted; 5 % -> 7 / 66. usbdirect's block grows to 256 bytes (to pll's at 0x23028700; the check's mask with it).
+
+## Verdict (2026-11-29): the loop feels wrong
+
+With the loop engaged the motion feels like acceleration, though more responsive; the user's verdict: bad and wrong. Off until a design
+the user accepts (`ko1 cfg pll --off` live; builds without --pll). Not ruled out: the per-start lock-in moving the mouse's grid and, through
+the phase lock, the sensor reads (unmeasured).
