@@ -11,6 +11,26 @@ A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`g
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
 ## Unreleased
+
+## 0.5.0-beta.1 (2026-11-29) - beta
+
+A beta: the source builds are the new base, everything below is experimental and checked in emulation and the whole-chain simulator; the
+hardware runs are the user's. MINOR (below 1.0 a MINOR may break): `--queue-depth` replaced `--motion-queue` on source builds.
+- Source builds (`ko1 install mouse|dongle --from-source`): both radio cores linked from stock as source plus our C (plan/26). Mouse: 49 stock
+  functions in C (the motion path, the radio and slot code, link control, rates, long messages, the settings command, the sensor thread, the
+  wheel); `--motion-c GROUPS` (sensor, queue, radio, wheel) / `--stock-motion`; `--without MODULES`; `--no-hot-ram` refused with our C
+  (`motion_cb` from flash breaks the link, plan/27). Checks: native / own / dongle-native equivalence, RAM moved by 1 MB, the manifest read back;
+  the dongle's checks translate a build whose RAM moved.
+- Dongle `--usb-direct` (plan/30): the mouse's HID IN endpoint armed by the dongle itself, Zephyr out of the report path (SOF read in our
+  interrupt wrapper, the completion read from the endpoint, its interrupt masked, Zephyr's writes refused), arm on arrival (`ko1 cfg usbdirect`).
+- `--pll` (plan/31, mouse and dongle, experimental and off by the user's verdict: it feels wrong): the radio slot phase-locked to the SOF.
+- Mouse: the phase lock (`--phase-lock`, default 45; 0 off), `--grid125`, `--onset-read`, `--fps`, `--queue-depth`.
+- Diagnostics: the mouse trace (`work/mouse_trace.py`, per-read counts, `--sampler`: a record per 64 reads for ~8 s), the dongle trace
+  (`work/dongle_trace.py`, `--trigger`: a capture around a slip), the poll probe and the per-microframe poll count (`ko1 cfg usbdirect
+  --probe`, `--clear-polls`), `work/usbmon_gaps.py`, `work/pair_rec.py` (against a reference mouse), `work/chain_state.py` (a per-session
+  fingerprint and its diff).
+- Found and kept: the host skips ~2-4 % of microframes on the mouse's endpoint (measured on the dongle); the mouse's clock -18 ppm against
+  the host; the open-loop FLL (~2000 ppm) only without `xtal`.
 - Analysis: the whole-chain simulator runs both images with CPU time and preemption (`out/chain2.py`) and reproduces the 8 kHz traces; peripheral, RAM and module-claim ownership tables (`out/analysis/zmap`). The motion path in C composes onto module builds (`out/motion_patch.py --on`).
 - Mouse: `motion-queue` (experimental): the radio's motion queue holds 1..8 reports (`ko1 install mouse ... --motion-queue 2`; stock 8; `--motion-queue.read 125`: one read a
   slot at 8 kHz). Stock reads every 115 us and sends every 125, so its queue is full while the mouse moves. +0 on every path.
