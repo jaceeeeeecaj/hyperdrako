@@ -131,3 +131,28 @@ def test_register_read_command():
     X = m.run(e, 0, [], base(bytes([0, 0, 0, 10, 1, 0x96, 1, 0x50]) + bytes(56)))
     r = X["ram"][0x9CE4:0x9CE4 + 12]
     assert not X["fault"] and r[6] == 0x50 and tuple(r[7:11]) == (1, 0x33, 1, 2)
+
+
+def test_sampler_records_windows_in_the_chain():
+    """The long-term sampler (fw/motion/trace_rec.c, TR_SAMP) on the mouse in the whole chain: a record per 64 reads, the reads counted, motion entries
+    and their queue waits within the queue's bounds, every report still delivered."""
+    import struct, sys, os
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:0] = [os.path.join(ROOT, d) for d in ("src", "out", "work")] + [ROOT]
+    import mouse_build as sb, selections, chain2
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "2"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, trace=True)
+    TRB = 0x2302A000
+    def tw(s):
+        raw = s.m.uc._uc if hasattr(s.m.uc, "_uc") else s.m.uc
+        try: raw.mem_map(0x5302A000, 0x1000)
+        except Exception: pass  # noqa: BLE001
+        s.m.timers[0x5302A000] = chain2.Timer(s.m, 0x5302A000, 8, 1 / 32)
+        raw.mem_write(TRB, struct.pack("<IIII", 0x54520004, 0, 0, 0)); raw.mem_write(TRB + 16 + 8 * 1024, bytes(96))
+    s = chain2.Sim2(M, None, period=125, seed=2, tweak=tw); s.run(50000); r = s.result()
+    raw = s.m.uc._uc if hasattr(s.m.uc, "_uc") else s.m.uc
+    st, head = struct.unpack("<II", bytes(raw.mem_read(TRB, 8)))
+    recs = [struct.unpack_from("<8H", bytes(raw.mem_read(TRB + 16, head * 8)), 16 * k) for k in range(head // 2)]
+    assert st == 0x54520004 and len(recs) >= 5 and r["sensed"] == r["delivered"]
+    mv = [x for x in recs if x[1] >= 8]
+    assert mv and all(x[0] == 64 for x in recs) and all(0 < x[2] / 4 < 600 and x[3] >= x[2] for x in mv)

@@ -261,6 +261,8 @@ def main(argv=None):
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="receiver", help="receiver (default: the hot path is the radio one), wired, auto")
     ap.add_argument("--captures", type=int, default=5, help="captures to take (each one ring, a few ms of reads); default 5")
     ap.add_argument("--json", help="write the raw events and the analysis here")
+    ap.add_argument("--sampler", action="store_true", help="the long-term sampler (trace builds after 2026-11-29): a record per 64 reads (16 ms at 4 kHz) for up to "
+                    "512 records: the motion queue wait, read -> queue, the read's phase in the slot and the counts, as time series. Move the mouse the whole time")
     ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
                                                          "pause before it and stops half a ring after it (--captures onsets)"),
     ap.add_argument("--after", type=int, choices=range(1, 8), default=None, metavar="1..7", help="with --onset: how much of the ring follows the onset, in eighths (default 4)")
@@ -273,6 +275,8 @@ def main(argv=None):
     ap.add_argument("--from-json", metavar="FILE", help="analyse a saved run again (no device)")
     ap.add_argument("--mhz", type=float, help="the timer's frequency instead of the measured one (with --from-json: instead of the saved one)")
     a = ap.parse_args(argv)
+    if a.from_json and a.sampler:
+        return sampler_report(json.load(open(a.from_json)))
     if a.from_json:
         d = json.load(open(a.from_json)); mhz = a.mhz or d["mhz"]
         if not 20 < mhz < 40 and not a.mhz:
@@ -291,6 +295,8 @@ def main(argv=None):
     if a.wired_readback:
         return wired_run(a)
     link, target = link_for(a.via)
+    if a.sampler:
+        return sampler_run(link, target, a)
     s0 = status(link, target, 1)                            # (arm once: starts the timer)
     time.sleep(2.0)
     s1 = status(link, target, 3)
@@ -358,6 +364,55 @@ def wired_run(a):
     report([ev], mhz)
     if a.json:
         json.dump({"mhz": mhz, "captures": [ev]}, open(a.json, "w")); print("wrote", a.json)
+    return 0
+
+
+def sampler_run(link, target, a):
+    """Arm the sampler, wait for its ring, read it twice page by page (a page damaged over the radio: read again until two reads agree)."""
+    cmd(link, target, 1, 2, 0)
+    t_end, last = time.monotonic() + 30, -1
+    print("sampling: move the mouse the whole time (steady circles, then your normal motion) ...", flush=True)
+    while True:
+        s_ = status(link, target)
+        if s_["state"] == 2 or time.monotonic() > t_end: break
+        if s_["head"] // 64 != last: last = s_["head"] // 64; print(f"  {s_['head'] // 2} records", flush=True)
+        time.sleep(0.3)
+    if s_["state"] not in (2, 5):
+        raise SystemExit(f"the sampler did not run (state {s_['state']}): a trace build from before 2026-11-29?")
+    status(link, target, 3)
+    n = s_["head"] * 8; npg = (n + PAGE - 1) // PAGE
+    page = lambda p: cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
+    raw = []
+    for p in range(npg):
+        a_, b_ = page(p), page(p)
+        for _ in range(6):
+            if a_ == b_: break
+            a_, b_ = b_, page(p)
+        raw.append(a_)
+    blob = b"".join(raw)[:n]
+    recs = [list(struct.unpack_from("<8H", blob, 16 * k)) for k in range(n // 16)]
+    d = {"sampler": recs}
+    if a.json: json.dump(d, open(a.json, "w")); print("wrote", a.json)
+    return sampler_report(d)
+
+
+def sampler_report(d):
+    import statistics as st_
+    R = d["sampler"]; mov = [r for r in R if r[1] >= 8]       # (windows with motion: at least 8 entries queued)
+    print(f"sampler: {len(R)} records of 64 reads, {len(mov)} with motion")
+    if not mov: return 0
+    q4 = lambda v: v / 4
+    def s(name, xs):
+        xs = sorted(xs); n = len(xs); p = lambda f: xs[min(n - 1, int(f * n))]
+        print(f"  {name:44s} min {xs[0]:7.2f}  p10 {p(.1):7.2f}  med {p(.5):7.2f}  p90 {p(.9):7.2f}  max {xs[-1]:7.2f} us")
+    s("queue wait, window mean", [q4(r[2]) for r in mov]); s("queue wait, window max", [q4(r[3]) for r in mov])
+    s("read -> queue, window mean", [q4(r[4]) for r in mov]); s("read phase in the slot, window mean", [q4(r[5]) for r in mov])
+    w = [q4(r[2]) for r in mov]
+    dif = [abs(b - a_) for a_, b in zip(w, w[1:])]
+    print(f"  queue wait: change from one window to the next  med {st_.median(dif):.2f}  max {max(dif):.2f} us   (a slow drift: small steps, a wide range)")
+    print("  time series (one character per window, queue wait mean, 0 .. 250 us; '.' = no motion):")
+    line = "".join(".!" [0] if r[1] < 8 else " 123456789ABCDEFGHIJKLMNOP"[min(25, int(q4(r[2]) / 10))] for r in R)
+    for k in range(0, len(line), 100): print("   ", line[k:k + 100])
     return 0
 
 

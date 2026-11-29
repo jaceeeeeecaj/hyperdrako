@@ -28,6 +28,13 @@ void tr_cmd(volatile u8 *p)
         tr_mask = p[10] & 8 ? (1u << TR_SLOT | 1u << TR_QGET | 1u << TR_FRAME) : 0;   /* [10] bit 3: the radio's per-slot events left out */
         tr_after = p[10] & 7;
 #endif
+#if TR_SAMPLER
+        if (p[9] == 2) {                                   /* [9] 2: the sampler: a record per TR_SW reads until the ring is full (fw/motion/trace_rec.c) */
+            volatile u8 *z = (volatile u8 *)tr_sacc_p;
+            for (u32 k = 0; k < sizeof(struct tr_sacc); k++) z[k] = 0;
+            tr_state = TR_SAMP;
+        } else
+#endif
         if (p[9] == 1) {                                   /* [9] 1: wait for an onset (the ring wraps; the first MOTION edge after 3 ms without one stops it, by
                                                               default half a ring later; [10] bits 0..2: that share in eighths, 1..7) */
             tr_last = now();
@@ -54,7 +61,7 @@ void tr_cmd(volatile u8 *p)
         p[6] = 0x54; p[7] = (u8)(0x80 | (page & 0x7F));      /* (the page's low bits: a late reply over the radio is told from this one) */
         return;
     }
-    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : tr_state == TR_WAIT ? (tr_stop ? 4 : 3) : 0;
+    u32 t = now(), h = tr_head, st = tr_state == TR_ON ? 1 : tr_state == TR_FULL ? 2 : tr_state == TR_WAIT ? (tr_stop ? 4 : 3) : tr_state == TR_SAMP ? 5 : 0;   /* (5: sampling) */
     if (!st) h = 0;
     p[6] = 0x54; p[7] = (u8)op; p[8] = (u8)st; p[9] = (u8)h; p[10] = (u8)(h >> 8);
     p[11] = (u8)t; p[12] = (u8)(t >> 8); p[13] = (u8)(t >> 16); p[14] = (u8)(t >> 24); p[15] = TR_N / 64; p[16] = ON_WRAP ? 3 : 1;      /* (version 3: the onset probe and the onset trigger ([9] = 1 at arm) are in; [17] its channel + 1, [18] wrapped, [19] head >> 16) */

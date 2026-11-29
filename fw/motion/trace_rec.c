@@ -19,6 +19,41 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
         if (h + 1 == TR_N)
             tr_state = TR_FULL;
     }
+#if TR_SAMPLER
+    else if (tr_state == TR_SAMP) {                        /* the sampler: sums per window, a record per TR_SW reads (tr_mask not applied: all the points it needs) */
+        volatile struct tr_sacc *A = tr_sacc_p;
+        if (id == TR_READ) {
+            A->t_read = t; A->have_r = 1;
+            if (A->have_s && t - A->t_slot < 32u * 4000) { A->ph_sum += t - A->t_slot; A->ph_n++; }
+            if (++A->reads >= TR_SW) {
+                volatile struct tr_srec *r = (volatile struct tr_srec *)(uintptr_t)&tr_ring[2 * h];
+                u32 g = A->gets ? A->gets : 1, pu = A->puts ? A->puts : 1, pn = A->ph_n ? A->ph_n : 1;
+                r->reads = (u16)A->reads; r->puts = (u16)A->puts;
+                r->wait_mean = (u16)(A->w_sum / g / 8); r->wait_max = (u16)(A->w_max / 8 > 0xFFFF ? 0xFFFF : A->w_max / 8);
+                r->r2p_mean = (u16)(A->r2p_sum / pu / 8); r->ph_mean = (u16)(A->ph_sum / pn / 8);
+                r->counts = (u16)(A->counts > 0xFFFF ? 0xFFFF : A->counts); r->t_ms = (u16)(t / 32000);
+                A->reads = 0; A->puts = 0; A->gets = 0; A->w_sum = 0; A->w_max = 0; A->r2p_sum = 0; A->ph_sum = 0; A->ph_n = 0; A->counts = 0;
+                tr_head = h + 2;
+                if (h + 4 > TR_N)
+                    tr_state = TR_FULL;
+            }
+        } else if (id == TR_SLOT && (arg & 1)) {
+            A->t_slot = t; A->have_s = 1;
+        } else if (id == TR_QPUT && arg == (0x10 | 2)) {   /* (a motion entry queued) */
+            A->puts++;
+            if (A->have_r) A->r2p_sum += t - A->t_read;
+            if (A->fn == 4) { A->fh = (u8)((A->fh + 1) & 3); A->fn = 3; }   /* (never more than the queue holds; if a get was missed, the oldest goes) */
+            A->fifo[(A->fh + A->fn) & 3] = t; A->fn = (u8)(A->fn + 1);
+        } else if (id == TR_QGET && arg == (0x10 | 2)) {   /* (the frame took one) */
+            if (A->fn) {
+                u32 w = t - A->fifo[A->fh]; A->fh = (u8)((A->fh + 1) & 3); A->fn = (u8)(A->fn - 1);
+                A->gets++; A->w_sum += w; if (w > A->w_max) A->w_max = w;
+            }
+        } else if (id == TR_CNT) {
+            A->counts += arg;
+        }
+    }
+#endif
 #if ON_WRAP                                                  /* (the onset trigger's mode: the mouse with its MOTION probe only) */
     else if (s == TR_WAIT) {                               /* (the ring wraps; the head counts every event) */
         u32 k = h & (TR_N - 1);

@@ -16,13 +16,29 @@
 #define TR_ON   0x54520001u
 #define TR_FULL 0x54520002u
 #define TR_WAIT 0x54520003u                                /* recording into a ring that wraps until an onset (fw/motion/onset.c) stops it half a ring later */
+#define TR_SAMP 0x54520004u                                /* the sampler (TR_SAMPLER builds, fw/motion/trace_rec.c): no events, one 16-byte record per TR_SW reads in the ring */
 #define tr_stop  (*(volatile u32 *)(uintptr_t)(TR_BASE + 8))      /* TR_WAIT: the head at which it stops, 0 not triggered */
 #define tr_last  (*(volatile u32 *)(uintptr_t)(TR_BASE + 12))     /* TR_WAIT: the last MOTION edge's time */
 #define TR_GAP 96000u                                      /* the trigger: an edge after 3 ms (TIMER022 ticks at 32 MHz) without one */
+#if TR_SAMPLER
+#define TR_REC(s) (((s) | 2u) == TR_WAIT || (s) == TR_SAMP) /* recording: TR_ON, TR_WAIT or the sampler */
+#else
 #define TR_REC(s) (((s) | 2u) == TR_WAIT)                  /* recording: TR_ON or TR_WAIT */
+#endif
 enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET, TR_ONWHY, TR_CNT };   /* TR_CNT: a read's |dx| + |dy| (saturated at 255), right after TR_DECODE */
 #ifndef ON_WRAP
 #define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
+#endif
+#ifndef TR_SAMPLER
+#define TR_SAMPLER 0                                       /* (src/mouse_build.py: 1 in the mouse's trace builds) */
+#endif
+#if TR_SAMPLER
+/* the sampler: per TR_SW reads one record in the ring (two of its 8-byte slots), from the same trace points as the events (our C and stock's wrapped
+   functions alike): the motion entries' queue wait (q_put of queue 2 -> its q_get), read -> q_put, the read's phase after the slot boundary, the counts */
+#define TR_SW 64
+struct tr_srec { u16 reads, puts, wait_mean, wait_max, r2p_mean, ph_mean, counts, t_ms; };   /* (times in 1/4 us; t_ms: the window's end, ms, wrapping) */
+struct tr_sacc { u32 t_read, t_slot, fifo[4]; u8 fn, fh, have_r, have_s; u32 reads, puts, gets, w_sum, w_max, r2p_sum, ph_sum, ph_n, counts; };
+#define tr_sacc_p ((volatile struct tr_sacc *)(uintptr_t)(TR_BASE + 16 + 8 * TR_N))   /* (behind the ring) */
 #endif
 void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_rec.c, in the RAM code: one copy, so the points stay small) */
 u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */
