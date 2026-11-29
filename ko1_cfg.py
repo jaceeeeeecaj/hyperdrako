@@ -837,10 +837,10 @@ class Mouse:
             raise CfgError("shift is limited to -60..60 us")
         self._rs_req(0x68, 1 if on else 0, shift % 250)
 
-    def usbdirect(self, off=None, arrival=None, probe=None):
+    def usbdirect(self, off=None, arrival=None, probe=None, clear_polls=False):
         """plan/30 (dongle --usb-direct): group 6 cmd 0x7C -> the state and counters; off: the arm's offset after the SOF, 20..122 us (until power-off)."""
         try:
-            q = pkt(0, 2, 6, 0x7C, 4, int(probe)) if probe is not None else pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0)
+            q = pkt(0, 2, 6, 0x7C, 5, 0) if clear_polls else pkt(0, 2, 6, 0x7C, 4, int(probe)) if probe is not None else pkt(0, 2, 6, 0x7C, 2, int(arrival)) if arrival is not None else pkt(0, 2, 6, 0x7C, 1 if off else 0, off or 0)
             n = self.l.xfer(q, rounds=3, poll=5)
         except CfgError:
             raise CfgError("the receiver did not answer: not a source dongle with --usb-direct") from None
@@ -850,7 +850,10 @@ class Mouse:
         return {"endpoint": n[7], "on": bool(n[8]), "arm_offset_us": n[9], "busy": bool(n[10] & 1), "arm_on_arrival": bool(n[10] & 2), "sofs": w(0), "armed": w(1), "collected": w(2),
                 "skipped (still on the bus)": w(3), "merged (queue full)": w(4), "lost (disabled, not sent)": w(5), "zephyr writes refused": w(6), "arms without a SOF": w(7),
                 "poll probe": {"polls": w(8), "us after the SOF capture": {"min": round((w(10) & 0xFFFF) / 16, 2), "mean": round(w(9) / w(8) / 16, 2),
-                               "max": round((w(10) >> 16) / 16, 2)} if w(8) else None}}
+                               "max": round((w(10) >> 16) / 16, 2)} if w(8) else None},
+                "host polls (empty endpoint, per microframe)": {"microframes": w(11), "without a poll": w(12) & 0xFFFFFF,
+                    "polled_%": round(100 * (1 - (w(12) & 0xFFFFFF) / w(11)), 3) if w(11) else None, "longest run without a poll": n[63],
+                    "runs of 2 or more": w(12) >> 24}}
 
     def pll(self, target=None, on=None):
         """plan/31 (mouse and dongle --pll): group 6 cmd 0x7D -> the loop's state; target: the frame's CRCOK in us after the SOF (0 = the default);
@@ -3860,6 +3863,7 @@ def build_parser():
     ud.add_argument("--offset", type=int, default=None, metavar="US")
     ud.add_argument("--arrival", choices=("on", "off"), default=None, help="arm on the frame's arrival (default on) or only at SOF + offset")
     ud.add_argument("--probe", choices=("on", "off"), default=None, help="the poll probe (diagnostic): where the host takes the report in the microframe")
+    ud.add_argument("--clear-polls", action="store_true", help="clear the per-microframe poll count")
     sub.add_parser("lock-status", help="show phase lock on/off and lead (ABLODLOCK/ABLODSTATS)")
     sub.add_parser("lock-off", help="sensor reads back on their own timer (stock timing)")
     lt = sub.add_parser("lock-track", help="idle tracking of the read phase (ABLODLOCKDBTRACKCLICK: saved on the mouse, on by default; ABLODLOCKDBTRACK: live only)")
@@ -4230,6 +4234,8 @@ def main(argv=None):
                 m.usbdirect(arrival=a.arrival == "on")
             if a.probe is not None:
                 m.usbdirect(probe=a.probe == "on")
+            if a.clear_polls:
+                m.usbdirect(clear_polls=True)
             print(m.usbdirect(a.offset))
         elif a.cmd == "rxservo" and a.action == "fine":
             if a.state in ("on", "off"):

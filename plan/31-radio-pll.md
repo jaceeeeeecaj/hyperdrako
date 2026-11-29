@@ -142,3 +142,12 @@ the host driver always has a URB on the endpoint: the "the PC resubmits late" hy
 endpoint at a slip. The arm now clears DIEPINT INTKNTXFEMP (4), INTKNEPMIS (5) and NAK (13, a NAK sent); the not-polled trigger records
 them with XFERCOMPL, EPENA and NAKSTS (event 20) and DIEPTSIZ's PKTCNT / XFERSIZE (event 22): NAK set = tokens came and the core refused,
 none = no token came.
+
+## At a slip no IN token came (2026-11-29, 3 captures)
+
+dtrace4k_slip4: at every slip the endpoint read EPENA only: no NAK sent, no INTKNTXFEMP, no INTKNEPMIS, no XFERCOMPL, NAKSTS 0; DIEPTSIZ
+PKTCNT 1, XFERSIZE 0 (the 8 bytes in the FIFO, the packet not sent). For ~250 us no IN token reached the endpoint while the host had a URB
+queued (usbmon): the host controller did not poll it. Next: how often and in what pattern the host polls at all. usbdirect now counts,
+per microframe with on-time SOFs at both ends and the endpoint empty throughout, whether an IN token came (NAK / INTKNTXFEMP set, cleared at
+each SOF): `ko1 cfg usbdirect` "host polls" (microframes, without a poll, the longest run, runs of 2+); `--clear-polls`. Simulator: 0 %
+dropped -> 0 counted; 5 % -> 7 / 66. usbdirect's block grows to 256 bytes (to pll's at 0x23028700; the check's mask with it).

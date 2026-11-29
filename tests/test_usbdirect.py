@@ -155,3 +155,15 @@ def test_poll_probe_finds_the_hosts_poll():
     print("probe", n, sm / n / 16 if n else None, mn / 16, mx / 16)
     assert n >= 10 and abs(sm / n / 16 - (chain2.T["col"] - 1.5)) < 2 and mn / 16 > 2 and mx / 16 < 12
     assert r["sensed"] == r["delivered"]
+
+
+def test_host_poll_count_per_microframe():
+    """usbdirect's per-microframe poll count in the whole chain: the simulated host polls every microframe, 0 / 5 % of the polls dropped at random
+    (Sim2 miss): the dongle counts the empty microframes without an IN token as such (2026-11-29: at the hardware's slips no token came at all)."""
+    for miss in (0.0, 0.05):
+        s = _pll_sim(drift=40.0); s.miss = miss; raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        s.run(60000)
+        b = bytes(raw.mem_read(UD, 0x84)); valid, mw = struct.unpack_from("<II", b, 0x7C)
+        frac = (mw & 0xFFFFFF) / valid if valid else None
+        print("polls", miss, valid, mw & 0xFFFFFF, frac)
+        assert valid > 60 and (mw & 0xFFFFFF == 0 if miss == 0 else 0.01 < frac < 0.15)   # (no host misses: none counted; 5 %: ~66 samples, a loose band)

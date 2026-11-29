@@ -114,7 +114,7 @@ def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the
             if sh: ra[MV_HI - 0x23000000:MV_HI - 0x23000000 + sh] = bytes(sh)
             for z in (ra, rb): z[0x7A0:0x26E0] = bytes(0x26E0 - 0x7A0)
             for i in differ: ra[i] = rb[i] = 0
-            if "ud_boot" in y: ra[0x28600:0x28680] = rb[0x28600:0x28680] = bytes(0x80)   # (usbdirect's own state, above stock's RAM: written by it, plan/30)
+            if "ud_boot" in y: ra[0x28600:0x28700] = rb[0x28600:0x28700] = bytes(0x100)  # (usbdirect's own state, above stock's RAM: written by it, plan/30; up to pll's block)
             if "pl_boot" in y: ra[0x28700:0x28780] = rb[0x28700:0x28780] = bytes(0x80)   # (pll's own state, plan/31)
             for i in range(0, 0x40000, 4):
                 if ra[i:i + 4] != rb[i:i + 4]:

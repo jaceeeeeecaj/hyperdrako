@@ -635,7 +635,9 @@ class Sim2:
                 d.w32(ctl_a, ctl & ~(1 << 31)); d.w32(ctl_a + 0x10, d.r32(ctl_a + 0x10) & 0x60000000); d.w32(ctl_a + 8, d.r32(ctl_a + 8) | 1)   # (sent: EPENA, PKTCNT and XFERSIZE 0)
                 self.host.append((self.now, r)); self.stage.append((self.rx_last, self.ud_arm_t, self.ud_arm_t, self.now, self.rx_last))
                 d.edge.add("udusb"); d.irqs()
-            else: self.stat["empty polls"] += 1
+            else:
+                self.stat["empty polls"] += 1
+                if not ctl & (1 << 31): d.w32(ctl_a + 8, d.r32(ctl_a + 8) | 1 << 13 | 1 << 4)   # (an IN token on the empty endpoint: NAKed, NAK and INTKNTXFEMP set)
             return
         if self.pending is not None and self.armed_at <= self.now:
             r, self.pending = self.pending, None

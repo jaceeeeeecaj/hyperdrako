@@ -39,7 +39,7 @@ void pl_boot(void);
 #endif
 
 /* the state: above stock's RAM (as linkstat, chanset, chainstat: stock's own RAM layout stays as it is), cleared at boot (ud_boot) */
-#define UD_BASE 0x23028600u
+#define UD_BASE 0x23028600u                                /* (up to 0x23028700, pll's block: 256 bytes) */
 struct ud {
     u32 magic;
     u8 ep, on, busy, qn, qh, off, init, btn, dirty, pad[3];
@@ -52,6 +52,11 @@ struct ud {
     u16 pr_pad;
     u32 pr_n, pr_sum;                                      /* polls seen, and their phases summed (ticks after our SOF capture) */
     u16 pr_min, pr_max;                                    /* (ticks; saturating) */
+    u32 tk_arm;                                            /* the host's polls per microframe: n_arm at the last SOF */
+    u8 tk_en, tk_run, tk_runmax, tk_runs2;                 /* EPENA at the last SOF; the current run of microframes without a poll, its longest, runs of 2 or more */
+    u32 tk_valid, tk_miss;                                 /* microframes the endpoint was empty throughout (nothing armed); of them, without an IN token */
+    u32 tk_cap;                                            /* the last SOF's capture (ticks) */
+    u8 tk_ok, tk_pad[3];                                   /* that SOF was on time (within 3 us of a microframe after the one before) */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -75,6 +80,7 @@ struct ud {
 #define ud_q     (U->q)
 #define ud_off   (U->off ? U->off : UD_OFF)
 
+_Static_assert(sizeof(struct ud) <= 0x100, "usbdirect's state past its block");
 __attribute__((used)) void ud_boot(void)                    /* start-up (fw/dongle/xtal.c xtal_start, or ud_start below) */
 {
     volatile u8 *p = (volatile u8 *)U;
@@ -188,6 +194,30 @@ static void ud_sof(void)                                   /* a SOF: read by our
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
     U->nosof = 0;
+    {                                                      /* the host's polls, microframe by microframe: an IN token on the empty endpoint is NAKed and sets NAK (13) /
+                                                              INTKNTXFEMP (4); counted only when the endpoint was empty at both SOFs and nothing was armed between
+                                                              (a token taking a report sets neither). Cleared for the next microframe */
+        u32 di = IEP(e, 8), en = IEP(e, 0) & EPENA ? 1u : 0u, cap = R32(T021 + 0x544);
+        IEP(e, 8) = 1u << 4 | 1u << 13;
+        u32 dt = cap - U->tk_cap, on_time = dt > 16u * 122 && dt < 16u * 128;   /* (this interrupt late, after the poll: the poll's flag would be cleared with the
+                                                              last microframe's and the next one read as unpolled. Both ends on time, or not counted) */
+        u32 ok = on_time && U->tk_ok;
+        U->tk_cap = cap;
+        U->tk_ok = (u8)on_time;
+        if (ok && !en && !U->tk_en && U->tk_arm == ud_n_arm) {
+            U->tk_valid++;
+            if (di & (1u << 4 | 1u << 13)) {
+                if (U->tk_run >= 2 && U->tk_runs2 < 255) U->tk_runs2++;
+                U->tk_run = 0;
+            } else {
+                U->tk_miss++;
+                if (U->tk_run < 255) U->tk_run++;
+                if (U->tk_run > U->tk_runmax) U->tk_runmax = U->tk_run;
+            }
+        }
+        U->tk_en = (u8)en;
+        U->tk_arm = ud_n_arm;
+    }
 #ifdef MOD_PLL
     pl_sof(R32(T021 + 0x544));                             /* (plan/31: the SOF grid, fw/dongle/pll.c) */
 #endif
@@ -354,10 +384,14 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
         U->probe = p[7] ? 1 : 0;
         U->pr_n = 0; U->pr_sum = 0; U->pr_min = 0; U->pr_max = 0;
     }
+    if (p[6] == 5) {                                       /* op 5: the poll count's figures cleared */
+        U->tk_valid = 0; U->tk_miss = 0; U->tk_run = 0; U->tk_runmax = 0; U->tk_runs2 = 0;
+    }
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = (u8)(ud_busy | (U->noarr ? 0 : 2));
-    u32 v[11] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free, U->pr_n, U->pr_sum,
-                  (u32)U->pr_min | (u32)U->pr_max << 16 };
-    for (u32 k = 0; k < 11; k++)
+    u32 v[13] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free, U->pr_n, U->pr_sum,
+                  (u32)U->pr_min | (u32)U->pr_max << 16, U->tk_valid, (U->tk_miss & 0xFFFFFFu) | (u32)U->tk_runs2 << 24 };   /* (11 + 52 = 63) */
+    p[63] = U->tk_runmax;                                  /* (the reply's last byte) */
+    for (u32 k = 0; k < 13; k++)
         for (u32 j = 0; j < 4; j++)
             p[11 + 4 * k + j] = (u8)(v[k] >> 8 * j);
 
