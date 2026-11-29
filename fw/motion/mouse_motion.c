@@ -113,8 +113,13 @@ extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
 {
-    if (b && n)
+    if (b && n) {
         TR(TR_DECODE, b[0]);
+#ifdef MOD_TRACE
+        s32 cx = *(const volatile s16 *)(b + 2), cy = *(const volatile s16 *)(b + 4), cm = (cx < 0 ? -cx : cx) + (cy < 0 ? -cy : cy);
+        TR(TR_CNT, cm > 255 ? 255 : cm);                   /* (the read's counts: how evenly they come, read by read) */
+#endif
+    }
     if (!R8(0x2300BD2D) || !b || !n)
         return;
     a_set(0x2300A8F8, 0);

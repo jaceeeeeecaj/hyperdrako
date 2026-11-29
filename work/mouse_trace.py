@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset", 20: "onset_why"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset", 20: "onset_why", 21: "counts"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -181,6 +181,21 @@ def analyse(ev, mhz):
                 stages[name].append(us(first[y] - (t0 if x is None else first[x])))
     rt = [ev[k][0] for k in reads]
     stages["read period"] = [usr(b - a) for a, b in zip(rt, rt[1:])]
+    cn = [x for t, i, x in ev if i == 21]                  # (each read's |dx| + |dy|, in order: how evenly the sensor's counts come out read by read)
+    if len(cn) >= 5:
+        dev, zero, mv = [], 0, 0
+        for k in range(2, len(cn) - 2):
+            nb = (cn[k - 2] + cn[k - 1] + cn[k + 1] + cn[k + 2]) / 4
+            if nb >= 2:                                    # (moving: the neighbours carry counts)
+                mv += 1; zero += cn[k] == 0; dev.append(cn[k] / nb)
+        stages.setdefault("counts per read while moving", []).extend(c for c, k in zip(cn[2:-2], range(2, len(cn) - 2)) if (cn[k - 2] + cn[k - 1] + cn[k + 1] + cn[k + 2]) / 4 >= 2)
+        stages.setdefault("a read's counts / its 4 neighbours' mean (1 = even)", []).extend(dev)
+        out["empty reads while moving"] = f"{zero} of {mv}"
+        d = [c - (a_ + b_) / 2 for a_, c, b_ in zip(cn, cn[1:], cn[2:])]
+        if len(d) > 3:
+            import statistics as _s
+            m = _s.mean(d); v = sum((x - m) ** 2 for x in d)
+            out["read-to-read alternation (lag-1 correlation of the detrended counts; strongly negative = high / low / high)"] = round(sum((x - m) * (y - m) for x, y in zip(d, d[1:])) / v, 3) if v else 0
     st = [t for t, i, x in ev if i == 9 and x & 1] or [t for t, i, _ in ev if i == 9]   # (slot starts: the boundary compare; older builds record no mask)
     stages["slot period"] = [usr(b - a) for a, b in zip(st, st[1:])]
     import bisect
@@ -347,14 +362,17 @@ def wired_run(a):
 
 
 def report(allev, mhz):
-    merged, res = {}, None
+    merged, res, per = {}, None, []
     for ev in allev:
         r = analyse(ev, mhz)
         for k, v in r["stages"].items():
             merged.setdefault(k, []).extend(v)
         res = r
+        per.append({k: v for k, v in r.items() if k.startswith(("empty reads", "read-to-read"))})
     for k, v in merged.items():
         print(f"  {k:38s} {q(v)}")
+    for c, x in enumerate(per):
+        if x: print(f"  counts, capture {c + 1}: " + "; ".join(f"{k}: {v}" for k, v in x.items()))
     if res:
         print("  events (last capture):", ", ".join(f"{k} {v}" for k, v in res["counts"].items()), f"; refused motion puts {res['refused motion puts']}")
         for n, c in res.get("diag", {}).items(): print(f"  {n}: {c}")

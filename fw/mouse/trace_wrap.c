@@ -30,7 +30,15 @@ __attribute__((used)) int trw_spi_burst(w reg, w n, w c, w d) { int r = orig_0e0
 #endif
 #if TRW_paw_decode
 extern w orig_0e07ca04(const volatile u8 *, w, w, w);
-__attribute__((used)) w trw_paw_decode(const volatile u8 *b, w n, w c, w d) { if (b && n) TR(TR_DECODE, b[0]); return orig_0e07ca04(b, n, c, d); }
+__attribute__((used)) w trw_paw_decode(const volatile u8 *b, w n, w c, w d)
+{
+    if (b && n) {
+        TR(TR_DECODE, b[0]);
+        int cx = *(const volatile short *)(b + 2), cy = *(const volatile short *)(b + 4), cm = (cx < 0 ? -cx : cx) + (cy < 0 ? -cy : cy);
+        TR(TR_CNT, cm > 255 ? 255 : cm);                   /* (the read's counts, as fw/motion/mouse_motion.c paw_decode records them) */
+    }
+    return orig_0e07ca04(b, n, c, d);
+}
 #endif
 #if TRW_motion_cb
 extern void orig_0e0705f8(const volatile u8 *, w, w, w);
