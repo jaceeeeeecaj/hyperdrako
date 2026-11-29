@@ -13,6 +13,9 @@ void tr_cmd(volatile u8 *p)
     u32 op = p[8];
     if (op == 1) {
         tr_state = 0;
+#ifdef MOD_BOOTREC
+        if (br_live) br_h->state = BR_DONE;                /* (the arm restarts TIMER022: the boot recorder's times end here) */
+#endif
         R32(TR_TIMER + 0x004) = 1;                         /* stop, clear; timer mode, 32 bit, no prescaler, no shortcuts */
         R32(TR_TIMER + 0x00C) = 1;
         R32(TR_TIMER + 0x504) = 0;

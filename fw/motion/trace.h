@@ -45,7 +45,12 @@ void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_r
 u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */
 extern u32 tr_mask;                                        /* (the mouse: ids not recorded, bit per id; set at arm) */
 extern u8 tr_after;                                        /* (the mouse: the onset trigger's events after it, in eighths of the ring; 0 = half) */
+#ifdef MOD_BOOTREC                                         /* (plan/32: while the boot recorder runs and the trace does not, the point goes to it, fw/mouse/bootrec.c) */
+#include "bootrec.h"
+#define TR(id, arg) do { u32 s_ = tr_state; if (TR_REC(s_)) tr_rec((id), (arg)); else if (br_live) br_tr((id), (arg)); } while (0)
+#else
 #define TR(id, arg) do { if (TR_REC(tr_state)) tr_rec((id), (arg)); } while (0)
+#endif
 #define TRX(id, expr) TR((id), (expr))                     /* (the argument is only evaluated while recording) */
 #else
 #define TR(id, arg) ((void)0)

@@ -310,6 +310,13 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+#if defined(MOD_TRACE) && defined(MOD_BOOTREC)             /* the boot recorder (plan/32, fw/mouse/bootrec.c): request length 11, [7] 'B' */
+        if (PKT[3] == 11 && PKT[7] == 0x42) {
+            extern void br_cmd(volatile u8 *p);
+            br_cmd(PKT);
+            return reply(16);
+        }
+#endif
 #ifdef MOD_CRASHLOG
         if (PKT[3] == 12) {
             crash_read();

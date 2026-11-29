@@ -13,6 +13,10 @@ HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it
 GPIOTE105 = 0x0E078C58                                    # (stock's GPIOTE130 handler, vector 105: out/modbuild.py EXT_POINTS gpiote105 tail)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
           "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
+BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en", 0x0E0737EC: "brw_dis", 0x0E07B870: "brw_tnew", 0x0E072700: "brw_trun",   # the boot recorder's
+           0x0E07BAA0: "brw_tsusp", 0x0E07BCDC: "brw_tres", 0x0E06CDDC: "brw_main", 0x0E078024: "brw_clk", 0x0E07EBAA: "brw_usb", 0x0E06C138: "brw_rdt",  # wraps (plan/32,
+           0x0E0723C4: "brw_link", 0x0E071E44: "brw_slot0", 0x0E071EA4: "brw_radio", 0x0E071B28: "brw_rftest", 0x0E078E74: "brw_grtc",                   # fw/mouse/bootrec.c)
+           0x0E075FE4: "brw_udc", 0x0E0778F0: "brw_ipc", 0x0E0799C0: "brw_saadc", 0x0E07919C: "brw_pwm"}
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
@@ -44,6 +48,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
         mods["wraps_optional"] = set(mods.get("wraps_optional", ())) | {TRACED[n] for n in stock}   # (with some of our C in, a traced stock function may have no caller left)
+        taken = {a_: mods["wraps"][a_] for a_ in BOOTREC if a_ in mods["wraps"]}      # (plan/32: the boot recorder, in every trace build)
+        if taken: raise SystemExit(f"trace: the boot recorder wraps what a module wraps already: {', '.join(f'{a_:#x} ({n})' for a_, n in taken.items())}")
+        tdefs += ["MOD_BOOTREC=1"]; mods["defines"] = mods["defines"] + ["MOD_BOOTREC=1"]; more = more + [("fw/mouse/bootrec.c", {})]
+        mods["wraps"].update(BOOTREC); mods["wraps_optional"] = set(mods["wraps_optional"]) | set(BOOTREC)
     if (trace or onset) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
         tdefs += ["ON_WRAP=1"] + (["MOD_ONSET=1"] if onset else []); mods["wraps"][GPIOTE105] = "on_gpiote"
         more = more + [("fw/motion/onset.c", {})]
