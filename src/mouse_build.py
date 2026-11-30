@@ -43,6 +43,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         import manifest as mf_
         manifest_c, _ = mf_.c_file(manifest, 14); mods["defines"] = mods["defines"] + ["MOD_MANIFEST=1"]
     more = own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []); tdefs = []
+    if 0x0E06E4C0 in mods["wraps"]: raise SystemExit("link mode: 0x0E06E4C0 is a module's wrap already")
+    more = more + [("fw/mouse/linkmode.c", {})]; mods["wraps"][0x0E06E4C0] = "lm_post2"     # (plan/34: radio while plugged in, on request)
     if phase_lock is not None:                             # (plan/27: the read held at a phase to the radio slot, fw/motion/mouse_motion.c pl_step; the lead in us)
         tdefs += ["MOD_PHASELOCK=1", f"PL_LEAD={int(phase_lock)}"]
     if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)

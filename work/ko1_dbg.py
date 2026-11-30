@@ -6,6 +6,8 @@ source build from 2026-11-30). Read-only.
                           timers' / radio's DPPI links, the reset reason, the retained words, VTOR -> FILE (JSON)
   synth AMP SECONDS       synthetic motion: the decode's counts replaced by an octagon of amplitude AMP (1..16 counts per read;
                           the cursor circles in place) for about SECONDS (counted in reads, assuming 8000 reads/s); synth 0 0 stops
+  link wireless|auto      motion over the radio with the cable in (the cable only powers and carries this channel), or back to auto;
+                          the mouse switches at once (to the radio: by a soft reset of its own)
   diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
 
 In diff, '-' = not in that snapshot (a DPPI link that is not set), 'err' = the read failed.\nAddresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
@@ -94,6 +96,16 @@ def synth(link, target, amp, seconds):
     raise SystemExit("no answer to the synthetic-motion command: a source build from 2026-11-30 on?")
 
 
+def link_mode(link_, target, mode):
+    import ko1_cfg as kc
+    try:
+        r = link_.xfer(kc.pkt(target, REQ, 1, 0x96, 1, 0x4C, 1 if mode == "wireless" else 0), rounds=4, poll=30)
+    except Exception as e:  # noqa: BLE001  (the mouse may reset at once, before it answers)
+        return f"sent ({e.__class__.__name__}: the mouse is switching)"
+    if r[6] == 0x4C and r[7] == 0xEE: raise SystemExit("this build has no link mode")
+    return f"mode {'radio while plugged in' if r[7] else 'auto'}; USB present: {r[8]}"
+
+
 def fmt(v, missing=False): return "-" if missing else "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
 
 
@@ -113,12 +125,14 @@ def diff(paths):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ko1_dbg.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("peek", "snap", "diff", "synth"))
+    ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link"))
     ap.add_argument("args", nargs="+")
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
     a = ap.parse_args(argv)
     if a.what == "diff": diff(a.args); return 0
     link, target = link_for(a.via)
+    if a.what == "link":
+        print(link_mode(link, target, a.args[0])); return 0
     if a.what == "synth":
         left = synth(link, target, int(a.args[0], 0), float(a.args[1]) if len(a.args) > 1 else 10.0)
         print(f"synthetic motion: {left} reads left" if left else "synthetic motion off"); return 0

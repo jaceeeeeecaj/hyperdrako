@@ -374,6 +374,12 @@ __attribute__((used)) void settings_command(void)
             PKT[6] = 0x59; PKT[7] = (u8)left; PKT[8] = (u8)(left >> 8); PKT[9] = (u8)(left >> 16); PKT[10] = (u8)(left >> 24);
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x4C) {                /* link mode (plan/34, fw/mouse/linkmode.c): [8] 1 radio while plugged in, 0 auto */
+            extern void lm_cmd(volatile u8 *p) __attribute__((weak));
+            if (!lm_cmd) { PKT[6] = 0x4C; PKT[7] = 0xEE; return reply(16); }
+            lm_cmd(PKT);
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);
