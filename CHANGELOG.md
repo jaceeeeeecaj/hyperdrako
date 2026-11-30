@@ -12,6 +12,21 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.0-beta.2 (2026-11-30) - beta
+
+A beta snapshot: the mouse's timing measured and tightened on the device (plan/34). Hardware-run by the agent on the user's machine.
+- Debug channel over USB / the receiver (`work/ko1_dbg.py`): `peek` (read-only, bus faults suppressed), `snap` / `diff` (boot-state
+  snapshots), `synth` (synthetic motion: an octagon of counts after the sensor decode), `link wireless|auto` (motion over the radio with the
+  cable in: unattended tests).
+- Phase lock as an anchor (`--phase-lock 45`): off by more than 8 us corrected in one read, 2..8 us by 1 us per read, within 2 us none (the
+  read period exactly the slot). Measured over 8 boots: queue wait 18.8..19.2 us (was 46..78 us, 9..120 us within a session), the read's
+  phase to the slot the same on every boot within 0.5 us. `PL_SERVO=1`: the old per-read servo.
+- Trace sampler: its put/take pairing follows the queue's real occupancy (the "300 us boots" were its own error).
+- `ko1_flash --no-verify` reads back the last 4 KB anyway (an unverified flash lost its final block); flashing verifies by default.
+- Mouse recovery: the factory boot selector (wheel + both side buttons at power-up) and SWD from a Teensy 4.1 (`tools/teensy/ko1_swdboot`:
+  `bl yes`, `catchboot`, `reboot`, dumps), plan/33. `work/phase_boots.py`: per-boot timing, unattended.
+- The boot recorder (plan/32) is off: it bricked a mouse (recovered).
+
 ## 0.5.0-beta.1 (2026-11-29) - beta
 
 A beta: the source builds are the new base, everything below is experimental and checked in emulation and the whole-chain simulator; the
