@@ -491,6 +491,24 @@ static void catchboot() {
   HALF = saved;
 }
 
+
+// 'reboot': a normal software reset by the core itself (no magic: selector -> app); RAM survives (e.g. the link-mode request)
+static void reboot_core() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  if (!connect_q(true)) { HALF = saved; return; }
+  if (!halt_now()) { Serial.print("could not halt the radio core\r\n"); HALF = saved; return; }
+  uint32_t xpsr = 0; reg_read(16, &xpsr);
+  reg_write(16, xpsr | (1u << 24));
+  reg_write(15, BL_SYSRESET);
+  mem_write(1, DEMCR, 0); mem_write(1, FP_CTRL, 0x2);
+  mem_write_once(1, DHCSR, 0xA05F0001);
+  delay(20);
+  if (connect_q(false)) mem_write(1, DHCSR, 0xA05F0000);
+  dio_rel(); pinMode(CLK, INPUT);
+  Serial.print("rebooted\r\n");
+  HALF = saved;
+}
+
 static uint32_t parse_hex(String s) { s.trim(); return (uint32_t)strtoul(s.c_str(), nullptr, 16); }
 
 static void handle(String c) {
@@ -510,6 +528,7 @@ static void handle(String c) {
   else if (c == "bl yes") bl_enter();
   else if (c == "runapp") runapp();
   else if (c == "catchboot") catchboot();
+  else if (c == "reboot") reboot_core();
   else if (c == "dbg") dbgtest();
   else if (c == "why2") why2();
   else if (c == "dfu2") dfu2();
@@ -520,7 +539,7 @@ static void handle(String c) {
   else if (c == "rel") { pinMode(CLK, INPUT); dio_rel(); Serial.print("released\r\n"); }
   else if (c == "v") Serial.printf("SWDIO %.2f V\r\n", dio_v());
   else if (c == "t1") Serial.printf("TP1 %.2f V\r\n", rst_v());
-  else Serial.print("? info probe dump bootsel bloader bloop bpower dbg why2 dfu2 'boot yes' 'bl yes' runapp catchboot slow fast rel v t1\r\n");
+  else Serial.print("? info probe dump bootsel bloader bloop bpower dbg why2 dfu2 'boot yes' 'bl yes' runapp catchboot reboot slow fast rel v t1\r\n");
 }
 
 void setup() {
