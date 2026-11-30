@@ -55,7 +55,7 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
                                                               left stale times here, every later wait one period off for good (2026-11-30, the
                                                               "300 us boots"); the oldest go until the counts agree) */
                 volatile u8 *q = (volatile u8 *)0x2300B73Du;   /* (radio queue 2: 0x2300B4E9 + 2 * 0x12A) */
-                u32 cap = q[4], real = !cap ? A->fn : q[0] ? cap - 1 : q[1] ? 0 : (cap + q[2] - q[3]) % cap;
+                u32 cap = q[4], real = !cap ? A->fn : q[0] ? cap : q[1] ? 0 : (cap + q[2] - q[3]) % cap;   /* (full: cap entries; stock's count says cap - 1) */
                 while (A->fn > real) { A->fh = (u8)((A->fh + 1) & 3); A->fn = (u8)(A->fn - 1); }
             }
         } else if (id == TR_QGET && arg == (0x10 | 2)) {   /* (the frame took one) */
