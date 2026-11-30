@@ -21,7 +21,10 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int8_t s
 extern char r_data[], r_bss[], r_noinit[];                /* where the linker put stock's RAM */
 #define RAMA(s, o) ((u32)(uintptr_t)(r_##s + (o)))
 #define EXT(a, t) ({ extern void S_##a(void); (t)S_##a; })
+extern const char d_rodata[];                              /* stock's constants (from flash 0x0E084EB0), wherever the linker put them */
+#define RODATA(a) ((const volatile u8 *)(d_rodata + ((a) - 0x0E084EB0u)))
 #else
+#define RODATA(a) ((const volatile u8 *)(uintptr_t)(a))
 #define EXT(a, t) ((t)(uintptr_t)((a) | 1u))               /* a stock function, by address */
 #endif
 INL u32 a_load(u32 a) { return __atomic_load_n((u32 *)(uintptr_t)a, __ATOMIC_ACQUIRE); }

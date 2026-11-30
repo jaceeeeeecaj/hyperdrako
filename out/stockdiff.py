@@ -201,6 +201,32 @@ def m_disp(r, put):                                       # (the read dispatcher
     put(0x2300AE68, r.randbytes(8)); put(0x2300A94C, u16(r.choice([0, 0, 1, 0xFFFF, 300]))); put(0x2300A94E, u16(r.choice([0, 0, 2, 0xFFFE, 1000])))
     put(0x2300AE88, r.randbytes(1)); put(0x2300AB84, r.randbytes(1))
     put(0x23009D44, u32(r.choice([0, 0, 2, 3, 0x12, r.getrandbits(32)]))); put(0x23009C74, u32(r.choice([0, 0, 0x10, 0x11, r.getrandbits(32)]))); return []
+def m_btn(r, put):                                         # (a button's GPIOTE edge interrupt, 0x23001058 / 0x23001130: the instance, the record, the lockout, the polarity)
+    G = 0x5F934000; ch = r.randrange(8); btn = r.randrange(10)
+    put(OUTB, u32(G)); put(OUTB + 0x40, r.randbytes(5) + u8(ch) + u8(btn) + r.randbytes(1))
+    put(0x2300A977, r.randbytes(12 * 10)); put(0x2300A977 + 12 * btn + 0xA, u8(r.choice([0, 0, 0, 1])))
+    put(G + 0x510 + 4 * ch, u32(r.getrandbits(32) & ~0x30000 | r.choice([0, 1, 2, 2, 1, 3]) << 16))
+    return [OUTB, OUTB + 0x40]
+_STOCK = {}
+def STOCK_RO(a, n):                                        # (bytes of the stock mouse image, e.g. its constant tables)
+    if "m" not in _STOCK: _STOCK["m"] = ko1_flash.load_hex(os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex"))[:2]
+    base, buf = _STOCK["m"]; return buf[a - base:a - base + n]
+WKS = {0x23000F3C: (["r0", "r1"], [0, 1, 2, 3, 4, 5, 6]), 0x23000E10: (["r0", "r1"], None), 0x0E068664: (["r0", "r1"], [0, 1])}
+def m_btimer(r, put):                                      # (the debounce timer, 0x23000F3C: the state bytes, the binding set and bytes)
+    b = r.randrange(10); put(0x2300A977, r.randbytes(12 * 10))
+    put(0x2300A977 + 12 * b, u8(r.choice([0, 1, 1, 2])) + u8(r.choice([0, 1])) + r.randbytes(8) + u8(r.choice([0, 0, 1])))
+    put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, r.randbytes(7 * 3 + 16 * 10))
+    return [b | r.choice([0, 0, 0x80]), r.choice([0, 1])]
+def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
+    port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
+    base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
+    put(base + 0xC, r.randbytes(4)); return [port, r.randrange(32)]
+def m_wk(recp, lvlp=None):                                 # (the debounce work items: the record, its port / pin / button, a cached level)
+    def f(r, put):
+        put(recp, u32(OUTB + 0x40)); put(OUTB + 0x40, r.randbytes(1) + u8(r.randrange(10)) + u8(r.randrange(32)) + r.randbytes(3) + u8(r.randrange(10)) + r.randbytes(1))
+        if lvlp: put(lvlp, u8(r.choice([0, 1])))
+        return []
+    return f
 def m_wheel(r, put):                                       # (the wheel, 0x0E06A9C4: the profile's mode and timeout, the pins, the history, the hold and flag state)
     p = r.randrange(5); put(0x230064F4, u8(p)); base = 0x230064F0 + 0xD6 * p
     put(base + 0x14, u8(r.choice([0, 0, 1, 1, 2, 2, 3, 3, 4, 7]))); put(base + 0x15, u16(r.choice([0, 1, 5, 100, 0xFFFF])))
@@ -336,7 +362,13 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("set_channel", 0x23001CA8, 0x18, m_chan), Fn("radio_stop", 0x23001CC4, 0x70, m_rstop), Fn("radio_off_ch3", 0x23001D3C, 0x12, m_none),
                  Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
-                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel, stubs={0x230016AC: (["r0", "r1", "r2", "r3"], None)}),
+                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("btn_timer", 0x23000F3C, 0x10C, m_btimer, True, stubs={0x23003738: (["r0"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x230036C0: ([], [0, 5, 30]), 0x23003730: ([], [0, 8]), 0x23000C60: (["r0", "r1"], None)}),
+                 Fn("pin_level", 0x0E068664, 0x1A, m_pin, True),
+                 Fn("btn_wk_d8c", 0x0E068D8C, 0x3A, m_wk(0x230083AC, 0x2300452C), stubs=WKS), Fn("btn_wk_dd8", 0x0E068DD8, 0x3A, m_wk(0x230083A8, 0x2300452B), stubs=WKS),
+                 Fn("btn_wk_fe4", 0x0E068FE4, 0x4C, m_wk(0x23008384), stubs=WKS), Fn("btn_wk_903c", 0x0E06903C, 0x4C, m_wk(0x2300837C), stubs=WKS),
+                 Fn("btn_wk_9094", 0x0E069094, 0x4C, m_wk(0x23008378), stubs=WKS),
+                 Fn("btn_fall", 0x23001058, 0xD2, m_btn, stubs={0x23000E10: (["r0", "r1"], [0, 1, 2, 3, 4, 5])}),
+                 Fn("btn_rise", 0x23001130, 0xD2, m_btn, stubs={0x23000E10: (["r0", "r1"], [0, 1, 2, 3, 4, 5])}), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel, stubs={0x230016AC: (["r0", "r1", "r2", "r3"], None)}),
                  Fn("flag_ae83", 0x0E06E448, 0x6, m_ae83, True), Fn("dppi_off04", 0x0E0720A8, 0x22, m_dppi), Fn("paw_kick", 0x0E07CC54, 0x2A, m_kick, stubs={0x0E07C7D8: (["m12@0", "r2", "r3"], [0, 0, 5]), 0x0E07C7CC: ([], None)}),
                  Fn("evt_post", 0x0E06C2F8, 0x46, m_evt, True, stubs={0x0E07C688: (["r0"], [0, 0x2301B800, 0x2301B800]), 0x0E082C3C: (["r0", "r1"], None)}), Fn("boot_mode", 0x0E06B964, 0x4A, m_boot, True, stubs={0x0E07D826: (["r0"], [0, 0, 0, 1, 0xFFFFFFEA]), 0x0E06B688: (["r0"], [0, 3]), 0x0E06B810: (["r0"], [0, 7])}), Fn("link_mode", 0x0E0724DC, 0x3A, m_lmode, True, stubs={0x0E072360: (["r0"], [0, 1]), 0x0E07DA5E: (["r0", "r1"], [0, 1])}),
                  Fn("bring_put", 0x0E072608, 0x7A, m_bring, True), Fn("q_reset", 0x0E072688, 0x20, m_qreset), Fn("read_disp", 0x0E0709B4, 0x1B4, m_disp, stubs={0x0E084EA0: (["r0", "m1@1+3|r0=8", "m4@1+4|r0=9"], [1, 1, 0]), 0x0E06C2F8: (["r0", "m8@1", "r2"], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E084E98: ([], [8, 8, 0, 3, 7, 7])}), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),

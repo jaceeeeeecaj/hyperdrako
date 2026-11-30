@@ -65,3 +65,18 @@ in out/stockdiff.py's registry (0 differences on 2000..3000 random states each; 
 * flag_ae83 (0x0E06E448), dppi_off04 (0x0E0720A8), paw_kick (0x0E07CC54), evt_post (0x0E06C2F8), boot_mode (0x0E06B964), link_mode
   (0x0E0724DC), bring_put (0x0E072608): 100 % each.
 Costs: on average equal or cheaper; worst paths +0..+7 instructions. Mutations planted in the wheel and the dispatcher caught. Not run on hardware.
+
+## Vendor code to C, batch of 2026-11-30: the click path's unpatched part
+
+The button path (vendor, ~4 KB; `out/analysis/button_path.md`): a click is sent from the edge path in the RAM code, not from the button thread.
+The functions no module of the user's selection wraps or patches, each in fw/motion/mouse_motion.c and out/stockdiff.py (2000 random states each,
+return values compared where they return one; mutations planted in the edge, timer and a work item caught):
+* btn_fall / btn_rise (0x23001058 / 0x23001130): the GPIOTE edge interrupts (one body, the press polarity swapped); 100 %.
+* btn_timer (0x23000F3C): the debounce timer (lockout end, press / release report through the dispatch, the lockouts' start); 98.1 % (the
+  misses: a state byte read twice in a row, equal in any single-threaded run).
+* pin_level (0x0E068664): a pin's level from stock's port table (`RODATA()`: stock's constants wherever the linker put them); the missed 27 %:
+  stock's trap for a port without an entry (3, 4, 5, 8), never used.
+* btn_wk_d8c / dd8 / fe4 / 903c / 9094: the debounce work items (cached level or pin read); 100 %.
+Not yet: the edge handler 0x23000E10, the timer start 0x23000C60, the dispatch 0x230016AC (the click module wraps them: the relink drops a module's
+wrap on a function our C replaces, to be extended first), the send 0x0E06A604 (a module's value edit inside), button_liftoff (anti-slam's call
+redirects inside), button_main and 0x0E06E608 (the event thread: after the click is sent).

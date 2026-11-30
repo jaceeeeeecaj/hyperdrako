@@ -310,7 +310,7 @@ out:
 }
 
 #ifndef QDRAIN
-#define QDRAIN 1                                           /* (plan/34: the motion queue's backlog drained at each frame; QDRAIN=0: stock's one per frame) */
+#define QDRAIN 0                                           /* (plan/34: off: the "backlog" it was for was the sampler's own pairing error; QDRAIN=1 drains at each frame) */
 #endif
 /* ---- 0x23002BC4: build the next radio frame at out (length, -, header, buttons, dx, dy); 0 = nothing to send */
 TRB(int, frame_build)(u8 *out)
@@ -1490,6 +1490,136 @@ __attribute__((used)) void radio_irq(void)
 }
 
 #if LINK_C
+/* ---- 0x23001058 / 0x23001130: a button's GPIOTE edge interrupt (vector 105's channels: falling / rising). ctx: the GPIOTE instance (its first word
+   the peripheral's base), rec: the input record ([5] channel, [6] button). The channel's polarity cleared; a lockout running (state +0xA): the
+   event acknowledged, nothing else; else the edge handler (0x23000E10: the click module's when on) with the level the edge means (P: the
+   polarity that is the press), and by its answer the opposite polarity armed and the channel's interrupt enabled again (or neither). */
+static inline __attribute__((always_inline)) void bt_edge(volatile u32 *ctx, const volatile u8 *rec, u32 P)
+{
+    u32 ch = rec[5], btn = rec[6], Q = 3 - P;
+    volatile u32 *cfg = (volatile u32 *)(uintptr_t)(ctx[0] + 4 * ch + 0x510);
+    u32 pol = *cfg;
+    *cfg = *cfg & ~0x30000u;
+    volatile u8 *st = (volatile u8 *)0x2300A977;
+    BASE(st);
+    u32 lock = st[12 * btn + 0xA];
+    u32 base = ctx[0];
+    u32 bit = 1u << rec[5];
+    if (lock) {
+        R32(base + 0x358) = bit;
+        return;
+    }
+    pol = pol >> 16 & 3;
+    R32(base + 0x358) = bit;
+    u32 arm;
+    if (pol == P) {
+        u32 r = EXT(0x23000E10, u32 (*)(u32, u32))(btn, 0);
+        if (r == 1) return;
+        if (r == 5) arm = P; else if (r == 0) arm = Q; else return;
+    } else if (pol == Q) {
+        u32 r = EXT(0x23000E10, u32 (*)(u32, u32))(btn, 1);
+        if (r == 2) return;
+        if (r == 4) arm = Q; else if (r == 0) arm = P; else return;
+    } else {
+        return;
+    }
+    cfg = (volatile u32 *)(uintptr_t)(ctx[0] + 4 * ch + 0x510);
+    *cfg = *cfg | arm << 16;
+    R32(ctx[0] + 0x354) = 1u << ch;
+}
+/* ---- 0x23000F3C: a button's debounce timer (r0: the button, bit 7 a flag kept for the timer start; r1: the pin level, 0 pressed). State at
+   0x2300A977 + 12 * button: [0] armed, [1] reported down, [0xA] lockout running. A lockout running: ended, the pending item cancelled
+   (0x23003738 on 0x230083E0), answered 3 (still down) / 4. Else a press (level 0) not yet reported and armed: reported through the dispatch
+   (0x230016AC: the click module's when on) with the binding's byte (0x2300AA21 + 7 * set + 16 * button), the press lockout started (0x23000C60
+   with 0x230036C0's time), 1; a release while down: the same with 0, the release lockout (0x23003730), 2; else 0 / 5 / 6. */
+__attribute__((used)) u32 btn_timer(u32 a, u32 level)
+{
+    u32 b = (a & 0x80) ? (a & 0x7F) : a;
+    volatile u8 *st = (volatile u8 *)0x2300A977;
+    BASE(st);
+    volatile u8 *s = st + 12 * b;
+    if (s[0xA]) {
+        s[0xA] = 0;
+        EXT(0x23003738, void (*)(u32))(0x230083E0);
+        if (s[1])
+            return 3;
+        if (!s[1])
+            return 4;
+    }
+    volatile u8 *t = (volatile u8 *)0x2300AA21;
+    if (!level) {
+        if (s[1])
+            return s[1] ? 5 : 0;
+        if (s[0])
+            return s[0] ? 0 : 0;
+        BASE(t);
+        u32 k = R8(0x2300AE77);
+        EXT(0x230016AC, void (*)(u32, u32, u32, volatile u8 *))(t[7 * k + 16 * b + 2], 1, b, t + 7 * k + 4 + 16 * b);
+        s[1] = 1;
+        s[0xA] = 1;
+        u32 ms = EXT(0x230036C0, u32 (*)(void))();
+        EXT(0x23000C60, void (*)(u32, u32))(a, ms);
+        return 1;
+    }
+    if (!s[1])
+        return s[1] ? 0 : 6;
+    u32 v = s[0];
+    if (v != 1)
+        return s[0] ? 0 : 0;
+    BASE(t);
+    u32 k = R8(0x2300AE77);
+    EXT(0x230016AC, void (*)(u32, u32, u32, volatile u8 *))(t[7 * k + 16 * b + 2], 0, b, t + 7 * k + 4 + 16 * b);
+    s[1] = 0;
+    s[0xA] = (u8)v;
+    u32 ms = EXT(0x23003730, u32 (*)(void))();
+    EXT(0x23000C60, void (*)(u32, u32))(a, ms);
+    return 2;
+}
+
+/* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
+__attribute__((used)) u32 pin_level(u32 port, u32 pin)
+{
+    if (port > 9)
+        __builtin_trap();
+    u32 base = *(const volatile u32 *)RODATA(0x0E085B8Cu + 4 * port);
+    return R32(base + 0xC) >> pin & 1;
+}
+
+/* the debounce work items (0x0E068D8C / 0x0E068DD8: the level cached in a byte; 0x0E068FE4 / 0x0E06903C / 0x0E069094: the pin read): the timer with
+   the level; at 3 (lockout over, still down) a release seen now, at 4 (over, up) a press seen now goes to the edge handler (0x23000E10) */
+static inline __attribute__((always_inline)) void wk_cached(u32 recp, u32 lvlp)
+{
+    volatile u8 *rec = (volatile u8 *)(uintptr_t)R32(recp);
+    u32 lv = R8(lvlp);
+    u32 r = EXT(0x23000F3C, u32 (*)(u32, u32))(rec[6], lv);
+    if (r == 3 && lv)
+        EXT(0x23000E10, void (*)(u32, u32))(rec[6], 1);
+    else if (r == 4 && !lv)
+        EXT(0x23000E10, void (*)(u32, u32))(rec[6], lv);
+}
+static inline __attribute__((always_inline)) void wk_pin(u32 recp)
+{
+    volatile u8 *rec = (volatile u8 *)(uintptr_t)R32(recp);
+    u32 (*pin)(u32, u32) = EXT(0x0E068664, u32 (*)(u32, u32));
+    u32 r = EXT(0x23000F3C, u32 (*)(u32, u32))(rec[6], pin(rec[1], rec[2]));
+    if (r == 3) {
+        if (pin(rec[1], rec[2]))
+            EXT(0x23000E10, void (*)(u32, u32))(rec[6], 1);
+    } else if (r == 4) {
+        u32 lv = pin(rec[1], rec[2]);
+        if (!lv)
+            EXT(0x23000E10, void (*)(u32, u32))(rec[6], lv);
+    }
+}
+__attribute__((used)) void btn_wk_d8c(void) { wk_cached(0x230083AC, 0x2300452C); }
+__attribute__((used)) void btn_wk_dd8(void) { wk_cached(0x230083A8, 0x2300452B); }
+__attribute__((used)) void btn_wk_fe4(void) { wk_pin(0x23008384); }
+__attribute__((used)) void btn_wk_903c(void) { wk_pin(0x2300837C); }
+__attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
+
+__attribute__((used)) void btn_fall(volatile u32 *ctx, const volatile u8 *rec) { bt_edge(ctx, rec, 2); }
+__attribute__((used)) void btn_rise(volatile u32 *ctx, const volatile u8 *rec) { bt_edge(ctx, rec, 1); }
+
 /* ---- 0x0E06A9C4: the wheel (from the read interrupt, every read the divider lets through). The encoder's two pins (GPIO P2 IN 0x5F93820C,
    bits 3 and 2) as a 2-bit state; a 6-bit history of states (0x2300AE85) is matched against one detent's sequences: 0x07 / 0x38 a step up
    (the profile's button +0x53), 0x34 / 0x0B a step down (+0x4C), each sent as its button code to the dispatcher (0x230016AC, click-core's
