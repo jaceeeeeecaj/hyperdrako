@@ -45,6 +45,9 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     more = own.MOUSE + ([("fw/mouse/irq.c", {})] if irq_level else []); tdefs = []
     if 0x0E06E4C0 in mods["wraps"]: raise SystemExit("link mode: 0x0E06E4C0 is a module's wrap already")
     more = more + [("fw/mouse/linkmode.c", {})]; mods["wraps"][0x0E06E4C0] = "lm_post2"     # (plan/34: radio while plugged in, on request)
+    if "crashlog" in on: raise SystemExit("the crash log (fw/mouse/fault.c) owns the fault vectors and the fatal handler: not with module crashlog")
+    more = more + [("fw/mouse/fault.c", {})]               # (plan/34 step 2: every fault -> a record in retained RAM + reset; two in a row -> the bootloader)
+    mods["ptrs"].update({0x0E067000 + 4 * v: "fl_vec" for v in range(3, 8)}); mods["calls"][0x0E08288C] = "fl_fatal"
     if phase_lock is not None:                             # (plan/27: the read held at a phase to the radio slot, fw/motion/mouse_motion.c pl_step; the lead in us)
         tdefs += ["MOD_PHASELOCK=1", f"PL_LEAD={int(phase_lock)}"]
     if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)

@@ -8,6 +8,10 @@ source build from 2026-11-30). Read-only.
                           the cursor circles in place) for about SECONDS (counted in reads, assuming 8000 reads/s); synth 0 0 stops
   link wireless|auto      motion over the radio with the cable in (the cable only powers and carries this channel), or back to auto;
                           the mouse switches at once (to the radio: by a soft reset of its own)
+  crash [clear|test N]    the crash log (fw/mouse/fault.c, retained RAM: survives resets and the bootloader, not a power cut): the last
+                          fault and the one before; clear erases it; test N plants a fault (2 UsageFault, 3 BusFault, 4 wild stack,
+                          5 kernel panic): the mouse resets (two in a row, each within 5 s of boot: it goes to
+                          the bootloader; `ko1_flash.py --yes exit-bl` brings it back)
   diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
 
 In diff, '-' = not in that snapshot (a DPPI link that is not set), 'err' = the read failed.\nAddresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
@@ -106,6 +110,46 @@ def link_mode(link_, target, mode):
     return f"mode {'radio while plugged in' if r[7] else 'auto'}; USB present: {r[8]}"
 
 
+FL_REC, FL_MAGIC, FL_SUMK = 0x2FC0FE00, 0x314C464B, 0x5A5A5A5A
+EXC = {3: "HardFault", 4: "MemManage", 5: "BusFault", 6: "UsageFault", 7: "SecureFault"}
+ZR = {0: "CPU exception", 1: "spurious IRQ", 2: "stack check", 3: "kernel oops", 4: "kernel panic"}
+CFSR_BITS = {0: "IACCVIOL", 1: "DACCVIOL", 3: "MUNSTKERR", 4: "MSTKERR", 5: "MLSPERR", 7: "MMARVALID", 8: "IBUSERR", 9: "PRECISERR",
+             10: "IMPRECISERR", 11: "UNSTKERR", 12: "STKERR", 13: "LSPERR", 15: "BFARVALID", 16: "UNDEFINSTR", 17: "INVSTATE",
+             18: "INVPC", 19: "NOCP", 20: "STKOF", 24: "UNALIGNED", 25: "DIVBYZERO"}
+
+
+def crash_show(w, title):
+    if w[0] != FL_MAGIC or (FL_SUMK + sum(w[:31])) & 0xFFFFFFFF != w[31]:
+        print(f"{title}: none"); return
+    c = w[3] & 0x7FFFFFFF
+    cause = f"software fatal error: {ZR.get(c - 0x100, c - 0x100)}" if c >= 0x100 else EXC.get(c, f"exception {c}")
+    bits = " ".join(n for b, n in CFSR_BITS.items() if w[14] >> b & 1) or "-"
+    t = (w[29] << 32 | w[28]) / 1e6
+    print(f"{title}: #{w[1]} {cause}{'  -> went to the bootloader' if w[3] >> 31 else ''}  ({t:.3f} s after boot; "
+          f"{f'early fault {w[2]} in a row' if w[2] else 'not early'})")
+    if w[14] & ((1 << 4) | (1 << 12) | (1 << 20)) or not w[4]:
+        print("  (the frame was not stacked or not readable: PC / LR / xPSR / r0..r3 / r12 below are stale)")
+    print(f"  PC {w[4]:#010x}  LR {w[5]:#010x}  xPSR {w[6]:#010x} (IPSR {w[6] & 0x1FF})  frame {w[12]:#010x}  EXC_RETURN {w[13]:#010x}  MSP {w[30]:#010x}")
+    print("  r0..r3 " + " ".join(f"{x:#010x}" for x in w[7:11]) + f"  r12 {w[11]:#010x}")
+    print("  r4..r11 " + " ".join(f"{x:#010x}" for x in w[20:28]))
+    print(f"  CFSR {w[14]:#010x} [{bits}]  HFSR {w[15]:#010x}  MMFAR {w[16]:#010x}  BFAR {w[17]:#010x}  SFSR {w[18]:#010x}  SFAR {w[19]:#010x}")
+
+
+def crash(link, target, args):
+    import ko1_cfg as kc
+    if args and args[0] in ("clear", "test"):
+        op = 1 if args[0] == "clear" else int(args[1], 0)
+        try:
+            r = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, 0x46, op), rounds=4, poll=30)
+        except Exception as e:  # noqa: BLE001  (a planted fault resets the mouse before it answers)
+            return print(f"sent ({e.__class__.__name__}: the mouse is resetting)")
+        if r[6] == 0x46 and r[7] == 0xEE: raise SystemExit("no crash log in this build, or that test did not fault")
+        return print("cleared" if op == 1 else f"reply {bytes(r[6:9]).hex(' ')}")
+    w = peek(link, target, FL_REC, 64)
+    if any(x is None for x in w): raise SystemExit("the retained RAM did not read (a build without the crash log's reader windows?)")
+    crash_show(w[:32], "last crash"); crash_show(w[32:], "the one before")
+
+
 def fmt(v, missing=False): return "-" if missing else "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
 
 
@@ -125,12 +169,14 @@ def diff(paths):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ko1_dbg.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link"))
-    ap.add_argument("args", nargs="+")
+    ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link", "crash"))
+    ap.add_argument("args", nargs="*")
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
     a = ap.parse_args(argv)
     if a.what == "diff": diff(a.args); return 0
     link, target = link_for(a.via)
+    if a.what == "crash":
+        crash(link, target, a.args); return 0
     if a.what == "link":
         print(link_mode(link, target, a.args[0])); return 0
     if a.what == "synth":

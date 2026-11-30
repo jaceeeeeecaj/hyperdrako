@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse, source builds: a crash log (`fw/mouse/fault.c`, plan/34 step 2). Every fault (CPU fault or Zephyr's fatal error) leaves a
+  record in retained RAM (PC, LR, registers, fault status, uptime; the last two kept) and resets the mouse instead of halting until a power
+  cycle; two faults in a row, each within 5 s of boot, go to the vendor bootloader instead of a boot loop (`ko1` can flash it there,
+  `ko1_flash.py --yes exit-bl` leaves it). `work/ko1_dbg.py crash [clear|test N]`. Proven on the device.
+
 ## 0.5.0-beta.2 (2026-11-30) - beta
 
 A beta snapshot: the mouse's timing measured and tightened on the device (plan/34). Hardware-run by the agent on the user's machine.

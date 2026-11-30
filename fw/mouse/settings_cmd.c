@@ -380,6 +380,12 @@ __attribute__((used)) void settings_command(void)
             lm_cmd(PKT);
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x46) {                /* the crash log (plan/34, fw/mouse/fault.c): [8] 1 clear, 2..5 a deliberate fault */
+            extern void fl_cmd(volatile u8 *p) __attribute__((weak));
+            if (!fl_cmd) { PKT[6] = 0x46; PKT[7] = 0xEE; return reply(16); }
+            fl_cmd(PKT);
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);
