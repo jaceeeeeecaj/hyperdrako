@@ -9,14 +9,17 @@ backs up and configures from the command line (Linux, Windows, macOS); the
 Unofficial and unaffiliated with CRDRAKO, WLmouse, PixArt or Nordic. Flashing firmware can brick a device and may void your
 warranty. You do this at your own risk.
 
-> **⚠ BRICK RISK: code that runs before USB is up.** On both the mouse and the receiver, the bootloader can only be entered by
-> the running radio-core (Cpurad) image. If an image crashes before USB enumerates, nothing on the host can reach the device
-> again: no `ko1`, no bootloader, nothing on the cable. Recovery then needs the nRF54H20's debug port (opening the device,
-> a 1.8 V SWD probe), and may not be possible at all if the vendor's debug protection is on.
-> **This happened on 2026-11-29:** a trace build with the boot recorder (plan/32), which hooked the first start-up
-> function, left a mouse dead on its first boot. Any build that adds or changes code on the start-up path (before USB and
-> the link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash
-> command is given. If you are not told a build is safe in this respect, ask.
+> **⚠ BRICK RISK: code that runs before USB is up.** On both the mouse and the receiver, an image that crashes before USB
+> enumerates cannot be reached by `ko1` or the 0xB0 bootloader command any more.
+> **This happened on 2026-11-29:** a trace build with the boot recorder (plan/32) left a mouse boot-looping, dead on USB.
+> **Mouse recovery (verified 2026-11-30, both ways):**
+> * **Button combo:** hold the **wheel click + both side buttons** while plugging the cable in (keep holding ~2 s). The
+>   factory boot selector (0x0E048000, not part of any update file) then starts the bootloader (`373E:B06A`); flash the
+>   official image with `ko1_flash.py flash official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex`.
+> * **SWD:** `tools/teensy/ko1_swdboot` (`dfu2`) on a Teensy 4.1 at the test pads (plan/33).
+> **Receiver:** no recovery path is known yet. Any build that adds or changes code on the start-up path (before USB and the
+> link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash command.
+> If you are not told a build is safe in this respect, ask.
 
 **Version:** `./ko1 version`. The number is in `VERSION` (SemVer), what changed is in [CHANGELOG.md](CHANGELOG.md). Put the
 full version (it includes the git commit, e.g. `0.1.0+g5c798c0`) in bug reports.

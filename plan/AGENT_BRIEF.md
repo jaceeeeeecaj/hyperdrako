@@ -4,7 +4,7 @@ Project root: `hyperdrako/`. Read `plan/PLAN.md`, your piece file in `plan/`, `p
 
 * The work is about **consistency first, not raw speed**.
 * Nothing is flashed by you. The user flashes. If you are unsure whether something is safe to flash, say so; do not assume.
-* **Brick rule (2026-11-29, a mouse was lost to this):** never give a flash command for a build that adds or changes code that runs
+* **Brick rule (2026-11-29: a mouse was bricked by this and only came back through the boot selector, plan/33):** never give a flash command for a build that adds or changes code that runs
   before USB enumerates and the link is up (wraps on init functions, early hooks, start-up code, anything at reset), unless it has
   run on an emulated boot from reset. Before every flash command, check this and state it in one line. If it cannot be shown, say
   plainly that the build can brick the device with no host-side recovery, and do not offer it as a normal install.

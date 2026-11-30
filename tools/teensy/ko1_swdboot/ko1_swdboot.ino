@@ -1,0 +1,362 @@
+// ko1_swdboot.ino -- Teensy 4.1: SWD to the KO-ONE mouse's nRF54H20 (radio core = AP1).
+//
+// Wiring (mouse powered from USB, all grounds common):
+//   pin 2  -> 9.8k -> SWCLK (TP7);  SWCLK -> 9.8k -> 9.8k -> GND      (clock high ~1.5 V)
+//   pin 3  -> 1k   -> SWDIO (TP5)   drive: only LOW or released, never high
+//   pin 15 (A1) -> 1k -> SWDIO (TP5) read: ADC, threshold 0.9 V
+//   pin 17 (A3) -> 1k -> TP1 (reset) only read here
+//   GND    -> TP6.   TP4 (VDD) not connected.
+//
+// Commands (any line ending):
+//   info          read-only: retained RAM 0x2FC0FFF0..FFC (secure), radio core VTOR / DHCSR / AIRCR
+//   probe         read-only: program starts in MRAM 0x0E000000..0x0E0A0000
+//   dump A N      read-only: N words (hex) from address A (hex), e.g.  dump E048000 2C00
+//   bootsel       read-only: dump the boot selector 0x0E048000..0x0E053000
+//   bloader       read-only: dump the bootloader 0x0E053000..0x0E067000
+//   dbg           halting test: does the radio core accept halting debug; PC samples
+//   why2          after the next reboot on TP1: catch a CPU fault, print registers
+//   dfu2          after the next reboot on TP1: halt in the boot selector and send it to the bootloader
+//   boot yes      write 0xA55AA55A to 0x2FC0FFFC and reset the radio core (as the 0xB0 command)
+//   slow / fast   10 kHz / 50 kHz SWD clock (default 10 kHz; dbg / why2 / dfu2 use 50 kHz)
+//   rel           release all pins
+//   v / t1        SWDIO / TP1 voltage
+//
+// Never written: MRAM (flash), UICR, CTRL-AP. Writes only: debug-port registers, the AP's CSW (secure transfers),
+// core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB), and with 'boot yes' one retained-RAM word and AIRCR.
+
+const int CLK = 2, DIO_OUT = 3, DIO_A = 15, RST = 17;
+const int DIO_THRESH = 279;                        // 279/1023 * 3.3 V = 0.9 V
+int HALF = 50;                                     // half clock period, us
+bool want_secure = true;
+String buf;
+
+#define DHCSR 0xE000EDF0u
+#define DCRSR 0xE000EDF4u
+#define DCRDR 0xE000EDF8u
+#define DEMCR 0xE000EDFCu
+#define FP_CTRL 0xE0002000u
+#define FP_COMP0 0xE0002008u
+#define DWT_PCSR 0xE000101Cu
+#define SEL_LO 0x0E048000u
+#define SEL_HI 0x0E053000u
+#define SEL_TO_BOOTLOADER 0x0E048982u              // the selector's own: ldr r0, =0x0E053000; bl boot
+
+// ---------------------------------------------------------------- SWD bit level
+static void dio_rel() { pinMode(DIO_OUT, INPUT); }
+static void dio_low() { digitalWrite(DIO_OUT, LOW); pinMode(DIO_OUT, OUTPUT); }
+static void dio_set(int b) { if (b) dio_rel(); else dio_low(); }
+static int dio_in() { return analogRead(DIO_A) > DIO_THRESH; }
+static void hold() { delayMicroseconds(HALF); }
+static void wbit(int b) { dio_set(b); digitalWrite(CLK, LOW); hold(); digitalWrite(CLK, HIGH); hold(); }
+static int rbit() { digitalWrite(CLK, LOW); hold(); int b = dio_in(); digitalWrite(CLK, HIGH); hold(); return b; }
+static void trn() { dio_rel(); digitalWrite(CLK, LOW); hold(); digitalWrite(CLK, HIGH); hold(); }
+static void wbits(uint32_t v, int n) { for (int i = 0; i < n; i++) wbit((v >> i) & 1); }
+static void ones(int n) { for (int i = 0; i < n; i++) wbit(1); }
+static const uint8_t ALERT[16] = { 0x92, 0xF3, 0x09, 0x62, 0x95, 0x2D, 0x85, 0x86, 0xE9, 0xAF, 0xDD, 0xE3, 0xA2, 0x0E, 0xBC, 0x19 };
+
+static int xfer1(int ap, int rnw, int a, uint32_t *v) {
+  int a2 = (a >> 2) & 1, a3 = (a >> 3) & 1, par = (ap + rnw + a2 + a3) & 1;
+  wbits(1 | ap << 1 | rnw << 2 | a2 << 3 | a3 << 4 | par << 5 | 0 << 6 | 1 << 7, 8);
+  trn();
+  int b0 = rbit(); int b1 = rbit(); int b2 = rbit();
+  int ack = b0 | b1 << 1 | b2 << 2;
+  if (ack != 1) { trn(); wbits(0, 2); return ack; }
+  if (rnw) {
+    uint32_t d = 0; int p = 0;
+    for (int i = 0; i < 32; i++) { int b = rbit(); d |= (uint32_t)b << i; p ^= b; }
+    int pb = rbit(); trn(); wbits(0, 2);
+    *v = d;
+    if (pb != p) return 8;
+  } else {
+    trn(); uint32_t d = *v; int p = 0;
+    for (int i = 0; i < 32; i++) { int b = (d >> i) & 1; wbit(b); p ^= b; }
+    wbit(p); wbits(0, 2);
+  }
+  return 1;
+}
+static int xfer(int ap, int rnw, int a, uint32_t *v) { int ack = 0; for (int k = 0; k < 50; k++) { ack = xfer1(ap, rnw, a, v); if (ack != 2) break; } return ack; }
+static const char *ackname(int a) { return a == 1 ? "OK" : a == 2 ? "WAIT" : a == 4 ? "FAULT" : a == 8 ? "PARITY" : a == 7 ? "none" : "garbled"; }
+static int dp_read(int a, uint32_t *v) { return xfer(0, 1, a, v); }
+static int dp_write(int a, uint32_t v) { return xfer(0, 0, a, &v); }
+static void clear_errors() { dp_write(0x0, 0x1E); }
+
+// ---------------------------------------------------------------- AP / memory access
+static int ap_rd(int ap, int a, uint32_t *v) {
+  int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
+  uint32_t dummy; k = xfer(1, 1, a, &dummy); if (k != 1) return k;
+  return dp_read(0xC, v);
+}
+static int ap_wr(int ap, int a, uint32_t v) {
+  int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
+  return xfer(1, 0, a, &v);
+}
+static int csw_apply(int ap) {
+  uint32_t csw = 0; int k = ap_rd(ap, 0x0, &csw); if (k != 1) return k;
+  uint32_t nw = want_secure ? (csw & ~0x40000000u) : (csw | 0x40000000u);
+  if (nw != csw) { k = ap_wr(ap, 0x0, nw); if (k != 1) return k; }
+  return 1;
+}
+
+static bool connect_q(bool loud) {
+  pinMode(CLK, OUTPUT); digitalWrite(CLK, HIGH); dio_rel();
+  uint32_t id = 0;
+  ones(56); wbits(0xE79E, 16); ones(56); wbits(0, 4);
+  if (dp_read(0x0, &id) != 1) {
+    ones(56); wbits(0x33BBBBBA, 31);
+    ones(8); for (int i = 0; i < 128; i++) wbit((ALERT[i / 8] >> (i % 8)) & 1);
+    wbits(0, 4); wbits(0x1A, 8); ones(56); wbits(0, 4);
+    if (dp_read(0x0, &id) != 1) { if (loud) Serial.print("no answer from the debug port\r\n"); return false; }
+  }
+  clear_errors();
+  dp_write(0x4, 0x50000000);
+  uint32_t cs = 0;
+  for (int k = 0; k < 100; k++) { if (dp_read(0x4, &cs) == 1 && (cs & 0xA0000000) == 0xA0000000) break; delay(1); }
+  if (loud) Serial.printf("connected: DPIDR 0x%08lX, CTRL/STAT 0x%08lX\r\n", (unsigned long)id, (unsigned long)cs);
+  if ((cs & 0xA0000000) != 0xA0000000) return false;
+  csw_apply(0); csw_apply(1);
+  return true;
+}
+
+// memory word access that survives the chip's own resets: reconnect (and re-apply secure) and retry
+static int mem_read(int ap, uint32_t addr, uint32_t *v) {
+  int k = 7;
+  for (int tries = 0; tries < 8; tries++) {
+    k = ap_wr(ap, 0x4, addr);
+    if (k == 1) { uint32_t dummy; k = xfer(1, 1, 0xC, &dummy); }
+    if (k == 1) k = dp_read(0xC, v);
+    if (k == 1) return 1;
+    clear_errors();
+    if (!connect_q(false)) delay(5);
+  }
+  return k;
+}
+static int mem_write(int ap, uint32_t addr, uint32_t v) {
+  int k = 7;
+  for (int tries = 0; tries < 8; tries++) {
+    k = ap_wr(ap, 0x4, addr);
+    if (k == 1) k = xfer(1, 0, 0xC, &v);
+    if (k == 1) { uint32_t cs = 0; k = dp_read(0x4, &cs); if (k == 1 && (cs & 0x20)) k = 4; }
+    if (k == 1) return 1;
+    clear_errors();
+    if (!connect_q(false)) delay(5);
+  }
+  return k;
+}
+static int mem_write_once(int ap, uint32_t addr, uint32_t v) {     // (no retry: e.g. a reset request)
+  int k = ap_wr(ap, 0x4, addr); if (k != 1) return k;
+  return xfer(1, 0, 0xC, &v);
+}
+
+// ---------------------------------------------------------------- core debug (radio core, AP1)
+static bool wait_halt(unsigned long ms) {
+  unsigned long t0 = millis(); uint32_t d = 0;
+  while (millis() - t0 < ms) { if (mem_read(1, DHCSR, &d) == 1 && (d & (1u << 17))) return true; }
+  return false;
+}
+static int reg_read(int n, uint32_t *v) {
+  if (mem_write(1, DCRSR, (uint32_t)n) != 1) return 0;
+  for (int k = 0; k < 50; k++) { uint32_t d = 0; if (mem_read(1, DHCSR, &d) == 1 && (d & (1u << 16))) return mem_read(1, DCRDR, v) == 1; }
+  return 0;
+}
+static int reg_write(int n, uint32_t v) {
+  if (mem_write(1, DCRDR, v) != 1) return 0;
+  if (mem_write(1, DCRSR, (1u << 16) | (uint32_t)n) != 1) return 0;
+  for (int k = 0; k < 50; k++) { uint32_t d = 0; if (mem_read(1, DHCSR, &d) == 1 && (d & (1u << 16))) return 1; }
+  return 0;
+}
+static void resume_clean() {
+  mem_write(1, FP_COMP0, 0); mem_write(1, FP_CTRL, 0x2);
+  mem_write(1, DEMCR, 0);
+  mem_write(1, DHCSR, 0xA05F0001);               // run
+  delay(5);
+  mem_write(1, DHCSR, 0xA05F0000);               // halting debug off
+}
+static float rst_v() { return analogRead(RST) * 3.3f / 1023.0f; }
+static float dio_v() { return analogRead(DIO_A) * 3.3f / 1023.0f; }
+static bool wait_reboot(unsigned long ms) {      // TP1 low (reset) ... high (released)
+  unsigned long t0 = millis();
+  while (rst_v() > 0.9f) if (millis() - t0 > ms) return false;
+  while (rst_v() < 0.9f) if (millis() - t0 > ms) return false;
+  return true;
+}
+static void print_regs() {
+  const char *nm[] = { "r0","r1","r2","r3","r4","r5","r6","r7","r8","r9","r10","r11","r12","sp","lr","pc","xpsr","msp","psp" };
+  uint32_t r[19] = { 0 };
+  for (int n = 0; n < 19; n++) reg_read(n, &r[n]);
+  for (int n = 0; n < 19; n++) Serial.printf("  %-4s 0x%08lX%s", nm[n], (unsigned long)r[n], n % 4 == 3 ? "\r\n" : "");
+  uint32_t cfsr = 0, hfsr = 0, mmfar = 0, bfar = 0, sfsr = 0, sfar = 0;
+  mem_read(1, 0xE000ED28, &cfsr); mem_read(1, 0xE000ED2C, &hfsr); mem_read(1, 0xE000ED34, &mmfar); mem_read(1, 0xE000ED38, &bfar);
+  mem_read(1, 0xE000EDE4, &sfsr); mem_read(1, 0xE000EDE8, &sfar);
+  Serial.printf("\r\n  CFSR 0x%08lX HFSR 0x%08lX MMFAR 0x%08lX BFAR 0x%08lX SFSR 0x%08lX SFAR 0x%08lX\r\n",
+                (unsigned long)cfsr, (unsigned long)hfsr, (unsigned long)mmfar, (unsigned long)bfar, (unsigned long)sfsr, (unsigned long)sfar);
+  Serial.printf("  stacked frame at 0x%08lX (r0 r1 r2 r3 r12 lr pc xpsr):", (unsigned long)r[13]);
+  for (int k = 0; k < 8; k++) { uint32_t v = 0; mem_read(1, r[13] + 4 * k, &v); Serial.printf(" %08lX", (unsigned long)v); }
+  Serial.print("\r\n");
+}
+
+// ---------------------------------------------------------------- commands
+static void show(int ap, const char *name, uint32_t addr) {
+  uint32_t v = 0; int k = mem_read(ap, addr, &v);
+  if (k == 1) Serial.printf("  AP%d %-26s @0x%08lX = 0x%08lX\r\n", ap, name, (unsigned long)addr, (unsigned long)v);
+  else Serial.printf("  AP%d %-26s @0x%08lX : %s\r\n", ap, name, (unsigned long)addr, ackname(k));
+}
+
+static void info() {
+  want_secure = true;
+  if (!connect_q(true)) return;
+  Serial.print("retained RAM (AP1, secure):\r\n");
+  show(1, "+FF0 (sleep word)", 0x2FC0FFF0);
+  show(1, "+FF4 (boot mode word)", 0x2FC0FFF4);
+  show(1, "+FF8", 0x2FC0FFF8);
+  show(1, "+FFC (bootloader magic)", 0x2FC0FFFC);
+  Serial.print("radio core (AP1):\r\n");
+  show(1, "VTOR", 0xE000ED08);
+  show(1, "DHCSR", DHCSR);
+  show(1, "AIRCR", 0xE000ED0C);
+  show(1, "reset reason 0x5301E4A4", 0x5301E4A4);
+  Serial.print("done (read only)\r\n");
+}
+
+static void probe() {
+  want_secure = true;
+  if (!connect_q(true)) return;
+  for (uint32_t a = 0x0E000000; a < 0x0E0A0000; a += 0x1000) {
+    uint32_t sp = 0, rv = 0;
+    if (mem_read(1, a, &sp) != 1 || mem_read(1, a + 4, &rv) != 1) continue;
+    bool spok = (sp & 0xF0000000) == 0x20000000;
+    bool rvok = (rv & 1) && rv > a && rv < 0x0E200000;
+    if (spok && rvok) Serial.printf("  0x%08lX: SP 0x%08lX  reset 0x%08lX   <-- program start\r\n", (unsigned long)a, (unsigned long)sp, (unsigned long)rv);
+  }
+  Serial.print("probe done (read only)\r\n");
+}
+
+static void dump(uint32_t start, uint32_t n) {
+  want_secure = true;
+  if (!connect_q(true)) return;
+  Serial.printf("DUMP 0x%08lX %lu words\r\n", (unsigned long)start, (unsigned long)n);
+  for (uint32_t i = 0; i < n; i += 4) {
+    uint32_t a = start + 4 * i, w[4] = { 0, 0, 0, 0 }; int bad = 0;
+    for (int j = 0; j < 4 && i + j < n; j++) { int k = mem_read(1, a + 4 * j, &w[j]); if (k != 1) bad = k; }
+    if (bad) Serial.printf("%08lX: ERR %s\r\n", (unsigned long)a, ackname(bad));
+    else Serial.printf("%08lX: %08lX %08lX %08lX %08lX\r\n", (unsigned long)a, (unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3]);
+    if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("dump stopped\r\n"); return; }
+  }
+  Serial.print("DUMP END\r\n");
+}
+
+static void dbgtest() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  if (!connect_q(true)) { HALF = saved; return; }
+  uint32_t d = 0;
+  mem_write(1, DHCSR, 0xA05F0001); mem_read(1, DHCSR, &d);
+  Serial.printf("DHCSR after C_DEBUGEN: 0x%08lX (debug enable %s)\r\n", (unsigned long)d, (d & 1) ? "TAKEN" : "IGNORED: halting not allowed");
+  mem_write(1, DHCSR, 0xA05F0003); delay(2); mem_read(1, DHCSR, &d);
+  Serial.printf("DHCSR after C_HALT: 0x%08lX (%s)\r\n", (unsigned long)d, (d & (1u << 17)) ? "HALTED" : "not halted");
+  if (d & (1u << 17)) { print_regs(); resume_clean(); Serial.print("resumed\r\n"); }
+  mem_write(1, DEMCR, 1u << 24);                 // TRCENA: the DWT PC sampler (read-only)
+  Serial.print("PC samples (running):");
+  for (int k = 0; k < 24; k++) { uint32_t p = 0; mem_read(1, DWT_PCSR, &p); Serial.printf(" %08lX", (unsigned long)p); }
+  Serial.print("\r\n");
+  mem_write(1, DEMCR, 0);
+  HALF = saved;
+}
+
+static void why2() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  Serial.print("waiting for the next reboot on TP1, then arming the fault catch ...\r\n");
+  if (!wait_reboot(5000)) { Serial.print("no reboot seen on TP1 (pin 17 -> 1k -> TP1 connected?)\r\n"); HALF = saved; return; }
+  if (!connect_q(false)) { Serial.print("no connection after the reboot\r\n"); HALF = saved; return; }
+  mem_write(1, DHCSR, 0xA05F0001);
+  mem_write(1, DEMCR, (1u << 10) | (1u << 9) | (1u << 8) | (1u << 7) | (1u << 6) | (1u << 5) | (1u << 4));
+  uint32_t d = 0, e = 0; mem_read(1, DEMCR, &d); mem_read(1, DHCSR, &e);
+  Serial.printf("armed: DEMCR 0x%08lX DHCSR 0x%08lX; waiting up to 1.5 s for a fault\r\n", (unsigned long)d, (unsigned long)e);
+  if (!wait_halt(1500)) { Serial.print("no fault-halt in this boot: the reset is not a CPU fault (watchdog / reboot call / external)\r\n"); resume_clean(); HALF = saved; return; }
+  Serial.print("HALTED in the fault:\r\n");
+  print_regs();
+  resume_clean(); HALF = saved;
+  Serial.print("resumed. Paste all of this.\r\n");
+}
+
+static void dfu2() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  Serial.print("waiting for the next reboot on TP1 ...\r\n");
+  for (int attempt = 1; attempt <= 6; attempt++) {
+    if (!wait_reboot(5000)) { Serial.print("no reboot seen on TP1 (pin 17 -> 1k -> TP1 connected?)\r\n"); break; }
+    if (!connect_q(false)) { Serial.printf("attempt %d: no connection\r\n", attempt); continue; }
+    mem_write(1, DHCSR, 0xA05F0003);             // halt now: the selector is in its 50 ms button wait
+    if (!wait_halt(100)) { Serial.printf("attempt %d: no halt\r\n", attempt); continue; }
+    uint32_t pc = 0; reg_read(15, &pc);
+    Serial.printf("attempt %d: halted at 0x%08lX\r\n", attempt, (unsigned long)pc);
+    if (pc >= SEL_LO && pc < SEL_HI) {
+      reg_write(15, SEL_TO_BOOTLOADER);
+      uint32_t chk = 0; reg_read(15, &chk);
+      Serial.printf("  in the boot selector: PC -> 0x%08lX (its own 'start the bootloader at 0x0E053000')\r\n", (unsigned long)chk);
+      resume_clean();
+      Serial.print("resumed. Now on the PC: lsusb | grep -i 373e   (bootloader = b06a)\r\n");
+      HALF = saved; return;
+    }
+    resume_clean();                              // (not in the selector: try the next reboot)
+  }
+  Serial.print("dfu2 gave up: nothing changed\r\n");
+  HALF = saved;
+}
+
+static void boot() {
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t vt = 0;
+  if (mem_read(1, 0xE000ED08, &vt) != 1 || vt != 0x23000000) { Serial.printf("AP1 VTOR 0x%08lX: not the radio core as expected: stop\r\n", (unsigned long)vt); return; }
+  int k = mem_write(1, 0x2FC0FFFC, 0xA55AA55A);
+  uint32_t back = 0; int k2 = mem_read(1, 0x2FC0FFFC, &back);
+  Serial.printf("wrote 0xA55AA55A to 0x2FC0FFFC: %s; read back 0x%08lX (%s)\r\n", ackname(k), (unsigned long)back, ackname(k2));
+  if (k != 1 || k2 != 1 || back != 0xA55AA55A) { Serial.print("magic not in place: no reset\r\n"); return; }
+  uint32_t air = 0;
+  if (mem_read(1, 0xE000ED0C, &air) != 1) { Serial.print("cannot read AIRCR: no reset\r\n"); return; }
+  uint32_t req = 0x05FA0004 | (air & 0x700);
+  k = mem_write_once(1, 0xE000ED0C, req);
+  Serial.printf("AIRCR was 0x%08lX, wrote 0x%08lX (%s)\r\n", (unsigned long)air, (unsigned long)req, ackname(k));
+  Serial.print("now on the PC: lsusb | grep -i 373e   (bootloader = b06a)\r\n");
+}
+
+static uint32_t parse_hex(String s) { s.trim(); return (uint32_t)strtoul(s.c_str(), nullptr, 16); }
+
+static void handle(String c) {
+  c.trim();
+  if (!c.length()) return;
+  if (c == "info") info();
+  else if (c == "probe") probe();
+  else if (c == "bootsel") dump(SEL_LO, (SEL_HI - SEL_LO) / 4);
+  else if (c == "bloader") dump(0x0E053000, 0x5000);
+  else if (c.startsWith("dump ")) {
+    int sp = c.indexOf(' ', 5);
+    if (sp < 0) { Serial.print("dump <hex start> <hex words>\r\n"); return; }
+    dump(parse_hex(c.substring(5, sp)), parse_hex(c.substring(sp + 1)));
+  }
+  else if (c == "dbg") dbgtest();
+  else if (c == "why2") why2();
+  else if (c == "dfu2") dfu2();
+  else if (c == "boot yes") boot();
+  else if (c == "boot") Serial.print("type exactly: boot yes\r\n");
+  else if (c == "slow") { HALF = 50; Serial.print("10 kHz\r\n"); }
+  else if (c == "fast") { HALF = 10; Serial.print("50 kHz\r\n"); }
+  else if (c == "rel") { pinMode(CLK, INPUT); dio_rel(); Serial.print("released\r\n"); }
+  else if (c == "v") Serial.printf("SWDIO %.2f V\r\n", dio_v());
+  else if (c == "t1") Serial.printf("TP1 %.2f V\r\n", rst_v());
+  else Serial.print("? info probe dump bootsel bloader dbg why2 dfu2 'boot yes' slow fast rel v t1\r\n");
+}
+
+void setup() {
+  pinMode(CLK, INPUT); pinMode(DIO_OUT, INPUT); pinMode(DIO_A, INPUT); pinMode(RST, INPUT);
+  analogReadResolution(10); analogReadAveraging(1);
+  Serial.begin(115200);
+  while (!Serial && millis() < 4000) {}
+  Serial.print("ko1 SWD (radio core). Pins released. Commands: info probe dump bootsel bloader dbg why2 dfu2 'boot yes' slow fast rel v t1\r\n");
+}
+
+void loop() {
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\r' || ch == '\n') { handle(buf); buf = ""; }
+    else if (buf.length() < 40) buf += ch;
+  }
+}

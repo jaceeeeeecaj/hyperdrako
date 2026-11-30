@@ -156,12 +156,11 @@ ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02
 * **Recovery:**
   * *A flash that stops part way* (unplug, error): the application is erased or incomplete and the bootloader
     stays up as `B06B`; run the same `flash` command again. (P: the panel's flow; V: simulator.)
-  * *A flashed image that crashes on the Cpurad*: **U, and the real risk.** The bootloader is only entered by
-    the running Cpurad image writing the magic word, so a Cpurad image that crashes before handling USB
-    commands can leave no host-side way back. The last resort would be the nRF54H20's debug port (opening the
-    receiver, a probe). This is why the canary changes one unreachable byte first, and why functional
-    receiver patches follow the mouse rule: nothing new before the link and USB are up, and the
-    bootloader-entry handler is never touched.
+  * *A flashed image that crashes on the Cpurad* (mouse): **V, recoverable (2026-11-30).** The bootloader is not only
+    entered by the running image: the factory **boot selector** at 0x0E048000 (in front of the app, never written by an
+    update) runs at every radio-core reset and starts the bootloader (0x0E053000) when (a) 0xA55AA55A sits at 0x2FC0FFFC
+    *and* the reset reason (0x5301E4A4 bit 2) says software reset, or (b) P1.07, P1.09 and P2.05 all read low after 50 ms:
+    **the wheel click and both side buttons held at power-up**. Also over SWD (plan/33). Receiver: not checked.
   * *A flashed image that crashes on the Cpuapp* (screen/button): **H**, probably recoverable, since the
     bootloader entry lives on the Cpurad. Unless the Cpurad waits on the Cpuapp at boot; not checked yet.
 
@@ -181,14 +180,17 @@ Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
 
 ## Safety
 
-> **⚠ BRICK RISK: code that runs before USB is up.** On both the mouse and the receiver, the bootloader can only be entered by
-> the running radio-core (Cpurad) image. If an image crashes before USB enumerates, nothing on the host can reach the device
-> again: no `ko1`, no bootloader, nothing on the cable. Recovery then needs the nRF54H20's debug port (opening the device,
-> a 1.8 V SWD probe), and may not be possible at all if the vendor's debug protection is on.
-> **This happened on 2026-11-29:** a trace build with the boot recorder (plan/32), which hooked the first start-up
-> function, left a mouse dead on its first boot. Any build that adds or changes code on the start-up path (before USB and
-> the link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash
-> command is given. If you are not told a build is safe in this respect, ask.
+> **⚠ BRICK RISK: code that runs before USB is up.** On both the mouse and the receiver, an image that crashes before USB
+> enumerates cannot be reached by `ko1` or the 0xB0 bootloader command any more.
+> **This happened on 2026-11-29:** a trace build with the boot recorder (plan/32) left a mouse boot-looping, dead on USB.
+> **Mouse recovery (verified 2026-11-30, both ways):**
+> * **Button combo:** hold the **wheel click + both side buttons** while plugging the cable in (keep holding ~2 s). The
+>   factory boot selector (0x0E048000, not part of any update file) then starts the bootloader (`373E:B06A`); flash the
+>   official image with `ko1_flash.py flash official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex`.
+> * **SWD:** `tools/teensy/ko1_swdboot` (`dfu2`) on a Teensy 4.1 at the test pads (plan/33).
+> **Receiver:** no recovery path is known yet. Any build that adds or changes code on the start-up path (before USB and the
+> link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash command.
+> If you are not told a build is safe in this respect, ask.
 
 
 * Plug the mouse straight into the computer, on AC power, and don't let the machine sleep during a flash.
