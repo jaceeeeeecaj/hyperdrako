@@ -361,6 +361,19 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+        if (PKT[3] == 13 && PKT[7] == 0x59) {                /* synthetic motion (plan/34, fw/motion/mouse_motion.c): [8] amplitude (0 stops),
+                                                              [9..10] reads / 64 (it ends by itself); reply [6] 'Y', [7..10] reads left */
+            extern volatile u32 syn_left __attribute__((weak));
+            extern volatile u8 syn_amp __attribute__((weak));
+            if (!&syn_left || !&syn_amp) { PKT[6] = 0x59; PKT[7] = 0xEE; return reply(16); }   /* (stock's sensor decode in this build: none) */
+            u32 amp = PKT[8], reads = ((u32)PKT[9] | (u32)PKT[10] << 8) * 64u;
+            syn_left = 0;
+            syn_amp = (u8)(amp > 16 ? 16 : amp);
+            syn_left = amp ? reads : 0;
+            u32 left = syn_left;
+            PKT[6] = 0x59; PKT[7] = (u8)left; PKT[8] = (u8)(left >> 8); PKT[9] = (u8)(left >> 16); PKT[10] = (u8)(left >> 24);
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);

@@ -4,6 +4,8 @@ source build from 2026-11-30). Read-only.
   peek ADDR [WORDS]       read words (hex address; up to 64 words), e.g.  peek 0xE000E400 8
   snap FILE               the boot-state snapshot: interrupt levels and enables, the five timers' set-up, DPPI channels and the
                           timers' / radio's DPPI links, the reset reason, the retained words, VTOR -> FILE (JSON)
+  synth AMP SECONDS       synthetic motion: the decode's counts replaced by an octagon of amplitude AMP (1..16 counts per read;
+                          the cursor circles in place) for about SECONDS (counted in reads, assuming 8000 reads/s); synth 0 0 stops
   diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
 
 In diff, '-' = not in that snapshot (a DPPI link that is not set), 'err' = the read failed.\nAddresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
@@ -80,6 +82,18 @@ def snap(link, target):
     return d
 
 
+def synth(link, target, amp, seconds):
+    import ko1_cfg as kc
+    units = max(0, min(0xFFFF, int(seconds * 8000 / 64)))
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, 0x59, amp, units & 0xFF, units >> 8), rounds=4, poll=30)
+        if r[3] == REP and r[6] == 0x59:
+            if r[7] == 0xEE and not any(r[8:11]): raise SystemExit("this build has stock's sensor decode: no synthetic motion")
+            return struct.unpack_from("<I", bytes(r), 7)[0]
+        time.sleep(0.05)
+    raise SystemExit("no answer to the synthetic-motion command: a source build from 2026-11-30 on?")
+
+
 def fmt(v, missing=False): return "-" if missing else "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
 
 
@@ -99,12 +113,15 @@ def diff(paths):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ko1_dbg.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("peek", "snap", "diff"))
+    ap.add_argument("what", choices=("peek", "snap", "diff", "synth"))
     ap.add_argument("args", nargs="+")
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
     a = ap.parse_args(argv)
     if a.what == "diff": diff(a.args); return 0
     link, target = link_for(a.via)
+    if a.what == "synth":
+        left = synth(link, target, int(a.args[0], 0), float(a.args[1]) if len(a.args) > 1 else 10.0)
+        print(f"synthetic motion: {left} reads left" if left else "synthetic motion off"); return 0
     if a.what == "peek":
         addr = int(a.args[0], 16) & ~3; n = min(64, int(a.args[1], 0)) if len(a.args) > 1 else 1
         for k, v in enumerate(peek(link, target, addr, n)): print(f"{addr + 4 * k:#010x}: {fmt(v) if v is None else f'{v:#010x}'}")

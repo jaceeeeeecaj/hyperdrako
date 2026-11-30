@@ -45,3 +45,29 @@ def test_peek_refuses_the_secure_firmware(img):
     assert not X["fault"] and r[7] & 0x80 and struct.unpack_from("<2I", r, 8) == (0, 0)
     writes = [x for x in X["log"] if x[0] == "w" and not (0xE000E000 <= x[1] < 0xE000F000) and not (0x23000000 <= x[1] < 0x23040000)]
     assert writes == []                                    # (nothing but the reply and the fault-probe registers written)
+
+
+def test_synthetic_motion_command_and_decode(img):
+    """'Y' arms it (amplitude, reads / 64); the decode then writes the octagon's counts and the motion flag into the sample, counts down,
+    and stops by itself; amplitude 0 stops it at once."""
+    import relink_boot
+    N, m = img
+    y = relink_boot.sym(N); D = N.ramdelta
+    left, amp = y["syn_left"] - D, y["syn_amp"] - D
+    pk = bytes([0, 0, 0, 13, 1, 0x96, 1, 0x59, 3, 2, 0]) + bytes(53)
+    X = m.run(N.cf[0x0E06EE3C], 0, [], [(0x23009CE4, pk), (left, bytes(4)), (amp, bytes(1))])
+    r = X["ram"][0x9CE4:0x9CE4 + 24]
+    assert not X["fault"] and r[6] == 0x59 and struct.unpack_from("<I", r, 7)[0] == 128
+    assert struct.unpack_from("<I", X["ram"], left - 0x23000000)[0] == 128 and X["ram"][amp - 0x23000000] == 3
+    dec = y["paw_decode"] & ~1
+    burst = bytes([0x00, 0x00, 0, 0, 0, 0])                # (the sensor: no motion)
+    X = m.run(dec, 0, [0x2301F000, 6], [(0x2301F000, burst), (left, struct.pack("<I", 5)), (amp, bytes([3])), (0x2300BD2D, b"\1")])
+    assert not X["fault"]
+    smp = X["ram"][0xA966:0xA966 + 6]
+    assert smp[0] == 1 and struct.unpack_from("<hh", smp, 2) == (3, 0) and struct.unpack_from("<I", X["ram"], left - 0x23000000)[0] == 4
+    X = m.run(dec, 0, [0x2301F000, 6], [(0x2301F000, burst), (left, bytes(4)), (amp, bytes([3])), (0x2300BD2D, b"\1")])
+    smp = X["ram"][0xA966:0xA966 + 6]
+    assert smp[0] == 0 and struct.unpack_from("<hh", smp, 2) == (0, 0)   # (off: the sensor's own counts)
+    pk = bytes([0, 0, 0, 13, 1, 0x96, 1, 0x59, 0, 2, 0]) + bytes(53)
+    X = m.run(N.cf[0x0E06EE3C], 0, [], [(0x23009CE4, pk), (left, struct.pack("<I", 999)), (amp, bytes([3]))])
+    assert struct.unpack_from("<I", X["ram"], left - 0x23000000)[0] == 0

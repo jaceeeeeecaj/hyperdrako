@@ -1121,7 +1121,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=()):
+                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=()):
     ask = ask or input
     import time
     import ko1_flash
@@ -1250,7 +1250,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     else:
         print("[4/5] backup skipped (--no-backup)")
     print("[5/5] flash and verify")
-    if not _fw(dev + ["--yes", "flash"] + (["--fast"] if fast else []) + outs):
+    if not _fw(dev + ["--yes", "flash"] + (["--fast"] if fast else []) + (["--no-verify"] if no_verify else []) + outs):
         print(f"\n!! {name} did not finish. If it is dead or stuck in the bootloader do NOT unplug it: "
               f"run `ko1 install {name}` again.", file=sys.stderr)
         return False
@@ -1425,6 +1425,8 @@ def cmd_install(argv):
                     help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
                          "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
+    ap.add_argument("--no-verify", action="store_true", help="flash without the read-back after programming (ko1_flash.py --no-verify); "
+                    "faster, a bad write shows only as a bad boot (mouse: wheel + both side buttons at power-up recovers)")
     ap.add_argument("--fast", action="store_true", help="flash with `ko1 fw flash --fast` (0.3 ms per packet instead of 1 ms; still acknowledged "
                                                         "and verified; if a flash fails, run it again without --fast)")
     ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK,
@@ -1588,7 +1590,7 @@ def cmd_install(argv):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
-                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, source=a.from_source, source_selection=a.source_selection,
+                              scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, no_verify=getattr(a, "no_verify", False), source=a.from_source, source_selection=a.source_selection,
                               motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, usb_direct=a.usb_direct, pll=a.pll, without=tuple(m for m in a.without.split(",") if m), motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:

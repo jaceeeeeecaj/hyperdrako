@@ -110,6 +110,15 @@ __attribute__((used)) void spi_end_isr(void)
 #ifdef MOD_PATH
 extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
 #endif
+/* synthetic motion (plan/34, the debug channel's 'Y', fw/mouse/settings_cmd.c): while syn_left > 0 each decoded read's counts are
+   replaced by an octagon (8 directions x 16 reads, amplitude syn_amp: sums to zero, the cursor circles in place) and the motion flag
+   set, so everything after the decode (callback, queue, radio, receiver, host) runs as with a moving mouse. Armed only by the command,
+   it ends by itself after syn_left reads; zero at start-up (.bss, cleared by stock's start-up over our C's too). */
+volatile u32 syn_left;
+volatile u8 syn_amp;
+static u32 syn_k;
+static const s8 SYN_DX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, SYN_DY[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
 {
@@ -132,6 +141,14 @@ __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
     s[1] = (u8)(b[0] >> 3 & 1);
     *(volatile u16 *)(s + 2) = *(const volatile u16 *)(b + 2);
     *(volatile u16 *)(s + 4) = *(const volatile u16 *)(b + 4);
+    if (syn_left) {                                        /* (synthetic motion: above) */
+        syn_left--;
+        u32 d = (syn_k++ >> 4) & 7, amp = syn_amp;
+        s[0] = 1;
+        s[1] = 0;
+        *(volatile s16 *)(s + 2) = (s16)(SYN_DX[d] * (s32)amp);
+        *(volatile s16 *)(s + 4) = (s16)(SYN_DY[d] * (s32)amp);
+    }
     if (R32(0x2300A868))
 #ifdef MOD_PATH                                            /* module path: the callback at once when wireless */
         path_wpth((void *)(uintptr_t)0x23005C34);
