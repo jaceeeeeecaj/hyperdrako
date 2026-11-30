@@ -18,6 +18,8 @@
 //   dfu2          after the next reboot on TP1: halt in the boot selector and send it to the bootloader
 //   bloop N D..   N radio-core resets (AIRCR), a snapshot D ms after each (IRQ levels, timers, DPPI): work/swd_snap_diff.py
 //   bpower N D    the same for N power-cycles you do by hand (synchronised on TP1)
+//   bl yes        magic word + the radio core runs the bootloader's reset routine itself (honoured: a software reset)
+//   runapp        from the bootloader: start the app under the debugger, halt on its first fault with the fault registers
 //   boot yes      write 0xA55AA55A to 0x2FC0FFFC and reset the radio core (as the 0xB0 command)
 //   slow / fast   10 kHz / 50 kHz SWD clock (default 10 kHz; dbg / why2 / dfu2 use 50 kHz)
 //   rel           release all pins
@@ -397,6 +399,98 @@ static void bpower(String args) {
   HALF = saved;
 }
 
+
+// ---------------------------------------------------------------- bootloader entry by the core itself; the app run under the debugger
+#define BL_SYSRESET 0x0E053D70u                    // the bootloader's NVIC_SystemReset (factory code, plan/33): dsb; AIRCR = 0x05FA0004 | PRIGROUP
+#define APP_BASE 0x0E067000u
+
+static bool halt_now() {
+  mem_write(1, DHCSR, 0xA05F0003);
+  return wait_halt(200);
+}
+
+// 'bl yes': magic word, then the radio core runs a reset routine itself (a software reset: the selector honours the word)
+static void bl_enter() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  if (!connect_q(true)) { HALF = saved; return; }
+  if (!halt_now()) { Serial.print("could not halt the radio core\r\n"); HALF = saved; return; }
+  int k = mem_write(1, 0x2FC0FFFC, 0xA55AA55A);
+  uint32_t back = 0; mem_read(1, 0x2FC0FFFC, &back);
+  Serial.printf("magic: %s, read back 0x%08lX\r\n", ackname(k), (unsigned long)back);
+  if (back != 0xA55AA55A) { resume_clean(); Serial.print("magic not in place: resumed unchanged\r\n"); HALF = saved; return; }
+  uint32_t xpsr = 0; reg_read(16, &xpsr);
+  reg_write(16, xpsr | (1u << 24));               // (Thumb)
+  reg_write(15, BL_SYSRESET);
+  mem_write(1, DEMCR, 0); mem_write(1, FP_CTRL, 0x2);
+  mem_write_once(1, DHCSR, 0xA05F0001);           // run: the core resets itself
+  delay(20);
+  if (connect_q(false)) mem_write(1, DHCSR, 0xA05F0000);
+  Serial.print("core ran its reset routine. Now: lsusb | grep -i 373e   (bootloader = b06a)\r\n");
+  HALF = saved;
+}
+
+// 'runapp': from the bootloader, start the app at its reset vector under the debugger with halt-on-fault armed
+static void runapp() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  if (!connect_q(true)) { HALF = saved; return; }
+  if (!halt_now()) { Serial.print("could not halt the radio core\r\n"); HALF = saved; return; }
+  uint32_t pc = 0; reg_read(15, &pc);
+  if (pc < 0x0E053000u || pc >= APP_BASE) { Serial.printf("halted at 0x%08lX: not in the bootloader (use 'bl yes' first): resumed\r\n", (unsigned long)pc); resume_clean(); HALF = saved; return; }
+  for (int i = 0; i < 16; i++) { mem_write(1, 0xE000E180u + 4 * i, 0xFFFFFFFF); mem_write(1, 0xE000E280u + 4 * i, 0xFFFFFFFF); }   // NVIC: all off, none pending
+  mem_write(1, 0xE000E010u, 0);                   // SysTick off
+  uint32_t sp = 0, rv = 0; mem_read(1, APP_BASE, &sp); mem_read(1, APP_BASE + 4, &rv);
+  mem_write(1, 0xE000ED08u, APP_BASE);            // VTOR
+  mem_write(1, DEMCR, (1u << 10) | (1u << 9) | (1u << 8) | (1u << 7) | (1u << 6) | (1u << 5) | (1u << 4));
+  reg_write(17, sp); reg_write(13, sp);           // MSP, SP
+  reg_write(20, 0);                               // CONTROL, FAULTMASK, BASEPRI, PRIMASK = 0
+  reg_write(16, 0x01000000);                      // xPSR: Thumb
+  reg_write(15, rv & ~1u);
+  uint32_t chk = 0; reg_read(15, &chk);
+  Serial.printf("app: SP 0x%08lX, reset 0x%08lX; PC set to 0x%08lX; running with halt-on-fault ...\r\n", (unsigned long)sp, (unsigned long)rv, (unsigned long)chk);
+  mem_write(1, DHCSR, 0xA05F0001);                // run
+  unsigned long t0 = millis(); bool h = false;
+  while (millis() - t0 < 4000) { uint32_t d = 0; if (mem_read(1, DHCSR, &d) == 1 && (d & (1u << 17))) { h = true; break; } }
+  if (!h) { Serial.print("no fault-halt within 4 s: the app is running (or reset itself)\r\n"); mem_write(1, DEMCR, 0); mem_write(1, DHCSR, 0xA05F0000); HALF = saved; return; }
+  Serial.printf("HALTED after %lu ms:\r\n", millis() - t0);
+  print_regs();
+  Serial.print("left halted (resume: 'rel' then power-cycle, or 'bl yes')\r\n");
+  HALF = saved;
+}
+
+
+// 'catchboot': a normal software reset (no magic: selector -> app), halt-on-fault armed in the selector's 50 ms button wait,
+// then the app's first fault stops the core with its fault registers and frame intact
+static void catchboot() {
+  int saved = HALF; HALF = 10; want_secure = true;
+  if (!connect_q(true)) { HALF = saved; return; }
+  if (!halt_now()) { Serial.print("could not halt the radio core\r\n"); HALF = saved; return; }
+  uint32_t xpsr = 0; reg_read(16, &xpsr);
+  reg_write(16, xpsr | (1u << 24));
+  reg_write(15, BL_SYSRESET);
+  mem_write(1, DEMCR, 0); mem_write(1, FP_CTRL, 0x2);
+  mem_write_once(1, DHCSR, 0xA05F0001);           // the core resets itself (a software reset: the selector, then the app)
+  unsigned long t0 = millis(); bool armed = false;
+  while (millis() - t0 < 300) {
+    if (!connect_q(false)) continue;
+    if (mem_write(1, DHCSR, 0xA05F0001) == 1 &&
+        mem_write(1, DEMCR, (1u << 10) | (1u << 9) | (1u << 8) | (1u << 7) | (1u << 6) | (1u << 5) | (1u << 4)) == 1) {
+      uint32_t d = 0; mem_read(1, DEMCR, &d); uint32_t pc = 0;
+      Serial.printf("armed %lu ms after the reset (DEMCR 0x%08lX)\r\n", millis() - t0, (unsigned long)d); armed = true; break;
+    }
+  }
+  if (!armed) { Serial.print("could not arm after the reset\r\n"); HALF = saved; return; }
+  unsigned long t1 = millis(); bool h = false;
+  while (millis() - t1 < 4000) { uint32_t d = 0; if (mem_read(1, DHCSR, &d) == 1 && (d & (1u << 17))) { h = true; break; } }
+  if (!h) { Serial.print("no fault-halt within 4 s\r\n"); mem_write(1, DEMCR, 0); mem_write(1, DHCSR, 0xA05F0000); HALF = saved; return; }
+  Serial.printf("HALTED in a fault %lu ms after arming:\r\n", millis() - t1);
+  print_regs();
+  uint32_t psp = 0; reg_read(18, &psp);
+  Serial.printf("  PSP frame at 0x%08lX:", (unsigned long)psp);
+  for (int k = 0; k < 8; k++) { uint32_t v = 0; mem_read(1, psp + 4 * k, &v); Serial.printf(" %08lX", (unsigned long)v); }
+  Serial.print("\r\nleft halted (then: 'bl yes')\r\n");
+  HALF = saved;
+}
+
 static uint32_t parse_hex(String s) { s.trim(); return (uint32_t)strtoul(s.c_str(), nullptr, 16); }
 
 static void handle(String c) {
@@ -413,6 +507,9 @@ static void handle(String c) {
   }
   else if (c.startsWith("bloop")) bloop(c.substring(5));
   else if (c.startsWith("bpower")) bpower(c.substring(6));
+  else if (c == "bl yes") bl_enter();
+  else if (c == "runapp") runapp();
+  else if (c == "catchboot") catchboot();
   else if (c == "dbg") dbgtest();
   else if (c == "why2") why2();
   else if (c == "dfu2") dfu2();
@@ -423,7 +520,7 @@ static void handle(String c) {
   else if (c == "rel") { pinMode(CLK, INPUT); dio_rel(); Serial.print("released\r\n"); }
   else if (c == "v") Serial.printf("SWDIO %.2f V\r\n", dio_v());
   else if (c == "t1") Serial.printf("TP1 %.2f V\r\n", rst_v());
-  else Serial.print("? info probe dump bootsel bloader bloop bpower dbg why2 dfu2 'boot yes' slow fast rel v t1\r\n");
+  else Serial.print("? info probe dump bootsel bloader bloop bpower dbg why2 dfu2 'boot yes' 'bl yes' runapp catchboot slow fast rel v t1\r\n");
 }
 
 void setup() {

@@ -1425,7 +1425,7 @@ def cmd_install(argv):
                     help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
                          "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
-    ap.add_argument("--no-verify", action="store_true", help="flash without the read-back after programming (ko1_flash.py --no-verify); "
+    ap.add_argument("--no-verify", action="store_true", help="flash reading back only the last 4 KB (ko1_flash.py --no-verify; the full verify is the default and recommended); "
                     "faster, a bad write shows only as a bad boot (mouse: wheel + both side buttons at power-up recovers)")
     ap.add_argument("--fast", action="store_true", help="flash with `ko1 fw flash --fast` (0.3 ms per packet instead of 1 ms; still acknowledged "
                                                         "and verified; if a flash fails, run it again without --fast)")

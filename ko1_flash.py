@@ -452,10 +452,14 @@ def cmd_flash(a):
             if a.fast:                                   # 0.3 ms instead of the panel's 1 ms per packet (not 0: a reply read too soon could be the last
                 program(link, pkts, FAST_DELAY, FAST_DELAY)    # packet's ack); each packet still acked before the next, then all of it verified
                 if not a.no_verify: verify(link, base, img, FAST_DELAY)
+                else: tail = max(0, len(img) - 4096) & ~31; verify(link, base + tail, img[tail:], FAST_DELAY)   # (the last 4 KB even so: 2026-11-30 an
+                #  unverified flash lost its final block, the bootloader exited before committing it; reading it back waits for and checks it)
             else:
                 program(link, pkts, max(a.delay, mcu.program_delay), mcu.block_delay)
                 if not a.no_verify: verify(link, base, img, max(a.delay, mcu.verify_delay))
-            print(f"[{mcu.key}] " + ("programmed (NOT verified: --no-verify)" if a.no_verify else "verify OK"))
+                else: tail = max(0, len(img) - 4096) & ~31; verify(link, base + tail, img[tail:], max(a.delay, mcu.verify_delay))   # (the last 4 KB even so: 2026-11-30 an
+                #  unverified flash lost its final block, the bootloader exited before committing it; reading it back waits for and checks it)
+            print(f"[{mcu.key}] " + ("programmed; only the last 4 KB verified (--no-verify)" if a.no_verify else "verify OK"))
         print(f"erase + program + verify: {time.time() - t_start:.1f} s" + ("" if a.fast else "  (--fast: 0.3 ms per packet instead of 1 ms)"))
         print("verify OK; exiting bootloader")
         link.exit_bl(exit_target(a))
@@ -622,7 +626,7 @@ def main(argv=None):
     f.add_argument("--single", action="store_true", help="receiver: allow writing only one of the two images")
     f.add_argument("--fast", action="store_true", help="0.3 ms per packet instead of 1 ms, shorter bootloader waits (every packet is still acknowledged, then all of it verified); "
                                                        "experimental: if a flash fails, run it again without --fast")
-    f.add_argument("--no-verify", action="store_true", help="skip the read-back after programming (every packet is still acknowledged): faster; "
+    f.add_argument("--no-verify", action="store_true", help="read back only the last 4 KB after programming (an unverified flash once lost its final block): faster; "
                                                             "a bad write then shows only as a bad boot (mouse: recover with wheel + both side buttons at power-up)")
     f.set_defaults(fn=cmd_flash)
     v = sub.add_parser("verify")
