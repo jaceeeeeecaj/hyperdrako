@@ -6,7 +6,7 @@ source build from 2026-11-30). Read-only.
                           timers' / radio's DPPI links, the reset reason, the retained words, VTOR -> FILE (JSON)
   diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
 
-Addresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
+In diff, '-' = not in that snapshot (a DPPI link that is not set), 'err' = the read failed.\nAddresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
 """
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
@@ -80,7 +80,7 @@ def snap(link, target):
     return d
 
 
-def fmt(v): return "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
+def fmt(v, missing=False): return "-" if missing else "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
 
 
 def diff(paths):
@@ -92,9 +92,9 @@ def diff(paths):
         if len(set(map(str, vals))) > 1: (moving if k.split(".")[-1] in VOLATILE else stable).append((k, vals))
     print(f"{len(snaps)} snapshots, {len(keys)} values")
     print("\n== set-up that differs between snapshots" + ("" if stable else ": none"))
-    for k, vals in stable: print(f"  {k:28s} " + " ".join(fmt(v) for v in vals))
+    for k, vals in stable: print(f"  {k:28s} " + " ".join(fmt(s.get(k), k not in s) for _, s in snaps))
     print("\n== compare values (move while running; listed for completeness)")
-    for k, vals in moving: print(f"  {k:28s} " + " ".join(fmt(v) for v in vals))
+    for k, vals in moving: print(f"  {k:28s} " + " ".join(fmt(s.get(k), k not in s) for _, s in snaps))
 
 
 def main(argv=None):
