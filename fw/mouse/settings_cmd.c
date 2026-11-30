@@ -64,6 +64,50 @@ static void crash_read(void)                               /* request length 12:
 extern const u8 manifest[];
 extern const u32 manifest_len;
 #endif
+
+/* ---- the debug peek (plan/34): GET 0x96, request length 13, [7] 'D', [8] words 1..3, [9..12] the address (little endian).
+   Reply (16): [6] 'D', [7] bit k: word k was a bus error, 0x80: refused (outside the allowed windows), [8..19] the words,
+   [20..21] the address's low half (a late reply over the radio is told from this one). Only in the protocol thread, on request:
+   nothing of it runs at start-up. Each word is read with bus faults ignored (FAULTMASK + CCR.BFHFNMIGN, the probe idiom) and the
+   bus-fault status checked after, so an unmapped address answers an error instead of faulting. Refused: the secure firmware's
+   MRAM (0x0E000000..0x0E02FFFF) and anything outside code, RAM, peripherals and the core's own registers. A read can still have
+   a read side effect on a peripheral that pops a FIFO on read: the host's presets avoid those. */
+static int peek_ok(u32 a)
+{
+    return (a >= 0x0E030000u && a < 0x0E200000u) || (a >= 0x20000000u && a < 0x30000000u) ||
+           (a >= 0x50000000u && a < 0x60000000u) || (a >= 0xE0000000u && a < 0xE0100000u);
+}
+static u32 peek_word(u32 a, u32 *err)
+{
+    u32 fm, ccr, v;
+    __asm__ volatile("mrs %0, faultmask\n cpsid f" : "=r"(fm) : : "memory");
+    ccr = R32(0xE000ED14u);
+    R32(0xE000ED14u) = ccr | (1u << 8);                   /* CCR.BFHFNMIGN: precise bus faults ignored at FAULTMASK */
+    R32(0xE000ED28u) = 0xFF00u;                            /* BFSR cleared */
+    __asm__ volatile("dsb\n isb" : : : "memory");
+    v = R32(a);
+    __asm__ volatile("dsb\n isb" : : : "memory");
+    *err = (R32(0xE000ED28u) & 0xFF00u) != 0;
+    R32(0xE000ED28u) = 0xFF00u;
+    R32(0xE000ED14u) = ccr;
+    __asm__ volatile("dsb\n isb\n msr faultmask, %0" : : "r"(fm) : "memory");
+    return v;
+}
+static void dbg_peek(void)
+{
+    u32 a = (PKT[9] | (u32)PKT[10] << 8 | (u32)PKT[11] << 16 | (u32)PKT[12] << 24) & ~3u, n = PKT[8], st = 0;
+    if (n < 1 || n > 3) n = 3;
+    for (u32 k = 0; k < 3; k++) {
+        u32 v = 0, e = 0;
+        if (k < n) {
+            if (peek_ok(a + 4 * k)) v = peek_word(a + 4 * k, &e);
+            else st |= 0x80;
+        }
+        st |= e << k;
+        PKT[8 + 4 * k] = (u8)v; PKT[9 + 4 * k] = (u8)(v >> 8); PKT[10 + 4 * k] = (u8)(v >> 16); PKT[11 + 4 * k] = (u8)(v >> 24);
+    }
+    PKT[6] = 0x44; PKT[7] = (u8)st; PKT[20] = (u8)a; PKT[21] = (u8)(a >> 8);
+}
 static u16 get16(bytes p) { return ((volatile struct un16 *)(uintptr_t)p)->v; }
 static void put16(bytes p, u32 v) { ((volatile struct un16 *)(uintptr_t)p)->v = (u16)v; }
 static u32 drv(u32 off) { u32 d = DRV; return d ? R32(d + off) : 0; }
@@ -317,6 +361,10 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+        if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
+            dbg_peek();
+            return reply(16);
+        }
 #ifdef MOD_CRASHLOG
         if (PKT[3] == 12) {
             crash_read();

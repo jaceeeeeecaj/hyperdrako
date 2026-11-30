@@ -1,0 +1,119 @@
+"""ko1_dbg.py -- the mouse's debug channel over USB / the receiver (plan/34; firmware: fw/mouse/settings_cmd.c dbg_peek, in every
+source build from 2026-11-30). Read-only.
+
+  peek ADDR [WORDS]       read words (hex address; up to 64 words), e.g.  peek 0xE000E400 8
+  snap FILE               the boot-state snapshot: interrupt levels and enables, the five timers' set-up, DPPI channels and the
+                          timers' / radio's DPPI links, the reset reason, the retained words, VTOR -> FILE (JSON)
+  diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
+
+Addresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
+"""
+import argparse, json, os, struct, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "out")]
+REQ, REP, MARK = 13, 16, 0x44
+
+IRQS = [37, 40, 44, 96, 105, 109, 134, 308, 386, 418, 420, 421, 434, 454]
+TIMERS = {"TIMER020": 0x53028000, "TIMER021": 0x53029000, "TIMER022": 0x5302A000, "TIMER130": 0x5F9A2000, "TIMER131": 0x5F9A3000}
+TREG = {"MODE": 0x504, "BITMODE": 0x508, "PRESCALER": 0x510, "SHORTS": 0x200, "INTEN": 0x300, "CC0": 0x540, "CC1": 0x544, "CC2": 0x548,
+        "CC3": 0x54C, "CC4": 0x550, "CC5": 0x554}
+LINKS = {"TIMER020": (0x53028000, 0x080, 0x180), "TIMER021": (0x53029000, 0x080, 0x180), "TIMER130": (0x5F9A2000, 0x080, 0x180),
+         "RADIO": (0x5302C000, 0x100, 0x300)}
+SINGLE = {"DPPIC020.CHEN": 0x53022500, "reset_reason(0x5301E4A4)": 0x5301E4A4, "VTOR": 0xE000ED08, "AIRCR": 0xE000ED0C,
+          "retained+FF0": 0x2FC0FFF0, "retained+FF4": 0x2FC0FFF4, "retained+FF8": 0x2FC0FFF8, "retained+FFC": 0x2FC0FFFC}
+VOLATILE = ("CC0", "CC1", "CC2", "CC3", "CC4", "CC5")      # (compare values move while the timers run: shown apart in diff)
+
+
+def link_for(via):
+    import mouse_trace
+    return mouse_trace.link_for(via)
+
+
+def peek3(link, target, addr, n=3, wait=20.0):
+    """up to three words at addr -> ([words], error bits, refused)"""
+    import ko1_cfg as kc
+    t_end, bad = time.monotonic() + wait, 0
+    while True:
+        try:
+            r = link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, n, *struct.pack("<I", addr)), rounds=4, poll=30)
+        except kc.CfgError as e:
+            if time.monotonic() > t_end: raise SystemExit(f"ko1_dbg: {e}")
+            time.sleep(0.3); continue
+        if r[3] == REP and r[6] == MARK and (r[20] | r[21] << 8) == (addr & 0xFFFF):
+            return list(struct.unpack_from("<3I", bytes(r), 8))[:n], r[7] & 7, bool(r[7] & 0x80)
+        bad += 1
+        if bad > 8:
+            raise SystemExit(f"the mouse does not answer the debug peek (last reply {bytes(r[:12]).hex(' ')}): a source build from 2026-11-30 on?")
+        time.sleep(0.05)
+
+
+def peek(link, target, addr, n):
+    out = []
+    for k in range(0, n, 3):
+        w, err, refused = peek3(link, target, addr + 4 * k, min(3, n - k))
+        for j, v in enumerate(w):
+            out.append(None if refused or err >> j & 1 else v)
+    return out
+
+
+def snap(link, target):
+    d = {}
+    ipr = {}
+    for q in IRQS:
+        a = 0xE000E400 + (q & ~3)
+        if a not in ipr: ipr[a] = peek(link, target, a, 1)[0]
+        w = ipr[a]; d[f"irq{q}.level"] = None if w is None else (w >> 8 * (q & 3) & 0xFF) >> 5
+    iser = {}
+    for q in IRQS:
+        a = 0xE000E100 + 4 * (q >> 5)
+        if a not in iser: iser[a] = peek(link, target, a, 1)[0]
+        w = iser[a]; d[f"irq{q}.enabled"] = None if w is None else w >> (q & 31) & 1
+    for t, base in TIMERS.items():
+        regs = sorted(TREG.items(), key=lambda kv: kv[1])
+        for name, off in regs: d[f"{t}.{name}"] = peek(link, target, base + off, 1)[0]
+    for t, (base, sub, pub) in LINKS.items():
+        for kind, o0 in (("SUB", sub), ("PUB", pub)):
+            ws = peek(link, target, base + o0, 32)
+            for k, v in enumerate(ws):
+                if v: d[f"{t}.{kind}+{o0 + 4 * k:#05x}"] = v
+    for name, a in SINGLE.items(): d[name] = peek(link, target, a, 1)[0]
+    return d
+
+
+def fmt(v): return "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
+
+
+def diff(paths):
+    snaps = [(os.path.basename(p), json.load(open(p))["values"]) for p in paths]
+    keys = sorted(set().union(*(s for _, s in snaps)))
+    stable, moving = [], []
+    for k in keys:
+        vals = [s.get(k) for _, s in snaps]
+        if len(set(map(str, vals))) > 1: (moving if k.split(".")[-1] in VOLATILE else stable).append((k, vals))
+    print(f"{len(snaps)} snapshots, {len(keys)} values")
+    print("\n== set-up that differs between snapshots" + ("" if stable else ": none"))
+    for k, vals in stable: print(f"  {k:28s} " + " ".join(fmt(v) for v in vals))
+    print("\n== compare values (move while running; listed for completeness)")
+    for k, vals in moving: print(f"  {k:28s} " + " ".join(fmt(v) for v in vals))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="ko1_dbg.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", choices=("peek", "snap", "diff"))
+    ap.add_argument("args", nargs="+")
+    ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
+    a = ap.parse_args(argv)
+    if a.what == "diff": diff(a.args); return 0
+    link, target = link_for(a.via)
+    if a.what == "peek":
+        addr = int(a.args[0], 16) & ~3; n = min(64, int(a.args[1], 0)) if len(a.args) > 1 else 1
+        for k, v in enumerate(peek(link, target, addr, n)): print(f"{addr + 4 * k:#010x}: {fmt(v) if v is None else f'{v:#010x}'}")
+        return 0
+    t = time.time(); vals = snap(link, target)
+    json.dump({"taken": t, "values": vals}, open(a.args[0], "w"), indent=1)
+    print(f"wrote {a.args[0]}: {len(vals)} values in {time.time() - t:.1f} s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -16,6 +16,8 @@
 //   dbg           halting test: does the radio core accept halting debug; PC samples
 //   why2          after the next reboot on TP1: catch a CPU fault, print registers
 //   dfu2          after the next reboot on TP1: halt in the boot selector and send it to the bootloader
+//   bloop N D..   N radio-core resets (AIRCR), a snapshot D ms after each (IRQ levels, timers, DPPI): work/swd_snap_diff.py
+//   bpower N D    the same for N power-cycles you do by hand (synchronised on TP1)
 //   boot yes      write 0xA55AA55A to 0x2FC0FFFC and reset the radio core (as the 0xB0 command)
 //   slow / fast   10 kHz / 50 kHz SWD clock (default 10 kHz; dbg / why2 / dfu2 use 50 kHz)
 //   rel           release all pins
@@ -318,6 +320,83 @@ static void boot() {
   Serial.print("now on the PC: lsusb | grep -i 373e   (bootloader = b06a)\r\n");
 }
 
+
+// ---------------------------------------------------------------- SWD-side boot snapshots (plan/32: no firmware change)
+// One line per value: "S <boot> <ms after the boot> <name> <value>", parsed by work/swd_snap_diff.py.
+static const uint16_t S_IRQS[] = { 37, 40, 44, 96, 105, 109, 134, 308, 386, 418, 420, 421, 434, 454 };
+static const uint32_t S_TMR[] = { 0x53028000u, 0x53029000u, 0x5302A000u, 0x5F9A2000u, 0x5F9A3000u };
+static const char *S_TMRN[] = { "TIMER020", "TIMER021", "TIMER022", "TIMER130", "TIMER131" };
+static const uint16_t S_TREG[] = { 0x504, 0x508, 0x510, 0x200, 0x300, 0x540, 0x544, 0x548, 0x54C, 0x550, 0x554 };
+static const char *S_TREGN[] = { "MODE", "BITMODE", "PRESCALER", "SHORTS", "INTEN", "CC0", "CC1", "CC2", "CC3", "CC4", "CC5" };
+static const struct { uint32_t base; uint16_t sub, pub; const char *n; } S_LNK[] = {
+  { 0x53028000u, 0x080, 0x180, "TIMER020" }, { 0x53029000u, 0x080, 0x180, "TIMER021" }, { 0x5F9A2000u, 0x080, 0x180, "TIMER130" },
+  { 0x5302C000u, 0x100, 0x300, "RADIO" } };
+
+static void snap(int boot, unsigned long t_ms, bool links) {
+  for (unsigned q = 0; q < sizeof S_IRQS / sizeof S_IRQS[0]; q++) {
+    int irq = S_IRQS[q]; uint32_t w = 0, e = 0;
+    mem_read(1, 0xE000E400u + (irq & ~3), &w); mem_read(1, 0xE000E100u + 4 * (irq >> 5), &e);
+    Serial.printf("S %d %lu irq%d.level %lu\r\nS %d %lu irq%d.enabled %lu\r\n", boot, t_ms, irq, (unsigned long)(((w >> (8 * (irq & 3))) & 0xFF) >> 5),
+                  boot, t_ms, irq, (unsigned long)((e >> (irq & 31)) & 1));
+  }
+  for (int t = 0; t < 5; t++)
+    for (int r = 0; r < 11; r++) { uint32_t v = 0; mem_read(1, S_TMR[t] + S_TREG[r], &v); Serial.printf("S %d %lu %s.%s 0x%08lX\r\n", boot, t_ms, S_TMRN[t], S_TREGN[r], (unsigned long)v); }
+  uint32_t chen = 0; mem_read(1, 0x53022500u, &chen); Serial.printf("S %d %lu DPPIC020.CHEN 0x%08lX\r\n", boot, t_ms, (unsigned long)chen);
+  if (links)
+    for (unsigned p = 0; p < sizeof S_LNK / sizeof S_LNK[0]; p++)
+      for (uint32_t o = 0; o < 0x80; o += 4) {
+        uint32_t a = 0, b = 0; mem_read(1, S_LNK[p].base + S_LNK[p].sub + o, &a); mem_read(1, S_LNK[p].base + S_LNK[p].pub + o, &b);
+        if (a) Serial.printf("S %d %lu %s.SUB+0x%03lX 0x%08lX\r\n", boot, t_ms, S_LNK[p].n, (unsigned long)(S_LNK[p].sub + o), (unsigned long)a);
+        if (b) Serial.printf("S %d %lu %s.PUB+0x%03lX 0x%08lX\r\n", boot, t_ms, S_LNK[p].n, (unsigned long)(S_LNK[p].pub + o), (unsigned long)b);
+      }
+}
+
+// bloop N D1 D2 ..: N boots, each started by a radio-core reset (AIRCR), a snapshot D ms after it (several delays allowed)
+static void bloop(String args) {
+  int saved = HALF; HALF = 10; want_secure = true;
+  args.trim(); int sp = args.indexOf(' ');
+  int n = (sp < 0 ? args : args.substring(0, sp)).toInt(); if (n <= 0) n = 10;
+  unsigned long d[8]; int nd = 0; String rest = sp < 0 ? String("") : args.substring(sp + 1);
+  while (rest.length() && nd < 8) { rest.trim(); int s2 = rest.indexOf(' '); d[nd++] = (s2 < 0 ? rest : rest.substring(0, s2)).toInt(); if (s2 < 0) break; rest = rest.substring(s2 + 1); }
+  if (!nd) { d[0] = 3000; nd = 1; }
+  Serial.printf("BLOOP %d boots, snapshots at", n); for (int k = 0; k < nd; k++) Serial.printf(" %lu", d[k]); Serial.print(" ms\r\n");
+  for (int b = 0; b < n; b++) {
+    if (!connect_q(false)) { Serial.printf("boot %d: no connection\r\n", b); delay(500); continue; }
+    uint32_t air = 0; mem_read(1, 0xE000ED0C, &air);
+    mem_write_once(1, 0xE000ED0C, 0x05FA0004 | (air & 0x700));
+    unsigned long t0 = millis();
+    for (int k = 0; k < nd; k++) {
+      while (millis() - t0 < d[k]) {}
+      if (!connect_q(false)) { Serial.printf("boot %d: no connection at %lu ms\r\n", b, d[k]); continue; }
+      snap(b, d[k], k == nd - 1);
+    }
+    Serial.printf("boot %d done\r\n", b);
+    if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("stopped\r\n"); break; }
+  }
+  Serial.print("BLOOP END\r\n");
+  HALF = saved;
+}
+
+// bpower N D: N boots that you start by power-cycling the mouse (synchronised on TP1), a snapshot D ms after each
+static void bpower(String args) {
+  int saved = HALF; HALF = 10; want_secure = true;
+  args.trim(); int sp = args.indexOf(' ');
+  int n = (sp < 0 ? args : args.substring(0, sp)).toInt(); if (n <= 0) n = 5;
+  unsigned long d = sp < 0 ? 3000 : args.substring(sp + 1).toInt();
+  Serial.printf("BPOWER %d boots, snapshot at %lu ms: unplug / replug the mouse for each\r\n", n, d);
+  for (int b = 0; b < n; b++) {
+    Serial.printf("boot %d: power-cycle the mouse now\r\n", b);
+    if (!wait_reboot(60000)) { Serial.print("no reboot seen on TP1\r\n"); break; }
+    unsigned long t0 = millis();
+    while (millis() - t0 < d) {}
+    if (!connect_q(false)) { Serial.printf("boot %d: no connection\r\n", b); continue; }
+    snap(b, d, true);
+    Serial.printf("boot %d done\r\n", b);
+  }
+  Serial.print("BPOWER END\r\n");
+  HALF = saved;
+}
+
 static uint32_t parse_hex(String s) { s.trim(); return (uint32_t)strtoul(s.c_str(), nullptr, 16); }
 
 static void handle(String c) {
@@ -332,6 +411,8 @@ static void handle(String c) {
     if (sp < 0) { Serial.print("dump <hex start> <hex words>\r\n"); return; }
     dump(parse_hex(c.substring(5, sp)), parse_hex(c.substring(sp + 1)));
   }
+  else if (c.startsWith("bloop")) bloop(c.substring(5));
+  else if (c.startsWith("bpower")) bpower(c.substring(6));
   else if (c == "dbg") dbgtest();
   else if (c == "why2") why2();
   else if (c == "dfu2") dfu2();
@@ -342,7 +423,7 @@ static void handle(String c) {
   else if (c == "rel") { pinMode(CLK, INPUT); dio_rel(); Serial.print("released\r\n"); }
   else if (c == "v") Serial.printf("SWDIO %.2f V\r\n", dio_v());
   else if (c == "t1") Serial.printf("TP1 %.2f V\r\n", rst_v());
-  else Serial.print("? info probe dump bootsel bloader dbg why2 dfu2 'boot yes' slow fast rel v t1\r\n");
+  else Serial.print("? info probe dump bootsel bloader bloop bpower dbg why2 dfu2 'boot yes' slow fast rel v t1\r\n");
 }
 
 void setup() {

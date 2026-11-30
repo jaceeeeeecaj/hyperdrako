@@ -424,12 +424,12 @@ def ram_text(dev, text):
     return "\n".join(l if l.lstrip().startswith(("/*", "*")) else re.sub(r"\b(0x23[0-9A-Fa-f]{6})u?\b", ram, l) for l in text.split("\n"))
 
 
-def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True, to_ram=()):
+def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True, to_ram=(), exclude=()):
     """Our C: the motion path (fw/motion) and `more` = [(file, {C name: stock address})]: {"objs": [...], "names": {C name: stock address}, "sections": {"flash": [...], "ram": [...]}}.
     edit(file, text) may change a source's text (a build's values)."""
     import cbuild, tempfile
     t, objs, names, flash, ram = tempfile.mkdtemp(prefix="relink_c_"), [], {}, [], []
-    keep = lambda n: motion is True or n in motion          # (motion: True all, False none, or the names that replace stock's)
+    keep = lambda n: (motion is True or n in motion) and n not in exclude   # (motion: True all, False none, or the names that replace stock's; exclude: never)
     files = ([(f"fw/motion/{dev}_motion.c", {f.name: f.addr for f in sd.FNS[dev] if keep(f.name)})] if motion else []) + list(more)
     for f, nm in files:
         src = os.path.join(ROOT, f); d = os.path.join(t, os.path.dirname(f)); os.makedirs(d, exist_ok=True)
@@ -447,7 +447,7 @@ def c_replacements(dev, extra=(), defines=(), more=(), edit=None, motion=True, t
     if extra:
         o = cbuild.compile_gcc(list(extra), defines=["MOTION_IMAGE=1", "SRC_TREE=1"]); objs += o
         for k in o: ram += [x for x in cbuild.sections(k) if x.startswith(".text.")]
-    unused = [f.name for f in sd.FNS[dev] if motion is not True and motion and not keep(f.name)]      # (in the object, not replacing stock's: renamed)
+    unused = [f.name for f in sd.FNS[dev] if motion and not keep(f.name)]      # (in the object, not replacing stock's (left out, or excluded): renamed)
     return dict(objs=objs, names=names, sections=dict(flash=flash, ram=ram), unused=unused)
 
 

@@ -13,6 +13,10 @@ HOT_UNITS = (0x0E0705F8,)                                  # stock's units on it
 GPIOTE105 = 0x0E078C58                                    # (stock's GPIOTE130 handler, vector 105: out/modbuild.py EXT_POINTS gpiote105 tail)
 TRACED = {"read_isr": 0x0E06C0A8, "spi_end_isr": 0x0E06BA8C, "slot_timer": 0x23003230, "radio_irq": 0x23001E58, "spi_burst": 0x0E06BF3C, "paw_decode": 0x0E07CA04,
           "motion_cb": 0x0E0705F8, "q_put": 0x23003458, "q_get": 0x230034CC, "frame_build": 0x23002BC4}      # the trace's points (plan/27, fw/motion/trace.h)
+UNPROVEN = ()                                              # (C replacements not yet run on a device: left stock's in source builds until
+# proven, KO1_VENDOR_C=1 puts them in. plan/26's batch of 2026-11-29 (wheel, read_disp, boot_mode, ...) ran fine on the user's
+# mouse before the boot recorder; the brick of 2026-11-29 was the recorder alone (plan/32, plan/33))
+VENDOR_C = os.environ.get("KO1_VENDOR_C") == "1"
 BOOTREC_ON = os.environ.get("KO1_BOOTREC_EMULATOR_ONLY") == "1"   # (plan/32: never in a flashed image until a boot from reset is proven; tests only)
 BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en", 0x0E0737EC: "brw_dis", 0x0E07B870: "brw_tnew", 0x0E072700: "brw_trun",   # the boot recorder's
            0x0E07BAA0: "brw_tsusp", 0x0E07BCDC: "brw_tres", 0x0E06CDDC: "brw_main", 0x0E078024: "brw_clk", 0x0E07EBAA: "brw_usb", 0x0E06C138: "brw_rdt",  # wraps (plan/32,
@@ -49,6 +53,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
         mods["wraps_optional"] = set(mods.get("wraps_optional", ())) | {TRACED[n] for n in stock}   # (with some of our C in, a traced stock function may have no caller left)
+        BOOTREC_ON = os.environ.get("KO1_BOOTREC_EMULATOR_ONLY") == "1"      # (read per build: a test sets it after the import)
         if BOOTREC_ON and manifest: raise SystemExit("the boot recorder is for the emulator only (plan/32): not in an image to flash")
         if BOOTREC_ON:                                    # (plan/32: OFF. Its first hardware run left the mouse dead before USB, 2026-11-29: no host recovery)
           taken = {a_: mods["wraps"][a_] for a_ in BOOTREC if a_ in mods["wraps"]}
@@ -75,7 +80,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
     if to_ram:                                             # (the whole hot path: the modules' functions and stock's units on it as well)
         mods["ram_units"] = list(HOT_UNITS) if set(to_ram) >= set(HOT_RAM) else []
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion, to_ram=tuple(to_ram)) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion, to_ram=tuple(to_ram), exclude=() if VENDOR_C else UNPROVEN) if c else None
     if C and to_ram and set(to_ram) >= set(HOT_RAM):
         C["sections"]["ram"] += [f".text.mod.{n}" for n in HOT_MOD]
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)

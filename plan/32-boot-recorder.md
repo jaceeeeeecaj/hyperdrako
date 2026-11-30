@@ -47,6 +47,7 @@ The recorder's trace build (commit 9186603) was flashed; the mouse never came up
 No host-side recovery is known (README_ko1_flash.md: the bootloader is entered only by the running Cpurad image); the debug port is left.
 Likely cause, not confirmed: `brw_early` ran before stock's `soc_early_init_hook` (the radio core's clock set-up) and touched TIMER022,
 TIMER020/021, RADIO and DPPIC020 first. (Not the RAM: the MPU's SRAM_0 region is 0x23000000..0x2302FFFF, the recorder ends at 0x2302FA80.)
+The conversion batch flashed before it (plan/26, 2026-11-29) had run fine on the mouse: the recorder alone caused it.
 It broke the rule in README_ko1_flash.md: nothing new before the link and USB are up. Since then the recorder is off: only an emulator
 test may build it (`KO1_BOOTREC_EMULATOR_ONLY=1`), never an image with a manifest. Before any boot-time code goes on hardware again:
 a boot from reset in the emulator (plan step 2), and probes only after USB is up (the recorder then reads back what stock left).
