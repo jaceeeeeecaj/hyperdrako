@@ -1845,6 +1845,15 @@ __attribute__((used)) void paw_tick(void)
 #ifndef PL_LEAD
 #define PL_LEAD 45
 #endif
+#ifndef PL_SERVO
+#define PL_SERVO 0                                         /* (1: the first lock's per-read servo; 0: the anchor, below) */
+#endif
+#ifndef PL_JUMP
+#define PL_JUMP 8                                          /* (us: off by more: corrected in one read) */
+#endif
+#ifndef PL_DB
+#define PL_DB 2                                            /* (us: the dead band: no correction) */
+#endif
 #ifndef PL_STEP
 #define PL_STEP 30                                         /* (us per read: the slot grid jumps when the link re-syncs, ~40 us seen; one read period changes, right after its clear) */
 #endif
@@ -1867,8 +1876,19 @@ static inline __attribute__((always_inline)) void pl_step(void)
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
     TR(TR_PLOCK, (u32)(e + 128) & 0xFF);
+#if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
     if (e > PL_STEP) e = PL_STEP;
     if (e < -PL_STEP) e = -PL_STEP;
+#else                                                      /* the anchor (plan/34, 2026-11-30): a period changed each read moves counts per report
+                                                              (the servo felt like acceleration); now: off by more than PL_JUMP (a re-sync, the start):
+                                                              corrected at once, in one read; by more than PL_DB (the clocks' slow drift): 1 us per read;
+                                                              else none, the read period exactly the slot's */
+    {
+        int a = e < 0 ? -e : e;
+        if (a <= PL_DB) e = 0;
+        else if (a <= PL_JUMP) e = e > 0 ? 1 : -1;
+    }
+#endif
     u32 base = (pl_nom + p / 2) / p * p;                   /* (a whole number of slots: stock's 8 kHz period is 115 us, a read every 115 drifts against the 125 us
                                                               slot; from it the lock settled 10 us off. 125, 250, 500, 1000 at 8, 4, 2, 1 kHz) */
     if (base < p) base = p;
