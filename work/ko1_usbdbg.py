@@ -67,7 +67,7 @@ def describe(w):
          ("  (frame partly unreadable)" if w["frame_bad"] else ""),
          f"  current thread {w['thread']:#010x}  BASEPRI {w['basepri']:#04x}{'  (interrupts at and below this level masked: irq_lock)' if w['basepri'] else ''}",
          f"  ICSR {w['icsr']:#010x} (active {act}{f' = IRQ {act - 16}' if act >= 16 else ''}, pending {w['icsr'] >> 12 & 0x1FF})  MSP {w['msp']:#010x}  PSP {w['psp']:#010x}",
-         f"  channel: state {w['state'] & 0xFF}, requests {w['state'] >> 8 & 0xFFF}, EP0 armed by the interrupt {w['state'] >> 20} times (the driver's thread did not)"]
+         f"  channel: state {w['state'] & 0xFF}, requests {w['state'] >> 8 & 0xFFF}, events hidden from the driver {w['state'] >> 20}"]
     return "\n".join(s)
 
 

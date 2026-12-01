@@ -56,6 +56,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         if os.environ.get("KO1_BOOTREC_EMULATOR_ONLY") == "1": raise SystemExit("usbdbg: the boot recorder wraps the USB handler too")
         more = more + [("fw/mouse/usbdbg.c", {})]
         mods["wraps"][0x0E075FE4] = "ud_isr"; mods["ptrs"][0x0E067000 + 4 * (16 + 134)] = "ud_vec"
+        if 0x0E076502 in mods["calls"]: raise SystemExit("usbdbg: the USB ISR's SETUP post (0x0E076502) is a module's call site already")
+        mods["calls"][0x0E076502] = "ud_setup_post"        # (the stock ISR's k_event_post(&priv->drv_evt, SETUP): ours answered there)
     if phase_lock is not None:                             # (plan/27: the read held at a phase to the radio slot, fw/motion/mouse_motion.c pl_step; the lead in us)
         tdefs += ["MOD_PHASELOCK=1", f"PL_LEAD={int(phase_lock)}"]
     if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)

@@ -14,23 +14,23 @@
      Anything else (other requests, other bRequest values) is stock's, untouched.
 
    Entry points:
-     ud_vec  vector 150 (IRQ 134) in place of _isr_wrapper (0x0E073960): records EXC_RETURN, MSP, PSP (the interrupted context), then goes to
-             _isr_wrapper unchanged (it dispatches through the software ISR table by IPSR, so the vector number is preserved).
-     ud_isr  wraps udc_dwc2_isr_handler (0x0E075FE4, the table's entry for IRQ 134, r0 = the device): ours first, then stock's.
+     ud_vec        vector 150 (IRQ 134) in place of _isr_wrapper (0x0E073960): records EXC_RETURN, MSP, PSP (the interrupted context), then goes
+                   to _isr_wrapper unchanged (it dispatches through the software ISR table by IPSR, so the vector number is preserved).
+     ud_isr        wraps udc_dwc2_isr_handler (0x0E075FE4, the table's entry for IRQ 134, r0 = the device): our transfer's later events hidden,
+                   then stock's handler.
+     ud_setup_post the stock ISR's `k_event_post(&priv->drv_evt, SETUP)` (call site 0x0E076502): the SETUP is in priv->setup by then;
+                   ours -> answered here and not posted; anything else -> posted as stock does.
    With the USB interrupt raised to the highest level a kernel ISR may have (hardware level 3, 0x60: src/mouse_build.py, the priority
    argument at 0x0E08045C), it preempts the sensor reads (level 4) and everything below; only the radio's own two levels (0, 1) and code
    holding interrupts off (irq_lock: BASEPRI 0x60, or PRIMASK) are above it.
 
-   Endpoint 0 in the driver's Buffer DMA mode (Zephyr udc_dwc2.c, ncs-v3.1.0, the version in the image):
-   * A SETUP is DMA'd to DOEPDMA0's buffer; XferCompl with StupPktRcvd set says it is there, at DOEPDMA0 - 8 (as stock reads it).
-     Ours: those bits are cleared before stock sees them, the reply goes out on EP0 IN (our buffer, DIEPTSIZ0 / DIEPDMA0 / DIEPCTL0
-     EPEna|CNAK), EP0 OUT is armed for the status stage with CNAK (as the driver does in the IN data stage). The transfer's later events (the
-     SETUP phase done, StsPhseRcvd, the status OUT's XferCompl, EP0 IN's XferCompl) are ours too, until the next SETUP.
-   * The driver's thread re-arms EP0 OUT for the next SETUP. With that thread stuck EP0 OUT stays disabled and no SETUP would ever reach the
-     interrupt: so at every SOF, an EP0 OUT left disabled for UD_IDLE_SOFS frames (100 ms at high speed; a healthy driver re-arms within a
-     control transfer's few ms) is armed here, without CNAK (as the driver arms it for a SETUP: CNAK there can lock the DMA up while the host
-     sends a data OUT packet). A stock SETUP landing in our buffer is still read by stock at DOEPDMA0 - 8; the driver drops its own queued
-     buffer at every SETUP.
+   The vendor's driver runs the core in Completer mode (GAHBCFG.DMAEN 0, read on the mouse 2026-12-01; not Zephyr's default Buffer DMA):
+   * EP0 always takes a SETUP: no arming is needed for one. The stock ISR pops it from the RxFIFO (GRXSTSP status SETUP) into priv->setup
+     (priv + 0x370), and on DOEPINT0.SETUP posts the SETUP event (bit 2) to its thread; that post is where ours is told apart.
+   * Ours: the reply is written to EP0's TxFIFO (DIEPTSIZ0, DIEPCTL0 EPEna|CNAK, then the words at the FIFO window, as the driver's
+     dwc2_tx_fifo_write); EP0 OUT is armed with CNAK for the status stage. The transfer's later events are hidden from the driver until the
+     next SETUP: the status OUT's RxFIFO entries (OUT data of 0 bytes, transfer done) are popped here, DOEPINT0 XferCompl / StsPhseRcvd and
+     DIEPINT0 XferCompl cleared before stock's handler reads them (stock would report "no buffer" errors to usbd for them).
    * Nothing is done while the driver is hibernated (its own flag): the core's registers are not to be touched then.
    Not covered: code that keeps interrupts masked, a hang inside the USB interrupt (ours or stock's), the receiver path (it goes through the
    radio code). */
@@ -41,10 +41,12 @@
 #define UD_WHERE        0xD1u
 #define UD_RESET        0xD2u
 #define UD_BOOT         0xD3u
-#define UD_IDLE_SOFS    800u                               /* SOFs with EP0 OUT disabled before it is armed here (100 ms at high speed) */
 #define UD_RESET_SOFS   8u                                 /* SOFs after the reply's IN completed before the reset (1 ms at high speed) */
 #define UD_MAGIC        0x31425544u                        /* 'DUB1' */
 
+#define G_RXSTSR   0x01Cu
+#define G_RXSTSP   0x020u
+#define FIFO0      0x1000u                                 /* EP0's FIFO window */
 #define G_INTSTS   0x014u
 #define G_INTMSK   0x018u
 #define D_STS      0x808u
@@ -52,12 +54,11 @@
 #define DIEPCTL0   0x900u
 #define DIEPINT0   0x908u
 #define DIEPTSIZ0  0x910u
-#define DIEPDMA0   0x914u
 #define DOEPCTL0   0xB00u
 #define DOEPINT0   0xB08u
 #define DOEPTSIZ0  0xB10u
-#define DOEPDMA0   0xB14u
 #define GI_SOF     (1u << 3)
+#define GI_RXFLVL  (1u << 4)
 #define GI_IEP     (1u << 18)
 #define GI_OEP     (1u << 19)
 #define EP_ENA     (1u << 31)
@@ -73,16 +74,17 @@
 #define II_EPDIS   (1u << 1)
 #define BL_WORD    0x2FC0FFFCu
 #define BL_MAGIC   0xA55AA55Au
+#define PRIV_EVT   0x90u                                   /* priv->drv_evt (the post's r0) */
+#define PRIV_SETUP 0x370u                                  /* priv->setup[8] (the stock ISR's RxFIFO SETUP copy) */
 #define KERNEL_CUR 0x2300A830u                             /* _kernel.cpu.current (_kernel 0x2300A828, PendSV's literal; + 8) */
 
 enum { UD_IDLE, UD_CLAIMED };
 
 /* The interrupted context, recorded by ud_vec (EXC_RETURN, MSP, PSP at the USB interrupt's entry). */
 __attribute__((used)) volatile u32 ud_entry[3];
-static u32 ud_out[16] __attribute__((aligned(4)));         /* EP0 OUT: the SETUPs (up to 3 back to back) and the status stage */
 static u32 ud_in[16] __attribute__((aligned(4)));          /* EP0 IN: the reply */
 /* State and counters (`where` reports them): */
-__attribute__((used)) volatile u32 ud_state, ud_idle, ud_reset, ud_sofs, ud_reqs, ud_arms, ud_last;
+__attribute__((used)) volatile u32 ud_state, ud_reset, ud_sofs, ud_reqs, ud_hidden, ud_last, ud_base;
 
 /* ud_vec: naked, so nothing is pushed: LR is still EXC_RETURN when _isr_wrapper takes over. r0..r3 are already in the exception frame. */
 extern void S_0x0E073960(void);
@@ -139,7 +141,7 @@ static u32 reply_peek(u32 addr, u32 len)
 
 /* where: 0 magic 'DUB1'  1 EXC_RETURN  2 the frame's address (MSP or PSP by EXC_RETURN bit 2)  3 PC  4 LR  5 xPSR  6 r0  7 r1
    8 r12 (stacked)  9 MSP  10 PSP  11 BASEPRI (unchanged by the exception entry: the interrupted code's)  12 ICSR  13 _kernel.cpu.current
-   14 frame word bad mask (bit k: word k of the frame unreadable)  15 ud_state | ud_reqs << 8 | ud_arms << 20 (low bits each) */
+   14 frame word bad mask (bit k: word k of the frame unreadable)  15 ud_state | ud_reqs << 8 | ud_hidden << 20 (low bits each) */
 static u32 reply_where(void)
 {
     u32 exc = ud_entry[0], msp = ud_entry[1], psp = ud_entry[2], f = (exc & 4u) ? psp : msp, bad = 0, e, bp;
@@ -154,18 +156,17 @@ static u32 reply_where(void)
     ud_in[9] = msp; ud_in[10] = psp; ud_in[11] = bp; ud_in[12] = R32(0xE000ED04u);
     e = 0; ud_in[13] = peek_word(KERNEL_CUR, &e);
     ud_in[14] = bad;
-    ud_in[15] = (ud_state & 0xFFu) | (ud_reqs & 0xFFFu) << 8 | (ud_arms & 0xFFFu) << 20;
+    ud_in[15] = (ud_state & 0xFFu) | (ud_reqs & 0xFFFu) << 8 | (ud_hidden & 0xFFFu) << 20;
     return 64;
 }
 
-static void arm_out(u32 b, u32 cnak)                       /* EP0 OUT: up to 3 SETUPs or one 64-byte packet into ud_out */
+static void arm_status_out(u32 b)                         /* EP0 OUT: the status stage's zero-length packet (CNAK, as the driver in a data IN stage) */
 {
-    R32(b + DOEPTSIZ0) = (3u << 29) | (1u << 19) | 64u;
-    R32(b + DOEPDMA0) = (u32)(uintptr_t)ud_out;
-    R32(b + DOEPCTL0) = (R32(b + DOEPCTL0) & ~EP_DIS) | EP_ENA | cnak;
+    R32(b + DOEPTSIZ0) = (3u << 29) | (1u << 19) | 8u;
+    R32(b + DOEPCTL0) = (R32(b + DOEPCTL0) & ~EP_DIS) | EP_ENA | EP_CNAK;
 }
 
-static void send_in(u32 b, u32 n)                          /* EP0 IN: n bytes of ud_in, one packet (n <= 64) */
+static void send_in(u32 b, u32 n)                          /* EP0 IN: n bytes of ud_in, one packet (n <= 64), through the TxFIFO */
 {
     u32 c = R32(b + DIEPCTL0);
     if (c & EP_ENA) {                                      /* a transfer of the driver's still armed: stop it first (it is obsolete: a new SETUP came) */
@@ -174,8 +175,9 @@ static void send_in(u32 b, u32 n)                          /* EP0 IN: n bytes of
         R32(b + DIEPINT0) = II_EPDIS;
     }
     R32(b + DIEPTSIZ0) = (1u << 19) | n;
-    R32(b + DIEPDMA0) = (u32)(uintptr_t)ud_in;
     R32(b + DIEPCTL0) = (R32(b + DIEPCTL0) & ~EP_DIS) | EP_ENA | EP_CNAK;
+    for (u32 k = 0; k < (n + 3) / 4; k++)
+        R32(b + FIFO0) = ud_in[k];
 }
 
 static int setup_ours(u32 w0, u32 w1, u32 b)
@@ -193,12 +195,12 @@ static int setup_ours(u32 w0, u32 w1, u32 b)
     }
     if (n > len) n = len;
     send_in(b, n);
-    arm_out(b, EP_CNAK);                                   /* the status stage (and the next SETUP) */
+    arm_status_out(b);
     ud_reqs++; ud_last = w0;
     return 1;
 }
 
-static void sof(u32 b)
+static void sof(void)
 {
     ud_sofs++;
     if (ud_reset && !(ud_reset & 0x80000000u) && --ud_reset == 0) {
@@ -207,50 +209,66 @@ static void sof(u32 b)
         __asm__ volatile("dsb" : : : "memory");
         for (;;) {}
     }
-    if (R32(b + DOEPCTL0) & EP_ENA) { ud_idle = 0; return; }
-    if (++ud_idle >= UD_IDLE_SOFS && ud_state == UD_IDLE) { /* the driver did not re-arm EP0 OUT: its thread is stuck. Arm it for a SETUP */
-        arm_out(b, 0);
-        ud_idle = 0; ud_arms++;
-    }
 }
 
 extern void orig_0e075fe4(const void *dev);
 
+extern void S_0x0E0805C4(void *evt, u32 bits);              /* k_event_post */
+
+/* In place of the stock ISR's k_event_post(&priv->drv_evt, BIT(DWC2_DRV_EVT_SETUP)): the SETUP is in priv->setup now. */
+__attribute__((used)) void ud_setup_post(void *evt, u32 bits)
+{
+    u32 p = (u32)(uintptr_t)evt - PRIV_EVT + PRIV_SETUP, b = ud_base;
+    u32 w0 = R8(p) | R8(p + 1) << 8 | R8(p + 2) << 16 | (u32)R8(p + 3) << 24, w1 = R8(p + 4) | R8(p + 5) << 8 | R8(p + 6) << 16 | (u32)R8(p + 7) << 24;
+    ud_state = UD_IDLE;                                    /* (any SETUP ends a claim) */
+    if (b && bits == 4u && setup_ours(w0, w1, b)) {
+        ud_state = UD_CLAIMED;
+        return;
+    }
+    S_0x0E0805C4(evt, bits);
+}
+
+static void hide(u32 b)                                    /* the claimed transfer's later events, before stock's handler sees them */
+{
+    u32 g = R32(b + G_INTSTS) & R32(b + G_INTMSK), da;
+    for (u32 k = 0; k < 4 && (g & GI_RXFLVL); k++) {       /* the status OUT in the RxFIFO: EP0's OUT data (0 bytes) and its "done" */
+        u32 st = R32(b + G_RXSTSR), ps = (st >> 17) & 0xFu, ep = st & 0xFu, n = (st >> 4) & 0x7FFu;
+        if (ep != 0 || (ps != 2 && ps != 3)) break;        /* (a SETUP or anything else: the driver's) */
+        (void)R32(b + G_RXSTSP);
+        for (u32 w = 0; w < (n + 3) / 4; w++) (void)R32(b + FIFO0);
+        ud_hidden++;
+        g = R32(b + G_INTSTS) & R32(b + G_INTMSK);
+    }
+    da = R32(b + D_AINT);
+    if (da & (1u << 16)) {
+        u32 c = R32(b + DOEPINT0) & (OI_XFER | OI_STSPH);
+        if (c) {
+            R32(b + DOEPINT0) = c; ud_hidden++;
+            if (c & OI_STSPH) {                            /* the status stage began: let EP0 IN go (the driver's dwc2_clear_control_in_nak) */
+                u32 ic = R32(b + DIEPCTL0);
+                if (ic & EP_NAKSTS) R32(b + DIEPCTL0) = (ic & ~EP_ENA) | EP_CNAK;
+            }
+            if (c & OI_XFER) ud_state = UD_IDLE;           /* the status OUT arrived: done */
+        }
+    }
+    if (da & 1u) {
+        u32 ii = R32(b + DIEPINT0) & II_XFER;
+        if (ii) {
+            R32(b + DIEPINT0) = ii; ud_hidden++;           /* our reply went: not the driver's completion */
+            if (ud_reset & 0x80000000u) ud_reset &= ~0x80000000u;
+        }
+    }
+}
+
 __attribute__((used)) void ud_isr(const void *dev)
 {
     u32 cfg = R32((u32)(uintptr_t)dev + 4), dat = R32((u32)(uintptr_t)dev + 0x10), priv = R32(dat + 0xAC);
+    ud_base = 0;
     if (!(R8(priv + 0x36A) & 0x10)) {                      /* (the driver's `hibernated` bit, as its ISR tests it) */
-        u32 b = R32(cfg + 0x10), g = R32(b + G_INTSTS) & R32(b + G_INTMSK), da = R32(b + D_AINT);
-        if ((g & GI_OEP) && (da & (1u << 16))) {
-            u32 oi = R32(b + DOEPINT0);
-            if ((oi & OI_XFER) && (oi & OI_STUP)) {        /* a SETUP: ours, or the end of any claim (a new transfer is the driver's) */
-                u32 p = R32(b + DOEPDMA0) - 8u;
-                ud_state = UD_IDLE;
-                if (!(p & 3u) && p >= 0x23000000u && p + 8u <= 0x23040000u && setup_ours(R32(p), R32(p + 4), b)) {
-                    R32(b + DOEPINT0) = OI_XFER | OI_STUP | (oi & (OI_SETUP | OI_STSPH));
-                    ud_state = UD_CLAIMED;
-                }
-            } else if (ud_state == UD_CLAIMED) {           /* the claimed transfer's own events */
-                u32 c = oi & (OI_XFER | OI_SETUP | OI_STSPH);
-                R32(b + DOEPINT0) = c;
-                if (c & OI_STSPH) {                        /* the status stage began: let EP0 IN go (the driver's dwc2_clear_control_in_nak) */
-                    u32 ic = R32(b + DIEPCTL0);
-                    if (ic & EP_NAKSTS) R32(b + DIEPCTL0) = (ic & ~EP_ENA) | EP_CNAK;
-                }
-                if (c & OI_XFER) {                         /* the status OUT arrived: done; EP0 OUT armed for the next SETUP */
-                    ud_state = UD_IDLE;
-                    arm_out(b, 0);
-                }
-            }
-        }
-        if ((g & GI_IEP) && (da & 1u) && ud_state == UD_CLAIMED) {
-            u32 ii = R32(b + DIEPINT0) & II_XFER;
-            if (ii) {
-                R32(b + DIEPINT0) = ii;                    /* our reply went: not the driver's completion */
-                if (ud_reset & 0x80000000u) ud_reset &= ~0x80000000u;
-            }
-        }
-        if (g & GI_SOF) sof(b);                            /* (stock clears and handles the SOF itself, after us) */
+        u32 b = R32(cfg + 0x10);
+        ud_base = b;
+        if (ud_state == UD_CLAIMED) hide(b);
+        if (R32(b + G_INTSTS) & R32(b + G_INTMSK) & GI_SOF) sof();   /* (stock clears and handles the SOF itself, after us) */
     }
     orig_0e075fe4(dev);
 }
