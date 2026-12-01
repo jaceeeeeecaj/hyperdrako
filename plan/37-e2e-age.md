@@ -44,11 +44,12 @@ with --trace, the mouse in link mode): 58 pulses in 8 captures
 | **age, sensor read -> host** | **213.1 us** | **198.1 .. 240.4** |
 
 Where chain sync wins, in the gauge's terms:
-1. read -> frame 104 us: the read sits 47 us before the slot boundary, but its frame reaches the receiver ~57 us after it (built late in the
-   slot). The read placed a measured lead before the frame build instead of the boundary: ~60 us.
+1. read -> frame 104 us is mostly fixed cost (mouse trace, a pulse read at SOF + 48): read -> queued 32 us (the read path), queued -> frame
+   built 20 us (the build 4 us after the slot boundary: the anchor's lead is right), built -> radio 19 us (the radio's ramp-up), on air ~20 us,
+   then the receiver's receive handling. Left there: the lead's ~12 us of slack, the radio's ramp-up mode.
 2. frame -> armed 34 us: the thread hops; usbdirect's arm on arrival (plan/30) measured ~2 us: ~32 us.
 3. armed -> taken 67 us: the frame's place against the host's SOF is the stock servo's band; arriving a fixed few us before the poll: ~55 us.
-Together ~213 -> ~60 us, and the spread (42 us now) set by the clocks instead of the band.
+Together ~213 -> ~120 us, the spread (42 us now) set by the clocks instead of the band.
 
 ## State
 
