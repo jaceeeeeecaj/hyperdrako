@@ -55,7 +55,9 @@ def fit_grid(pairs, mhz):
 
 def to_uf(g, t):
     """a timer value -> host microframes (unwrapped from the grid's first number; fractional)"""
-    return ((((t - g["base_t"]) & 0xFFFFFFFF) - g["off"]) / g["k"]) + g["u0"]
+    d = (t - g["base_t"]) & 0xFFFFFFFF
+    if d >= 0x80000000: d -= 0x100000000                     # (a stamp before the grid's first SOF: negative, not 134 s later)
+    return ((d - g["off"]) / g["k"]) + g["u0"]
 
 
 def mouse_events(ev, mhz):
