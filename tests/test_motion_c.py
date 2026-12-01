@@ -40,6 +40,12 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "slot_boundary", "(int)c[7] - 1", "(int)c[7]"), ("mouse", "slot_boundary", "d > 0x19", "d > 0x18"), ("mouse", "slot_boundary", "a_set(0x23009E08, 1);\n            a_set(0x23009E1C, 0);", "a_set(0x23009E08, 1);"),
        ("mouse", "radio_irq", "R16(0x2300A962) + R8(0x2300B357)", "R16(0x2300A962) - R8(0x2300B357)"), ("mouse", "radio_irq", "if (k > 2)", "if (k > 1)"),
        ("mouse", "radio_irq", "r[0x400 / 4] &= ~0x20000u;", ""), ("mouse", "radio_irq", "R8(0x23009E2B) = p;", ""), ("mouse", "radio_irq", "h[4];", "h[3];"),
+       ("mouse", "btn_tstart", "ms * 31250u + 999u", "ms * 31250u + 1000u"), ("mouse", "btn_tstart", "return ts_sched(0x23006AE0, ms);", "return ts_sched(0x23006B10, ms);"),
+       ("mouse", "btn_tstart", "f = R32(0x230083CC)", "f = R32(0x230083D0)"),
+       ("mouse", "btn_edge", "s[1] = 1; s[0xA] = 1;", "s[1] = 1;"), ("mouse", "btn_edge", "tstart(a, EXT(0x230036B8, u32 (*)(void))());\n        return 5;", "tstart(a, EXT(0x230036B8, u32 (*)(void))());\n        return 4;"),
+       ("mouse", "btn_edge", "disp(t[7 * k + 16 * b + 2], 0,", "disp(t[7 * k + 16 * b + 1], 0,"),
+       ("mouse", "btn_dispatch", "code << (v - 1)", "code << v"), ("mouse", "btn_dispatch", "u8 rep[8] = { m, 0", "u8 rep[8] = { m, 1"),
+       ("mouse", "btn_dispatch", "bind[4], 0, 0, 0 }", "bind[3], 0, 0, 0 }"), ("mouse", "btn_dispatch", "(u16)(R16(0x2300A91E) | 1u << btn)", "(u16)(R16(0x2300A91E) | 2u << btn)"),
        ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),
        ("dongle", "radio_irq", "R8(0x23008419) = 1;", "R8(0x23008419) = 0;"), ("dongle", "radio_irq", "h[0x189] = 4;", ""), ("dongle", "radio_irq", "a - 0x11 > 4", "a - 0x11 > 3"),
        ("dongle", "slot_miss", "SLOTCNT + 2", "SLOTCNT + 1"), ("dongle", "slot_miss", "c <= 1", "c < 1"), ("dongle", "slot_next", "WINDOW - 0xAu", "WINDOW - 0xBu"),
@@ -48,6 +54,17 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("dongle", "report_build", "id | 0x80", "id"), ("dongle", "report_submit", "a_set(BUSY, 1);", ""), ("dongle", "hid_in_complete", "ring_pop(2);", ""),
        ("dongle", "hid_sof", "> 0x7A", ">= 0x7A"), ("dongle", "ack_payload", "o[3] = R8(0x2300841B);", ""), ("dongle", "push_msg", "n >= 16 ? 16 : n", "n"),
        ("dongle", "ring_take", "copy(d, s + 1, s[0]);", "copy(d, s + 2, s[0]);")]
+
+
+def test_dispatch_with_the_click_module():
+    """btn_dispatch built with MOD_CLICK equals stock with click-core's value edit (a full queue drops the new event: 0x230017CE b -> the exit);
+    without MOD_CLICK it differs from that (the comparison sees the edit). src/mouse_build.py leaves the edit out when our C is in."""
+    patch = [(0x0E08762A - 0x0E086AB4 + 0x23000C58, b"\xc8\xe7")]
+    bad, table = sd.check("mouse", 1500, only="btn_dispatch", patches=patch, defines=["MOD_CLICK=1"], verbose=False)
+    assert not bad, bad[0]
+    assert table[0][3] > 0.97
+    bad, _ = sd.check("mouse", 800, only="btn_dispatch", patches=patch, verbose=False)
+    assert bad
 
 
 @pytest.mark.parametrize("dev,fn,old,new", MUT)

@@ -1576,6 +1576,141 @@ __attribute__((used)) u32 btn_timer(u32 a, u32 level)
     return 2;
 }
 
+/* ---- 0x23000C60: start a button's lockout (r0: the button as the timer has it, r1: ms). Two fast paths first (each: a record pointer, taken from
+   0x23008394 / 0x23008390 while the atomic flag 0x230083C8 / 0x230083C4 is 1, else from 0x230083BC / 0x230083B8 if set): the record's button
+   (byte 6) equal -> its callback (0x230083D0 / 0x230083CC) with the ms, if any. Else the five debounce work items (records at 0x230083AC,
+   0x230083A8, 0x23008384, 0x2300837C, 0x23008378; items 0x230069C0, 0x230069F0, 0x23006AE0, 0x23006B10, 0x23006B40): the matching one scheduled
+   on the work queue 0x23006880 (0x230037E0) in ticks: 0 for 0 ms, else (u32)(ms * 31250 + 999) / 1000 (the 64-bit divide 0x23003718; stock
+   drops the product's high word). The click module wraps this (ck_tstart): callers go through S_0x23000C60. */
+static inline __attribute__((always_inline)) u32 ts_sched(u32 item, u32 ms)
+{
+    unsigned long long t = 0;
+    if (ms)
+        t = EXT(0x23003718, unsigned long long (*)(unsigned long long, unsigned long long))((unsigned long long)(u32)(ms * 31250u + 999u), 1000u);
+    return EXT(0x230037E0, u32 (*)(u32, u32, unsigned long long))(0x23006880, item, t);
+}
+__attribute__((used)) u32 btn_tstart(u32 a, u32 ms)
+{
+    u32 (*aget)(u32) = EXT(0x230036D8, u32 (*)(u32));
+    u32 r, f;
+    if (aget(0x230083C8) == 1) r = R32(0x23008394);
+    else if (!(r = R32(0x230083BC))) goto second;
+    if (R8(r + 6) == a) { f = R32(0x230083D0); goto call; }
+second:
+    if (aget(0x230083C4) == 1) r = R32(0x23008390);
+    else if (!(r = R32(0x230083B8))) goto items;
+    if (R8(r + 6) == a) { f = R32(0x230083CC); goto call; }
+items:
+    if (R8(R32(0x230083AC) + 6) == a) return ts_sched(0x230069C0, ms);
+    if (R8(R32(0x230083A8) + 6) == a) return ts_sched(0x230069F0, ms);
+    if (R8(R32(0x23008384) + 6) == a) return ts_sched(0x23006AE0, ms);
+    if (R8(R32(0x2300837C) + 6) == a) return ts_sched(0x23006B10, ms);
+    if (R8(R32(0x23008378) + 6) == a) return ts_sched(0x23006B40, ms);
+    return 0;
+call:
+    if (!f) return 0;
+    return ((u32 (*)(u32))(uintptr_t)f)(ms);
+}
+
+/* ---- 0x23000E10: a button's edge (r0: the button, bit 7 a flag kept for the timer start; r1: the level, 0 pressed). A pending item on
+   0x230084A8 (atomic 1) cancelled first (0x23003738 on 0x230084B8, r1 = 1). State at 0x2300A977 + 12 * button as the debounce timer's. A
+   lockout running: 3. A press (level 0): reported already -> 0; armed and not held off (0x230036B8 answers 0) -> disarmed, sent through the
+   dispatch (0x230016AC) with the binding's byte, reported, lockout started (0x230036C0's time), 1; else the lockout with 0x230036B8's time, 5.
+   A release: not reported -> 0; not armed and 0x23003800 answers 0 -> armed, sent with 0, unreported, lockout (0x23003730's time), 2; else the
+   lockout with 0x23003800's time, 4. The click module wraps this (ck_edge); the dispatch and the timer start through their S_ names (wrapped too). */
+__attribute__((used)) u32 btn_edge(u32 a, u32 level)
+{
+    if (EXT(0x230036D8, u32 (*)(u32))(0x230084A8) == 1)
+        EXT(0x23003738, void (*)(u32, u32))(0x230084B8, 1);
+    u32 b = (a & 0x80) ? (a & 0x7F) : a;
+    volatile u8 *st = (volatile u8 *)0x2300A977, *t = (volatile u8 *)0x2300AA21;
+    volatile u8 *s = st + 12 * b;
+    void (*disp)(u32, u32, u32, volatile u8 *) = EXT(0x230016AC, void (*)(u32, u32, u32, volatile u8 *));
+    void (*tstart)(u32, u32) = EXT(0x23000C60, void (*)(u32, u32));
+    if (s[0xA])
+        return 3;
+    u32 v = s[1];
+    if (!level) {
+        if (v)
+            return 0;
+        if (s[0] == 1) {
+            s[0] = 0;
+            if (!EXT(0x230036B8, u32 (*)(void))()) {
+                u32 k = R8(0x2300AE77);
+                disp(t[7 * k + 16 * b + 2], 1, b, t + 7 * k + 4 + 16 * b);
+                s[1] = 1; s[0xA] = 1;
+                tstart(a, EXT(0x230036C0, u32 (*)(void))());
+                return 1;
+            }
+        }
+        tstart(a, EXT(0x230036B8, u32 (*)(void))());
+        return 5;
+    }
+    if (!v)
+        return 0;
+    if (!s[0]) {
+        s[0] = 1;
+        if (!EXT(0x23003800, u32 (*)(void))()) {
+            u32 k = R8(0x2300AE77);
+            disp(t[7 * k + 16 * b + 2], 0, b, t + 7 * k + 4 + 16 * b);
+            s[1] = 0; s[0xA] = 1;
+            tstart(a, EXT(0x23003730, u32 (*)(void))());
+            return 2;
+        }
+    }
+    tstart(a, EXT(0x23003800, u32 (*)(void))());
+    return 4;
+}
+
+/* ---- 0x230016AC: dispatch a button event (r0: the binding's code, r1: 1 press / 0 release, r2: the button, r3: the binding's 5 bytes).
+   A release: the button's bit out of the pressed mask (0x2300A91E). A press of a binding other than 0x10 / 0x11: code 1 -> the bit
+   (byte 0 - 1) set in the atomic word 0x23009D40, then with the link up (0x23003748 answers 1) and its state not 7 (0x23002834) the radio's
+   button message (0x230028BC, type 7, byte 2 = 0x23009D40 | 0x23009C70); wired (0x23003748 answers 0, asked again) the same mask either as
+   a report (0x23003750 with the code answers 0: 8 bytes to 0x230037C0, then 0x230036D0) or through 0x23003778 (2, the mask, the code);
+   then the bit into the pressed mask. Then the event (press, code, button, the 5 bytes) into the button queue 0x230083E4 with no wait
+   (0x230037F0); full: stock purges the queue (0x23003780) and puts it again, with the click module the event is dropped and the function
+   returns at once (CLICK: the drop, its value edit 0x0E08762A in a patch build). Last, 0x23003758 with the pressed mask and r1. */
+__attribute__((used)) void btn_dispatch(u32 code, u32 press, u32 btn, const volatile u8 *bind)
+{
+    u32 v = bind[0];
+    if (press != 1) {
+        R16(0x2300A91E) = (u16)(R16(0x2300A91E) & ~(1u << btn));
+        goto msg;
+    }
+    if (v - 0x10u <= 1u)
+        goto msg;
+    if (code == 1) {
+        __atomic_fetch_or((volatile u32 *)0x23009D40, code << (v - 1), __ATOMIC_SEQ_CST);
+        if (EXT(0x23003748, u32 (*)(void))() == 1) {
+            if (EXT(0x23002834, u32 (*)(void))() != 7) {
+                u8 p[4] = { 0, 0, 0, 0 };
+                p[2] = (u8)(EXT(0x23003700, u32 (*)(u32))(0x23009D40) | EXT(0x23003700, u32 (*)(u32))(0x23009C70));
+                EXT(0x230028BC, void (*)(u32, u8 *))(7, p);
+            }
+        } else if (!EXT(0x23003748, u32 (*)(void))()) {
+            u8 m = (u8)(EXT(0x23003700, u32 (*)(u32))(0x23009D40) | EXT(0x23003700, u32 (*)(u32))(0x23009C70));
+            if (!EXT(0x23003750, u32 (*)(u32))(code)) {
+                u8 rep[8] = { m, 0, 0, 0, 0, 0, 0, 0 };
+                EXT(0x230037C0, void (*)(u8 *, u32))(rep, 8);
+                EXT(0x230036D0, void (*)(u32))(m);
+            } else {
+                EXT(0x23003778, void (*)(u32, u8 *, u32))(2, &m, code);
+            }
+        }
+    }
+    R16(0x2300A91E) = (u16)(R16(0x2300A91E) | 1u << btn);
+msg:;
+    u8 e[12] = { (u8)press, (u8)code, (u8)btn, (u8)(btn >> 8), bind[0], bind[1], bind[2], bind[3], bind[4], 0, 0, 0 };
+    while (EXT(0x230037F0, u32 (*)(u32, u8 *, u32, u32))(0x230083E4, e, 0, 0)) {
+#ifdef MOD_CLICK
+        return;                                            /* (the click module: the new event dropped, the pending ones kept) */
+#else
+        EXT(0x23003780, void (*)(u32))(0x230083E4);
+#endif
+    }
+    EXT(0x23003758, void (*)(u32, u32))(R16(0x2300A91E), press);
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {

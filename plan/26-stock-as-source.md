@@ -80,3 +80,17 @@ return values compared where they return one; mutations planted in the edge, tim
 Not yet: the edge handler 0x23000E10, the timer start 0x23000C60, the dispatch 0x230016AC (the click module wraps them: the relink drops a module's
 wrap on a function our C replaces, to be extended first), the send 0x0E06A604 (a module's value edit inside), button_liftoff (anti-slam's call
 redirects inside), button_main and 0x0E06E608 (the event thread: after the click is sent).
+
+## Vendor code to C, batch of 2026-12-01: the click module's wrapped functions
+
+* The relink keeps a module's wrapper in front of a function our C replaces (`work/relink.py` build: every reference, stock's asm, our C
+  through `S_0x<a>`, other modules, goes to the wrapper; our C is renamed `orig_<a>`, the wrapper's original; our C calling it by its own name,
+  around the wrapper, is refused). `tests/test_wrap_c.py`: a stand-in for the timer start behind click-core's `ck_tstart`, and the refusal.
+* btn_tstart (0x23000C60): the lockout start (two fast paths with callbacks, five debounce work items scheduled in ticks); 100 %.
+* btn_edge (0x23000E10): the edge handler (press / release, armed / reported, the hold-off answers); 100 %.
+* btn_dispatch (0x230016AC): the dispatch (the pressed mask, the radio's type-7 message or the wired report, the button queue); 100 %.
+  With click-core: built with `MOD_CLICK`, a full queue drops the new event (the module's value edit at 0x0E08762A, which the source build
+  then leaves out): equal to stock with that edit (`test_dispatch_with_the_click_module`).
+  2000 random states each, mutations caught (`tests/test_motion_c.py`). The harness learnt that a stub may keep r1..r3 / r12 (stock's
+  callers rely on `atomic_get`, `lda r0, [r0]; bx lr`, keeping them) and to compare a module's variant against stock with its edit.
+Not yet: the send 0x0E06A604 (a module's value edit inside), button_liftoff (anti-slam's call redirects inside), button_main and 0x0E06E608.

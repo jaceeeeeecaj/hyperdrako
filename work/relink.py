@@ -458,6 +458,9 @@ def apply_mods(s, asm, mods):
         n = 0
         for i, x in enumerate(L):
             if re.search(rf"\b(L_{a:08x}|S_0x{a:08X})\b", x) and not x.endswith(":") and ".global" not in x: L[i] = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", sy, x); n += 1
+        if a in mods.get("wraps_c", ()):                  # (our C replaces the wrapped function: its stock body is gone; our C is orig_<a>, build())
+            assert not any(x == f"L_{a:08x}:" for x in L), f"wrap {a:#x}: replaced by our C, yet its stock body is still emitted"
+            continue
         for i, x in enumerate(L):
             if x == f"L_{a:08x}:": L[i] = f"\t.thumb_func\n\t.global orig_{a:08x}\norig_{a:08x}:\nL_{a:08x}:"; break
         else: raise SystemExit(f"wrap {a:#x}: not a function")
@@ -489,10 +492,16 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
             inner = [x for x in s.starts if lo[a][0] < x < lo[a][1]]
             assert not inner, f"{n}: other functions in its unit: {[hex(x) for x in inner]}"
             drop.add(a)
+    # A module's wrapper on a function our C replaces (plan/26: the click module's edge handler, timer start, dispatch): the wrapper stays in front.
+    # Every reference (stock's asm, our C through S_0x<a>, other modules) goes to the wrapper; our C function is renamed orig_<a>, which the wrapper
+    # calls as the original. Our C must not call it by its own name (that would go around the wrapper): checked on the objects below.
+    wc = {a: (n, (mods or {}).get("wraps", {})[a]) for n, a in (c or {"names": {}})["names"].items() if a in (mods or {}).get("wraps", {})}
+    if wc: mods = dict(mods, wraps_c=set(wc))
     asm, ld, stat, miss, log = emit(s, us, pad, order, drop, (c and c["sections"]) or (mods and dict(flash=[], ram=[])), ramdelta, mods=mods)
     if mods: asm = apply_mods(s, asm, mods)
     if c:
-        for n, a in c["names"].items(): asm = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", n, asm)
+        for n, a in c["names"].items():
+            if a not in wc: asm = re.sub(rf"\b(L_{a:08x}|S_0x{a:08X})\b", n, asm)
     open(f"{t}/a.s", "w").write(asm); open(f"{t}/l.ld", "w").write(ld)
     def run(*k):
         r = subprocess.run(k, capture_output=True, text=True)
@@ -502,7 +511,12 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
         raise SystemExit("no ARM toolchain for the source build: Zephyr SDK 0.17.1's arm-zephyr-eabi in hyperdrako/.tools/ (work/toolchain_setup.sh), or HYPERDRAKO_GCC = its gcc")
     run(SDK + "as", "-mthumb", "-o", f"{t}/a.o", f"{t}/a.s")
     if c:
-        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items()] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items() if a not in c["names"].values()] + [f"--redefine-sym={n}=unused_{n}" for n in set(skip) | set(c.get("unused", ()))]
+        red = [f"--redefine-sym=S_0x{a:08X}={n}" for n, a in c["names"].items() if a not in wc] + [f"--redefine-sym=S_0x{a:08X}={w}" for a, w in (mods or {}).get("wraps", {}).items()] \
+            + [f"--redefine-sym={n}=orig_{a:08x}" for a, (n, w) in wc.items()] + [f"--redefine-sym={n}=unused_{n}" for n in set(skip) | set(c.get("unused", ()))]
+        for a, (n, w) in wc.items():                       # (a direct call of the wrapped function by its C name goes around the wrapper: refused)
+            for o in c["objs"]:
+                for sec, refs in mp.section_refs_sym(o, n).items():
+                    if sec != f".text.{n}": raise SystemExit(f"{n} ({a:#x}) is wrapped by {w}, but our C calls it by name in {sec}: call it through S_0x{a:08X} (EXT) so the wrapper stays in front")
         for k, o in enumerate(c["objs"]):
             run(SDK + "objcopy", *red, o, f"{t}/c{k}.o"); objs.append(f"{t}/c{k}.o")
     for k, (o, sy) in enumerate((mods or {}).get("objs", ())):
@@ -529,7 +543,8 @@ class Moved:
         g = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
         self.ramdelta = g["r_data"] - s.rhi               # (what the RAM really moved by: more than asked for when the RAM code grew)
         self.ramcode_end = g["__ramcode_end"]             # (the RAM code can reach past stock's block: what follows it is moved RAM)
-        self.cf = {a: g[n] & ~1 for n, a in (c or {}).get("names", {}).items() if n in g and a not in self.u}
+        self.cf = {a: (g[n] if n in g else g[f"orig_{a:08x}"]) & ~1 for n, a in (c or {}).get("names", {}).items()      # (a wrapped one: our C is orig_<a>)
+                   if (n in g or f"orig_{a:08x}" in g) and a not in self.u}
         self.ulo = sorted(self.u); self.base, self.buf = s.base, b; self.lma = self.sym["__ramcode_lma"]
 
     def get(self, a, n):                                   # (as motion_patch.Img.get: the RAM block from its load image)

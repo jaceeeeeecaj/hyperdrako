@@ -152,6 +152,21 @@ def section_refs(obj):
     return out
 
 
+def section_refs_sym(obj, name, readelf=None):
+    """{section: count} of the relocations in obj that refer to the symbol `name` (the SDK's readelf: no Python ELF package on the build path)."""
+    import subprocess
+    if readelf is None:
+        import relink
+        readelf = relink.SDK + "readelf"
+    out, sec = {}, None
+    for line in subprocess.run([readelf, "-rW", obj], capture_output=True, text=True, check=True).stdout.splitlines():
+        m = re.match(r"Relocation section '\.rela?(\S+)'", line)
+        if m: sec = m[1]; continue
+        f = line.split()
+        if sec and len(f) >= 5 and f[4] == name: out[sec] = out.get(sec, 0) + 1
+    return out
+
+
 def walk(img, lo, ins):
     """Halfwords of the module code behind the stock image that control flow reaches (from every branch into it and every odd pointer to it)."""
     end = img.base + len(img.buf); todo, out = [], set()

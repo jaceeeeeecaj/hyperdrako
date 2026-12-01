@@ -27,7 +27,8 @@ class Fn:
                                                            #  stock reaches the same function another way, or an existing entry is redefined, 2026-11-29)
 
 
-# externals: address -> (argument names compared, answers).  'm8@1' = 8 bytes at r1
+# externals: address -> (argument names compared, answers[, registers the callee keeps]).  'm8@1' = 8 bytes at r1
+KEEP = ("R1", "R2", "R3", "R12")                           # (atomic_get 0x230036D8 / 0x23003700: `lda r0, [r0]; bx lr`, stock's callers rely on it)
 EXT = {
     "mouse": {0x0E07B370: (["r0"], None), 0x0E0737EC: (["r0"], None), 0x0E0737D0: (["r0"], None), 0x0E07B000: (["r0", "m4@1"], [0, 0, 0, 1]), 0x0E082A86: (["r0"], None),
               0x0E07B3D8: (["r0"], [0]), 0x0E07B17C: (["r0"], [0]), 0x0E07B26C: (["r0"], [0]), 0x0E07BEE0: (["r0", "r1"], None), 0x0E073844: ([], None), 0x0E073384: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 2]),
@@ -217,6 +218,24 @@ def m_btimer(r, put):                                      # (the debounce timer
     put(0x2300A977 + 12 * b, u8(r.choice([0, 1, 1, 2])) + u8(r.choice([0, 1])) + r.randbytes(8) + u8(r.choice([0, 0, 1])))
     put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, r.randbytes(7 * 3 + 16 * 10))
     return [b | r.choice([0, 0, 0x80]), r.choice([0, 1])]
+def m_tstart(r, put):                                      # (the lockout start, 0x23000C60: two fast-path records and callbacks, five work-item records)
+    b = r.randrange(10) | r.choice([0, 0, 0x80])
+    recs = [0x23008394, 0x23008390, 0x230083BC, 0x230083B8, 0x230083AC, 0x230083A8, 0x23008384, 0x2300837C, 0x23008378]
+    for k, p in enumerate(recs):
+        put(p, u32(OUTB + 0x40 + 8 * k)); put(OUTB + 0x40 + 8 * k + 6, u8(r.choice([b, r.randrange(256), r.randrange(256)])))
+    for p in (0x230083BC, 0x230083B8):
+        if r.random() < .3: put(p, u32(0))
+    for p in (0x230083D0, 0x230083CC): put(p, u32(r.choice([0, 0x23003731])))
+    return [b, r.choice([0, 0, 0, 1, 5, 30, 1000, 0x8000, 0x30000, r.getrandbits(32)])]
+def m_bedge(r, put):                                       # (a button's edge, 0x23000E10: the state bytes, the binding set and bytes)
+    b = r.randrange(10); put(0x2300A977, r.randbytes(12 * 10))
+    put(0x2300A977 + 12 * b, u8(r.choice([0, 1, 1, 2])) + u8(r.choice([0, 1])) + r.randbytes(8) + u8(r.choice([0, 0, 1])))
+    put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, r.randbytes(7 * 3 + 16 * 10))
+    return [b | r.choice([0, 0, 0x80]), r.choice([0, 1])]
+def m_disp(r, put):                                        # (the dispatch, 0x230016AC: the binding's bytes, the pressed mask, the atomic button word)
+    put(OUTB + 0x40, u8(r.choice([1, 2, 3, 8, 0x10, 0x11, 0, r.randrange(1, 9)])) + r.randbytes(7))
+    put(0x2300A91E, r.randbytes(2)); put(0x23009D40, r.randbytes(4))
+    return [r.choice([0, 1, 1, 1, 2, 5]), r.choice([0, 1, 1, 2]), r.randrange(16), OUTB + 0x40]
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -364,6 +383,13 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
                  Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("btn_timer", 0x23000F3C, 0x10C, m_btimer, True, stubs={0x23003738: (["r0"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x230036C0: ([], [0, 5, 30]), 0x23003730: ([], [0, 8]), 0x23000C60: (["r0", "r1"], None)}),
                  Fn("pin_level", 0x0E068664, 0x1A, m_pin, True),
+                 Fn("btn_tstart", 0x23000C60, 0x168, m_tstart, False, stubs={0x230036D8: (["r0"], [0, 1, 1], KEEP), 0x23003730: (["r0"], [0, 2]),
+                    0x23003718: (["r0", "r1", "r2", "r3"], [0, 7, 0x12345]), 0x230037E0: (["r0", "r1", "r2", "r3"], [0, 1])}),
+                 Fn("btn_edge", 0x23000E10, 0x116, m_bedge, True, stubs={0x230036D8: (["r0"], [0, 1], KEEP), 0x23003738: (["r0", "r1"], None), 0x230036B8: ([], [0, 0, 3]),
+                    0x23003800: ([], [0, 0, 4]), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x23000C60: (["r0", "r1"], None)}),
+                 Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
+                    0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
+                    0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
                  Fn("btn_wk_d8c", 0x0E068D8C, 0x3A, m_wk(0x230083AC, 0x2300452C), stubs=WKS), Fn("btn_wk_dd8", 0x0E068DD8, 0x3A, m_wk(0x230083A8, 0x2300452B), stubs=WKS),
                  Fn("btn_wk_fe4", 0x0E068FE4, 0x4C, m_wk(0x23008384), stubs=WKS), Fn("btn_wk_903c", 0x0E06903C, 0x4C, m_wk(0x2300837C), stubs=WKS),
                  Fn("btn_wk_9094", 0x0E069094, 0x4C, m_wk(0x23008378), stubs=WKS),
@@ -446,8 +472,9 @@ class Machine:
                 v = random.Random((self.seed << 8) + i + a).choice(ans)
                 uc.reg_write(self.C.UC_ARM_REG_R0, v)
             lr = self.reg("lr")
-            for k in ("R1", "R2", "R3", "R12"):            # (a call destroys them)
-                uc.reg_write(getattr(self.C, "UC_ARM_REG_" + k), 0xDEAD0000 + len(self.log))
+            for k in ("R1", "R2", "R3", "R12"):            # (a call destroys them, unless the spec's third field says the callee keeps them: a leaf stock relies on)
+                if k not in (spec[2] if len(spec) > 2 else ()):
+                    uc.reg_write(getattr(self.C, "UC_ARM_REG_" + k), 0xDEAD0000 + len(self.log))
             if not ans:
                 uc.reg_write(self.C.UC_ARM_REG_R0, 0xDEADBEEF)
             uc.reg_write(self.C.UC_ARM_REG_PC, lr | 1)
@@ -488,7 +515,7 @@ class Machine:
                     r0=self.reg("r0"), steps=self.steps, seen=self.seen)
 
 
-def build(dev, mut=None, cc="gcc"):
+def build(dev, mut=None, cc="gcc", defines=()):
     d = os.path.join(ROOT, "fw", "motion"); src = os.path.join(d, f"{dev}_motion.c")
     t = tempfile.mkdtemp(prefix="stockdiff_")
     text = open(src).read()
@@ -497,19 +524,24 @@ def build(dev, mut=None, cc="gcc"):
         assert text.count(old) >= 1, f"mutation site not found: {old}"
         text = text.replace(old, new, 1)
     p = os.path.join(t, f"{dev}_motion.c"); open(p, "w").write(text)
-    objs = (cbuild.compile_gcc if cc == "gcc" else cbuild.compile_c)([p], incs=[d], outdir=t)
+    objs = (cbuild.compile_gcc if cc == "gcc" else cbuild.compile_c)([p], incs=[d], outdir=t, defines=list(defines))
     sec, place, a = cbuild.sections(objs[0]), {}, CODE
     for n in sorted(sec):
         place[n] = a; a = (a + sec[n] + 15) & ~15
-    out = cbuild.link(objs, place, {}, outdir=t)
+    syms = {"ck_poll": (CODE - 0x20) | 1} if any(x.startswith("MOD_CLICK") for x in defines) else {}     # (a module's C the variant calls elsewhere: not reached here)
+    out = cbuild.link(objs, place, syms, outdir=t)
     blob = bytearray(a - CODE)
     for n, b in out.items(): blob[place[n] - CODE:place[n] - CODE + len(b)] = b
     return bytes(blob), {n[6:]: place[n] for n in sec if n.startswith(".text.")}, sec
 
 
-def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"):
-    blob, at, sec = build(dev, mut, cc)
+def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc", patches=(), defines=()):
+    """patches: (address, bytes) written into stock's RAM code (a module's value edit: compared against our C built with `defines`)."""
+    blob, at, sec = build(dev, mut, cc, defines)
     m = Machine(dev, blob)
+    for a_, d_ in patches:
+        m.uc.mem_write(a_, d_)
+    if patches: m.snap = m.uc.mem_read(0x23000000, 0x40000)
     map_nvic(m.uc); m.radio_model = True
     import capstone
     cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)

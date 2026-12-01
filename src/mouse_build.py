@@ -36,6 +36,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if usbdbg:                                             # (plan/36: the USB interrupt's priority argument: movs r1, #1 -> #0, hardware level 4 -> 3 (0x60), the highest a kernel ISR may have)
         if bytes(b[0x0E08045C - mb.IMAGE_BASE:0x0E08045E - mb.IMAGE_BASE]) != b"\x01\x21": raise SystemExit("usbdbg: the USB interrupt's priority argument (0x0E08045C) is not stock's movs r1, #1")
         mods.setdefault("values", {})[0x0E08045C] = b"\x00\x21"
+    if c and "click-core" in on and (motion is True or (motion and "btn_dispatch" in motion)) and "btn_dispatch" not in (() if VENDOR_C else UNPROVEN):
+        mods.get("values", {}).pop(0x0E08762A, None)       # (click-core's drop in the dispatch: our C does it with MOD_CLICK, fw/motion/mouse_motion.c btn_dispatch)
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
     if clock:
