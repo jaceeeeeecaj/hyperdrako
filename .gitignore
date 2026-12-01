@@ -34,3 +34,5 @@ e2e_results/*
 /radio_runs/*/
 /.tools/
 clickwatch_logs/
+tools/.venv-pio/
+tools/teensy/.pio/

@@ -25,7 +25,7 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False):   # grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False):   # usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
@@ -33,6 +33,9 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
         assert 3 <= irq_level <= 6; P = (irq_level - 11) & 7
         mods.setdefault("values", {}).update({0x0E0699D0: bytes([P, 0x21]), 0x0E06C152: bytes([0x4F, 0xF0, P, 0x01])}); mods["calls"][0x0E06BC16] = "irq421_connect"; mods["defines"] = mods["defines"] + [f"IRQ_PRIO={P}"]
+    if usbdbg:                                             # (plan/36: the USB interrupt's priority argument: movs r1, #1 -> #0, hardware level 4 -> 3 (0x60), the highest a kernel ISR may have)
+        if bytes(b[0x0E08045C - mb.IMAGE_BASE:0x0E08045E - mb.IMAGE_BASE]) != b"\x01\x21": raise SystemExit("usbdbg: the USB interrupt's priority argument (0x0E08045C) is not stock's movs r1, #1")
+        mods.setdefault("values", {})[0x0E08045C] = b"\x00\x21"
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
     if clock:
@@ -48,6 +51,11 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if "crashlog" in on: raise SystemExit("the crash log (fw/mouse/fault.c) owns the fault vectors and the fatal handler: not with module crashlog")
     more = more + [("fw/mouse/fault.c", {})]               # (plan/34 step 2: every fault -> a record in retained RAM + reset; two in a row -> the bootloader)
     mods["ptrs"].update({0x0E067000 + 4 * v: "fl_vec" for v in range(3, 8)}); mods["calls"][0x0E08288C] = "fl_fatal"
+    if usbdbg:                                             # (plan/36: the USB interrupt answers our vendor requests itself; raised to level 3, above the reads)
+        if 0x0E075FE4 in mods["wraps"]: raise SystemExit("usbdbg: udc_dwc2_isr_handler (0x0E075FE4) is wrapped already")
+        if os.environ.get("KO1_BOOTREC_EMULATOR_ONLY") == "1": raise SystemExit("usbdbg: the boot recorder wraps the USB handler too")
+        more = more + [("fw/mouse/usbdbg.c", {})]
+        mods["wraps"][0x0E075FE4] = "ud_isr"; mods["ptrs"][0x0E067000 + 4 * (16 + 134)] = "ud_vec"
     if phase_lock is not None:                             # (plan/27: the read held at a phase to the radio slot, fw/motion/mouse_motion.c pl_step; the lead in us)
         tdefs += ["MOD_PHASELOCK=1", f"PL_LEAD={int(phase_lock)}"]
     if trace:                                              # (plan/27: our C traced inline; stock's hot-path functions through wrappers that record the same)

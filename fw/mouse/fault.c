@@ -165,5 +165,16 @@ void fl_cmd(volatile u8 *p)
         __asm__ volatile("movs r0, #0x10\n\tmsr psp, r0\n\tisb sy\n\tudf #0x47" ::: "r0", "memory");
     if (op == 5)
         __asm__ volatile("movs r0, #4\n\tsvc #2" ::: "r0", "memory");
+    if (op == 6) {                                         /* a hang, not a fault (plan/36's test): the protocol thread spins [9] seconds (0: for ever), interrupts on.
+                                                              Every later request through the vendor channel goes unanswered; the USB interrupt's channel
+                                                              (fw/mouse/usbdbg.c) still answers, and its reset ends it */
+        u32 lo, hi, s = p[9];
+        grtc(&lo, &hi);
+        unsigned long long end = ((unsigned long long)hi << 32 | lo) + (unsigned long long)s * 1000000u, now;
+        do {
+            grtc(&lo, &hi); now = (unsigned long long)hi << 32 | lo;
+        } while (!s || now < end);
+        return;
+    }
     p[7] = 0xEE;                                           /* (an op that does not exist, or a fault that did not happen) */
 }
