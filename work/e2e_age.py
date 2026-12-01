@@ -21,7 +21,7 @@ import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
 M_READ, M_DECODE, M_USOF, M_PULSE = 1, 4, 22, 23            # (fw/motion/trace.h)
-D_FRAME, D_SOF, D_ARMED, D_INC = 3, 8, 11, 7                # (work/dongle_trace.py NAMES)
+D_FRAME, D_SOF, D_ARMED, D_INC, D_UDARM = 3, 8, 11, 7, 12   # (work/dongle_trace.py NAMES)
 UF = 125.0                                                   # us per microframe
 
 
@@ -72,7 +72,7 @@ def mouse_events(ev, mhz):
 def dongle_events(ev, mhz):
     g = fit_grid([(a & 0x3FFF, t) for t, i, a in ev if i == D_SOF], mhz)
     frames = [t for t, i, a in ev if i == D_FRAME and (a & 0x0F) == 2]         # (motion frames: type 2 in the header's low bits)
-    armed = [t for t, i, a in ev if i == D_ARMED]
+    armed = [t for t, i, a in ev if i in (D_ARMED, D_UDARM)]                   # (stock path: armed; usbdirect: its own arm)
     return g, frames, armed
 
 
