@@ -320,9 +320,6 @@ out:
         EXT(0x0E068B9C, void (*)(void))();
 }
 
-#ifndef QDRAIN
-#define QDRAIN 0                                           /* (plan/34: off: the "backlog" it was for was the sampler's own pairing error; QDRAIN=1 drains at each frame) */
-#endif
 /* ---- 0x23002BC4: build the next radio frame at out (length, -, header, buttons, dx, dy); 0 = nothing to send */
 TRB(int, frame_build)(u8 *out)
 {
@@ -361,19 +358,6 @@ TRB(int, frame_build)(u8 *out)
         if (!any && !R8(0x2300B20B))
             return 0;
     }
-#if QDRAIN
-    else {                                                 /* the backlog drain (plan/34): every other motion entry waiting goes into this frame,
-                                                              counts summed (none lost), so a standing backlog (one in and one out per slot after a
-                                                              lost slot: +1..2 slots of latency until the motion stops, measured 2026-11-30) ends here */
-        s32 sx = d[0], sy = d[1];
-        s16 e[2];
-        while (q_get(2, (u8 *)e, 4)) {
-            sx += e[0]; sy += e[1];
-        }
-        d[0] = (s16)(sx > 32767 ? 32767 : sx < -32768 ? -32768 : sx);
-        d[1] = (s16)(sy > 32767 ? 32767 : sy < -32768 ? -32768 : sy);
-    }
-#endif
     u32 bb = R8(0x2300B20D) | R8(0x2300B20B);
     if (R8(0x2300B20B)) {                                  /* the one-shot button byte */
         R8(0x2300B1F5) = 1;
