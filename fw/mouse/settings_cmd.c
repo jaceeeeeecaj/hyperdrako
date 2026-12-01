@@ -362,12 +362,15 @@ __attribute__((used)) void settings_command(void)
         }
 #endif
         if (PKT[3] == 13 && PKT[7] == 0x59) {                /* synthetic motion (plan/34, fw/motion/mouse_motion.c): [8] amplitude (0 stops),
-                                                              [9..10] reads / 64 (it ends by itself); reply [6] 'Y', [7..10] reads left */
+                                                              [9..10] reads / 64 (it ends by itself), [11] pulse period in reads (0: the octagon; plan/37);
+                                                              reply [6] 'Y', [7..10] reads left */
             extern volatile u32 syn_left __attribute__((weak));
             extern volatile u8 syn_amp __attribute__((weak));
             if (!&syn_left || !&syn_amp) { PKT[6] = 0x59; PKT[7] = 0xEE; return reply(16); }   /* (stock's sensor decode in this build: none) */
             u32 amp = PKT[8], reads = ((u32)PKT[9] | (u32)PKT[10] << 8) * 64u;
+            extern volatile u8 syn_period __attribute__((weak));
             syn_left = 0;
+            if (&syn_period) syn_period = PKT[11];
             syn_amp = (u8)(amp > 16 ? 16 : amp);
             syn_left = amp ? reads : 0;
             u32 left = syn_left;

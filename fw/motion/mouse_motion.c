@@ -116,7 +116,10 @@ extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
    it ends by itself after syn_left reads; zero at start-up (.bss, cleared by stock's start-up over our C's too). */
 volatile u32 syn_left;
 volatile u8 syn_amp;
-static u32 syn_k;
+/* pulse mode (plan/37, the e2e age): syn_period > 0: every syn_period-th read carries +-syn_amp in x (alternating, so the cursor stays), traced as
+   TR_PULSE with its number; every other read no motion. One sample alone in a still stream, so its arrival at the host is unambiguous. */
+volatile u8 syn_period;
+static u32 syn_k, syn_n;
 static const s8 SYN_DX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, SYN_DY[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
 
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
@@ -143,11 +146,19 @@ __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
     *(volatile u16 *)(s + 4) = *(const volatile u16 *)(b + 4);
     if (syn_left) {                                        /* (synthetic motion: above) */
         syn_left--;
-        u32 d = (syn_k++ >> 4) & 7, amp = syn_amp;
-        s[0] = 1;
+        u32 d = (syn_k++ >> 4) & 7, amp = syn_amp, p = syn_period;
         s[1] = 0;
-        *(volatile s16 *)(s + 2) = (s16)(SYN_DX[d] * (s32)amp);
-        *(volatile s16 *)(s + 4) = (s16)(SYN_DY[d] * (s32)amp);
+        if (p) {
+            u32 on = syn_k % p == 0;
+            s[0] = (u8)on;
+            *(volatile s16 *)(s + 2) = (s16)(on ? ((syn_n & 1) ? -(s32)amp : (s32)amp) : 0);
+            *(volatile s16 *)(s + 4) = 0;
+            if (on) { TR(TR_PULSE, syn_n & 0xFFFFFFu); syn_n++; }
+        } else {
+            s[0] = 1;
+            *(volatile s16 *)(s + 2) = (s16)(SYN_DX[d] * (s32)amp);
+            *(volatile s16 *)(s + 4) = (s16)(SYN_DY[d] * (s32)amp);
+        }
     }
     if (R32(0x2300A868))
 #ifdef MOD_PATH                                            /* module path: the callback at once when wireless */

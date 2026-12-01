@@ -35,6 +35,9 @@
    Not covered: code that keeps interrupts masked, a hang inside the USB interrupt (ours or stock's), the receiver path (it goes through the
    radio code). */
 #include "../motion/m33.h"
+#ifdef MOD_TRACE
+#include "../motion/trace.h"                               /* (plan/37: the SOFs into the hot-path trace, with their microframe numbers) */
+#endif
 
 #define UD_REQTYPE      0xC0u
 #define UD_PEEK         0xD0u
@@ -268,7 +271,13 @@ __attribute__((used)) void ud_isr(const void *dev)
         u32 b = R32(cfg + 0x10);
         ud_base = b;
         if (ud_state == UD_CLAIMED) hide(b);
-        if (R32(b + G_INTSTS) & R32(b + G_INTMSK) & GI_SOF) sof();   /* (stock clears and handles the SOF itself, after us) */
+        if (R32(b + G_INTSTS) & R32(b + G_INTMSK) & GI_SOF) {   /* (stock clears and handles the SOF itself, after us) */
+            sof();
+#ifdef MOD_TRACE
+            u32 fn = (R32(b + 0x808u) >> 8) & 0x3FFFu;     /* DSTS.SOFFN: the host's microframe number, the same the dongle sees */
+            if (!(fn & 7)) TR(TR_USOF, fn);                /* (once a frame: enough to fit the grid, light on the ring) */
+#endif
+        }
     }
     orig_0e075fe4(dev);
 }

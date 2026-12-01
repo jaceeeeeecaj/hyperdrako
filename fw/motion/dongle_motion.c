@@ -333,7 +333,7 @@ __attribute__((used)) u32 hid_in_complete(void)
 /* 0x23001908: start of frame (usbd thread): the SOF-sync timer's capture and its start-up states 1, 2, 3 */
 __attribute__((used)) void hid_sof(void)
 {
-    TR(8, 0);
+    TR(8, (R32(0x2F700808u) >> 8) & 0x3FFFu);              /* (the SOF's microframe number, DSTS.SOFFN: the mouse traces the same numbers, plan/37) */
     volatile u32 *t = (volatile u32 *)0x5F9A3000;
     if (!R8(0x230083C5))
         return;
