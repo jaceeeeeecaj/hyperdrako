@@ -20,12 +20,16 @@ Measured on the mouse (source build, --trace, radio, synthetic motion at 4 kHz),
 * Use `mouse_trace.py --sampler --no-poll` for clean timing.
 * TR_GRID (the dongle's 0xAA shift, the PLL's 0xAB step, the period put back): 60 captures saw only PLL steps of 0 / +1 us.
 
-## Bursts of one-slot waits, ~72 ms apart — V seen, cause U
+## Bursts of one-slot waits, ~72 ms apart — V seen, cause V: lost frames on the one channel
 
 * Bursts lasting ~1..1.5 s in which a motion report waits one slot (sometimes two to four) every 64..80 ms (16 ms windows: ~72 ms). They come and
   go (one capture 96 windows over 100 us, the next 2), with and without --status-yield, not affected by the polls. Not a status chunk (H: the
   yield would move it). Next: an event capture triggered in a burst, with each frame's type traced (the keep-alive / listen frames of
   slot_boundary's mode 1 are a candidate, H).
+* Resolved (2026-12-02, TR_TX, `mouse_trace --wait-resend`, work/tx_kinds.py): every motion wait over 100 us in 4 triggered captures had only
+  resends in its slots (18 resends; one wait 1.39 ms behind 11). All frames on channel 78; the mouse's hop table (0x2300B3A0) is 78 x 5, the
+  receiver's chanset default (src/dongle.py channels=(2478,)): a busy 2478 MHz cannot be escaped. Options: a quieter single channel
+  (`ko1 link channels`, live, no reflash) or real hopping.
 
 ## The sensor's frame clock — U (the MOTION-edge method does not measure it)
 
