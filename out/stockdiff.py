@@ -13,6 +13,15 @@ sys.path[:0] = [HERE, ROOT]
 import cbuild, ko1_flash  # noqa: E402
 
 CODE, RET, SP = 0x0E0F0000, 0x23038000, 0x23030000
+AS_STUBS = (0x0E0EFFA0, 0x0E0EFFB0)                        # (anti-slam's handlers in a variant check: as_wlft, as_wlnd)
+
+
+def thumb_bl(at, to):
+    """the 4 bytes of `bl to` at `at` (Thumb-2, +-16 MB)"""
+    off = to - (at + 4); assert -(1 << 24) <= off < (1 << 24) and not off & 1
+    s_ = (off >> 24) & 1; i1 = (off >> 23) & 1; i2 = (off >> 22) & 1; j1 = (~i1 ^ s_) & 1; j2 = (~i2 ^ s_) & 1
+    hi = 0xF000 | s_ << 10 | (off >> 12) & 0x3FF; lo = 0xD000 | j1 << 13 | j2 << 11 | (off >> 1) & 0x7FF
+    return struct.pack("<HH", hi, lo)
 STK_LO, STK_HI = 0x2302E000, 0x23031000
 IMG = {"mouse": (0x0E086AB4, 0x23000C58, 0x2BCC), "dongle": (0x0E0C44BC, 0x230007A0, 0x3B48)}
 OUTB = 0x2301A000                                          # scratch the callers pass (inputs, output buffers)
@@ -236,6 +245,15 @@ def m_disp(r, put):                                        # (the dispatch, 0x23
     put(OUTB + 0x40, u8(r.choice([1, 2, 3, 8, 0x10, 0x11, 0, r.randrange(1, 9)])) + r.randbytes(7))
     put(0x2300A91E, r.randbytes(2)); put(0x23009D40, r.randbytes(4))
     return [r.choice([0, 1, 1, 1, 2, 5]), r.choice([0, 1, 1, 2]), r.randrange(16), OUTB + 0x40]
+def m_send(r, put):                                        # (the thread's send, 0x0E06A604: the binding's bytes, the atomic button word)
+    put(OUTB + 0x40, u8(r.choice([1, 2, 3, 8, 0x10, 0x11, 0, r.randrange(1, 9)])) + r.randbytes(7)); put(0x23009D40, r.randbytes(4))
+    return [r.choice([0, 1, 1, 1, 2, 5]), r.choice([0, 1, 1, 2]), OUTB + 0x40]
+def m_liftoff(r, put):                                     # (the lift-off thread, 0x0E068A00: the binding records, the mode's records, the profile's lift byte)
+    put(0x2300452D, bytes(r.choice([0, 1, 2, 3, 3, 4, 8, 0x10, 0x11, r.randrange(256)]) if j % 7 == 0 else r.randrange(256) for j in range(7 * 12)))
+    recs = [0x2300452D + 7 * r.randrange(12) for _ in range(4)]
+    for p in (0x230083AC, 0x230083A8, 0x230083BC, 0x230083B8, 0x23008394, 0x23008390): put(p, u32(r.choice(recs + [0, 0x2300452D + 7 * r.randrange(12)])))
+    put(0x230064F4, u8(r.randrange(5))); put(0x230064F0, r.randbytes(0xD6 * 5 + 0x20)); put(0x2300A977, r.randbytes(12 * 128))
+    return []
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -387,6 +405,11 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x23003718: (["r0", "r1", "r2", "r3"], [0, 7, 0x12345]), 0x230037E0: (["r0", "r1", "r2", "r3"], [0, 1])}),
                  Fn("btn_edge", 0x23000E10, 0x116, m_bedge, True, stubs={0x230036D8: (["r0"], [0, 1], KEEP), 0x23003738: (["r0", "r1"], None), 0x230036B8: ([], [0, 0, 3]),
                     0x23003800: ([], [0, 0, 4]), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x23000C60: (["r0", "r1"], None)}),
+                 Fn("btn_send", 0x0E06A604, 0xCE, m_send, False, stubs={0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]), 0x0E07D772: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
+                    0x0E084EA0: (["r0", "m1@1+2"], None), 0x0E06C2F8: (["r0", "m1@1", "r2"], None), 0x0E07B000: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x0E082A86: (["r0"], None)}),
+                 Fn("btn_liftoff", 0x0E068A00, 0x120, m_liftoff, False, stop={0x0E07B3D8: 2}, stubs={0x0E07B3D8: (["r0", "r2", "r3"], [0]),
+                    0x0E07D6E2: (["r0"], [0, 1, 1, 2, 3, 3], KEEP), 0x0E06A8A8: (["r0"], None), 0x0E06A86C: ([], None), 0x23000C60: (["r0", "r1"], None),
+                    0x0E07D73E: (["r0", "r1"], [0, 1])}),
                  Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
@@ -529,6 +552,8 @@ def build(dev, mut=None, cc="gcc", defines=()):
     for n in sorted(sec):
         place[n] = a; a = (a + sec[n] + 15) & ~15
     syms = {"ck_poll": (CODE - 0x20) | 1} if any(x.startswith("MOD_CLICK") for x in defines) else {}     # (a module's C the variant calls elsewhere: not reached here)
+    if any(x.startswith("MOD_ANTISLAM") for x in defines):  # (anti-slam's lift / landing handlers: stubs the check also points stock's call sites at)
+        syms.update(as_wlft=AS_STUBS[0] | 1, as_wlnd=AS_STUBS[1] | 1)
     out = cbuild.link(objs, place, syms, outdir=t)
     blob = bytearray(a - CODE)
     for n, b in out.items(): blob[place[n] - CODE:place[n] - CODE + len(b)] = b

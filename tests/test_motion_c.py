@@ -44,6 +44,11 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "btn_tstart", "f = R32(0x230083CC)", "f = R32(0x230083D0)"),
        ("mouse", "btn_edge", "s[1] = 1; s[0xA] = 1;", "s[1] = 1;"), ("mouse", "btn_edge", "tstart(a, EXT(0x230036B8, u32 (*)(void))());\n        return 5;", "tstart(a, EXT(0x230036B8, u32 (*)(void))());\n        return 4;"),
        ("mouse", "btn_edge", "disp(t[7 * k + 16 * b + 2], 0,", "disp(t[7 * k + 16 * b + 1], 0,"),
+       ("mouse", "btn_send", "press << (v - 1)", "press << v"), ("mouse", "btn_send", "EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(2, &m, press)", "EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(3, &m, press)"),
+       ("mouse", "btn_send", "u8 e[12] = { (u8)press, (u8)code, 0, 0, bind[0]", "u8 e[12] = { (u8)press, (u8)code, 1, 0, bind[0]"),
+       ("mouse", "btn_liftoff", "EXT(0x23000C60, void (*)(u32, u32))(b, 0x1C);", "EXT(0x23000C60, void (*)(u32, u32))(b, 0x1D);"),
+       ("mouse", "btn_liftoff", "if (R32(0x23008390) == rec) return aget(0x230083C4) == 1;", "if (R32(0x23008390) == rec) return aget(0x230083C8) == 1;"),
+       ("mouse", "btn_liftoff", "R32(0x230083D4 + 4 * (1 - x))", "R32(0x230083D4 + 4 * x)"),
        ("mouse", "btn_dispatch", "code << (v - 1)", "code << v"), ("mouse", "btn_dispatch", "u8 rep[8] = { m, 0", "u8 rep[8] = { m, 1"),
        ("mouse", "btn_dispatch", "bind[4], 0, 0, 0 }", "bind[3], 0, 0, 0 }"), ("mouse", "btn_dispatch", "(u16)(R16(0x2300A91E) | 1u << btn)", "(u16)(R16(0x2300A91E) | 2u << btn)"),
        ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),
@@ -64,6 +69,29 @@ def test_dispatch_with_the_click_module():
     assert not bad, bad[0]
     assert table[0][3] > 0.97
     bad, _ = sd.check("mouse", 800, only="btn_dispatch", patches=patch, verbose=False)
+    assert bad
+
+
+def test_send_with_the_click_module():
+    """btn_send built with MOD_CLICK equals stock with click-core's value edit at 0x0E06A6CA (a full queue drops the new event)."""
+    patch = [(0x0E06A6CA, b"\xe8\xe7")]
+    bad, table = sd.check("mouse", 1500, only="btn_send", patches=patch, defines=["MOD_CLICK=1"], verbose=False)
+    assert not bad, bad[0]
+    assert table[0][3] > 0.95
+    bad, _ = sd.check("mouse", 800, only="btn_send", patches=patch, verbose=False)
+    assert bad
+
+
+def test_liftoff_with_anti_slam(monkeypatch):
+    """btn_liftoff built with MOD_ANTISLAM calls anti-slam's handlers where stock's sites call the stock ones (stock's two call sites pointed at
+    the same stubs): equal; without the define it differs (the stock functions called instead)."""
+    f = next(x for x in sd.FNS["mouse"] if x.name == "btn_liftoff")
+    monkeypatch.setattr(f, "stubs", {**f.stubs, sd.AS_STUBS[0]: (["r0"], None), sd.AS_STUBS[1]: ([], None)})
+    patch = [(0x0E068A30, sd.thumb_bl(0x0E068A30, sd.AS_STUBS[0])), (0x0E068AD2, sd.thumb_bl(0x0E068AD2, sd.AS_STUBS[1]))]
+    bad, table = sd.check("mouse", 1500, only="btn_liftoff", patches=patch, defines=["MOD_ANTISLAM=1"], verbose=False)
+    assert not bad, bad[0]
+    assert table[0][3] > 0.97
+    bad, _ = sd.check("mouse", 600, only="btn_liftoff", patches=patch, verbose=False)
     assert bad
 
 

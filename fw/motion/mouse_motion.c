@@ -1706,6 +1706,100 @@ msg:;
     EXT(0x23003758, void (*)(u32, u32))(R16(0x2300A91E), press);
 }
 
+/* ---- 0x0E06A604: send a button event from a thread (r0: the binding's code, r1: 1 press / 0 release, r2: the binding's 5 bytes; the macro engine's and
+   button_main's producer, the flash twin of the dispatch without a button number). A code-1 press of a binding other than 0x10 / 0x11: the bit
+   (byte 0 - 1) set in 0x23009D40, then with the link up (0x0E06E448 answers 1) and its state not 7 (0x0E084E98) the radio's button message
+   (0x0E084EA0, the send veneer: type 7, byte 2 = 0x23009D40 | 0x23009C70); wired (asked again, 0) the mask to 0x0E06C2F8 (2, it, r1). Then the
+   event (press, code, 0, the 5 bytes) into the button queue 0x230083E4 with no wait (0x0E07B000); full: stock purges the queue (0x0E082A86) and puts
+   it again, with the click module the event is dropped (its value edit 0x0E06A6CA). Stock's atomic_get (0x0E07D772) keeps r1..r3, as the dispatch's. */
+__attribute__((used)) void btn_send(u32 code, u32 press, const volatile u8 *bind)
+{
+    u32 v = bind[0];
+    if (code == 1 && press == 1 && v - 0x10u > 1u) {
+        __atomic_fetch_or((volatile u32 *)0x23009D40, press << (v - 1), __ATOMIC_SEQ_CST);
+        u32 (*aget)(u32) = EXT(0x0E07D772, u32 (*)(u32));
+        if (EXT(0x0E06E448, u32 (*)(void))() == 1) {
+            if (EXT(0x0E084E98, u32 (*)(void))() != 7) {
+                u8 p[4] = { 0, 0, 0, 0 };
+                p[2] = (u8)(aget(0x23009D40) | aget(0x23009C70));
+                EXT(0x0E084EA0, void (*)(u32, u8 *))(7, p);
+            }
+        } else if (!EXT(0x0E06E448, u32 (*)(void))()) {
+            u8 m = (u8)(aget(0x23009D40) | aget(0x23009C70));
+            EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(2, &m, press);
+        }
+    }
+    u8 e[12] = { (u8)press, (u8)code, 0, 0, bind[0], bind[1], bind[2], bind[3], bind[4], 0, 0, 0 };
+    while (EXT(0x0E07B000, u32 (*)(u32, u8 *, u32, u32))(0x230083E4, e, 0, 0)) {
+#ifdef MOD_CLICK
+        return;                                            /* (the click module: the new event dropped, the pending ones kept) */
+#else
+        EXT(0x0E082A86, void (*)(u32))(0x230083E4);
+#endif
+    }
+}
+
+/* ---- 0x0E068A00: the button lift-off thread ("Button liftoff Thread", priority 5). Each wake (semaphore 0x23005BD4, no timeout):
+   * the lift-off flag (atomic 0x230083C0) 1: the active profile's lift byte (0x230064F0 + 0xD6 * profile + 0x19) to 0x0E06A8A8; back to wait.
+   * else the 12 binding records (0x2300452D, 7 bytes each): a binding (byte 0) other than 0 / 0x10 / 0x11 whose button is armed for it gets its
+     lockout flag set and the lockout timer started (the timer start, 0x23000C60, with 28 ms); a binding 3 also sets the hand-off pair at
+     0x230083D4 (the slot 1 - the atomic 0x230083DC gets the lockout flag, then 0x230083DC = 1 - it, 0x230083E0 = 1, both atomic sets).
+     Bindings 1 / 2 are armed when the mode (atomic 0x2300836C) and the record match: mode 2 the records 0x230083AC / 0x230083A8; mode 1
+     0x230083BC / 0x230083B8; mode 3 the fast records 0x23008394 / 0x23008390 with their flag (0x230083C8 / 0x230083C4) at 1, or 0x230083BC /
+     0x230083B8 with it not 1. Other bindings always. Then the landing handler 0x0E06A86C; back to wait.
+   With anti-slam the two handlers are its own (as_wlft / as_wlnd: the module's call redirects at 0x0E068A30 / 0x0E068AD2 in stock's code). */
+#ifdef MOD_ANTISLAM
+extern void as_wlft(u32), as_wlnd(void);
+#define LO_LIFT(x) as_wlft(x)
+#define LO_LAND() as_wlnd()
+#else
+#define LO_LIFT(x) EXT(0x0E06A8A8, void (*)(u32))(x)
+#define LO_LAND() EXT(0x0E06A86C, void (*)(void))()
+#endif
+static inline __attribute__((always_inline)) u32 lo_armed(u32 rec, u32 v)
+{
+    u32 (*aget)(u32) = EXT(0x0E07D6E2, u32 (*)(u32));
+    if (v - 1u > 1u)
+        return 1;
+    u32 m = aget(0x2300836C);
+    if (m == 2) return R32(0x230083AC) == rec || R32(0x230083A8) == rec;
+    if (m == 1) return R32(0x230083BC) == rec || R32(0x230083B8) == rec;
+    if (m != 3) return 0;
+    if (R32(0x23008394) == rec) return aget(0x230083C8) == 1;
+    if (R32(0x23008390) == rec) return aget(0x230083C4) == 1;
+    if (R32(0x230083BC) == rec) return aget(0x230083C8) != 1;
+    if (R32(0x230083B8) == rec) return aget(0x230083C4) != 1;
+    return 0;
+}
+__attribute__((used, noreturn)) void btn_liftoff(void)
+{
+    u32 (*aget)(u32) = EXT(0x0E07D6E2, u32 (*)(u32));
+    for (;;) {
+        EXT(0x0E07B3D8, u32 (*)(u32, u32, u32, u32))(0x23005BD4, 0, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        if (aget(0x230083C0) == 1) {
+            u32 p = R8(0x230064F4);
+            LO_LIFT(R8(0x230064F0 + 0xD6 * p + 0x19));
+            continue;
+        }
+        for (u32 k = 0; k < 12; k++) {
+            u32 rec = 0x2300452D + 7 * k, v = R8(rec);
+            if (!v || v - 0x10u <= 1u || !lo_armed(rec, v))
+                continue;
+            u32 b = R8(rec + 6);
+            volatile u8 *st = (volatile u8 *)(0x2300A977 + 12 * (b & 0x7F));
+            st[0xA] = 1;
+            EXT(0x23000C60, void (*)(u32, u32))(b, 0x1C);
+            if (R8(rec) == 3) {
+                u32 x = aget(0x230083DC);
+                R32(0x230083D4 + 4 * (1 - x)) = st[0xA];
+                EXT(0x0E07D73E, u32 (*)(u32, u32))(0x230083DC, 1 - x);
+                EXT(0x0E07D73E, u32 (*)(u32, u32))(0x230083E0, 1);
+            }
+        }
+        LO_LAND();
+    }
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {

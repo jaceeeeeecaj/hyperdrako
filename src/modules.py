@@ -96,7 +96,7 @@ def build(on, opts, extra_defines=()):
     if "crashlog" in on:
         M["calls"][FATAL_SITE] = "cl_wflt"
         if "WHNG" in provided: M["ptrs"].update({VEC42: "cl_whng", TICK_WORD: "cl_whrt"})
-    M["defines"] = (["MOD_PATH=1"] if "path" in on else []) + (["MOD_CLICK=1"] if "click-core" in on else []) + (["MOD_CRASHLOG=1"] if "crashlog" in on else []) \
+    M["defines"] = (["MOD_PATH=1"] if "path" in on else []) + (["MOD_CLICK=1"] if "click-core" in on else []) + (["MOD_ANTISLAM=1"] if "anti-slam" in on else []) + (["MOD_CRASHLOG=1"] if "crashlog" in on else []) \
         + ([f"MOD_EW_PAGES=1"] if {"crashlog", "eager-wake"} <= set(on) else [])
     if not M["values"]: del M["values"]
     return M
