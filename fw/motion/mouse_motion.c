@@ -2141,7 +2141,8 @@ __attribute__((used)) void btn_sample2(void)
    32..35 delays of 1..4 bytes; anything else stops the slot (0x0E06D4AC). A stopped slot gives back what it held (the counts reaching 0 release
    them). Then the mouse buttons' report (wired 0x0E06C2F8 2, radio type 7) and the keyboard's (wired 6, radio 3) if anything changed. Stock's
    atomic_or (0x0E07D8BA) keeps r0 and r1. */
-struct __attribute__((packed)) mc_u32 { u32 v; };          /* (the slots' words are unaligned, as stock reads them: one ldr / str each on the M33) */
+struct __attribute__((packed)) mc_u32 { u32 v; };
+struct __attribute__((packed)) mc_u16 { u16 v; };          /* (the slots' words are unaligned, as stock reads them: one ldr / str each on the M33) */
 static inline __attribute__((always_inline)) u32 mc_rd(volatile u8 *p) { return ((volatile struct mc_u32 *)p)->v; }
 static inline __attribute__((always_inline)) void mc_wr(volatile u8 *p, u32 v) { ((volatile struct mc_u32 *)p)->v = v; }
 #define MC_OR(a, v) EXT(0x0E07D8BA, void (*)(u32, u32))((a), (v))
@@ -2365,6 +2366,179 @@ __attribute__((used)) void macro_step(void)
             EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(6, rep + 1, 8);
         }
     }
+}
+
+/* ---- 0x0E06FC50: the vendor's protocol command (the protocol thread's work): the request in the shared packet 0x23009CE4 ([3] length, [5] command,
+   [6..] arguments), answered in place ([3] the reply's length; [0] 0xA3 an unknown command or a missing profile number, 0xA2 a refused value,
+   0xA0 not available). Commands 0x00..0x1D write, 0x7F..0x9D read (0x80 + the same number), 0xFF = 0x7F. The profile commands take the
+   profile number 1..n in [6] (the record at 0x230064F0 + 0xD6 * (n - 1)): DPI stage table offset 0x10, lift 0x07, LED 0x14..0x16, the fast
+   paths 0x12 / 0x13 (also the atomics 0x230083C8 / C4 and, in mode 3, the edge channels: 0x0E069AAC / 0x0E06996C), 0x17 / 0x18, 0x19.
+   0x00: [6] 0xB0 the bootloader (the selector's magic, 100 ms, interrupts off, reset 0x0E06EDB4), 0xA0 the stored macro read (0x0E06FB98),
+   0xC0 [7] 0 reset, 1 factory profiles (0x0E085890 -> 0x230064F0, 0x290 bytes), 2 0x0E071144. Writes are saved through 0x0E0711A4. */
+#define PC_P ((volatile u8 *)0x23009CE4)
+#define PC_PROF(v) ((volatile u8 *)(0x230064F0 + 0xD6 * ((v) - 1)))
+#define PC_SAVE(a, b) EXT(0x0E0711A4, void (*)(u32, u32))((a), (b))
+#define PC_CPY(d, s_, n) EXT(0x0E084CA4, void (*)(u32, u32, u32))((d), (s_), (n))
+static inline __attribute__((always_inline)) void pc_wake(u32 hold) { R8(0x2300AACE) = 1; R16(0x2300A940) = (u16)hold; }
+__attribute__((used)) void proto_cmd(void)
+{
+    volatile u8 *P = PC_P;
+    u32 c = P[5], v;
+    volatile u8 *pr;
+    switch (c) {
+    case 0x00:
+        v = P[6];
+        R8(0x2300AE78) = (u8)v;
+        if (v == 0xB0) {
+            R32(0x2FC0FFFC) = 0xA55AA55Au;
+            EXT(0x0E082800, void (*)(u32))(100);
+            __asm__ volatile("cpsid i" ::: "memory");
+            EXT(0x0E06EDB4, void (*)(void))();
+            return;
+        }
+        if (v == 0xA0) { EXT(0x0E06FB98, void (*)(u32))(0x23009CEB); return; }
+        if (v != 0xC0) return;
+        v = P[7];
+        if (v == 0) { EXT(0x0E06EDB4, void (*)(void))(); return; }
+        if (v == 1) { PC_CPY(0x230064F0, 0x0E085890, 0x290); R8(0x2300AE7A) = 1; PC_SAVE(8, 0); return; }
+        if (v == 2) EXT(0x0E071144, void (*)(void))();
+        return;
+    case 0x02: PC_CPY(0x23006782, 0x23009CEA, P[3]); PC_SAVE(4, 0); return;
+    case 0x15: PC_CPY(0x23006798, 0x23009CEA, P[3]); PC_SAVE(4, 0); return;
+    case 0x1D: PC_CPY(0x230067A4, 0x23009CEA, P[3]); PC_SAVE(4, 0); return;
+    case 0x05: {
+        v = P[6];
+        volatile u8 *pa = (volatile u8 *)0x230064F0;
+        if (pa[4] == v - 1) return;
+        R8(0x2300AACE) = 1;
+        if (v >= 3) v = 3;
+        R16(0x2300A940) = 0;
+        pa[4] = (u8)(v - 1);
+        PC_SAVE(8, 0);
+        EXT(0x0E06ED4C, void (*)(u32))(3);
+        return;
+    }
+    case 0x0D:
+        v = P[6];
+        if (!v) break;
+        PC_CPY(0x230064F0 + 0xD6 * (v - 1) + 6, 0x0E085890 + 0xD6 * (v - 1) + 6, 0xD6);
+        EXT(0x0E06EC8C, void (*)(u32, u32, u32))((v - 1) & 0xFFFF, 0x230046CF + 0x12 * (v - 1), 0x12);
+        PC_SAVE(8, 0);
+        EXT(0x0E06ED4C, void (*)(u32))(3);
+        return;
+    case 0x0E:
+        v = P[6];
+        if (!v) break;
+        if (!EXT(0x0E06EC8C, u32 (*)(u32, u32, u32))(v, 0x23009CEC, P[7])) P[0] = 0xA2;
+        if (EXT(0x0E06E448, u32 (*)(void))() == 1) EXT(0x0E06B964, void (*)(void))();
+        return;
+    case 0x8E:
+        v = P[6];
+        if (!v) break;
+        if (!EXT(0x0E06ECEC, u32 (*)(u32, u32, u32))(v, 0x23009CEC, 0x23009CEB)) P[0] = 0xA2;
+        P[3] = (u8)(P[7] + 2);
+        return;
+    case 0x06:
+        v = P[6];
+        if (!v) { P[0] = 0xA2; return; }
+        if (v >= 3) v = 3;
+        ((volatile u8 *)0x230064F0)[5] = (u8)v;
+        PC_SAVE(8, 0);
+        return;
+    case 0x86: P[6] = ((volatile u8 *)0x230064F0)[5]; P[3] = 1; return;
+    case 0x80: P[6] = R8(0x2300AE78); P[3] = 1; return;
+    case 0x85: P[6] = (u8)(((volatile u8 *)0x230064F0)[4] + 1); P[3] = 1; return;
+    case 0x7F: case 0xFF:
+        if (P[6]) pc_wake(0x32);
+        return;
+    case 0x81: P[6] = 0x01; P[7] = 0x09; P[8] = 0x02; P[9] = 0x05; P[10] = 0x00; P[11] = 0x6A; P[3] = 6; return;
+    case 0x82:
+        for (u32 k = 0; k < 0x14; k += 4) mc_wr(P + 6 + k, mc_rd((volatile u8 *)0x23006782 + k));
+        ((volatile struct mc_u16 *)(P + 0x1A))->v = ((volatile struct mc_u16 *)(0x23006782 + 0x14))->v;
+        P[3] = 0x16;
+        return;
+    case 0x9D:
+        for (u32 k = 0; k < 0x20; k += 4) mc_wr(P + 6 + k, mc_rd((volatile u8 *)0x230067A4 + k));
+        P[3] = 0x20;
+        return;
+    case 0x95: PC_CPY(0x23009CEA, 0x23006798, P[3]); P[3] = 8; return;
+    case 0x83:
+        if (R8(0x2300A974) != 1) { P[0] = 0xA0; return; }
+        P[6] = R8(0x2300AE81); P[7] = R8(0x2300473C); P[3] = 2;
+        return;
+    case 0x07:
+        v = P[6];
+        if (!v) { P[0] = 0xA2; return; }
+        pr = PC_PROF(v);
+        *(volatile u16 *)(pr + 0x10) = (u16)((u32)P[7] << 8 | P[8]);
+        PC_SAVE(8, 0);
+        if (EXT(0x0E06E448, u32 (*)(void))() != 1) return;
+        if (*(volatile u16 *)((volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4)) + 0x10) == 0xFFFF) EXT(0x0E06B85C, void (*)(void))();
+        return;
+    case 0x87:
+        v = P[6];
+        if (!v) { P[0] = 0xA2; return; }
+        pr = PC_PROF(v); v = *(volatile u16 *)(pr + 0x10);
+        P[7] = (u8)(v >> 8); P[8] = (u8)v; P[3] = 3;
+        return;
+    case 0x08:
+        v = P[6];
+        if (!v) break;
+        pc_wake(0x32);
+        PC_PROF(v)[7] = P[7];
+        PC_SAVE(8, 0);
+        EXT(0x0E06A86C, void (*)(void))();
+        return;
+    case 0x88:
+        v = P[6];
+        if (!v) break;
+        P[7] = PC_PROF(v)[7]; P[3] = 2;
+        return;
+    case 0x8A: {
+        volatile u32 *id = (volatile u32 *)0x0FFFE010;
+        P[6] = (u8)*id; P[7] = (u8)(*id >> 8); P[8] = (u8)(*id >> 16); P[9] = (u8)(*id >> 24); P[3] = 4;
+        return;
+    }
+    case 0x19:
+        v = P[6];
+        if (v) {
+            pr = PC_PROF(v);
+            pr[0x14] = P[7]; pr[0x15] = P[9]; pr[0x16] = P[8];
+            PC_SAVE(8, 0);
+        }
+        P[3] = 4;
+        return;
+    case 0x99:
+        pr = PC_PROF(P[6]);
+        P[7] = pr[0x14]; v = pr[0x15] | (u32)pr[0x16] << 8;
+        P[8] = (u8)(v >> 8); P[9] = (u8)v; P[3] = 4;
+        return;
+    case 0x1A: {
+        v = P[6];
+        if (!v) { P[3] = 3; return; }
+        pr = PC_PROF(v);
+        u32 a = P[7];
+        pr[0x12] = a != 0; pr[0x13] = P[8] != 0;
+        __atomic_exchange_n((volatile u32 *)0x230083C8, a, __ATOMIC_SEQ_CST);
+        __atomic_exchange_n((volatile u32 *)0x230083C4, (u32)P[8], __ATOMIC_SEQ_CST);
+        if (__atomic_load_n((volatile u32 *)0x2300836C, __ATOMIC_SEQ_CST) == 3) {
+            void (*on)(u32, u32) = EXT(0x0E069AAC, void (*)(u32, u32)), (*off)(u32, u32) = EXT(0x0E06996C, void (*)(u32, u32));
+            if (__atomic_load_n((volatile u32 *)0x230083C8, __ATOMIC_SEQ_CST) == 1) { on(0, 1); off(1, 1); } else { off(0, 1); on(1, 1); }
+            if (__atomic_load_n((volatile u32 *)0x230083C4, __ATOMIC_SEQ_CST) == 1) { on(0, 2); off(1, 2); } else { off(0, 2); on(1, 2); }
+        }
+        PC_SAVE(8, 0);
+        pc_wake(0);
+        P[3] = 3;
+        return;
+    }
+    case 0x9A: pr = PC_PROF(P[6]); P[7] = pr[0x12]; P[8] = pr[0x13]; P[3] = 3; return;
+    case 0x1B: v = P[6]; if (!v) break; PC_PROF(v)[0x19] = P[7]; PC_SAVE(8, 0); return;
+    case 0x9B: v = P[6]; if (!v) break; P[7] = PC_PROF(v)[0x19]; P[3] = 2; return;
+    case 0x1C: v = P[6]; if (!v) break; pr = PC_PROF(v); pr[0x17] = P[7]; pr[0x18] = P[8]; PC_SAVE(8, 0); return;
+    case 0x9C: v = P[6]; if (!v) break; pr = PC_PROF(v); P[7] = pr[0x17]; P[8] = pr[0x18]; P[3] = 3; return;
+    default: break;
+    }
+    P[0] = 0xA3;
 }
 
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */

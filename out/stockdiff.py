@@ -292,6 +292,17 @@ def m_macro(r, put):                                       # (the macro tick, 0x
     put(0x2300A944, r.randbytes(4)); put(0x2300AB84, r.randbytes(1))
     put(OUTB + 0x300, bytes([r.choice([1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 9, 10, 10, 16, 32, 33, 34, 35, 0, 12, 40])]) + bytes(r.choice([0, 1, 2, 0x1F, r.randrange(256)]) for _ in range(7)))
     return []
+PROTO_CMDS = [0x00, 0x02, 0x05, 0x06, 0x07, 0x08, 0x0D, 0x0E, 0x15, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x85, 0x86, 0x87, 0x88, 0x8A, 0x8E,
+              0x95, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0xFF, 0x01, 0x10, 0x1E, 0x50, 0x7E, 0x84, 0x90, 0x9E, 0xC0, 0xFE]
+def m_proto(r, put):                                       # (the protocol command, 0x0E06FC50: the shared packet, the profiles, the flags)
+    c = r.choice(PROTO_CMDS)
+    put(0x23009CE4, bytes([r.randrange(256), 0, 0, r.choice([0, 1, 4, 8, 0x16, 0x20, 0x30]), r.randrange(256), c, r.choice([0, 1, 2, 3, 4, 0xB0, 0xA0, 0xC0, r.randrange(256)]),
+                           r.choice([0, 1, 2, 3, r.randrange(256)])]) + r.randbytes(56))
+    put(0x230064F0, r.randbytes(0xD6 * 5 + 0x60)); put(0x230064F4, u8(r.randrange(5)))
+    for a_ in (0x2300AE78, 0x2300AE81, 0x2300473C): put(a_, r.randbytes(1))
+    put(0x2300A974, u8(r.choice([1, 1, 0]))); put(0x2300836C, u32(r.choice([3, 3, 1, 2]))); put(0x23006782, r.randbytes(0x50))
+    if r.random() < .3: put(0x230064F0 + 0xD6 * r.randrange(5) + 0x10, u16(0xFFFF))
+    return []
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -461,6 +472,10 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
                     0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
+                 Fn("proto_cmd", 0x0E06FC50, 0x5A8, m_proto, False, stubs={0x0E0711A4: (["r0", "r1"], None), 0x0E084CA4: (["r0", "r1", "r2"], None), 0x0E082800: (["r0"], None),
+                    0x0E06EDB4: ([], None), 0x0E06FB98: (["r0"], None), 0x0E071144: ([], None), 0x0E06ED4C: (["r0"], None), 0x0E06EC8C: (["r0", "r1", "r2"], [0, 1]),
+                    0x0E06E448: ([], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E06ECEC: (["r0", "r1", "r2"], [0, 1]), 0x0E06B85C: ([], None), 0x0E06A86C: ([], None),
+                    0x0E069AAC: (["r0", "r1"], None), 0x0E06996C: (["r0", "r1"], None)}),
                  Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
@@ -618,6 +633,9 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
     """patches: (address, bytes) written into stock's RAM code (a module's value edit: compared against our C built with `defines`)."""
     blob, at, sec = build(dev, mut, cc, defines)
     m = Machine(dev, blob)
+    if dev == "mouse":                                     # (the 4-byte id the protocol's 0x8A reads; here only: harnesses built on Machine map larger regions there)
+        try: m.uc.mem_map(0x0FFFE000, 0x1000); m.uc.mem_write(0x0FFFE010, bytes.fromhex("11223344"))
+        except Exception: pass  # noqa: BLE001
     for a_, d_ in patches:
         m.uc.mem_write(a_, d_)
     if patches: m.snap = m.uc.mem_read(0x23000000, 0x40000)
@@ -646,7 +664,8 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
         DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88), (0x230023EC, 0x230023F4),
                 (0x0E069FA2, 0x0E069FEC), (0x0E06A0BA, 0x0E06A0C8), (0x0E06A23A, 0x0E06A270), (0x0E06A560, 0x0E06A568),   # (btn_main: its type table, the DPI tbh, two pools)
                 (0x0E06E62E, 0x0E06E674), (0x0E06E8D2, 0x0E06E908),   # (status_msg: its tbh, its pool)
-                (0x0E06DB90, 0x0E06DBD6), (0x0E06DDAA, 0x0E06DDD4), (0x0E06E108, 0x0E06E130)]   # (macro_step: its tbh, two pools)
+                (0x0E06DB90, 0x0E06DBD6), (0x0E06DDAA, 0x0E06DDD4), (0x0E06E108, 0x0E06E130),   # (macro_step: its tbh, two pools)
+                (0x0E06FC74, 0x0E06FCF0), (0x0E06FCFA, 0x0E06FD74), (0x0E06FF1A, 0x0E06FF64), (0x0E0701D0, 0x0E0701F8)]   # (proto_cmd: two tables, two pools)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)
