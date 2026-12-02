@@ -2131,6 +2131,242 @@ __attribute__((used)) void btn_sample2(void)
     EXT(0x230036B0, void (*)(void))();
 }
 
+/* ---- 0x0E06DB14: the macro engine's tick (the macro thread's work). 20 macro slots (0x2300AC39, 26 bytes: [0] active, [1] id, [2] mode, [3] repeats,
+   [6..9] delay, [0xA..0xD] position, [0xE..0x11] the next instruction's address, [0x12..0x15] the start, [0x16..0x19] the end) and per slot the
+   keys and buttons it holds (0x2300AB85, 9 bytes: [0] modifiers, [2..7] keys, [8] mouse buttons). An active slot counts its delay down; at 0 it
+   takes the next step (the delay reloaded from 0x23005E88): at the end by mode (1: repeat [3] times then stop, 2 / 3: from the start again,
+   4: stop), mode 4 counting [3] down per step; else the instruction (0x0E06D5BC fetches it) by opcode: 1 mouse buttons (0x23009C70, held counts
+   0x2300AB7F), 2 / 3 key down / up (0x2300AE96.., counts 0x2300AB11 by key), 9 / 10 modifiers down / up (0x2300AE94, counts 0x2300AB09 /
+   0x2300AB7F), 4 / 5 / 6 / 7 / 16 consumer / system codes (0x23009C60, 0x2300AB84; flags in 0x23009C74), 8 a cursor move (0x2300A946 / A944),
+   32..35 delays of 1..4 bytes; anything else stops the slot (0x0E06D4AC). A stopped slot gives back what it held (the counts reaching 0 release
+   them). Then the mouse buttons' report (wired 0x0E06C2F8 2, radio type 7) and the keyboard's (wired 6, radio 3) if anything changed. Stock's
+   atomic_or (0x0E07D8BA) keeps r0 and r1. */
+struct __attribute__((packed)) mc_u32 { u32 v; };          /* (the slots' words are unaligned, as stock reads them: one ldr / str each on the M33) */
+static inline __attribute__((always_inline)) u32 mc_rd(volatile u8 *p) { return ((volatile struct mc_u32 *)p)->v; }
+static inline __attribute__((always_inline)) void mc_wr(volatile u8 *p, u32 v) { ((volatile struct mc_u32 *)p)->v = v; }
+#define MC_OR(a, v) EXT(0x0E07D8BA, void (*)(u32, u32))((a), (v))
+#define MC_ADV(S, n) do { mc_wr((S) + 0xA, mc_rd((S) + 0xA) + (n)); mc_wr((S) + 0xE, mc_rd((S) + 0xE) + (n)); } while (0)
+__attribute__((used)) void macro_step(void)
+{
+    volatile u8 *A = (volatile u8 *)0x2300AE8C;
+    u32 done = 0, kb = 0, mb = 0, last = 0, seen = 0;
+    u8 buf[16], rep[0x48];
+    for (u32 k = 0; k < 20; k++) {
+        volatile u8 *S = (volatile u8 *)(0x2300AC39 + 0x1A * k), *Q = (volatile u8 *)(0x2300AB85 + 9 * k);
+        if (!S[0]) continue;
+        u32 d = mc_rd(S + 6);
+        if (d) { d--; mc_wr(S + 6, d); if (d) continue; }
+        u32 pos = mc_rd(S + 0xA);
+        mc_wr(S + 6, R8(0x23005E70 + 0x18));
+        u32 end = mc_rd(S + 0x16), mode = S[2];
+        if (pos >= end) {
+            if (mode == 1) {
+                u32 r = S[3];
+                if (r) { r = (r - 1) & 0xFF; S[3] = (u8)r; if (r) goto restart; }
+            } else if (mode == 2 || mode == 3) {
+                goto restart;
+            } else if (mode != 4) {
+                continue;
+            }
+            EXT(0x0E06D4AC, void (*)(u32))(S[1]);
+            last = k & 0xFF; done = 1;
+            continue;
+        restart:
+            S[0xA] = S[0xB] = S[0xC] = S[0xD] = 0;
+            mc_wr(S + 0xE, mc_rd(S + 0x12));
+            continue;
+        }
+        if (mode == 4) {
+            if (!S[3]) continue;
+            S[3] = (u8)(S[3] - 1);
+        }
+        EXT(0x0E06D5BC, void (*)(u32, u8 *))(mc_rd(S + 0xE), buf);
+        u32 op = buf[0];
+        switch (op) {
+        case 1:
+            for (u32 f = 0; f < 5; f++) {
+                u32 bit = 1u << f;
+                volatile u8 *cnt = (volatile u8 *)(0x2300AB7F + f);
+                if (buf[1] >> f & 1) {
+                    MC_OR(0x23009C70, bit);
+                    if (!(Q[8] >> f & 1)) { Q[8] = (u8)(Q[8] | bit); if (*cnt != 0xFF) *cnt = (u8)(*cnt + 1); }
+                } else {
+                    __atomic_fetch_and((volatile u32 *)0x23009C70, ~bit, __ATOMIC_SEQ_CST);
+                    if (Q[8] >> f & 1) { Q[8] = (u8)(Q[8] & ~bit); if (*cnt) *cnt = (u8)(*cnt - 1); }
+                }
+            }
+            MC_ADV(S, 2); mb = 1;
+            break;
+        case 2: {
+            u32 key = buf[1], j;
+            for (j = 2; j < 8; j++) if (A[8 + j] == key) break;
+            if (j < 8) { seen = 1; MC_ADV(S, 2); break; }
+            if (!seen) {
+                for (j = 2; j < 8; j++) {
+                    if (A[8 + j]) continue;
+                    A[8 + j] = (u8)key;
+                    if (!Q[j]) {
+                        Q[j] = (u8)key;
+                        volatile u8 *cnt = (volatile u8 *)(0x2300AB11 + key);
+                        if (*cnt != 0xFF) *cnt = (u8)(*cnt + 1);
+                    }
+                    seen = 0; kb = 1;
+                    break;
+                }
+            }
+            MC_ADV(S, 2);
+            break;
+        }
+        case 3: {
+            u32 key = buf[1];
+            for (u32 j = 2; j < 8; j++) {
+                if (A[8 + j] != key) continue;
+                A[8 + j] = 0;
+                if (Q[j]) {
+                    Q[j] = 0;
+                    volatile u8 *cnt = (volatile u8 *)(0x2300AB11 + key);
+                    if (*cnt) *cnt = (u8)(*cnt - 1);
+                }
+                kb = 1;
+                break;
+            }
+            MC_ADV(S, 2);
+            break;
+        }
+        case 9: {
+            u32 m = A[8], any = 0;
+            for (u32 i = 0; i < 8; i++) {
+                if (!(buf[1] >> i & 1)) continue;
+                u32 bit = (1u << i) & 0xFF;
+                if (!(Q[0] >> i & 1)) {
+                    Q[0] = (u8)(Q[0] | bit);
+                    volatile u8 *cnt = (volatile u8 *)(0x2300AB09 + i);
+                    if (*cnt != 0xFF) *cnt = (u8)(*cnt + 1);
+                }
+                m |= bit; any = 1; kb = 1;
+            }
+            if (any) A[8] = (u8)m;
+            MC_ADV(S, 2);
+            break;
+        }
+        case 10: {
+            u32 m = A[8], any = 0;
+            for (u32 i = 0; i < 8; i++) {
+                if (!(buf[1] >> i & 1)) continue;
+                u32 nb = ~(1u << i) & 0xFF;
+                if (Q[0] >> i & 1) {
+                    Q[0] = (u8)(Q[0] & nb);
+                    volatile u8 *cnt = (volatile u8 *)(0x2300AB7F + i);
+                    if (*cnt) *cnt = (u8)(*cnt - 1);
+                }
+                m &= nb; any = 1; kb = 1;
+            }
+            if (any) A[8] = (u8)m;
+            MC_ADV(S, 2);
+            break;
+        }
+        case 4: case 5:
+            R8(0x23009C61) = buf[1]; R8(0x23009C60) = 2;
+            MC_OR(0x23009C74, 2);
+            MC_ADV(S, 2);
+            break;
+        case 6:
+            R8(0x23009C60) = 1; R8(0x23009C61) = buf[1]; R8(0x23009C62) = buf[2];
+            MC_OR(0x23009C74, 4);
+            MC_ADV(S, 3);
+            break;
+        case 7:
+            R8(0x23009C60) = 1; R8(0x23009C61) = buf[1]; R8(0x23009C62) = buf[2];
+            MC_ADV(S, 3);
+            break;
+        case 16:
+            R8(0x2300AB84) = buf[1];
+            MC_OR(0x23009C74, 0x10);
+            MC_ADV(S, 2);
+            break;
+        case 8:
+            R16(0x2300A946) = (u16)(R16(0x2300A946) + buf[2] + ((u32)buf[1] << 8));
+            R16(0x2300A944) = (u16)(R16(0x2300A944) + buf[4] + ((u32)buf[3] << 8));
+            MC_OR(0x23009C74, 0x20);
+            MC_ADV(S, 5);
+            break;
+        case 32: mc_wr(S + 6, mc_rd(S + 6) + buf[1]); MC_ADV(S, 2); break;
+        case 33: mc_wr(S + 6, mc_rd(S + 6) + ((u32)buf[1] << 8 | buf[2])); MC_ADV(S, 3); break;
+        case 34: mc_wr(S + 6, mc_rd(S + 6) + ((u32)buf[1] << 16 | (u32)buf[2] << 8 | buf[3])); MC_ADV(S, 4); break;
+        case 35: mc_wr(S + 6, mc_rd(S + 6) + (((u32)buf[2] << 8 | buf[3]) | (u32)buf[1] * 257u << 16)); MC_ADV(S, 5); break;
+        default:
+            EXT(0x0E06D4AC, void (*)(u32))(S[1]);
+            break;
+        }
+    }
+    if (done) {
+        volatile u8 *Q = (volatile u8 *)(0x2300AB85 + 9 * last);
+        if (Q[8]) {
+            for (u32 f = 0; f < 5; f++) {
+                if (!(Q[8] >> f & 1)) continue;
+                u32 nb = ~(1u << f);
+                volatile u8 *cnt = (volatile u8 *)(0x2300AB7F + f);
+                u32 c = *cnt;
+                if (c) { c = (c - 1) & 0xFF; *cnt = (u8)c; }
+                if (!c) { __atomic_fetch_and((volatile u32 *)0x23009C70, nb, __ATOMIC_SEQ_CST); mb = 1; }
+                Q[8] = (u8)(Q[8] & nb);
+            }
+        }
+        if (Q[0]) {
+            u32 m = A[8], ch = 0;
+            for (u32 i = 0; i < 8; i++) {
+                if (!(m >> i & 1) || !(Q[0] >> i & 1)) continue;
+                u32 q0 = Q[0], nb = ~(1u << i) & 0xFF;
+                volatile u8 *cnt = (volatile u8 *)(0x2300AB09 + i);
+                u32 c = *cnt;
+                if (c) { c = (c - 1) & 0xFF; *cnt = (u8)c; }
+                if (!c) { ch = 1; kb = 1; m &= nb; }
+                Q[0] = (u8)(q0 & nb);
+            }
+            if (ch) A[8] = (u8)m;
+        }
+        for (u32 j = 0; j < 6; j++) {
+            volatile u8 *ks = A + 10 + j, *cnt = (volatile u8 *)(0x2300AB13 + j);
+            if (!*ks) continue;
+            for (u32 n = 0; n < 6; n++) {
+                volatile u8 *qs = Q + 2 + n;
+                if (*qs != *ks) continue;
+                u32 c = *cnt;
+                if (c) { c = (c - 1) & 0xFF; *cnt = (u8)c; }
+                if (!c) { kb = 1; *ks = 0; }
+                *qs = 0;
+            }
+        }
+    }
+    if (mb) {
+        u16 m = (u16)(__atomic_load_n((volatile u32 *)0x23009D40, __ATOMIC_SEQ_CST) | __atomic_load_n((volatile u32 *)0x23009C70, __ATOMIC_SEQ_CST));
+        if (EXT(0x0E06E448, u32 (*)(void))() == 1) {
+            if (EXT(0x0E084E98, u32 (*)(void))() != 7) {
+                rep[2] = (u8)m;
+                EXT(0x0E084EA0, void (*)(u32, u8 *))(7, rep);
+                EXT(0x0E06B964, void (*)(void))();
+            }
+        } else if (!EXT(0x0E06E448, u32 (*)(void))()) {
+            u8 mm[2] = { (u8)m, (u8)(m >> 8) };
+            EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(2, mm, 1);
+        }
+    }
+    if (kb) {
+        if (EXT(0x0E06E448, u32 (*)(void))() == 1) {
+            if (EXT(0x0E084E98, u32 (*)(void))() != 7) {
+                EXT(0x0E06EA40, void (*)(u8 *, u32))(rep + 2, 3);
+                rep[0] = 8;
+                EXT(0x0E084EA0, void (*)(u32, u8 *))(3, rep);
+                EXT(0x0E06B964, void (*)(void))();
+            }
+        } else if (!EXT(0x0E06E448, u32 (*)(void))()) {
+            EXT(0x0E06EA40, void (*)(u8 *, u32))(rep + 1, 3);
+            rep[0] = 3;
+            EXT(0x0E06C2F8, void (*)(u32, u8 *, u32))(6, rep + 1, 8);
+        }
+    }
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {

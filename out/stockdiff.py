@@ -278,6 +278,20 @@ def m_sample2(r, put):                                     # (the two-pin sample
     put(0x2300452C, u8(r.choice([0, 1]))); put(0x2300452B, u8(r.choice([0, 1]))); put(0x2300A977, bytes(r.choice([0, 0, 1]) for _ in range(12 * 128)))
     put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, bytes(r.choice([1, 1, 0, 2, r.randrange(256)]) for _ in range(7 * 3 + 16 * 128)))
     return []
+def m_macro(r, put):                                       # (the macro tick, 0x0E06DB14: the slots, what they hold, the counts, the reports' state; one fetched instruction)
+    sl = bytearray()
+    for k in range(20):
+        on = r.random() < .35
+        d = r.choice([0, 1, 1, 2, 5]); pos = r.choice([0, 2, 10, 50]); end = r.choice([pos + 4, pos + 40, pos, pos - 2 if pos else 0])
+        sl += bytes([1 if on else 0, r.randrange(256), r.choice([1, 2, 3, 4, 0, 5]), r.choice([0, 1, 2, 3])]) + r.randbytes(2) + u32(d) + u32(pos) + u32(r.getrandbits(32)) + u32(r.getrandbits(32)) + u32(end & 0xFFFFFFFF)
+    put(0x2300AC39, bytes(sl))
+    put(0x2300AB09, bytes(r.choice([0, 0, 1, 2, 0xFF]) for _ in range(0x2300AC39 - 0x2300AB09)))   # (the counts and what the slots hold)
+    put(0x2300AB85, bytes(r.choice([0, 0, 0, r.randrange(256)]) for _ in range(9 * 20)))
+    put(0x2300AE8C, bytes(r.choice([0, 0, r.randrange(256)]) for _ in range(0x20)))
+    put(0x23005E88, r.randbytes(1)); put(0x23009C60, r.randbytes(4)); put(0x23009C70, r.randbytes(8)); put(0x23009D40, r.randbytes(4))
+    put(0x2300A944, r.randbytes(4)); put(0x2300AB84, r.randbytes(1))
+    put(OUTB + 0x300, bytes([r.choice([1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 9, 10, 10, 16, 32, 33, 34, 35, 0, 12, 40])]) + bytes(r.choice([0, 1, 2, 0x1F, r.randrange(256)]) for _ in range(7)))
+    return []
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -444,6 +458,9 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x0E084EA0: (["r0", "m1@1", "m8@1+2"], None)}),
                  Fn("btn_sample2", 0x230014C8, 0x1A6, m_sample2, False, stubs={0x230036D8: (["r0"], [2, 2, 1, 1, 0, 1], KEEP), 0x230037D8: (["r0", "r1"], [0, 1]),
                     0x230036B8: ([], [0, 0, 3]), 0x23003748: ([], [1, 1, 0]), 0x23003344: (["r0"], None), 0x230037A8: ([], None), 0x230036B0: ([], None)}),
+                 Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
+                    0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
+                    0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
                  Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
@@ -535,7 +552,7 @@ class Machine:
             for k in ("R1", "R2", "R3", "R12"):            # (a call destroys them, unless the spec's third field says the callee keeps them: a leaf stock relies on)
                 if k not in (spec[2] if len(spec) > 2 else ()):
                     uc.reg_write(getattr(self.C, "UC_ARM_REG_" + k), 0xDEAD0000 + len(self.log))
-            if not ans:
+            if not ans and "R0" not in (spec[2] if len(spec) > 2 else ()):   # (a callee that keeps r0 too: stock's atomic_or 0x0E07D8BA)
                 uc.reg_write(self.C.UC_ARM_REG_R0, 0xDEADBEEF)
             uc.reg_write(self.C.UC_ARM_REG_PC, lr | 1)
             return
@@ -628,7 +645,8 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
         # (literal pools and jump tables inside a function are not code; 0x23002C86 is the skipped-or-not `rsbs` of an IT block, which the hook does not see)
         DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88), (0x230023EC, 0x230023F4),
                 (0x0E069FA2, 0x0E069FEC), (0x0E06A0BA, 0x0E06A0C8), (0x0E06A23A, 0x0E06A270), (0x0E06A560, 0x0E06A568),   # (btn_main: its type table, the DPI tbh, two pools)
-                (0x0E06E62E, 0x0E06E674), (0x0E06E8D2, 0x0E06E908)]   # (status_msg: its tbh, its pool)
+                (0x0E06E62E, 0x0E06E674), (0x0E06E8D2, 0x0E06E908),   # (status_msg: its tbh, its pool)
+                (0x0E06DB90, 0x0E06DBD6), (0x0E06DDAA, 0x0E06DDD4), (0x0E06E108, 0x0E06E130)]   # (macro_step: its tbh, two pools)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)
