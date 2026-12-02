@@ -25,7 +25,7 @@
 #else
 #define TR_REC(s) (((s) | 2u) == TR_WAIT)                  /* recording: TR_ON or TR_WAIT */
 #endif
-enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET, TR_ONWHY, TR_CNT, TR_USOF, TR_PULSE };   /* TR_USOF: a USB SOF, arg its microframe number (DSTS.SOFFN; plan/37); TR_PULSE: a synthetic pulse read, arg its number */   /* TR_CNT: a read's |dx| + |dy| (saturated at 255), right after TR_DECODE */
+enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET, TR_ONWHY, TR_CNT, TR_USOF, TR_PULSE, TR_GRID };   /* TR_GRID: a grid correction (plan/38): 0x100 | us the dongle's 0xAA shift, the PLL's 0xAB step (s8), 0x200 the period put back; TR_USOF: a USB SOF, arg its microframe number (DSTS.SOFFN; plan/37); TR_PULSE: a synthetic pulse read, arg its number */   /* TR_CNT: a read's |dx| + |dy| (saturated at 255), right after TR_DECODE */
 #ifndef ON_WRAP
 #define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
 #endif

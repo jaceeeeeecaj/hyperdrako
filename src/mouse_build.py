@@ -25,7 +25,7 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False):   # usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False):   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
@@ -87,6 +87,9 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if grid125:                                            # (plan/29: in our rate_set, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--grid125: in fw/motion's rate_set: not with --stock-motion / --motion-c")
         tdefs += ["MOD_GRID125=1"]
+    if status_yield:                                       # (plan/38: frame_build sends queued motion before a status message's chunk, fw/motion/mouse_motion.c)
+        if motion is not True: raise SystemExit("--status-yield: in fw/motion's frame_build: not with --stock-motion / --motion-c")
+        tdefs += ["MOD_YIELD=1"]
     if pll:                                                # (plan/31: the dongle's fine step and the capability in the connect message, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--pll: in fw/motion's link code: not with --stock-motion / --motion-c")
         tdefs += ["MOD_PLL=1"]

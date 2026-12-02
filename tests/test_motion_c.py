@@ -191,3 +191,27 @@ def test_ram_addresses_are_whole():
     import re
     text = re.sub(r"/\*.*?\*/", "", open(os.path.join(sd.ROOT, "fw", "motion", "mouse_motion.c")).read(), flags=re.S)
     assert not re.findall(r"0x2300+u?\s*[+|]", text)
+
+
+def test_status_yield():
+    """MOD_YIELD (plan/38): a pending status chunk (queue 4) waits while motion is queued, at most SY_MAX (16) slots in a row; with nothing else
+    queued it goes at once. Stock (no define) sends the chunk first."""
+    def q(i, entries, cap=24):                             # (queue i of 0x2300B4E9: head at len(entries), tail 0; full at cap)
+        n = len(entries); hdr = bytes([1 if n == cap else 0, 0 if n else 1, n % cap, 0, cap, 12])
+        return [(0x2300B4E9 + 0x12A * i, hdr + bytes(4) + b"".join(e.ljust(12, b"\0") for e in entries))]
+    def run(defines, motion, slots, cap=24):
+        blob, at, _ = sd.build("mouse", defines=defines); m = sd.Machine("mouse", blob)
+        mem = q(0, []) + q(1, []) + q(2, [b"\x05\x00\x07\x00"] * (20 if cap > 1 else 1) if motion else [], cap) + q(4, [b"\x06\x14\x19\x62\0\0\0", b"\x04\x2c\0\0\0"])
+        mem += [(0x2300B1F4, bytes(0x20)), (0x2300B1F8, b"\x04"), (0x2300B20B, b"\0\0\0")]
+        kinds = []
+        for k in range(slots):
+            r = m.run(at["frame_build"], k, [sd.OUTB], mem)
+            ram = r["ram"]; kinds.append(ram[sd.OUTB - 0x23000000 + 2])
+            mem = [(0x23000000, ram[:0x40000])]           # (the next slot starts from this one's RAM)
+            mem += [(0x2300B1FA, b"\0")]                   # (the slot sent the frame: stock clears B1FA at the send)
+        return kinds
+    assert run([], True, 1) == [0x14]                      # (stock: the chunk first; its header byte at out[2])
+    y = run(["MOD_YIELD=1"], True, 18)
+    assert y[:16] == [2] * 16 and y[16] == 0x14, y         # (16 motion frames, then the chunk anyway)
+    assert run(["MOD_YIELD=1"], False, 1) == [0x14]        # (nothing else queued: at once)
+    assert run(["MOD_YIELD=1"], True, 2, cap=1) == [2, 0x14]   # (queue depth 1, its one entry: full, which q_count reads as 0; the motion first)

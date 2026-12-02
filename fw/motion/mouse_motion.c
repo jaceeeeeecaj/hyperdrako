@@ -21,6 +21,9 @@ int spi_burst(u32 reg, u32 n);
 
 /* ---- radio queues: 0x12A bytes each from 0x2300B4E9: full, empty, head, tail, capacity, then 12-byte slots at +10 */
 #define Q(i) ((volatile u8 *)(uintptr_t)(0x2300B4E9u + 0x12Au * (i)))
+#ifndef SY_MAX
+#define SY_MAX 16                                          /* (status yield: the most slots a chunk waits, 2 ms on the 125 us grid) */
+#endif
 
 INL void q_adv(volatile u8 *q, u32 from, u32 other, u32 set, u32 clr)
 {
@@ -334,6 +337,16 @@ TRB(int, frame_build)(u8 *out)
     if (!out)
         return 0;
     u32 lq = R8(0x2300B1F8);
+#ifdef MOD_YIELD                                           /* status yield (plan/38): a long message's chunk (the link-quality report every 2.048 s, id 25, two
+                                                              chunks) waits while motion or buttons are queued, at most SY_MAX slots in a row (with motion every other slot: one); stock sends it first,
+                                                              which held one or two motion reports back a slot each time (measured 2026-12-02) */
+    static u8 sy_n;
+    if (lq && !R8(0x2300B1FA) && sy_n < SY_MAX && !(Q(2)[1] && Q(0)[1] && Q(1)[1])) {   /* (not-empty flags: q_count reads a full depth-1 queue as 0) */
+        sy_n++;
+        lq = 0;
+    }
+    if (lq && !R8(0x2300B1FA)) sy_n = 0;
+#endif
     if (lq && !R8(0x2300B1FA)) {                           /* a long message's chunk */
         q_get_len(lq, out + 2, out);
         out[0] = (u8)(out[0] + 1);
@@ -1177,6 +1190,7 @@ __attribute__((used)) void slot_boundary(void)
             BASE(t);
             u32 now = t[0x54C / 4], p = R16(0x2300A962);
             if (now != p) {                                /* the period changed: back to it */
+                TR(TR_GRID, 0x200);
                 t[0x54C / 4] = p;
                 t[0x548 / 4] = t[0x54C / 4] - 0x11;
                 if (m == 1) {
@@ -1321,6 +1335,7 @@ static __attribute__((noinline)) void grid_shift(void)     /* 0xAA: the dongle m
 {
     volatile u32 *t = (volatile u32 *)0x53028000;
     BASE(t);
+    TR(TR_GRID, 0x100 | R8(0x2300B357));
     t[0x54C / 4] = R16(0x2300A962) + R8(0x2300B357);
     t[0x548 / 4] = t[0x54C / 4] - 0x11;
     grid_tail(t[0x54C / 4] - 0x10, 0, 0);
@@ -1334,6 +1349,7 @@ static __attribute__((noinline)) void grid_fine(void)      /* 0xAB (plan/31): th
     s32 d = (s8)R8(0x2300B357);
     if (d < -8 || d > 8)
         return;
+    TR(TR_GRID, (u8)d);
     t[0x54C / 4] = (u32)((s32)R16(0x2300A962) + d);
     t[0x548 / 4] = t[0x54C / 4] - 0x11;
     grid_tail(t[0x54C / 4] - 0x10, 0, 0);
