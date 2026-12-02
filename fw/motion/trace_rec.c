@@ -74,6 +74,8 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
         tr_ring[2 * k] = t;
         tr_ring[2 * k + 1] = id | arg << 8;
         tr_head = h + 1;
+        if (tr_trig && id == TR_TX && (arg >> 16) == 2 && !tr_stop)   /* (arm mode 3, plan/38: the first resend stops it half a ring later) */
+            tr_stop = h + 1 + TR_N / 2;
         if (h + 1 == tr_stop)
             tr_state = TR_FULL;
     }
@@ -84,6 +86,7 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
 #if ON_WRAP
 u32 tr_mask;
 u8 tr_after;
+u8 tr_trig;
 
 __attribute__((used, noinline)) u32 tr_now(void)
 {

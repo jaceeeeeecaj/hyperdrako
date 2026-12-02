@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out")]
-NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset", 20: "onset_why", 21: "counts", 22: "usof", 23: "pulse", 24: "grid"}
+NAMES = {1: "read", 2: "burst", 3: "spi_end", 4: "decode", 5: "mcb_in", 6: "mcb_out", 7: "q_put", 8: "q_get", 9: "slot", 10: "frame", 11: "radio", 12: "plock", 13: "cal", 14: "pl_why", 15: "pl_ph", 16: "pl_p", 17: "pl_fb", 18: "pl_cc", 19: "onset", 20: "onset_why", 21: "counts", 22: "usof", 23: "pulse", 24: "grid", 25: "tx"}
 REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
@@ -81,7 +81,7 @@ def read_ring(link, target, head, rot=0):
     npg = (8 * head + PAGE - 1) // PAGE
     page = lambda p: cmd(link, target, 2, p & 0xFF, p >> 8)[8:8 + PAGE]
     pages = [page(p) for p in range(npg)]
-    evs = lambda: [(struct.unpack_from("<I", b"".join(pages), 8 * k)[0], b"".join(pages)[8 * k + 4], b"".join(pages)[8 * k + 5]) for k in [(j + rot) % head for j in range(head)]]   # (rot: a wrapped ring, oldest first)
+    evs = lambda: [(struct.unpack_from("<I", b"".join(pages), 8 * k)[0], b"".join(pages)[8 * k + 4], int.from_bytes(b"".join(pages)[8 * k + 5:8 * k + 8], "little")) for k in [(j + rot) % head for j in range(head)]]   # (rot: a wrapped ring, oldest first; the argument's 24 bits: TR_TX, TR_GRID and TR_USOF carry more than a byte)
     def bad_events(ev):
         t0, bad = ev[0][0] if ev else 0, set()
         prev = 0
@@ -276,6 +276,8 @@ def main(argv=None):
                     "512 records: the motion queue wait, read -> queue, the read's phase in the slot and the counts, as time series. Move the mouse the whole time")
     ap.add_argument("--no-poll", action="store_true", help="with --sampler: no progress polls while it records (a request runs in the USB interrupt in "
                     "--usb-isr-debug builds, above the reads: it moves them); waits 10 s, then reads")
+    ap.add_argument("--wait-resend", type=int, metavar="SECONDS", help="each capture: the ring wraps until the mouse resends a frame (TR_TX kind 2, "
+                    "a lost one), then keeps half a ring after it (trace builds with TR_TX, plan/38); gives up after SECONDS")
     ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
                                                          "pause before it and stops half a ring after it (--captures onsets)"),
     ap.add_argument("--after", type=int, choices=range(1, 8), default=None, metavar="1..7", help="with --onset: how much of the ring follows the onset, in eighths (default 4)")
@@ -323,20 +325,23 @@ def main(argv=None):
     if a.onset and s1["version"] < 3:
         raise SystemExit("--onset: this build's trace is v%d, the onset trigger needs v3 (a source build with --trace, after 2026-11-27)" % s1["version"])
     for c in range(a.captures):
-        cmd(link, target, 1, 1 if a.onset else 0, (a.after or 0) | (8 if a.quiet_radio else 0))
-        t_end = time.monotonic() + (60 if a.onset else 3)
+        wr = getattr(a, "wait_resend", None)
+        cmd(link, target, 1, 3 if wr else 1 if a.onset else 0, (a.after or 0) | (8 if a.quiet_radio else 0))
+        t_end = time.monotonic() + (wr if wr else 60 if a.onset else 3)
         if a.onset: print(f"capture {c + 1}: hold the mouse still, then flick it ...", flush=True)
+        if wr: print(f"capture {c + 1}: waiting for a resend (up to {wr} s) ...", flush=True)
         while True:
             s = status(link, target)
             if s["state"] == 2 or time.monotonic() > t_end:
                 break
-            time.sleep(0.05)
+            time.sleep(2.0 if wr else 0.05)                # (a request moves the reads in --usb-isr-debug builds: few while waiting)
         status(link, target, 3)
-        if a.onset and s["state"] != 2:
-            print(f"capture {c + 1}: no onset within 60 s"); continue
+        if (a.onset or wr) and s["state"] != 2:
+            print(f"capture {c + 1}: no {'resend' if wr else 'onset'} within the wait"); continue
         n = 1024 if s["wrapped"] else s["head"]
         ev = read_ring(link, target, n, s["head"] % 1024 if s["wrapped"] else 0)
         allev.append(ev)
+        if a.json: json.dump({"mhz": mhz, "captures": allev}, open(a.json, "w"))   # (after every capture: a long run that is stopped keeps what it has)
         print(f"capture {c + 1}: {len(ev)} events over {((ev[-1][0] - ev[0][0]) & 0xFFFFFFFF) / mhz / 1000:.2f} ms" if ev else f"capture {c + 1}: empty (is the mouse moving and on the radio?)")
     report(allev, mhz)
     if a.timeline:

@@ -508,6 +508,7 @@ static inline void tx_dma(void)
     RADIO(0xED0) = TXB + 0x80;
 }
 
+#define TXT(k) TR(TR_TX, (u32)(k) << 16 | (*(volatile u32 *)0x5302C708u & 0xFF) << 8 | *(volatile u8 *)(TXB + 2))   /* (plan/38: what each slot sent) */
 static __attribute__((noinline)) void tx_frame(u32 cnt)    /* header byte, DMA copy */
 {
     volatile u8 *b = (volatile u8 *)TXB;
@@ -997,6 +998,7 @@ __attribute__((used)) int send_now(u32 v)
     if (HOPCNT && !R8(0x2300B39F) && !(R8(0x2300B39A) & 0x80))
         HOPCNT = HOPCNT - 1;
     R8(0x2300B39F) = 0;
+    TXT(1);
     tx_frame(HOPCNT);
     R8(0x2300B20E + 0x186) = 4;
     R8(0x2300B208) = 1;
@@ -1061,6 +1063,7 @@ __attribute__((used)) void slot_start(void)
             hop_step();
             R8(0x2300B39F) = 1;
         }
+        TXT(2);
         tx_frame(HOPCNT);
         g[0x186] = 4;
         R8(0x2300B172) = 0;
@@ -1076,6 +1079,7 @@ __attribute__((used)) void slot_start(void)
         DPPI_SET = 4;
         tx_dma();
         keepalive();
+        TXT(3);
         tx_frame(0);
         g[0x186] = 4;
         f[0xE] = 0;
@@ -1097,6 +1101,7 @@ __attribute__((used)) void slot_start(void)
         }
         tx_dma();
         keepalive();
+        TXT(4);
         tx_frame(HOPCNT);
         f[0xE] = 0;
         g[0x186] = 4;
@@ -1111,6 +1116,7 @@ __attribute__((used)) void slot_start(void)
     if (HOPCNT && !R8(0x2300B39F) && !(R8(0x2300B39A) & 0x80))
         HOPCNT = HOPCNT - 1;
     R8(0x2300B39F) = 0;
+    TXT(5);
     tx_frame(HOPCNT);
     f[0xE] = 0;
     f[9] = f[6];
