@@ -55,3 +55,25 @@ Measured on the mouse (source build, --trace, radio, synthetic motion at 4 kHz),
   aligns its frame on the burst read (H, strong; no datasheet). The sensor -> read link is in step by the sensor itself; the per-read count
   alternation at slow speed is the sensor's fractional carry (1, 2, 1, 2), not a frame beat.
 
+## The receiver PLL at movement starts (2026-12-02) — V
+
+Synthetic pulses 25 ms apart (`e2e_age.py --period 100`, past the PLL's 20 ms pause: it restarts its lock at every pulse), 30 captures each,
+PLL on and off live (`ko1 cfg --via receiver pll --on/--off`); work/pause_starts.py.
+
+| | PLL on | PLL off |
+|---|---|---|
+| age median / p90 | 115.9 / 116.5 us | 209.0 / 224.0 us |
+| age min .. max | 110.9 .. 240.9 (1 of 38 missed its poll) | 168.6 .. 227.3 |
+| read -> frame | 104.6 (99.8 .. 113.9) | 99.8 (86.2 .. 105.6) |
+| armed -> taken | 6.8 (4.9 .. 122.8) | 105.2 (63.1 .. 124.1) |
+| read intervals, 8 reads after a pulse, p1 .. p99 | 245.4 .. 255.5 | 244.2 .. 257.1 |
+| of those off by more than 3 us | 9 of 284, no position favoured | 10 of 264 |
+| grid corrections | 17 PLL steps, all 1 us | none |
+
+* The feared 8 us lock-in steps do not happen: after 25 ms the error is small, the restart locks with 1 us steps. Movement starts get no
+  extra sampling jitter from the PLL (same as off).
+* The real effect: the first frame after a pause arrives later and wider (read -> frame 104.6 median, up to 113.9; continuous motion 101,
+  up to 106) and target 115 leaves ~5..7 us between the arm and the poll: one report in 38 missed its poll (+125 us). H: the mouse's idle
+  slot logic (slot_timer's B39C / B39D skip) delays the first frame after a pause. Next: target 110 (age +5 us, margin ~10 us), or send the
+  first frame after a pause without the idle wait.
+
