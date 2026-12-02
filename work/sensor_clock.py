@@ -12,6 +12,7 @@ spread) and how fast the frame phase walks against the read (the beat). Syntheti
 import argparse, cmath, json, math, statistics
 
 TR_READ, TR_ONSET = 1, 19
+MIN_EDGES = 30                                             # (fewer: the fold finds a period that lines a handful up by chance)
 
 
 def fold(ts, T):
@@ -57,7 +58,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("json"); ap.add_argument("--nominal", type=float, default=75.0, help="the nominal frame period in us (13.3k fps: 75)")
     a = ap.parse_args()
-    d = json.load(open(a.json)); mhz = d["mhz"]
+    d = json.load(open(a.json))
+    if "captures" not in d or "mhz" not in d:
+        print(f"{a.json} is not an event capture of work/mouse_trace.py --json (a sampler run, or an older file?): capture again"); return 2
+    mhz = d["mhz"]
     rows = [r for r in (analyse(ev, mhz, a.nominal) for ev in d["captures"]) if r]
     if not rows:
         print("no capture with 8 or more MOTION edges: was the mouse moving? (synthetic motion does not reach the sensor)"); return 1
@@ -65,7 +69,9 @@ def main():
         dl = sorted(r["delay"])
         print(f"capture {k:2}: {r['edges']:3} edges over {r['span'] / 1000:5.1f} ms  frame {r['T']:8.3f} us ({r['ppm']:+8.0f} ppm)  coherence {r['coh']:.2f}"
               f"  edge after read: med {statistics.median(dl):6.1f} us, range {dl[0]:6.1f}..{dl[-1]:6.1f}  phase walk {r['walk'] * 100:+.2f} % of a frame per read")
-    good = [r for r in rows if r["coh"] > 0.8]
+    good = [r for r in rows if r["coh"] > 0.8 and r["edges"] >= MIN_EDGES]
+    if not good:
+        print(f"\nno verdict: a period needs {MIN_EDGES}+ edges in a capture lined up (a still mouse gives a few noise edges; move it steadily the whole time)")
     if good:
         Ts = [r["T"] for r in good]
         w = statistics.median(r["walk"] for r in good)

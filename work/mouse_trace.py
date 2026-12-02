@@ -26,8 +26,19 @@ def link_for(via):
     import ko1_cfg as kc
     if via == "auto":
         via = "wired" if kc.find_nodes(kc.PID_WIRED) else "receiver"
-    dev, pid = kc.open_device(via)
-    return kc.Link(dev, 0.02), 0 if pid == kc.PID_WIRED else 2
+    t_end, said = time.monotonic() + 15, False
+    while True:                                            # (a link switch soft-resets the mouse: its USB is gone ~2 s; wait until a read-only status gets through)
+        try:
+            dev, pid = kc.open_device(via)
+            link, target = kc.Link(dev, 0.02), 0 if pid == kc.PID_WIRED else 2
+            if via == "wired": link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, 0, 0, 0), rounds=4, poll=30)
+            return link, target
+        except (OSError, SystemExit, kc.CfgError) as e:
+            if time.monotonic() > t_end: raise SystemExit(f"mouse_trace: the mouse does not answer over {via}: {e}")
+            if not said: print(f"waiting for the mouse on {via} (it resets when its link mode changes) ...", flush=True); said = True
+            try: dev.close()
+            except Exception: pass  # noqa: BLE001
+            time.sleep(0.5)
 
 
 def cmd(link, target, op, a=0, b=0, wait=20.0):
