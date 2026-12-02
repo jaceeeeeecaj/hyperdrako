@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -297,6 +297,46 @@ def m_macro(r, put):                                       # (the macro tick, 0x
     return []
 PROTO_CMDS = [0x00, 0x02, 0x05, 0x06, 0x07, 0x08, 0x0D, 0x0E, 0x15, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x85, 0x86, 0x87, 0x88, 0x8A, 0x8E,
               0x95, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0xFF, 0x01, 0x10, 0x1E, 0x50, 0x7E, 0x84, 0x90, 0x9E, 0xC0, 0xFE]
+def m_ledcmd(r, put):                                      # (the protocol's LED command, 0x0E06F810: the packet's op, profile and slot, the profiles, the wake flags)
+    put(0x230064F0, r.randbytes(0xD6 * 5)); put(0x230064F4, u8(r.randrange(5)))
+    pk = bytearray(r.randbytes(0x40))
+    pk[5] = r.choice([0, 0, 1, 2, 3, 0x80, 0x80, 0x81, 0x82, 4, 0x7F, 0x83, 0xFF]); pk[6] = r.choice([0, 1, 1, 2, 3, 3, r.randrange(256)])
+    pk[7] = r.choice([0, 1, 2, 3, 0xFF, r.randrange(256)])
+    put(0x23009CE4, bytes(pk)); put(0x2300473D, u8(r.choice([0, 1]))); put(0x2300AE81, u8(r.choice([0, 1])))
+    return []
+
+
+def m_keycmd(r, put):                                      # (the protocol's key-record command, 0x0E06F690: the op, profile, key and entry; records with that key)
+    key = r.randrange(256)
+    prof = bytearray(r.randbytes(0xD6 * 5))
+    for p_ in range(5):
+        for k in range(7):
+            if r.random() < .4: prof[0xD6 * p_ + 0x6D + 16 * k] = key
+    put(0x230064F0, bytes(prof)); put(0x230064F4, u8(r.randrange(5)))
+    pk = bytearray(r.randbytes(0x40))
+    pk[5] = r.choice([0, 0, 0x80, 0x80, 1, 0x81, 3, 0x83, 2, 0x82, 0xFF]); pk[6] = r.choice([0, 1, 1, 2, 3, 3, r.randrange(256)])
+    pk[7] = r.choice([key, key, key, r.randrange(256)]); pk[8] = r.choice([0, 1, 2, r.randrange(24)])
+    put(0x23009CE4, bytes(pk)); return []
+
+
+def m_mscmd(r, put):                                       # (the protocol's macro-store command, 0x0E06FA38: the op, the id, the value; the helpers' answers)
+    pk = bytearray(r.randbytes(0x40)); pk[5] = r.choice([0, 1, 2, 3, 4, 5, 6, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0xFF])
+    put(0x23009CE4, bytes(pk)); put(OUTB + 0x200, r.randbytes(0x30)); return []
+
+
+def m_kaw(r, put):                                         # (the key-action work item, 0x0E069DE4: the action, the DPI stages, the rate indexes, the LOD codes, the driver)
+    T = bytes(STOCK_RO(0x0E086704, 4))
+    prof = bytearray(r.randbytes(0xD6 * 5))
+    for p_ in range(5): prof[0xD6 * p_ + 0x59] = r.choice(list(T[:3]) + [r.randrange(256)])
+    put(0x230064F0, bytes(prof)); put(0x230064F4, u8(r.randrange(5)))
+    put(0x2300AA91, bytes([r.choice([0, 1, 1, 1]), r.choice([1, 1, 2, 2, 3, 3, 4, 4, 0, 5]), r.randrange(256), r.randrange(256), r.randrange(256)]))
+    n = r.randint(1, 7); put(0x2300AE46, bytes([n, r.choice([0, n - 1, n, r.randrange(8)])]) + r.randbytes(4 * 9))
+    put(0x2300AE74, bytes(r.choice([0, 3, 5, 6, 7, r.randrange(256)]) for _ in range(5))); put(0x2300AE84, u8(r.choice([0, 1])))
+    put(0x23009D24, u8(r.choice([2, 3, 3, 4]))); q = r.choice([0, OUTB + 0x400, OUTB + 0x400, OUTB + 0x400]); put(0x23009D28, u32(q))
+    put(OUTB + 0x410, u32(r.choice([0, 0x2301B001]))); put(OUTB + 0x418, u32(r.choice([0, 0x2301B001])))
+    return []
+
+
 def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
     lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
     put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
@@ -532,6 +572,15 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
                     0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
+                 Fn("led_cmd", 0x0E06F810, 0x1FA, m_ledcmd, False, stubs={0x0E06B038: (["r0"], None), 0x0E0711A4: (["r0", "r1"], None)}),
+                 Fn("key_cmd", 0x0E06F690, 0x174, m_keycmd, False, stubs={0x0E0711A4: (["r0", "r1"], None)}),
+                 Fn("macro_store_cmd", 0x0E06FA38, 0x14C, m_mscmd, False, stubs={0x0E06D3C8: (["r0"], [0, 1, 1]), 0x0E06D5F8: (["r0"], [0, 1]),
+                    0x0E06D7BC: (["r0", "r1"], [0, 1, 1]), 0x0E06E448: ([], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E06D8C4: (["r0", "r1", "r2", "r3"], [0, 1]),
+                    0x0E06D6AC: (["r0", "r1", "r2"], None), 0x0E06DAD8: ([], None, (), (0, OUTB + 0x200, 4)), 0x0E07D8D4: (["r0"], [0, 5, 0x12345678]),
+                    0x0E06D9D8: (["r0", "r1", "r2", "m1@3"], [0, 1], (), (3, OUTB + 0x210, 1)), 0x0E06DAA4: ([], [0, 0x1234, 7]),
+                    0x0E06DA38: (["r0", "r1", "r2"], [0, 3, 0x7F]), 0x0E06D718: (["r0", "r1", "r2"], None, (), (2, OUTB + 0x220, 1))}),
+                 Fn("key_action_work", 0x0E069DE4, 0x170, m_kaw, False, stubs={0x0E06E448: ([], [0, 1, 1]), 0x0E0724DC: (["r0"], [0, 1, 2]), 0x0E06D568: (["r0"], None),
+                    0x0E0711A4: (["r0", "r1"], None), 0x0E06E608: (["r0"], None), 0x0E06E410: (["r0"], None)}),
                  Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
                     0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
@@ -742,7 +791,9 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                 (0x0E06B3AA, 0x0E06B420),   # (led_thread: its pool)
                 (0x0E068668, 0x0E06866E),   # (pin_level: a port past 9 faults (udf), stock's own trap: not a path to compare)
                 (0x0E0703F4, 0x0E0703FA), (0x0E070578, 0x0E0705A4),   # (rf_test: its tbb, its pool)
-                (0x0E06C35E, 0x0E06C370)]   # (pkt_send: its tbh)
+                (0x0E06C35E, 0x0E06C370),   # (pkt_send: its tbh)
+                (0x0E06F824, 0x0E06F82A),   # (led_cmd: its tbh)
+                (0x0E06FA4E, 0x0E06FA54), (0x0E06FA5C, 0x0E06FA64)]   # (macro_store_cmd: its two tbb)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

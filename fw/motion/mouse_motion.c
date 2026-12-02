@@ -2888,6 +2888,257 @@ __attribute__((used)) void read_disp(void)
     EXT(0x0E06B964, u32 (*)(void))();
 }
 
+/* ---- 0x0E06F810: the protocol's LED command (proto group 4), on the settings packet 0x23009CE4: [5] the op, [6] the profile (1-based;
+   0 -> error 0xA2, as stock unchecked above), [7] the slot. 0: an effect record: [8], [9], [10] (a halfword, its high byte 0) at profile
+   + 0x1B + 0x1A * slot (slot 0xFF = 0) and the 21 bytes from [0x0B] at + 0x20; 1: the 15 bytes from [7] at profile + 0x5D; 2: [8] at profile
+   + 0x0D; 3: the override colour 0x2300AAB0..B2 = [6] [7] [8] and its flag 0x2300AABE. Ops 0 and 2 re-arm the wake hold (0x2300473D and
+   0x2300AE81: 0x2300AABD, 0x2300A936) and apply the active profile's effect (0x0E06B038); 0..2 save (0x0E0711A4 8, 0). 0x80 / 0x81 / 0x82
+   read them back ([3] = 3 for 0x82); another op: [0] = 0xA3. */
+#define LC_P ((volatile u8 *)0x23009CE4)
+#define LC_PROF(n) ((volatile u8 *)(0x230064F0 + 0xD6 * (n)))
+static inline __attribute__((always_inline)) void lc_copy(volatile u8 *d, const volatile u8 *s_, u32 n) { for (u32 k = 0; k < n; k++) d[k] = s_[k]; }
+static inline __attribute__((always_inline)) void lc_wake(void)
+{
+    if (R8(0x2300473D) && R8(0x2300AE81)) { R8(0x2300AABD) = 1; R16(0x2300A936) = 0; }
+}
+static inline __attribute__((always_inline)) void lc_apply(void)
+{
+    EXT(0x0E06B038, void (*)(u32))(0x230064F0 + 0xD6 * R8(0x230064F4) + 0x1B);
+}
+__attribute__((used)) void led_cmd(void)
+{
+    volatile u8 *P = LC_P;
+    u32 op = P[5];
+    if (op == 3) {
+        R8(0x2300AABE) = 1; R8(0x2300AAB1) = P[7]; R8(0x2300AAB0) = P[6]; R8(0x2300AAB2) = P[8];
+        return;
+    }
+    if (op > 2 && op - 0x80 > 2) { P[0] = 0xA3; return; }
+    if (!P[6]) { P[0] = 0xA2; return; }
+    volatile u8 *pr = LC_PROF(P[6] - 1u);
+    switch (op) {
+    case 0: {
+        u32 sl = P[7], wake = R8(0x2300473D) && R8(0x2300AE81);   /* (read before the stores, as stock) */
+        volatile u8 *e = pr + (sl == 0xFF ? 0 : 0x1A * sl);
+        e[0x1B] = P[8]; e[0x1C] = P[9]; e[0x1D] = P[10]; e[0x1E] = 0;
+        lc_copy(e + 0x20, P + 0x0B, 21);
+        if (wake) { R8(0x2300AABD) = 1; R16(0x2300A936) = 0; }
+        lc_apply();
+        break;
+    }
+    case 1:
+        lc_copy(pr + 0x5D, P + 7, 15);
+        break;
+    case 2:
+        pr[0x0D] = P[8];
+        lc_wake();
+        lc_apply();
+        break;
+    case 0x80: {
+        volatile u8 *e = pr + 0x1A * P[7];
+        P[8] = e[0x1B]; P[9] = e[0x1C]; P[10] = e[0x1D];
+        lc_copy(P + 0x0B, e + 0x20, 21);
+        return;
+    }
+    case 0x81:
+        lc_copy(P + 7, pr + 0x5D, 15);
+        return;
+    default:
+        P[8] = pr[0x0D]; P[3] = 3;
+        return;
+    }
+    EXT(0x0E0711A4, void (*)(u32, u32))(8, 0);
+}
+
+/* ---- 0x0E06F690: the protocol's key-record command, on the settings packet 0x23009CE4: [5] the op, [6] the profile (1-based). The profile
+   holds 7 records of 16 bytes from + 0x6D: [0] the key, then 7-byte entries from + 0x6E. 0: for each record whose key is [7], entry [8] = the
+   7 bytes from [9] (the active profile: its 0x70 bytes from + 0x6C copied to 0x2300AA21 again), then saved (0x0E0711A4 8, 0); 0x80: each
+   matching record's entry [8] to [9] (its length byte + 2 bytes, stock's memcpy). 1 / 0x81: profile + 0x0F as a flag, [3] = 2 on the read;
+   3 / 0x83: profile + 0x12, + 0x13 as flags, [3] = 3. Profile 0: 0 and 0x80 nothing, 1 / 0x81 [0] = 0xA2, 3 / 0x83 [0] = 0xA3; another op 0xA3. */
+__attribute__((used)) void key_cmd(void)
+{
+    volatile u8 *P = LC_P;
+    u32 op = P[5], pn = P[6];
+    if (op == 0 || op == 0x80) {
+        if (!pn)
+            return;
+        volatile u8 *pr = LC_PROF(pn - 1u);
+        for (u32 k = 0; k < 7; k++) {
+            volatile u8 *rec = pr + 0x6D + 16 * k;
+            if (rec[0] != P[7])
+                continue;
+            volatile u8 *e = rec + 1 + 7 * P[8];
+            if (op == 0x80) {
+                copy_cold(P + 9, e, e[1] + 2u);
+                continue;
+            }
+            for (u32 j = 0; j < 7; j++) e[j] = P[9 + j];
+            if (pn - 1u == R8(0x230064F4))
+                copy_cold((volatile u8 *)0x2300AA21, pr + 0x6C, 0x70);
+        }
+        if (op == 0)
+            EXT(0x0E0711A4, void (*)(u32, u32))(8, 0);
+        return;
+    }
+    if (op == 1 || op == 0x81) {
+        if (!pn) { P[0] = 0xA2; return; }
+        volatile u8 *pr = LC_PROF(pn - 1u);
+        if (op == 1) { pr[0x0F] = P[7] != 0; EXT(0x0E0711A4, void (*)(u32, u32))(8, 0); }
+        else { P[7] = pr[0x0F]; P[3] = 2; }
+        return;
+    }
+    if ((op == 3 || op == 0x83) && pn) {
+        volatile u8 *pr = LC_PROF(pn - 1u);
+        if (op == 3) { pr[0x12] = P[7] != 0; pr[0x13] = P[8] != 0; EXT(0x0E0711A4, void (*)(u32, u32))(8, 0); }
+        else { P[7] = pr[0x12]; P[8] = pr[0x13]; P[3] = 3; }
+        return;
+    }
+    P[0] = 0xA3;
+}
+
+/* ---- 0x0E06FA38: the protocol's macro-store command, on the settings packet 0x23009CE4 ([5] the op; ids and lengths big-endian: [6..7] the
+   macro id, [8..11] a 32-bit value). Through stock's store helpers (0x0E06D3C8 exists, 0x0E06D5F8 delete, 0x0E06D7BC create, 0x0E06D8C4 write,
+   0x0E06D9D8 read, 0x0E07D8D4 size, 0x0E06DAD8 info, 0x0E06DAA4 free, 0x0E06DA38 list, 0x0E06D6AC / 0x0E06D718). A helper's refusal: [0] = 0xA2;
+   an op outside 1..3, 6, 0x80, 0x81, 0x83..0x86: 0xA3. The write (3) first ends a radio send (0x0E06B964) when the link is up. */
+#define MS_ID() ((u32)LC_P[6] << 8 | LC_P[7])
+#define MS_V() ((u32)LC_P[8] << 24 | (u32)LC_P[9] << 16 | (u32)LC_P[10] << 8 | LC_P[11])
+__attribute__((used)) void macro_store_cmd(void)
+{
+    volatile u8 *P = LC_P;
+    u32 op = P[5], ok = 1;
+    switch (op) {
+    case 1: {
+        u32 id = MS_ID(), v = MS_V();
+        if (EXT(0x0E06D3C8, u32 (*)(u32))(id) && !EXT(0x0E06D5F8, u32 (*)(u32))(id)) ok = 0;
+        else ok = EXT(0x0E06D7BC, u32 (*)(u32, u32))(id, v) != 0;
+        break;
+    }
+    case 2:
+        ok = EXT(0x0E06D5F8, u32 (*)(u32))(MS_ID()) != 0;
+        break;
+    case 3: {
+        u32 id = MS_ID(), v = MS_V();
+        if (BM_LINK() == 1) BM_POST();
+        ok = EXT(0x0E06D8C4, u32 (*)(u32, u32, volatile u8 *, u32))(id, v + 6, P + 13, P[12]) != 0;
+        break;
+    }
+    case 6:
+        EXT(0x0E06D6AC, void (*)(u32, volatile u8 *, u32))(P[6], P + 8, P[7]);
+        return;
+    case 0x80: {
+        u32 t;
+        EXT(0x0E06DAD8, void (*)(u32 *))(&t);
+        P[6] = 0x00; P[7] = 0x03; P[8] = 0x20; P[9] = 0;
+        P[10] = (u8)(t >> 24); P[11] = (u8)(t >> 16); P[12] = (u8)(t >> 8); P[13] = (u8)t;
+        P[3] = 0x0E;
+        return;
+    }
+    case 0x81: {
+        u32 id = MS_ID();
+        if (!EXT(0x0E06D3C8, u32 (*)(u32))(id)) { ok = 0; break; }
+        u32 r = EXT(0x0E07D8D4, u32 (*)(u32))(id);
+        P[8] = (u8)(r >> 24); P[9] = (u8)(r >> 16); P[10] = (u8)(r >> 8); P[11] = (u8)r;
+        P[3] = 6;
+        return;
+    }
+    case 0x83: {
+        u32 id = MS_ID(), v = MS_V(), n = P[12];
+        if (!EXT(0x0E06D9D8, u32 (*)(u32, u32, volatile u8 *, u32 *))(id, v + 6, P + 13, &n)) { ok = 0; break; }
+        P[12] = (u8)n; P[3] = (u8)((u8)n + 7);
+        return;
+    }
+    case 0x84: {
+        u32 r = EXT(0x0E06DAA4, u32 (*)(void))();
+        P[6] = (u8)(r >> 8); P[7] = (u8)r; P[3] = 2;
+        return;
+    }
+    case 0x85: {
+        u32 r = EXT(0x0E06DA38, u32 (*)(u32, volatile u8 *, u32))(P[9], P + 10, 0x1A);
+        P[6] = (u8)(r >> 8); P[7] = (u8)r; P[3] = (u8)((r + 2) << 1);
+        return;
+    }
+    case 0x86:
+        EXT(0x0E06D718, void (*)(u32, volatile u8 *, volatile u8 *))(P[6], P + 8, P + 7);
+        P[3] = (u8)(P[7] + 1);
+        return;
+    default:
+        P[0] = 0xA3;
+        return;
+    }
+    if (!ok)
+        P[0] = 0xA2;
+}
+
+/* ---- 0x0E069DE4: the key-action work item (its k_work at 0x0E06A7A0): a pending action (0x2300AA91, the action in 0x2300AA92).
+   4: with the link up, the request cleared ([1], [3], [4]), link_mode(1), then 0x0E06D568 with its answer. 3: the next DPI stage (0x2300AE46:
+   count, current, x / y per stage), the active profile's copy (+0x3E, +0x35, +0x37), the driver's set (0x23009D28 + 0x10), saved (8, 0xFF),
+   status 1. 2 (wired, or wireless with the link up): the profile's rate index 0x2300AE74[p] on 0..6, its code from stock's table (0x0E086707)
+   into profile + 0x53, 0x0E06E410(5), saved (8, 0). 1: profile + 0x59 to the next of stock's three codes (0x0E086704; the step depends on the
+   sensor, 0x23009D24: 2 or 3; one case reads the table's 4th byte, the next table's first, as stock), the driver's hook (+0x18, with the code
+   and the profile), saved (8, 0xFF), status 7. */
+__attribute__((used)) void key_action_work(void)
+{
+    volatile u8 *A = (volatile u8 *)0x2300AA91;
+    if (!A[0])
+        return;
+    u32 act = A[1];
+    volatile u8 *pr = (volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4));
+    if (act == 4) {
+        if (BM_LINK() != 1) return;
+        A[1] = 0; A[3] = 0; A[4] = 0;
+        u32 r = EXT(0x0E0724DC, u32 (*)(u32))(1);
+        EXT(0x0E06D568, void (*)(u32))(r);
+        return;
+    }
+    if (act == 3) {
+        volatile u8 *D = (volatile u8 *)0x2300AE46;
+        u32 st = (u32)D[1] + 1;
+        st = (int)st >= (int)D[0] ? 0 : (u8)st;
+        D[1] = (u8)st;
+        u32 x = *(volatile u16 *)(D + 2 + 4 * st), y = *(volatile u16 *)(D + 4 + 4 * st);
+        R16(0x2300AE42) = (u16)x; R16(0x2300AE44) = (u16)y;
+        pr = (volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4));
+        pr[0x3E] = (u8)st;
+        pr[0x35] = (u8)x; pr[0x36] = (u8)(x >> 8); pr[0x37] = (u8)y; pr[0x38] = (u8)(y >> 8);
+        u32 q = R32(0x23009D28), f;
+        if (q && (f = R32(q + 0x10))) ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+        EXT(0x0E0711A4, void (*)(u32, u32))(8, 0xFF);
+        EXT(0x0E06E608, void (*)(u32))(1);
+        return;
+    }
+    if (act == 2) {
+        if (!R8(0x2300AE84) && BM_LINK() != 1) return;
+        u32 pi = R8(0x230064F4);
+        volatile u8 *ri = (volatile u8 *)0x2300AE74 + pi;
+        u32 v = *ri > 5 ? 0 : (u8)(*ri + 1);
+        *ri = (u8)v;
+        ((volatile u8 *)(0x230064F0 + 0xD6 * pi))[0x53] = RODATA(0x0E086707)[v];
+        EXT(0x0E06E410, void (*)(u32))(5);
+        EXT(0x0E0711A4, void (*)(u32, u32))(8, 0);
+        return;
+    }
+    if (act != 1)
+        return;
+    u32 q = R32(0x23009D28);
+    if (!q)
+        return;
+    const volatile u8 *T = RODATA(0x0E086704);
+    u32 pi = R8(0x230064F4), cur = ((volatile u8 *)(0x230064F0 + 0xD6 * pi))[0x59], sn = R8(0x23009D24), idx;
+    if (cur != T[0] && cur == T[1])
+        idx = sn == 2 ? 0 : sn == 3 ? 2 : 1;
+    else if (cur != T[0] && cur == T[2])
+        idx = sn == 2 ? 3 : sn == 3 ? 0 : 2;
+    else
+        idx = sn == 2 || sn == 3 ? 1 : 0;
+    u32 code = T[idx];
+    volatile u8 *pp = (volatile u8 *)(0x230064F0 + 0xD6 * pi);
+    pp[0x59] = (u8)code;
+    u32 f = R32(q + 0x18);
+    if (f) ((void (*)(u32, volatile u8 *))(uintptr_t)f)(code, pp);
+    EXT(0x0E0711A4, void (*)(u32, u32))(8, 0xFF);
+    EXT(0x0E06E608, void (*)(u32))(7);
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is
