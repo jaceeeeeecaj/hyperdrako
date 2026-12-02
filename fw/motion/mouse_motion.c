@@ -1800,6 +1800,199 @@ __attribute__((used, noreturn)) void btn_liftoff(void)
     }
 }
 
+/* ---- 0x0E069F78: the button event thread ("Button event Main Thread", priority 2): takes each event off the button queue (0x230083E4,
+   12 bytes: [0] 1 press / 0 release, [1] the binding's type, [2..3] the button, [4..8] the binding's bytes) and acts on it after the click
+   was already sent by the edge path. Per type:
+   1 mouse button: a release clears the bit (byte 0 - 1) in 0x23009D40 and sends the mask (radio: 0x0E084EA0 type 7 with 0x23009D40 alone; wired:
+     0x0E06C2F8 (2, mask, 1) with 0x23009C70 ored in); presses of bindings 0x10 / 0x11 count 0x2300AE88 up / down and set bit 1 of 0x23009D44.
+   2 the wheel / scroll hold records at 0x2300A9CD (12 bytes per button, 7 of them): a press fills it (and the first one starts the timer
+     0x23005A50 at 32 ticks), a release with byte 2 0xFF clears it.
+   4 keyboard keys: the modifier byte and the six key slots at 0x2300AE8C, then the report (wired 0x0E06C2F8 6; radio type 3).
+   5 consumer keys, 6 system keys: the report (wired 0x0E06C2F8 9; radio type 6).
+   7 DPI: the stage table at 0x2300AE46 (count, current, then x / y per stage): up, down, set, cycle, back; the profile's copy, the driver's
+     set (0x23009D24's device + 0x10), the settings save (0x0E0711A4 8, 0xFF) and the screen (0x0E06E608 1); every DPI event re-arms the idle wake.
+   8, 13, 15: with the link up the post-send hook 0x0E06B964.   16, 17, 18: macros (0x0E06D3FC / 0x0E07D8CA / 0x0E06D430 / 0x0E06D520).
+   After a radio send, and for 8 / 13 / 15 with the link up, 0x0E06B964. Stock's atomic_get keeps r1..r3 (the dispatch's). */
+#define BM_LINK() EXT(0x0E06E448, u32 (*)(void))()
+#define BM_STATE() EXT(0x0E084E98, u32 (*)(void))()
+#define BM_WIRED(t, p, n) EXT(0x0E06C2F8, void (*)(u32, volatile u8 *, u32))((t), (p), (n))
+#define BM_RADIO(t, p) EXT(0x0E084EA0, void (*)(u32, volatile u8 *))((t), (p))
+#define BM_POST() EXT(0x0E06B964, void (*)(void))()
+static inline __attribute__((always_inline)) void bm_dpi_set(u32 st, u32 store)
+{
+    volatile u8 *P = (volatile u8 *)0x2300AE46;
+    if (store) P[1] = (u8)st;
+    u16 x = *(volatile u16 *)(P + 4 * st + 2), y = *(volatile u16 *)(P + 4 * st + 4);
+    R16(0x2300AE42) = x; R16(0x2300AE44) = y;
+    volatile u8 *pr = (volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4));
+    pr[0x3E] = (u8)st;
+    pr[0x35] = (u8)x; pr[0x36] = (u8)(x >> 8); pr[0x37] = (u8)y; pr[0x38] = (u8)(y >> 8);
+    u32 q = R32(0x23009D28), f;
+    if (q && (f = R32(q + 0x10))) ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+    pr = (volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4));
+    if (pr[0x5C]) pr[0x5C] = 0;
+    EXT(0x0E0711A4, void (*)(u32, u32))(8, 0xFF);
+    EXT(0x0E06E608, void (*)(u32))(1);
+}
+static inline __attribute__((always_inline)) void bm_macro(volatile u8 *S, volatile u8 *out, const volatile u8 *m, u32 kind)
+{
+    const volatile u8 *b = m + 4;
+    S[0] = 1; S[1] = m[2]; S[2] = (u8)kind; S[3] = b[2];
+    u32 x = (u32)b[0] << 8 | b[1];
+    S[4] = (u8)x; S[5] = (u8)(x >> 8);
+    for (u32 k = 6; k < 14; k++) S[k] = 0;
+    if (!EXT(0x0E07D8CA, u32 (*)(u32, volatile u8 *))(x, out))
+        return;
+    for (u32 k = 0; k < 4; k++) S[0x16 + k] = out[2 + k];
+    u32 w = (u32)out[0x3E] | (u32)out[0x3F] << 8 | (u32)out[0x40] << 16 | (u32)out[0x41] << 24;
+    w += 6;
+    S[0x12] = (u8)w; S[0x13] = (u8)(w >> 8); S[0x14] = (u8)(w >> 16); S[0x15] = (u8)(w >> 24);
+    EXT(0x0E06D430, void (*)(volatile u8 *))(S);
+}
+__attribute__((used, noreturn)) void btn_main(void)
+{
+    u32 (*aget)(u32) = EXT(0x0E07D772, u32 (*)(u32));
+    volatile u8 msg[12], buf[0x44], S[0x1C], out[0x44];       /* (buf as stock's frame: its report helpers may write past 8 bytes) */
+    volatile u8 *A = (volatile u8 *)0x2300AE8C, *P = (volatile u8 *)0x2300AE46;
+    for (;;) {
+        EXT(0x0E07B0B4, u32 (*)(u32, volatile u8 *, u32, u32))(0x230083E4, msg, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        u32 press = msg[0], t = msg[1];
+        const volatile u8 *b = msg + 4;
+        switch (t) {
+        case 1: {
+            u32 v = b[0];
+            if (press == 1) {
+                if (v == 0x10) { R8(0x2300AE88) = (u8)(R8(0x2300AE88) + 1); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
+                else if (v == 0x11) { R8(0x2300AE88) = (u8)(R8(0x2300AE88) - 1); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
+                break;
+            }
+            if (v - 0x10u <= 1u) break;
+            __atomic_fetch_and((volatile u32 *)0x23009D40, ~(1u << (v - 1)), __ATOMIC_SEQ_CST);
+            if (BM_LINK() == 1) {
+                if (BM_STATE() != 7) { buf[2] = (u8)aget(0x23009D40); BM_RADIO(7, buf); }
+                BM_POST();
+            } else if (!BM_LINK()) {
+                buf[0] = (u8)(aget(0x23009D40) | aget(0x23009C70));
+                BM_WIRED(2, buf, 1);
+            }
+            break;
+        }
+        case 2: {
+            volatile u8 *rec = (volatile u8 *)0x2300A9CD, *sr = rec + 12 * (msg[2] | (u32)msg[3] << 8);
+            if (press == 1) {
+                sr[0] = 1; sr[2] = b[2];
+                u32 v = b[0], x = (u32)b[3] << 8 | b[4];
+                sr[5] = (u8)x; sr[6] = (u8)(x >> 8); sr[1] = (u8)v;
+                sr[3] = (u8)(x - 2); sr[4] = (u8)((x - 2) >> 8);
+                if (v == 1 || v == 4) sr[7] = b[1];
+                u32 n = 0;
+                for (u32 k = 0; k < 7; k++) if (rec[12 * k]) n = (n + 1) & 0xFF;
+                if (n == 1)
+                    EXT(0x0E07C580, void (*)(u32, unsigned long long, unsigned long long))(0x23005A50, 0x20, 0);
+            } else if (sr[2] == 0xFF) {
+                for (u32 k = 0; k < 12; k++) sr[k] = 0;
+            }
+            if (BM_LINK() == 1) BM_POST();
+            break;
+        }
+        case 4: {
+            u32 mask = b[0], cur = A[0], ch = 0;
+            if (press == 1) {
+                for (u32 i = 0; i < 8; i++) if (mask >> i & 1) { cur = (cur | 1u << i) & 0xFF; ch = 1; }
+                if (ch) A[0] = (u8)cur;
+                for (u32 j = 2; j < 8; j++) if (!A[j]) { A[j] = b[1]; R32(0x23009D44) |= 8; break; }
+            } else {
+                for (u32 i = 0; i < 8; i++) if (mask >> i & 1) { cur &= ~(1u << i); ch = 1; }
+                if (ch) A[0] = (u8)cur;
+                for (u32 j = 2; j < 8; j++) if (A[j] == b[1]) { A[j] = 0; R32(0x23009D44) |= 8; break; }
+            }
+            if (!BM_LINK()) {
+                EXT(0x0E06EA40, void (*)(volatile u8 *, u32))(buf + 1, 3);
+                buf[0] = 3;
+                BM_WIRED(6, buf + 1, 8);
+            } else if (BM_LINK() == 1) {
+                if (BM_STATE() != 7) {
+                    EXT(0x0E06EA40, void (*)(volatile u8 *, u32))(buf + 2, 3);
+                    buf[0] = 8;
+                    BM_RADIO(3, buf);
+                }
+                BM_POST();
+            }
+            break;
+        }
+        case 5:
+        case 6: {
+            u32 l = BM_LINK();
+            if (!l) {
+                if (t == 5) { buf[0] = press == 1 ? 1 : 1; buf[1] = press == 1 ? b[1] : 0; if (press == 1) buf[2] = b[0]; else buf[2] = 0; BM_WIRED(9, buf, 3); }
+                else { buf[0] = 2; buf[1] = press == 1 ? b[0] : 0; BM_WIRED(9, buf, 2); }
+            } else if (BM_LINK() == 1) {
+                if (BM_STATE() != 7) {
+                    if (t == 5) { buf[2] = 1; buf[3] = press == 1 ? b[1] : 0; buf[4] = press == 1 ? b[0] : 0; buf[0] = 3; }
+                    else { buf[2] = 2; buf[3] = press == 1 ? b[0] : 0; buf[0] = 2; }
+                    BM_RADIO(6, buf);
+                }
+                BM_POST();
+            }
+            break;
+        }
+        case 7: {
+            u32 c = b[0];
+            if (c - 1u <= 6u && c != 4) {
+                if (c == 5) {
+                    u32 q = R32(0x23009D28), f;
+                    if (press == 1) {
+                        u32 x = (u32)b[1] << 8 | b[2], y = (u32)b[3] << 8 | b[4];
+                        if (q && (f = R32(q + 0x10))) ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+                    } else if (q && (f = R32(q + 0x10))) {
+                        ((void (*)(u32, u32))(uintptr_t)f)(R16(0x2300AE42), R16(0x2300AE44));
+                    }
+                } else if (press == 1) {
+                    u32 n = P[0], cur = P[1];
+                    if (c == 1) {
+                        if (cur != n - 1) { u32 st = cur + 1; if ((s32)st >= (s32)(n - 1)) st = n - 1; bm_dpi_set(st & 0xFF, 1); }
+                    } else if (c == 2) {
+                        if (cur) bm_dpi_set(cur - 1, 1);
+                    } else if (c == 3) {
+                        u32 st = (b[2] - 1) & 0xFF;
+                        P[1] = (u8)st;
+                        if (n > st) bm_dpi_set(st, 0);
+                    } else if (c == 6) {
+                        u32 st = cur + 1;
+                        st = (s32)st >= (s32)n ? 0 : st & 0xFF;
+                        P[1] = (u8)st; bm_dpi_set(st, 0);
+                    } else {                               /* 7: back, wrapping to the last */
+                        u32 st = ((cur ? cur : n) - 1) & 0xFF;
+                        P[1] = (u8)st; bm_dpi_set(st, 0);
+                    }
+                }
+            }
+            R8(0x2300AACE) = 1;
+            R16(0x2300A940) = (u16)(*(const volatile u16 *)RODATA(0x0E0864A4u) - 5);
+            break;
+        }
+        case 8: case 13: case 15:
+            if (BM_LINK() == 1) BM_POST();
+            break;
+        case 16:
+            if (press != 1 || EXT(0x0E06D3FC, u32 (*)(u32, u32))(msg[2], 1)) break;
+            bm_macro(S, out, msg, 1);
+            break;
+        case 17:
+            if (press == 1) bm_macro(S, out, msg, 2);
+            else if (press == 0) EXT(0x0E06D520, void (*)(u32, u32))(msg[2], 2);
+            break;
+        case 18:
+            if (press != 1) break;
+            if (EXT(0x0E06D3FC, u32 (*)(u32, u32))(msg[2], 3)) { EXT(0x0E06D520, void (*)(u32, u32))(msg[2], 3); break; }
+            bm_macro(S, out, msg, 3);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {

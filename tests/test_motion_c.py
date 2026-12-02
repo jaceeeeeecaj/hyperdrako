@@ -18,7 +18,7 @@ import stockdiff as sd  # noqa: E402
 
 @pytest.mark.parametrize("dev,fn", [(d, f.name) for d in sd.FNS for f in sd.FNS[d]])
 def test_equal_to_stock(dev, fn):
-    bad, table = sd.check(dev, 1500 if fn == 'radio_irq' else 400, only=fn, verbose=False)
+    bad, table = sd.check(dev, 1500 if fn in ('radio_irq', 'btn_main') else 400, only=fn, verbose=False)
     assert not bad, bad[0]
     assert table[0][3] > 0.97, table[0][9]                 # the trials reach the stock code
 
@@ -49,6 +49,9 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "btn_liftoff", "EXT(0x23000C60, void (*)(u32, u32))(b, 0x1C);", "EXT(0x23000C60, void (*)(u32, u32))(b, 0x1D);"),
        ("mouse", "btn_liftoff", "if (R32(0x23008390) == rec) return aget(0x230083C4) == 1;", "if (R32(0x23008390) == rec) return aget(0x230083C8) == 1;"),
        ("mouse", "btn_liftoff", "R32(0x230083D4 + 4 * (1 - x))", "R32(0x230083D4 + 4 * x)"),
+       ("mouse", "btn_main", "if (n == 1)\n                    EXT(0x0E07C580", "if (n == 2)\n                    EXT(0x0E07C580"), ("mouse", "btn_main", "buf[0] = 8;", "buf[0] = 9;"),
+       ("mouse", "btn_main", "RODATA(0x0E0864A4u) - 5)", "RODATA(0x0E0864A4u) - 4)"), ("mouse", "btn_main", "buf[3] = press == 1 ? b[0] : 0; buf[0] = 2; }", "buf[3] = press == 1 ? b[0] : 0; buf[0] = 3; }"),
+       ("mouse", "btn_main", "if (cur != n - 1)", "if (cur != n)"), ("mouse", "btn_main", "w += 6;", "w += 5;"),
        ("mouse", "btn_dispatch", "code << (v - 1)", "code << v"), ("mouse", "btn_dispatch", "u8 rep[8] = { m, 0", "u8 rep[8] = { m, 1"),
        ("mouse", "btn_dispatch", "bind[4], 0, 0, 0 }", "bind[3], 0, 0, 0 }"), ("mouse", "btn_dispatch", "(u16)(R16(0x2300A91E) | 1u << btn)", "(u16)(R16(0x2300A91E) | 2u << btn)"),
        ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),
@@ -97,7 +100,7 @@ def test_liftoff_with_anti_slam(monkeypatch):
 
 @pytest.mark.parametrize("dev,fn,old,new", MUT)
 def test_mutation_is_caught(dev, fn, old, new):
-    bad, _ = sd.check(dev, 2500 if fn == 'radio_irq' else 3000 if fn == 'slot_boundary' else 600, only=fn, mut=(old, new), verbose=False)
+    bad, _ = sd.check(dev, 2500 if fn == 'radio_irq' else 3000 if fn in ('slot_boundary', 'btn_main') else 600, only=fn, mut=(old, new), verbose=False)
     assert bad
 
 
