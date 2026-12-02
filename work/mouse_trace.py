@@ -263,6 +263,8 @@ def main(argv=None):
     ap.add_argument("--json", help="write the raw events and the analysis here")
     ap.add_argument("--sampler", action="store_true", help="the long-term sampler (trace builds after 2026-11-29): a record per 64 reads (16 ms at 4 kHz) for up to "
                     "512 records: the motion queue wait, read -> queue, the read's phase in the slot and the counts, as time series. Move the mouse the whole time")
+    ap.add_argument("--no-poll", action="store_true", help="with --sampler: no progress polls while it records (a request runs in the USB interrupt in "
+                    "--usb-isr-debug builds, above the reads: it moves them); waits 10 s, then reads")
     ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
                                                          "pause before it and stops half a ring after it (--captures onsets)"),
     ap.add_argument("--after", type=int, choices=range(1, 8), default=None, metavar="1..7", help="with --onset: how much of the ring follows the onset, in eighths (default 4)")
@@ -372,6 +374,8 @@ def sampler_run(link, target, a):
     cmd(link, target, 1, 2, 0)
     t_end, last = time.monotonic() + 30, -1
     print("sampling: move the mouse the whole time (steady circles, then your normal motion) ...", flush=True)
+    if getattr(a, "no_poll", False):                       # (no request while it records: in a --usb-isr-debug build each one runs in the USB interrupt, above the reads)
+        time.sleep(10)
     while True:
         s_ = status(link, target)
         if s_["state"] == 2 or time.monotonic() > t_end: break
