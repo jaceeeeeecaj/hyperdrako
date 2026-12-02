@@ -40,3 +40,9 @@ Measured on the mouse (source build, --trace, radio, synthetic motion at 4 kHz),
   H either way. Next: an independent clock (a frame counter register, if this sensor has one, read twice seconds apart through the same
   register read), or change the read period by a known step and see whether the edge delays move with it.
 * 16k-b (src/sensor_values.json) stays: it is applied as set; whether it changes anything for the chain is not shown.
+* No frame counter (work/sensor_regs.py, 2026-12-02): two sweeps of pages 0..0x1F (page 0's motion registers skipped) and 25 timed samples
+  of every changing register: all are analog / image values (noise around a level, or jumps with the image; 0x0B / 0x0C still when the
+  mouse is), none counts with time. V for pages 0..0x1F through lod's register read.
+* For the edges being tied to the read: the floor of "edge after read" is ~43 us with 13.3k-b (75 us frames) and with 16k-b (62.5 us), and
+  the clusters are 25 us apart in both: not the frame set in 07:42. H: MOTION is paced by an internal 25 us step, not by the frame.
+
