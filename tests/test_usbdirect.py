@@ -189,6 +189,9 @@ def test_pll_locks_in_again_after_a_pause():
         X = m.run(y["pl_frame"] & ~1, 0, [2], [(PL, ram), *regs])
         assert not X["fault"], X["fault"]
         ram = bytes(X["ram"][PL - 0x23000000:PL - 0x23000000 + 0x80])
+        X = m.run(y["pl_apply"] & ~1, 0, [], [(PL, ram), *regs])   # (plan/38: pl_frame parks the step, the next frame's radio interrupt puts it out)
+        assert not X["fault"], X["fault"]
+        ram = bytes(X["ram"][PL - 0x23000000:PL - 0x23000000 + 0x80])
         return X["ram"][RA(0x2300841C) - 0x23000000], X["ram"][RA(0x2300841B) - 0x23000000]
     t = 16 * 96                                            # (the CRCOK on target: 96 us after a SOF)
     for k in range(10):

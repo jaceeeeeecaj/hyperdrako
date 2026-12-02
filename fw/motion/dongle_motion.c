@@ -17,6 +17,7 @@ void ud_put(const u8 *r);
 #ifdef MOD_PLL
 int pl_on(void);
 int pl_frame(u32 arg);
+void pl_apply(void);
 u32 pl_code(void);
 void pl_taken(void);
 void pl_cap(u32 v);
@@ -191,7 +192,22 @@ static FAR void far_case5(const u8 *b, u32 n, u32 fin, u32 seq)
 }
 
 /* 0x23000CD4: one received frame, in the EGU interrupt */
+#ifdef MOD_PLL
+extern volatile u32 pl_due;
+static __attribute__((noinline)) u32 rx_dispatch_b(void);
+__attribute__((used)) u32 rx_dispatch(void)               /* plan/38: the frame first (the report armed), then the PLL's measure of it (pl_frame), off the report's path */
+{
+    u32 r = rx_dispatch_b(), a = pl_due;
+    if (a) {
+        pl_due = 0;
+        pl_frame(a & 0xFF);
+    }
+    return r;
+}
+static __attribute__((noinline)) u32 rx_dispatch_b(void)
+#else
 __attribute__((used)) u32 rx_dispatch(void)
+#endif
 {
     u8 b[28], *p = b;
     if (frame_get(&p) != 1)
@@ -613,7 +629,9 @@ static FAR void far_link_up(volatile u8 *h)
 }
 
 #ifdef MOD_PLL
-__attribute__((used, noinline)) u32 far_pll(volatile u8 *h)   /* -> 1: the loop handled the frame (fw/dongle/pll.c), 0: stock's servo */
+__attribute__((used, noinline)) u32 far_pll(volatile u8 *h, u32 *arg)   /* -> 1: the loop handles the frame (fw/dongle/pll.c), 0: stock's servo. plan/38: pl_frame no
+                                                              longer runs here, in the receive path before the frame's dispatch (its 5..12 us there made the first report after a
+                                                              pause miss its poll): *arg for it; rx_frame runs it after the dispatch, or at once for a frame not dispatched */
 {
     if (!pl_on())
         return 0;
@@ -633,8 +651,13 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h)   /* -> 1: the loop 
         int c = q[4];
         n = (u8)((c + q[2] - q[3]) % c);
     }
-    return (u32)pl_frame((pend || n) | ((h[0x10B] & 7) == 2 ? 2u : 0u));   /* (0: the loop gave up for this link; bit 1: a motion frame) */
+    if (!pend && !n)
+        pl_apply();                                        /* (after the taken check, which is about the step before; with no message queued, which goes first: a step
+                                                              the last frame's pl_frame parked, out with this frame's ACK) */
+    *arg = (pend || n || R8(0x2300841C)) | ((h[0x10B] & 7) == 2 ? 2u : 0u);   /* (bit 0: a correction pending (pl_apply's included) or a message queued; bit 1: a motion frame) */
+    return 1;
 }
+volatile u32 pl_due;                                       /* (plan/38: pl_frame's argument | 0x100 for after the frame's dispatch, rx_dispatch below) */
 #endif
 
 /* a good frame: the ACK, the sequence bits, the frame to the dispatcher (EGU), the link's first frame */
@@ -644,8 +667,9 @@ static void rx_frame(volatile u8 *h, u32 again)
     R8(0x23008418) = 0;
     u32 done = 0;
 #ifdef MOD_PLL
+    u32 plarg = 0, pldis = 0;
     if (!again)
-        done = far_pll(h);                                 /* plan/31: the slot phase-locked to the SOF instead of stock's servo (in flash: the RAM code is full) */
+        done = far_pll(h, &plarg);                         /* plan/31: the slot phase-locked to the SOF instead of stock's servo (in flash: the RAM code is full) */
 #endif
     if (!done && R8(0x230083C2) == 3 && !again) {
         u32 pend = R8(0x2300841C);
@@ -679,6 +703,9 @@ static void rx_frame(volatile u8 *h, u32 again)
             R8(0x230083CD) = (u8)n;
             copy((void *)0x230083CE, h + 0x10B, n);
             PUBLISH();
+#ifdef MOD_PLL
+            if (done) { pl_due = 0x100 | plarg; pldis = 1; }    /* (before the EGU: its interrupt runs pl_frame after the dispatch) */
+#endif
             R32(0x53025000) = 1;
 #ifdef MOD_CHAINSTAT                                       /* module chainstat: the frame's stamp, after the EGU write */
             cs_rx();
@@ -689,6 +716,10 @@ static void rx_frame(volatile u8 *h, u32 again)
     }
     if (h[0x10B] == 0xA9 && R8(0x230083CC) != 1)
         R8(0x230083CC) = 1;
+#ifdef MOD_PLL
+    if (done && !pldis)
+        pl_frame(plarg);                                   /* (a frame not dispatched: no report waits for it; the loop's measure at once, as before) */
+#endif
     if (!h[4] || h[8])
         far_link_up(h);
 }

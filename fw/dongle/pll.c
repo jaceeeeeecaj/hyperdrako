@@ -65,6 +65,9 @@ struct pl {
     u32 t_mot;                                             /* the last motion frame's CRCOK (ticks) */
     u8 have_mot, rpad[3];
     u32 n_reacq;                                           /* lock-ins started again: after a pause (no motion frame for PL_PAUSE) or a jump that persists */
+    u8 want_have;                                          /* (plan/38) a step decided by pl_frame, which now runs after the frame's dispatch: the next frame's */
+    s8 want_d;                                             /*  radio interrupt puts it in stock's correction byte before that frame's ACK (pl_apply) */
+    u8 wpad[2];
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
 
@@ -88,6 +91,7 @@ static void hand_back(void)                                /* the loop off: a st
         R8(0x2300841B) = 0;
     }
     P->code = 0;
+    P->want_have = 0;                                      /* (a parked step goes with it) */
 }
 
 static void restart(void)                                  /* the loop on again: acquisition from the frames' phase as it is now */
@@ -95,6 +99,7 @@ static void restart(void)                                  /* the loop on again:
     P->locked = 0;
     P->lost = 0;
     P->ef = 0;
+    P->want_have = 0;
     P->since = 255;
 }
 
@@ -217,8 +222,12 @@ __attribute__((used)) int pl_frame(u32 arg)
         P->ck_have = 1;
         P->ck_skip = 0;
     }
-    u32 per = P->p >> 8;
-    s32 ph = (s32)(a - P->g);
+    u32 pm, gp, gg;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");   /* (the SOF grid as one pair: pl_sof, in the USB interrupt, may preempt this now) */
+    gp = P->p; gg = P->g;
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    u32 per = gp >> 8;
+    s32 ph = (s32)(a - gg);
     while (ph < 0) ph += (s32)per;
     while (ph >= (s32)per) ph -= (s32)per;
     u32 tgt = P->tgt ? P->tgt : PL_TARGET;
@@ -253,7 +262,7 @@ __attribute__((used)) int pl_frame(u32 arg)
     }
     if (P->since < 255)
         P->since++;
-    if (pend || (P->locked && P->since < PL_GAP))
+    if (pend || P->want_have || (P->locked && P->since < PL_GAP))
         return 1;
     s32 f = P->ef;
     if (f >= -PL_DB && f <= PL_DB)
@@ -264,14 +273,27 @@ __attribute__((used)) int pl_frame(u32 arg)
     if (d > lim) d = lim;
     if (d < -lim) d = -lim;
     P->ef += 16 * d;                                       /* (the step already counted: the next frames' errors include it, the filter must not act on it again) */
-    P->code = 0xAB;
-    R8(0x2300841B) = (u8)(s8)d;                            /* (stock's correction byte and its pending flag: ack_payload sends it until the mouse takes it) */
-    R8(0x2300841C) = 1;
-    R8(0x2300841A) = 0;
+    P->want_d = (s8)d;                                     /* (parked: pl_apply puts it out with the next frame's ACK; the ACK of this frame is built already) */
+    P->want_have = 1;
     P->n_step++;
     P->since = 0;
-    TR(17, (u32)(d & 0xFF));
     return 1;
+}
+
+__attribute__((used)) void pl_apply(void)                  /* rx_frame, before ack_payload: a parked step into stock's correction byte and its pending flag (ack_payload
+                                                              sends it until the mouse takes it), as pl_frame wrote it itself before plan/38 */
+{
+    if (!ok() || !P->want_have)
+        return;
+    P->want_have = 0;
+    if (!P->on)
+        return;
+    s32 d = P->want_d;
+    P->code = 0xAB;
+    R8(0x2300841B) = (u8)(s8)d;
+    R8(0x2300841C) = 1;
+    R8(0x2300841A) = 0;
+    TR(17, (u32)(d & 0xFF));
 }
 
 __attribute__((used)) u32 pl_code(void)                    /* ack_payload: the correction's code */
