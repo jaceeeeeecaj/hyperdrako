@@ -114,6 +114,8 @@ extern __attribute__((long_call)) uintptr_t path_wpth(void *sem);
    replaced by an octagon (8 directions x 16 reads, amplitude syn_amp: sums to zero, the cursor circles in place) and the motion flag
    set, so everything after the decode (callback, queue, radio, receiver, host) runs as with a moving mouse. Armed only by the command,
    it ends by itself after syn_left reads; zero at start-up (.bss, cleared by stock's start-up over our C's too). */
+#if !defined(MOTION_IMAGE) || defined(SRC_TREE)              /* (source builds and the comparison; the patched image has no room: settings_cmd.c finds none) */
+#define SYN_C 1
 volatile u32 syn_left;
 volatile u8 syn_amp;
 /* pulse mode (plan/37, the e2e age): syn_period > 0: every syn_period-th read carries +-syn_amp in x (alternating, so the cursor stays), traced as
@@ -121,6 +123,7 @@ volatile u8 syn_amp;
 volatile u8 syn_period;
 static u32 syn_k, syn_n;
 static const s8 SYN_DX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, SYN_DY[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+#endif
 
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
@@ -144,6 +147,7 @@ __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
     s[1] = (u8)(b[0] >> 3 & 1);
     *(volatile u16 *)(s + 2) = *(const volatile u16 *)(b + 2);
     *(volatile u16 *)(s + 4) = *(const volatile u16 *)(b + 4);
+#if SYN_C
     if (syn_left) {                                        /* (synthetic motion: above) */
         syn_left--;
         u32 d = (syn_k++ >> 4) & 7, amp = syn_amp, p = syn_period;
@@ -160,6 +164,7 @@ __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
             *(volatile s16 *)(s + 4) = (s16)(SYN_DY[d] * (s32)amp);
         }
     }
+#endif
     if (R32(0x2300A868))
 #ifdef MOD_PATH                                            /* module path: the callback at once when wireless */
         path_wpth((void *)(uintptr_t)0x23005C34);
@@ -2858,6 +2863,114 @@ __attribute__((used)) void read_disp(void)
         R16(0x2300A94E) = 0;
     }
     EXT(0x0E06B964, u32 (*)(void))();
+}
+
+/* ---- 0x0E06B104: the LED effect thread ("LED effect process Thread"): with the LED driver up (0x0E06B654), a 32-tick loop; when the effect
+   is on (0x2300AAC5): the profile's effect (0x0E06AFBC with the profile's byte 0x1B), the 3000-tick wake hold (0x2300AABD / 0x2300A936), then the
+   colour at 0x2300AAB7 (r, g, b): the override colour (0x2300AABE: from 0x2300AAB0) or the state's colour: charging (0x23004581: pin P?.3 high,
+   the 3000-tick blink count 0x2300AAC2), low battery (0x2300473D: breathing from 0x2300849C, or solid green), pairing blink (0x2300AE80), the link
+   modes 1 / 2 / 3 (0x2300AAAA, from the link up 0x0E06E448) with their counters; every 40th pass (0x2300AAC4) the colour of slot 0x2300AA9F
+   goes to the driver (green at 80 %, 0x0E06B5D8). The first update waits for slot <= 1. The flags read at 0x23008484.. +9 lead to the same place:
+   left out. Stock's GPIO helpers keep r1: not relied on here. */
+#define LD_LINK() EXT(0x0E06E448, u32 (*)(void))()
+__attribute__((used)) void led_thread(void)
+{
+    if (!EXT(0x0E06B654, u32 (*)(void))())
+        return;
+    EXT(0x0E06B0CC, void (*)(void))();
+    volatile u8 *C = (volatile u8 *)0x2300AAB7;
+    u32 first = 0;
+    for (;;) {
+        u32 en = R8(0x2300AAC5);
+        if (!en) goto sleep;
+        EXT(0x0E06AFBC, void (*)(u32, u32, u32))(0x230064F0 + 0xD6 * R8(0x230064F4) + 0x1B, 0, 0);
+        if (R8(0x2300AABD)) {
+            if (!R8(0x230064F0 + 0xD6 * R8(0x230064F4) + 0x1B)) R8(0x2300AABD) = 0;
+            else { u32 c = (u16)(R16(0x2300A936) + 1); R16(0x2300A936) = (u16)c; if (c > 0xBB7) R8(0x2300AABD) = 0; }
+        }
+        if (R8(0x2300AABE)) {
+            C[0] = R8(0x2300AAB0); C[1] = R8(0x2300AAB1); C[2] = R8(0x2300AAB2);
+            goto sleep;
+        }
+        if (R8(0x23004581)) {
+            u32 c = (u16)(R16(0x2300A93C) + 1);
+            R16(0x2300A93C) = (u16)c;
+            if (c > 0xBB7) { R16(0x2300A93C) = 0; R8(0x2300AAC2) = (u8)(R8(0x2300AAC2) + 1); }
+            EXT(0x0E06AF00, void (*)(u32))(0x123);
+            u32 pin = 0x123;
+            volatile u32 *port = EXT(0x0E06AE48, volatile u32 *(*)(u32 *))(&pin);
+            port[1] = 1u << pin;
+            if (R8(0x2300AAC2)) {
+                R8(0x23004581) = 0; R8(0x2300AAC1) = 0; R8(0x2300AAC2) = 0;
+                EXT(0x0E07D7EA, void (*)(u32))(0x123);
+            }
+            goto state;
+        }
+        if (R8(0x2300473D)) {
+            if (R8(0x2300AE81)) {
+                EXT(0x0E06AE68, void (*)(void))();
+                C[2] = 0;
+                s32 v = (s32)((R32(0x2300849C) >> 8 & 0xFFFF) + 1) * 255 >> 8;
+                v = (v + 1) * 255;
+                C[0] = (u8)(v >> 8); C[1] = (u8)(v >> 8);
+            } else {
+                C[0] = 0; C[1] = 0xFF; C[2] = 0;
+                EXT(0x0E06B098, void (*)(void))();
+            }
+        } else if (R8(0x2300AE80)) {
+            u32 t = R8(0x2300AABF), c = (u16)(R16(0x2300A938) + 1);
+            if (c > (R8(0x2300AE7D) ? 0x63u : 0x3E7u)) { R16(0x2300A938) = 0; R8(0x2300AABF) = (u8)(t ^ 1); }
+            else R16(0x2300A938) = (u16)c;
+            C[0] = (u8)(t - 1); C[1] = 0; C[2] = 0;
+        }
+        if (LD_LINK() == 1 && R8(0x2300AAAA) == 1) {
+            u32 t = R8(0x2300AAC1), c = (u16)(R16(0x2300A93A) + 1);
+            C[0] = 0; C[1] = (u8)-t; C[2] = 0;
+            if (c > 0xA6) { R16(0x2300A93A) = 0; R8(0x2300AAC1) = (u8)(t ^ 1); }
+            else R16(0x2300A93A) = (u16)c;
+        } else if (LD_LINK() == 1 && R8(0x2300AAAA) == 2) {
+            if (!R8(0x2300AAC3)) {
+                u32 t = R8(0x2300AAC1), c = (u16)(R16(0x2300A93A) + 1);
+                C[0] = 0; C[1] = (u8)-t; C[2] = 0;
+                if (c >= 0x3E8) { R8(0x2300AAC1) = (u8)(t ^ 1); R16(0x2300A93A) = 0; R8(0x2300AAC0) = (u8)(R8(0x2300AAC0) + 1); }
+                else R16(0x2300A93A) = (u16)c;
+            }
+        } else {
+            if (LD_LINK() == 1 && R8(0x2300AAAA) == 3 && R16(0x2300450A)) {
+                u32 c = R16(0x23004508);
+                if (c) {
+                    c = (u16)(c + 1);
+                    C[0] = 0; C[1] = 0xFF; C[2] = 0;
+                    R16(0x23004508) = c < 0x3E8 ? (u16)c : 0;
+                } else {
+                    C[0] = 0; C[1] = 0; C[2] = 0;
+                    R16(0x2300450A) = 0; R16(0x23004508) = 1;
+                }
+            }
+            goto state;
+        }
+        R16(0x2300450A) = 1; R16(0x23004508) = 1;
+    state:
+        if (!R8(0x2300AE84) && LD_LINK() == 1 && R8(0x2300AAAA) != 1)
+            (void)EXT(0x0E084E98, u32 (*)(void))();
+        {
+            u32 n = (u8)(R8(0x2300AAC4) + 1);
+            if (n <= 0x27) { R8(0x2300AAC4) = (u8)n; goto sleep; }
+            R8(0x2300AAC4) = 0;
+            u32 s = R8(0x2300AA9F);
+            if (s <= 1 || first) {
+                volatile u8 *src = C + 3 * s, *dst = (volatile u8 *)0x2300AABA + 3 * s;
+                dst[0] = src[0];
+                u32 g = src[1], b = src[2];
+                dst[2] = (u8)b; dst[1] = (u8)(g * 80 / 100);
+                EXT(0x0E06B5D8, void (*)(void))();
+                first = en;
+            }
+            R8(0x2300AA9F) = 0;
+        }
+    sleep:
+        EXT(0x0E07BEE0, s32 (*)(u32, u32))(0x20, 0);
+    }
 }
 #endif
 

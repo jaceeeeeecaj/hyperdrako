@@ -26,7 +26,7 @@ def test_the_wrapper_stays_in_front(monkeypatch):
     assert "orig_23000c60" in y and "wc_tstart" not in y and "L_23000c60" not in y     # (our C is the original; stock's body is gone)
     asm = open(f"{N.t}/a.s").read()
     assert not re.search(r"\b(L_23000c60|S_0x23000C60)\b", asm)                 # (no reference left to the stock function)
-    assert len(re.findall(r"\bbl ck_tstart\b", asm)) >= 4 and ".4byte ck_tstart + 1" in asm
+    assert len(re.findall(r"\bbl ck_tstart\b", asm)) + asm.count(".4byte ck_tstart + 1") >= 4    # (stock's calls; since vendor batch 4 the lift-off thread's is our C's `bl`)
     from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
     a = y["ck_tstart"]; code = bytes(N.buf[a - N.base:a - N.base + 0x60])
     tgt = [int(i.op_str[1:], 16) for i in Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS).disasm(code, a) if i.mnemonic in ("b.w", "bl", "b")]

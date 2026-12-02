@@ -50,7 +50,10 @@ EXT = {
 }
 
 RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_channel", "radio_stop", "radio_off_ch3", "link_set_up", "link_lost", "connect_msg",
-                         "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread")}   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
+                         "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
+                         "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -241,11 +244,11 @@ def m_bedge(r, put):                                       # (a button's edge, 0
     put(0x2300A977 + 12 * b, u8(r.choice([0, 1, 1, 2])) + u8(r.choice([0, 1])) + r.randbytes(8) + u8(r.choice([0, 0, 1])))
     put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, r.randbytes(7 * 3 + 16 * 10))
     return [b | r.choice([0, 0, 0x80]), r.choice([0, 1])]
-def m_disp(r, put):                                        # (the dispatch, 0x230016AC: the binding's bytes, the pressed mask, the atomic button word)
+def m_bdisp(r, put):                                        # (the dispatch, 0x230016AC: the binding's bytes, the pressed mask, the atomic button word)
     put(OUTB + 0x40, u8(r.choice([1, 2, 3, 8, 0x10, 0x11, 0, r.randrange(1, 9)])) + r.randbytes(7))
     put(0x2300A91E, r.randbytes(2)); put(0x23009D40, r.randbytes(4))
     return [r.choice([0, 1, 1, 1, 2, 5]), r.choice([0, 1, 1, 2]), r.randrange(16), OUTB + 0x40]
-def m_send(r, put):                                        # (the thread's send, 0x0E06A604: the binding's bytes, the atomic button word)
+def m_bsend(r, put):                                        # (the thread's send, 0x0E06A604: the binding's bytes, the atomic button word)
     put(OUTB + 0x40, u8(r.choice([1, 2, 3, 8, 0x10, 0x11, 0, r.randrange(1, 9)])) + r.randbytes(7)); put(0x23009D40, r.randbytes(4))
     return [r.choice([0, 1, 1, 1, 2, 5]), r.choice([0, 1, 1, 2]), OUTB + 0x40]
 def m_liftoff(r, put):                                     # (the lift-off thread, 0x0E068A00: the binding records, the mode's records, the profile's lift byte)
@@ -294,6 +297,24 @@ def m_macro(r, put):                                       # (the macro tick, 0x
     return []
 PROTO_CMDS = [0x00, 0x02, 0x05, 0x06, 0x07, 0x08, 0x0D, 0x0E, 0x15, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x85, 0x86, 0x87, 0x88, 0x8A, 0x8E,
               0x95, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0xFF, 0x01, 0x10, 0x1E, 0x50, 0x7E, 0x84, 0x90, 0x9E, 0xC0, 0xFE]
+def m_led(r, put):                                         # (the LED thread, 0x0E06B104: the effect flags, the colours, the state counters)
+    put(0x230064F0, bytes(r.choice([0, 1, r.randrange(256)]) if j % 0xD6 == 0x1B else r.randrange(256) for j in range(0xD6 * 5)))
+    put(0x230064F4, u8(r.randrange(5)))
+    put(0x2300A930, r.randbytes(0x10)); put(0x2300AA9F, u8(r.choice([0, 1, 2, 3, 4, r.randrange(256)])))
+    put(0x2300AAAA, u8(r.choice([0, 1, 2, 3, 3, 4]))); put(0x2300AAB0, r.randbytes(3)); put(0x2300AAB7, r.randbytes(0x30))
+    put(0x2300AABD, bytes([r.choice([0, 1]), r.choice([0, 0, 0, 1]), r.choice([0, 1, r.randrange(256)]), r.randrange(256), r.choice([0, 1, r.randrange(256)]),
+                           r.choice([0, 0, 1, 2]), r.choice([0, 1]), r.choice([0x26, 0x27, 0x28, 0, 0xFF, r.randrange(256)]), r.choice([0, 1, 1, 1, 2])]))
+    put(0x2300A936, u16(r.choice([0, 0xBB6, 0xBB7, 0xBB8, r.randrange(0x10000)])))
+    put(0x2300A938, u16(r.choice([0x62, 0x63, 0x64, 0x3E6, 0x3E7, 0x3E8, r.randrange(0x10000)])))
+    put(0x2300A93A, u16(r.choice([0xA5, 0xA6, 0xA7, 0x3E6, 0x3E7, 0x3E8, r.randrange(0x10000)])))
+    put(0x2300A93C, u16(r.choice([0, 0xBB6, 0xBB7, 0xBB8, r.randrange(0x10000)])))
+    put(0x23004581, u8(r.choice([0, 0, 1]))); put(0x2300473D, u8(r.choice([0, 1]))); put(0x2300849C, r.randbytes(4)); put(0x2300846C, r.randbytes(0x30))
+    for a in (0x23008475, 0x23008481, 0x2300848D, 0x23008499): put(a, u8(r.choice([0, 0, 1])))
+    put(0x2300AE7D, bytes([r.choice([0, 1]), 0, 0, r.choice([0, 1]), r.choice([0, 1]), 0, 0, r.choice([0, 1])]))
+    put(0x23004508, u16(r.choice([0, 1, 0x3E6, 0x3E7, 0x3E8, r.randrange(0x10000)])) + u16(r.choice([0, 1, 5])))
+    return []
+
+
 def m_proto(r, put):                                       # (the protocol command, 0x0E06FC50: the shared packet, the profiles, the flags)
     c = r.choice(PROTO_CMDS)
     put(0x23009CE4, bytes([r.randrange(256), 0, 0, r.choice([0, 1, 4, 8, 0x16, 0x20, 0x30]), r.randrange(256), c, r.choice([0, 1, 2, 3, 4, 0xB0, 0xA0, 0xC0, r.randrange(256)]),
@@ -454,7 +475,7 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x23003718: (["r0", "r1", "r2", "r3"], [0, 7, 0x12345]), 0x230037E0: (["r0", "r1", "r2", "r3"], [0, 1])}),
                  Fn("btn_edge", 0x23000E10, 0x116, m_bedge, True, stubs={0x230036D8: (["r0"], [0, 1], KEEP), 0x23003738: (["r0", "r1"], None), 0x230036B8: ([], [0, 0, 3]),
                     0x23003800: ([], [0, 0, 4]), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x23000C60: (["r0", "r1"], None)}),
-                 Fn("btn_send", 0x0E06A604, 0xCE, m_send, False, stubs={0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]), 0x0E07D772: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
+                 Fn("btn_send", 0x0E06A604, 0xCE, m_bsend, False, stubs={0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]), 0x0E07D772: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x0E084EA0: (["r0", "m1@1+2"], None), 0x0E06C2F8: (["r0", "m1@1", "r2"], None), 0x0E07B000: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x0E082A86: (["r0"], None)}),
                  Fn("btn_liftoff", 0x0E068A00, 0x120, m_liftoff, False, stop={0x0E07B3D8: 2}, stubs={0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E07D6E2: (["r0"], [0, 1, 1, 2, 3, 3], KEEP), 0x0E06A8A8: (["r0"], None), 0x0E06A86C: ([], None), 0x23000C60: (["r0", "r1"], None),
@@ -472,11 +493,14 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
                     0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
+                 Fn("led_thread", 0x0E06B104, 0x390, m_led, False, stop={0x0E07BEE0: 3}, stubs={0x0E06B654: ([], [0, 1, 1, 1, 1, 1, 1]), 0x0E06B0CC: ([], None),
+                    0x0E06AFBC: (["r0", "r1", "r2"], None), 0x0E07D7EA: (["r0"], None), 0x0E06AE68: ([], None), 0x0E06B098: ([], None), 0x0E084E98: ([], [0, 7, 3]),
+                    0x0E06B5D8: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 1, 2])}),
                  Fn("proto_cmd", 0x0E06FC50, 0x5A8, m_proto, False, stubs={0x0E0711A4: (["r0", "r1"], None), 0x0E084CA4: (["r0", "r1", "r2"], None), 0x0E082800: (["r0"], None),
                     0x0E06EDB4: ([], None), 0x0E06FB98: (["r0"], None), 0x0E071144: ([], None), 0x0E06ED4C: (["r0"], None), 0x0E06EC8C: (["r0", "r1", "r2"], [0, 1]),
                     0x0E06E448: ([], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E06ECEC: (["r0", "r1", "r2"], [0, 1]), 0x0E06B85C: ([], None), 0x0E06A86C: ([], None),
                     0x0E069AAC: (["r0", "r1"], None), 0x0E06996C: (["r0", "r1"], None)}),
-                 Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
+                 Fn("btn_dispatch", 0x230016AC, 0x12A, m_bdisp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
                  Fn("btn_wk_d8c", 0x0E068D8C, 0x3A, m_wk(0x230083AC, 0x2300452C), stubs=WKS), Fn("btn_wk_dd8", 0x0E068DD8, 0x3A, m_wk(0x230083A8, 0x2300452B), stubs=WKS),
@@ -485,7 +509,7 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("btn_fall", 0x23001058, 0xD2, m_btn, stubs={0x23000E10: (["r0", "r1"], [0, 1, 2, 3, 4, 5])}),
                  Fn("btn_rise", 0x23001130, 0xD2, m_btn, stubs={0x23000E10: (["r0", "r1"], [0, 1, 2, 3, 4, 5])}), Fn("wheel", 0x0E06A9C4, 0x1C2, m_wheel, stubs={0x230016AC: (["r0", "r1", "r2", "r3"], None)}),
                  Fn("flag_ae83", 0x0E06E448, 0x6, m_ae83, True), Fn("dppi_off04", 0x0E0720A8, 0x22, m_dppi), Fn("paw_kick", 0x0E07CC54, 0x2A, m_kick, stubs={0x0E07C7D8: (["m12@0", "r2", "r3"], [0, 0, 5]), 0x0E07C7CC: ([], None)}),
-                 Fn("evt_post", 0x0E06C2F8, 0x46, m_evt, True, stubs={0x0E07C688: (["r0"], [0, 0x2301B800, 0x2301B800]), 0x0E082C3C: (["r0", "r1"], None)}), Fn("boot_mode", 0x0E06B964, 0x4A, m_boot, True, stubs={0x0E07D826: (["r0"], [0, 0, 0, 1, 0xFFFFFFEA]), 0x0E06B688: (["r0"], [0, 3]), 0x0E06B810: (["r0"], [0, 7])}), Fn("link_mode", 0x0E0724DC, 0x3A, m_lmode, True, stubs={0x0E072360: (["r0"], [0, 1]), 0x0E07DA5E: (["r0", "r1"], [0, 1])}),
+                 Fn("evt_post", 0x0E06C2F8, 0x46, m_evt, True, stubs={0x0E07C688: (["r0"], [0, 0x2301B800, 0x2301B800]), 0x0E082C3C: (["r0", "r1"], None)}), Fn("boot_mode", 0x0E06B964, 0x4A, m_boot, True, stubs={0x0E084E98: ([], [8, 8, 7, 3]), 0x0E07D826: (["r0"], [0, 0, 0, 1, 0xFFFFFFEA]), 0x0E06B688: (["r0"], [0, 3]), 0x0E06B810: (["r0"], [0, 7])}), Fn("link_mode", 0x0E0724DC, 0x3A, m_lmode, True, stubs={0x0E072360: (["r0"], [0, 1]), 0x0E07DA5E: (["r0", "r1"], [0, 1])}),
                  Fn("bring_put", 0x0E072608, 0x7A, m_bring, True), Fn("q_reset", 0x0E072688, 0x20, m_qreset), Fn("read_disp", 0x0E0709B4, 0x1B4, m_disp, stubs={0x0E084EA0: (["r0", "m1@1+3|r0=8", "m4@1+4|r0=9"], [1, 1, 0]), 0x0E06C2F8: (["r0", "m8@1", "r2"], [0, 1, 1]), 0x0E06B964: ([], None), 0x0E084E98: ([], [8, 8, 0, 3, 7, 7])}), Fn("rate_set", 0x230023D0, 0x10C, m_rate), Fn("send_chunks", 0x2300284C, 0x6E, m_chunks, 1),
                  Fn("link_start", 0x23002508, 0x1A8, m_lstart), Fn("send_now", 0x23003344, 0xDA, m_now, 1),
                  Fn("rring_put", 0x230035C0, 0x64, m_rput, 1), Fn("rring_get", 0x23003628, 0x6E, m_rget, 1), Fn("msg_take", 0x2300239C, 0x30, m_take, 1),
@@ -665,7 +689,9 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                 (0x0E069FA2, 0x0E069FEC), (0x0E06A0BA, 0x0E06A0C8), (0x0E06A23A, 0x0E06A270), (0x0E06A560, 0x0E06A568),   # (btn_main: its type table, the DPI tbh, two pools)
                 (0x0E06E62E, 0x0E06E674), (0x0E06E8D2, 0x0E06E908),   # (status_msg: its tbh, its pool)
                 (0x0E06DB90, 0x0E06DBD6), (0x0E06DDAA, 0x0E06DDD4), (0x0E06E108, 0x0E06E130),   # (macro_step: its tbh, two pools)
-                (0x0E06FC74, 0x0E06FCF0), (0x0E06FCFA, 0x0E06FD74), (0x0E06FF1A, 0x0E06FF64), (0x0E0701D0, 0x0E0701F8)]   # (proto_cmd: two tables, two pools)
+                (0x0E06FC74, 0x0E06FCF0), (0x0E06FCFA, 0x0E06FD74), (0x0E06FF1A, 0x0E06FF64), (0x0E0701D0, 0x0E0701F8),   # (proto_cmd: two tables, two pools)
+                (0x0E06B3AA, 0x0E06B420),   # (led_thread: its pool)
+                (0x0E068668, 0x0E06866E)]   # (pin_level: a port past 9 faults (udf), stock's own trap: not a path to compare)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

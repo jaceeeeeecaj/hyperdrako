@@ -97,6 +97,15 @@ def _extent(img, addr):
                     code[a + 4 + k] = 2
                 break
             m = i.mnemonic.replace(".w", "").replace(".n", "")
+            if m == "ldr" and re.fullmatch(r"pc, \[r\d+, r\d+, lsl #2\]", i.op_str):   # (a word jump table: `adr rX, table; ldr.w pc, [rX, rY, lsl #2]`, btn_main's)
+                prev = [x for x in sorted(code) if a - 14 <= x < a]
+                ds = [x for j in prev for x in CS.disasm(img.get(j, 4), j)]
+                adr = [x for x in ds if x.mnemonic == "adr"][-1]; c = int([x for x in ds if x.mnemonic == "cmp"][-1].op_str.split("#")[1], 0)
+                tb = ((adr.address + 4) & ~3) + int(adr.op_str.split("#")[1], 0)
+                for k in range(c + 1):
+                    todo.append(int.from_bytes(img.get(tb + 4 * k, 4), "little") & ~1)
+                    code[tb + 4 * k] = 4
+                break
             if t and (m in ("cbz", "cbnz") or re.fullmatch(r"b(eq|ne|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|)", m)):
                 v = int(t[1], 16)
                 if not (m == "b" and v in img.entries and v != addr):   # (a tail call)

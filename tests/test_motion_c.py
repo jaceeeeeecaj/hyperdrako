@@ -18,7 +18,7 @@ import stockdiff as sd  # noqa: E402
 
 @pytest.mark.parametrize("dev,fn", [(d, f.name) for d in sd.FNS for f in sd.FNS[d]])
 def test_equal_to_stock(dev, fn):
-    bad, table = sd.check(dev, 1500 if fn in ('radio_irq', 'btn_main') else 400, only=fn, verbose=False)
+    bad, table = sd.check(dev, 1500 if fn in ('radio_irq', 'btn_main', 'wheel') else 400, only=fn, verbose=False)
     assert not bad, bad[0]
     assert table[0][3] > 0.97, table[0][9]                 # the trials reach the stock code
 
@@ -63,6 +63,10 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "proto_cmd", "P[10] = 0x00; P[11] = 0x6A;", "P[10] = 0x00; P[11] = 0x6B;"), ("mouse", "proto_cmd", "pr[0x15] = P[9]; pr[0x16] = P[8];", "pr[0x15] = P[8]; pr[0x16] = P[9];"),
        ("mouse", "proto_cmd", "if (v >= 3) v = 3;\n        ((volatile u8 *)0x230064F0)[5]", "if (v >= 4) v = 4;\n        ((volatile u8 *)0x230064F0)[5]"), ("mouse", "proto_cmd", "P[3] = (u8)(P[7] + 2);", "P[3] = (u8)(P[7] + 1);"),
        ("mouse", "proto_cmd", "{ on(0, 2); off(1, 2); } else { off(0, 2); on(1, 2); }", "{ on(0, 2); off(1, 2); } else { off(0, 1); on(1, 2); }"), ("mouse", "proto_cmd", "EXT(0x0E082800, void (*)(u32))(100);", "EXT(0x0E082800, void (*)(u32))(101);"),
+       ("mouse", "led_thread", "dst[1] = (u8)(g * 80 / 100);", "dst[1] = (u8)(g * 81 / 100);"), ("mouse", "led_thread", "if (s <= 1 || first)", "if (s <= 2 || first)"),
+       ("mouse", "led_thread", "R16(0x2300450A) = 0; R16(0x23004508) = 1;", "R16(0x2300450A) = 0; R16(0x23004508) = 0;"), ("mouse", "led_thread", "(R8(0x2300AE7D) ? 0x63u : 0x3E7u)", "(R8(0x2300AE7D) ? 0x64u : 0x3E7u)"),
+       ("mouse", "led_thread", "if (c > 0xA6)", "if (c >= 0xA6)"), ("mouse", "led_thread", "v = (v + 1) * 255;", "v = v * 255;"), ("mouse", "led_thread", "C[0] = (u8)(t - 1);", "C[0] = (u8)t;"),
+       ("mouse", "led_thread", "if (n <= 0x27)", "if (n <= 0x28)"),
        ("mouse", "btn_dispatch", "code << (v - 1)", "code << v"), ("mouse", "btn_dispatch", "u8 rep[8] = { m, 0", "u8 rep[8] = { m, 1"),
        ("mouse", "btn_dispatch", "bind[4], 0, 0, 0 }", "bind[3], 0, 0, 0 }"), ("mouse", "btn_dispatch", "(u16)(R16(0x2300A91E) | 1u << btn)", "(u16)(R16(0x2300A91E) | 2u << btn)"),
        ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),
