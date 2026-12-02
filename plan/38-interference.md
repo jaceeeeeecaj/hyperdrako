@@ -27,8 +27,16 @@ Measured on the mouse (source build, --trace, radio, synthetic motion at 4 kHz),
   yield would move it). Next: an event capture triggered in a burst, with each frame's type traced (the keep-alive / listen frames of
   slot_boundary's mode 1 are a candidate, H).
 
-## The sensor's frame clock — U, tool ready
+## The sensor's frame clock — U (the MOTION-edge method does not measure it)
 
-* The trace build records every MOTION edge; with real motion they sit on the sensor's frame grid. work/sensor_clock.py folds them: frame
-  period, ppm, the edge's delay after the read, the beat. Needs a hand on the mouse (synthetic motion does not reach the sensor):
-  `python3 work/mouse_trace.py --via wired --captures 20 --json run.json` while moving it, then `python3 work/sensor_clock.py run.json`.
+* Which script runs: 0x2300BD2B = 4 (Hyper), 0x2300BD2A = 1 (mode_b), in wired and in `link wireless` alike (read 2026-12-02; the
+  profile's "hyper" flag read off). V.
+* The frame registers in that state, read through the sensor thread (`ko1 cfg --via wired peek 0x07:0x42`, lod's register read): with
+  fps-fixed=16k-b, 06:53 = 06:62 = 1, 06:6D/6E = 0x8F/0x70, 07:42 = 50: the preset is in effect (62.5 us nominal). V.
+* work/sensor_clock.py folds the MOTION edges for a period. Retracted: its 13.3k (75.0 us), 16k (60.9 us) and 16k-b (61.0 us) results.
+  The edges come at fixed delays after our read (43-44, 68-69, 112-113, 138 us, the same in every capture), not on a grid that drifts
+  against the reads, so the fold finds a period that lines up those clusters (16k and 16k-b gave the same number). V.
+* So the sensor's MOTION timing is tied to our burst read: it restarts / aligns its frame on the read, or MOTION is not a frame marker.
+  H either way. Next: an independent clock (a frame counter register, if this sensor has one, read twice seconds apart through the same
+  register read), or change the read period by a known step and see whether the edge delays move with it.
+* 16k-b (src/sensor_values.json) stays: it is applied as set; whether it changes anything for the chain is not shown.
