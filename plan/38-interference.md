@@ -76,4 +76,12 @@ PLL on and off live (`ko1 cfg --via receiver pll --on/--off`); work/pause_starts
   up to 106) and target 115 leaves ~5..7 us between the arm and the poll: one report in 38 missed its poll (+125 us). H: the mouse's idle
   slot logic (slot_timer's B39C / B39D skip) delays the first frame after a pause. Next: target 110 (age +5 us, margin ~10 us), or send the
   first frame after a pause without the idle wait.
+* Cause found (traces on both sides): the mouse sends the first frame after a pause exactly as in steady motion (read -> transmit 53.7 us
+  either way, the radio's events at the same times). The receiver ran its PLL (error, step, ACK payload) between the radio's END and the
+  frame's dispatch: 14.75 us without a step, ~20 with one, and after a pause it steps in 35 % of frames (8 % steady). Not the mouse's idle
+  slots (that guess was wrong).
+* Fixed in the receiver (869093d): pl_frame runs after the frame's dispatch; its step is parked and goes out with the next frame's ACK.
+  Same pause test, target 115, new receiver: END -> dispatch 14.3 us (12.3 .. 16.7; was 18.3, up to 26.7), read -> frame 100.9 (97.1 .. 102.4;
+  was 104.6, up to 113.9), armed -> taken 9.9 (8.6 .. 13.2; was 6.8, down to 4.9), age 115.7 us (111.4 .. 116.6), no poll missed in 36 (was
+  1 in 38). Target 110 (old receiver) also had no miss, at +5 us of age (120.4); not needed now.
 
