@@ -222,22 +222,25 @@ static void set_cpi(u32 i)
 static void set_lod(u32 i)
 {
     u32 s = SENSOR;
-#ifdef MOD_LOD                                             /* module lod: length 4 = write (page, reg, value), 3 = choose the register to read, else the raw code */
+#ifdef MOD_SREG                                            /* the sensor's registers (every source build, plan/38; was module lod's): length 4 = write (page, reg, value),
+                                                              5 = read (page, reg), 3 = choose the page-0 register GET 0x96 reports. Through the sensor thread's queue */
+    if (s == 3 && PKT[3] == 4) {
+        S_0x0E07C8D4((u32)PKT[7] << 16 | (u32)PKT[8] << 8 | PKT[9]);
+        return reply(2);
+    }
+    if (s == 3 && PKT[3] == 5) {                           /* read any register (page [7], reg [8]): the sensor thread reads it; GET 0x96 length 10 'P' the result */
+        extern volatile u8 paw_peek[4];
+        paw_peek[0] = 0;
+        S_0x0E07C8D4(1u << 24 | (u32)PKT[7] << 16 | (u32)PKT[8] << 8);
+        return reply(2);
+    }
+    if (s == 3 && PKT[3] == 3) {
+        R8(0x2300BD2E) = (u8)(PKT[7] - 7);
+        return reply(2);
+    }
+#endif
+#ifdef MOD_LOD                                             /* module lod: the raw code */
     if (s == 3) {
-        if (PKT[3] == 4) {
-            S_0x0E07C8D4((u32)PKT[7] << 16 | (u32)PKT[8] << 8 | PKT[9]);
-            return reply(2);
-        }
-        if (PKT[3] == 5) {                                 /* read any register (page [7], reg [8]): the sensor thread reads it; GET 0x96 length 10 'P' the result */
-            extern volatile u8 paw_peek[4];
-            paw_peek[0] = 0;
-            S_0x0E07C8D4(1u << 24 | (u32)PKT[7] << 16 | (u32)PKT[8] << 8);
-            return reply(2);
-        }
-        if (PKT[3] == 3) {
-            R8(0x2300BD2E) = (u8)(PKT[7] - 7);
-            return reply(2);
-        }
         u32 v = PKT[7];
 #else
     if (s == 2) {
@@ -336,7 +339,7 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
-#ifdef MOD_LOD                                             /* the register read (set_lod length 5): request length 10, [7] 'P' -> [7] done, [8] value, [9] page, [10] reg */
+#ifdef MOD_SREG                                            /* the register read (set_lod length 5): request length 10, [7] 'P' -> [7] done, [8] value, [9] page, [10] reg */
         if (PKT[3] == 10 && PKT[7] == 0x50) {
             extern volatile u8 paw_peek[4];
             PKT[6] = 0x50;

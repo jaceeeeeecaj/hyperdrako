@@ -102,7 +102,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         text = re.sub(r"SV\((\w+), (\d+), (0x\w+)\)", val, text); assert set(sv) <= used; return text
     if to_ram:                                             # (the whole hot path: the modules' functions and stock's units on it as well)
         mods["ram_units"] = list(HOT_UNITS) if set(to_ram) >= set(HOT_RAM) else []
-    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion, to_ram=tuple(to_ram), exclude=() if VENDOR_C else UNPROVEN) if c else None
+    C = relink.c_replacements("mouse", defines=mods["defines"] + (["MOD_LOD=1"] if "lod" in on else []) + ["MOD_SREG=1"] + own.defines(on, opts) + list(motion_defines) + tdefs, more=more, edit=edit, extra=[manifest_c] if manifest else (), motion=motion, to_ram=tuple(to_ram), exclude=() if VENDOR_C else UNPROVEN) if c else None
     if C and to_ram and set(to_ram) >= set(HOT_RAM):
         C["sections"]["ram"] += [f".text.mod.{n}" for n in HOT_MOD]
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)

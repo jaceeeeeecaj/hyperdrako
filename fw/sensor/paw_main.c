@@ -73,13 +73,13 @@ static void set_mode(u32 mode, u32 b)
     }
 }
 
-#ifdef MOD_LOD
+#ifdef MOD_SREG                                            /* (the sensor's registers: every source build, plan/38) */
 volatile u8 paw_peek[4];                                   /* the last read of any register: [0] 1 = done, [1] the value, [2] page, [3] reg (fw/mouse/settings_cmd.c) */
 #endif
 
 static void set_lod(u32 a)
 {
-#ifdef MOD_LOD                                             /* module lod: any register (page, reg, value), raw codes as they are; 1 << 24 | page << 16 | reg << 8: read it */
+#ifdef MOD_SREG                                            /* any register: page << 16 | reg << 8 | value = write it; 1 << 24 | page << 16 | reg << 8 = read it (every source build) */
     if (a >> 24 == 1) {
         volatile u8 v = 0;
         wr(0x7F, a >> 16 & 0xFF);
@@ -96,6 +96,8 @@ static void set_lod(u32 a)
         page0(a >> 8 & 0xFF, a & 0xFF);
         return;
     }
+#endif
+#ifdef MOD_LOD                                             /* module lod: raw codes as they are */
     R8(0x2300BD28) = (u8)a;
     wr(0x7F, 0x18);
     u32 c = R8(0x2300BD28);
@@ -171,8 +173,8 @@ static void command(const struct msg *m)
         break;
     case REG40: reg40(a); break;
     case READ7:
-#ifdef MOD_LOD
-        rd(R8(0x2300BD2E) + 7u, &R8(0x2300BD21));          /* module lod: the register the host asked for */
+#ifdef MOD_SREG
+        rd(R8(0x2300BD2E) + 7u, &R8(0x2300BD21));          /* the register the host asked for */
 #else
         rd(7, &R8(0x2300BD21));
 #endif

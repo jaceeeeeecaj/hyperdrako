@@ -560,9 +560,9 @@ class Mouse:
         try:
             self.l.xfer(pkt(self.t, length, 1, 8, self.profile, *payload), strict=False)
         except CfgRejected:
-            raise CfgRejected(f"the mouse rejected the {what} packet (reply 0xA2): it is not running the "
-                              "LOD research build (patched_ABLOD.hex / patched_LOD.hex from this version, "
-                              "or a spec made with this version of `ko1 lod spec`).") from None
+            raise CfgRejected(f"the mouse rejected the {what} packet (reply 0xA2): not a build with sensor register access "
+                              "(every source build from 2026-12-02 on, or one with lod; in the patch family the LOD research build: "
+                              "patched_ABLOD.hex / patched_LOD.hex, or a spec made with `ko1 lod spec`).") from None
 
     def poke(self, page, reg, value):
         """Write one sensor register (page:reg <- value). Not stored; a power cycle undoes it."""
