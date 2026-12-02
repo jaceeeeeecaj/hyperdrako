@@ -103,4 +103,9 @@ PLL on and off live (`ko1 cfg --via receiver pll --on/--off`); work/pause_starts
 * A single channel cannot escape a burst when it comes. The resend path hops (slot_timer: hop_step before a resend), so with distinct
   channels in the table a lost frame's resend goes out on another frequency at once (H: the 11-resend wait would become 1..2). The slot
   timing does not change with the channel.
+* Why one channel (the user, 2026-12-02): stock's wireless hopping was horrible, a fixed channel better. H for why: its hops are
+  event-driven (the mouse steps its table on its own idle / resend slots, the receiver on its own count); a frame received but its ACK
+  lost makes the two count differently, they part, and the link falls back to search: outages. Kept: fixed 2478 is the default. If an
+  escape is wanted later: hops by the shared slot count (in every frame header: cannot desync) over measured-good channels, or a fallback
+  channel only after a long run of losses; first measure stock's hopping with TR_TX / linkstat / the age gauge to confirm the desync.
 
