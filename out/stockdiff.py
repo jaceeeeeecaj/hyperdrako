@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -297,6 +297,26 @@ def m_macro(r, put):                                       # (the macro tick, 0x
     return []
 PROTO_CMDS = [0x00, 0x02, 0x05, 0x06, 0x07, 0x08, 0x0D, 0x0E, 0x15, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x85, 0x86, 0x87, 0x88, 0x8A, 0x8E,
               0x95, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0xFF, 0x01, 0x10, 0x1E, 0x50, 0x7E, 0x84, 0x90, 0x9E, 0xC0, 0xFE]
+def m_pkt(r, put):                                         # (the packet send, 0x0E06C348: the op, the data, the frame queue's ring and its newest frame)
+    cap = r.randint(1, 8); h = r.randrange(cap)
+    put(0x230087E0, bytes([r.choice([0, 0, 1]), r.choice([0, 1]), h, r.randrange(cap), cap]))
+    for k in range(8):
+        put(0x230087EC + 0x19 * k, r.randbytes(2) + u8(r.choice([3, 3, 0x43, 0x83, r.randrange(256)])) + r.randbytes(3)
+            + r.choice([u16(r.choice([0x7FFF, 0x8000, 0x7F00, 0x80F0])), r.randbytes(2)]) + r.choice([u16(r.choice([0x7FFF, 0x8000, 0x7F00, 0x80F0])), r.randbytes(2)]) + r.randbytes(15))
+    put(OUTB, r.randbytes(2) + r.choice([u16(r.choice([0x7FFF, 0x8000, 0x100, 0xFF00])), r.randbytes(2)]) * 2 + r.randbytes(58)); put(0x2300AACF, r.randbytes(1))
+    return [r.choice([2, 2, 3, 3, 3, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 11, 0xFFFFFFFF]), OUTB, r.choice([1, 2, 7, 8, 9, 12, 13, 16, 24, 25, 40, r.randint(1, 60)])]
+
+
+def m_rftest(r, put):                                      # (the radio test thread, 0x0E0702C4: FICR's trims, the radio's words, the queue's messages)
+    for k in range(10): put(0x0FFFE458 + 4 * k, u32(r.choice([0xFFFFFFFF, 0xFFFFFFFF, r.getrandbits(32)])))
+    put(0x5302C7E4, r.randbytes(4)); put(0x5302C8A0, u32(r.choice([0x80000000, 0x58120E, 0x58090E, r.getrandbits(32)])))
+    for j in range(3):
+        put(OUTB + 0x300 + 0x20 * j, r.randbytes(5) + bytes([r.choice([0, 1, 2, 2, 2, 3, 4, 5, 0xFF]), r.choice([0, 3, 6, 7, 40]), r.choice([0, 1, 4, 8, 0xD8, 0xF4, 0x77]),
+                                                   r.randrange(256), r.choice([0, 0, 1, 7]), r.randrange(256), r.choice([0, 0, 3]), r.choice([0, 1, 2, 3, 0xFF])]) + r.randbytes(19))
+    put(0x2300AE66, u8(r.choice([0, 1]))); put(0x23009CBC, r.randbytes(0x14))
+    return []
+
+
 def m_led(r, put):                                         # (the LED thread, 0x0E06B104: the effect flags, the colours, the state counters)
     put(0x230064F0, bytes(r.choice([0, 1, r.randrange(256)]) if j % 0xD6 == 0x1B else r.randrange(256) for j in range(0xD6 * 5)))
     put(0x230064F4, u8(r.randrange(5)))
@@ -493,6 +513,9 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
                     0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
+                 Fn("pkt_send", 0x0E06C348, 0x238, m_pkt, True, stubs={0x0E06CF08: (["r0", "m16@1", "r2"], [0, 1, 1, 1]), 0x0E06D06C: (["r0"], [0, 1])}),
+                 Fn("rf_test", 0x0E0702C4, 0x31C, m_rftest, False, stop={0x0E07B30C: 4}, stubs={0x0E07B30C: (["r0", "r2", "r3"], [OUTB + 0x300, OUTB + 0x320, OUTB + 0x340]),
+                    0x0E071B28: (["r0"], None), 0x0E071ADC: ([], None), 0x0E07194C: (["r0", "m20@0"], None)}),
                  Fn("led_thread", 0x0E06B104, 0x390, m_led, False, stop={0x0E07BEE0: 3}, stubs={0x0E06B654: ([], [0, 1, 1, 1, 1, 1, 1]), 0x0E06B0CC: ([], None),
                     0x0E06AFBC: (["r0", "r1", "r2"], None), 0x0E07D7EA: (["r0"], None), 0x0E06AE68: ([], None), 0x0E06B098: ([], None), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E06B5D8: ([], None), 0x0E06E448: ([], [0, 1, 1, 1, 1, 2])}),
@@ -691,7 +714,9 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                 (0x0E06DB90, 0x0E06DBD6), (0x0E06DDAA, 0x0E06DDD4), (0x0E06E108, 0x0E06E130),   # (macro_step: its tbh, two pools)
                 (0x0E06FC74, 0x0E06FCF0), (0x0E06FCFA, 0x0E06FD74), (0x0E06FF1A, 0x0E06FF64), (0x0E0701D0, 0x0E0701F8),   # (proto_cmd: two tables, two pools)
                 (0x0E06B3AA, 0x0E06B420),   # (led_thread: its pool)
-                (0x0E068668, 0x0E06866E)]   # (pin_level: a port past 9 faults (udf), stock's own trap: not a path to compare)
+                (0x0E068668, 0x0E06866E),   # (pin_level: a port past 9 faults (udf), stock's own trap: not a path to compare)
+                (0x0E0703F4, 0x0E0703FA), (0x0E070578, 0x0E0705A4),   # (rf_test: its tbb, its pool)
+                (0x0E06C35E, 0x0E06C370)]   # (pkt_send: its tbh)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

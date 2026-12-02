@@ -40,6 +40,9 @@ class Split:
         for r in csv.DictReader(open(f"{Z}/class_{self.dev}.csv")):
             a = i.run(int(r["addr"], 16))
             if r["class"] in ("named", "in_c", "read") and self.incode(a): todo.add(a)
+            elif r["code_bytes"] == "4" and self.incode(a):      # (a lone `b.w` veneer's target is a function too: 0x0E07DA0C -> 0x0E06C58C, which
+                x = next(CS.disasm(i.get(a, 4), a), None)          #  otherwise shared 0x0E06C348's unit, replaced by our C since vendor batch 12)
+                if x is not None and x.mnemonic == "b.w" and self.incode(int(x.op_str[1:], 0)): todo.add(int(x.op_str[1:], 0))
         todo |= {f.addr for f in sd.FNS[self.dev]}
         import glob
         srcs = [os.path.join(ROOT, "fw", "motion", f"{self.dev}_motion.c")] + glob.glob(os.path.join(ROOT, "fw", self.dev, "*.[cS]")) + (glob.glob(os.path.join(ROOT, "fw", "sensor", "*.c")) if self.dev == "mouse" else [])

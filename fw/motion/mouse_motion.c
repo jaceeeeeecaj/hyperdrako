@@ -17,6 +17,7 @@ int spi_burst(u32 reg, u32 n);
 
 /* off the hot path: stock's memcpy (in flash), as stock */
 #define copy_cold(d, s, n) EXT(0x0E084CA4, void (*)(volatile void *, const volatile void *, u32))((d), (s), (n))
+#define copy_set(d, n) EXT(0x0E084CF2, void (*)(volatile void *, u32, u32))((d), 0, (n))   /* (stock's memset) */
 
 /* ---- radio queues: 0x12A bytes each from 0x2300B4E9: full, empty, head, tail, capacity, then 12-byte slots at +10 */
 #define Q(i) ((volatile u8 *)(uintptr_t)(0x2300B4E9u + 0x12Au * (i)))
@@ -2863,6 +2864,161 @@ __attribute__((used)) void read_disp(void)
         R16(0x2300A94E) = 0;
     }
     EXT(0x0E06B964, u32 (*)(void))();
+}
+
+/* ---- 0x0E06C348: the packet send to the sensor link's transport (0x0E06CF08, 16-byte frames: [0] type (| 0x80 on the last), [2..13] data,
+   [14] its length + 2). op 6 / 7 / 9: 8-byte chunks, types 5 / 4 / 6; op 8 / 10: 12-byte chunks, types 1 / 7. op 2: the channel byte
+   0x2300AACF set, then (with 0x0E06D06C(1)) a type-3 frame of it. op 3: a type-3 frame with 7 bytes of the data; when the transport refuses,
+   into the frame queue at 0x23008560 (as stock's ring: full +0x280, empty +0x281, head +0x282, tail +0x283, capacity +0x284, 25-byte slots
+   at +0x28C), or, the queue not empty and its newest frame a motion one (low 6 bits 3), added into it (x, y saturated). 1 sent / queued. */
+#define SP_SEND(t, b) EXT(0x0E06CF08, u32 (*)(u32, volatile u8 *, u32))((t), (b), 16)
+__attribute__((used)) u32 pkt_send(u32 op, const volatile u8 *src, u32 len)
+{
+    volatile u8 buf[16] __attribute__((aligned(4)));
+    u32 ch, ty;
+    switch (op) {
+    case 2:
+        R8(0x2300AACF) = src[0];
+        if (!EXT(0x0E06D06C, u32 (*)(u32))(1))
+            return 1;
+        copy_set(buf + 1, 15);
+        buf[0] = 3; buf[2] = R8(0x2300AACF); buf[14] = 10;
+        return SP_SEND(1, buf);
+    case 3: {
+        copy_set(buf + 1, 15);
+        buf[0] = 3;
+        *(volatile u32 *)(buf + 3) = *(const volatile u32 *)(src + 1);      /* (unaligned words, as stock) */
+        *(volatile u16 *)(buf + 7) = *(const volatile u16 *)(src + 5);
+        buf[9] = src[7];
+        buf[2] = R8(0x2300AACF); buf[14] = 10;
+        if (SP_SEND(1, buf))
+            return 1;
+        volatile u8 *Q = (volatile u8 *)0x23008560;
+        u32 key = irq_lock(), h = Q[0x282];
+        if (Q[0x281]) {
+            volatile u8 *sl = Q + 0x28C + 0x19 * h;
+            for (u32 k = 0; k < 16; k += 4) *(volatile u32 *)(sl + 2 + k) = *(volatile u32 *)(buf + k);
+            sl[0] = 0x10;
+            h = (u8)(h + 1);
+            if (Q[0x284] <= h) h = 0;
+            Q[0x282] = (u8)h;
+            if (Q[0x283] == h) Q[0x280] = 1;
+            Q[0x281] = 0;
+            irq_unlock(key);
+            return 1;
+        }
+        if (!h) h = Q[0x284];
+        volatile u8 *f = Q + 0x28E + 0x19 * (u8)(h - 1);
+        if ((f[0] & 0x3F) != 3) { irq_unlock(key); return 0; }
+        volatile s16 *fy = (volatile s16 *)(f + 6), *fx = (volatile s16 *)(f + 4);
+        s32 y = *fy + *(volatile s16 *)(buf + 6), x = *fx + *(volatile s16 *)(buf + 4);
+        y = y < -0x8000 ? -0x8000 : y > 0x7FFF ? 0x7FFF : y;
+        x = x < -0x8000 ? -0x8000 : x > 0x7FFF ? 0x7FFF : x;
+        *fy = (s16)y; *fx = (s16)x;
+        f[2] = R8(0x2300AACF);
+        irq_unlock(key);
+        return 1;
+    }
+    case 6: ch = 8; ty = 5; break;
+    case 7: ch = 8; ty = 4; break;
+    case 8: ch = 12; ty = 1; break;
+    case 9: ch = 8; ty = 6; break;
+    case 10: ch = 12; ty = 7; break;
+    default: return 0;
+    }
+    u32 n = (u16)((len + ch - 1) / ch - 1), i = 0, rem = len;
+    for (;;) {
+        copy_set(buf + 1, 15);
+        u32 k;
+        if (n != (u16)i) { buf[0] = (u8)ty; k = ch; }
+        else { k = rem; buf[0] = (u8)(ty | 0x80); }
+        copy_cold(buf + 2, src, k);
+        buf[14] = (u8)(k + 2);
+        if (!SP_SEND(5, buf))
+            return 0;
+        i++;
+        rem = (u16)(rem - k);
+        src += k;
+        if (n < (u16)i)
+            return 1;
+    }
+}
+
+/* ---- 0x0E0702C4: the radio test thread (the factory's RF test): the radio's trims from FICR (each word not erased: 0x0FFFE458.. -> RADIO
+   +0x734..), the fixed tuning words, the test's init (0x0E071B28), then per command from its queue (0x23005CB4; [5] the mode, [6] channel,
+   [7] power, [8], [9], [11], [12] the pattern) the test block at 0x23009CBC (20 bytes) for the test's start (0x0E07194C), a running test
+   stopped first (0x2300AE66, 0x0E071ADC). Mode 2 without [9] and [11] starts it twice, as stock. */
+#define RT_CH(x) EXT(0x0E0702B4, u32 (*)(u32))(x)
+#define RT_PW(x) EXT(0x0E07D8F2, u32 (*)(u32))(x)
+#define RT_GO(p) EXT(0x0E07194C, void (*)(volatile u8 *))(p)
+static inline __attribute__((always_inline)) void rt_pat(volatile u8 *d, u32 v)
+{
+    if (v == 1) *d = 2;
+    else if (v == 2) *d = 1;
+    else if (v == 0xFF) *d = 0xFF;
+}
+__attribute__((used, noreturn)) void rf_test(void)
+{
+    volatile u32 *R = (volatile u32 *)0x5302C000;
+    const volatile u32 *F = (const volatile u32 *)0x0FFFE000;
+    R[0x7E4 / 4] = (R[0x7E4 / 4] & ~0xFF0000u & ~0xF000u) | 0x12C000u;
+    static const u16 TO[10] = { 0x734, 0x738, 0x73C, 0x740, 0x74C, 0x7D8, 0x840, 0x844, 0x848, 0x84C };
+    for (u32 k = 0; k < 10; k++)
+        if (F[0x458 / 4 + k] + 1u) R[TO[k] / 4] = F[0x458 / 4 + k];
+    if (R[0x8A0 / 4] == 0x80000000u || R[0x8A0 / 4] == 0x58120Eu)
+        R[0x8A0 / 4] = 0x58090E;
+    R[0x8A4 / 4] = 0xF8AA5F; R[0x7AC / 4] = 0x8672827Au; R[0x7B0 / 4] = 0x7E768672u; R[0x7B4 / 4] = 0x0406007Eu;
+    volatile u8 *P = (volatile u8 *)0x23009CBC;
+    EXT(0x0E071B28, void (*)(volatile u8 *))(P);
+    for (;;) {
+        const volatile u8 *m = EXT(0x0E07B30C, const volatile u8 *(*)(u32, unsigned long long))(0x23005CB4, ~0ull);   /* (k_fifo_get, K_FOREVER) */
+        u32 t = m[5];
+        if (R8(0x2300AE66)) { EXT(0x0E071ADC, void (*)(void))(); R8(0x2300AE66) = 0; }
+        if (t > 4) continue;
+        EXT(0x0E084CF2, void (*)(volatile u8 *, u32, u32))(P, 0, 0x14);
+        switch (t) {
+        case 0:
+            P[1] = (u8)RT_CH(m[6]); P[4] = (u8)RT_PW(m[7]); P[5] = m[8];
+            break;
+        case 1:
+            P[1] = (u8)RT_CH(m[6]); P[5] = m[8]; P[6] = m[9]; R32(0x23009CC4) = 10;
+            P[4] = (u8)RT_PW(m[7]); P[0] = 3;
+            break;
+        case 2: {
+            u32 ch = m[6], v8 = m[8], pat = m[12], v9 = m[9];
+            if (!v9) {
+                u32 pw = RT_PW(m[7]);
+                P[1] = (u8)RT_CH(ch);
+                u32 v11 = m[11];
+                P[4] = (u8)pw; P[6] = (u8)v8;
+                rt_pat(P + 5, pat);
+                if (!v11) { P[0] = 1; RT_GO(P); R8(0x2300AE66) = 1; }
+                else { R32(0x23009CC4) = v11; P[0] = 5; }
+            } else {
+                P[1] = (u8)RT_CH(ch); P[7] = (u8)v9; P[6] = (u8)v8;
+                P[4] = (u8)RT_PW(m[7]);
+                rt_pat(P + 5, pat);
+                P[0] = 6;
+            }
+            break;
+        }
+        case 3: {
+            P[0] = 2; P[1] = (u8)RT_CH(m[6]); P[5] = m[8];
+            u32 v = m[12];
+            if (v == 1) P[4] = 2;
+            else if (v == 2) P[4] = 1;
+            else if (v == 0xFF) P[4] = 0xFF;
+            break;
+        }
+        default:
+            P[0] = 4; P[1] = (u8)RT_CH(m[6]);
+            *(volatile u16 *)(P + 4) = *(const volatile u16 *)(m + 8);
+            R32(0x23009CC4) = 10;
+            break;
+        }
+        RT_GO(P);
+        R8(0x2300AE66) = 1;
+    }
 }
 
 /* ---- 0x0E06B104: the LED effect thread ("LED effect process Thread"): with the LED driver up (0x0E06B654), a 32-tick loop; when the effect
