@@ -45,4 +45,9 @@ Measured on the mouse (source build, --trace, radio, synthetic motion at 4 kHz),
   mouse is), none counts with time. V for pages 0..0x1F through lod's register read.
 * For the edges being tied to the read: the floor of "edge after read" is ~43 us with 13.3k-b (75 us frames) and with 16k-b (62.5 us), and
   the clusters are 25 us apart in both: not the frame set in 07:42. H: MOTION is paced by an internal 25 us step, not by the frame.
+* The read period changed by a known step (2026-12-02, wireless, 16k-b, real motion): reads every 500 us (2 kHz) and 250 us (4 kHz) give the
+  same "edge after read" peaks, 40-49 us (33 / 62 edges) and 65-74 us (29 / 43), and at 2 kHz almost nothing after ~170 us. A free-running
+  frame would spread the edges evenly over the first frame after each read. So the sensor's MOTION timing is set by our read: it starts or
+  aligns its frame on the burst read (H, strong; no datasheet). The sensor -> read link is in step by the sensor itself; the per-read count
+  alternation at slow speed is the sensor's fractional carry (1, 2, 1, 2), not a frame beat.
 
