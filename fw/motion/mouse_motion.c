@@ -2406,7 +2406,7 @@ __attribute__((used)) void proto_cmd(void)
         if (v != 0xC0) return;
         v = P[7];
         if (v == 0) { EXT(0x0E06EDB4, void (*)(void))(); return; }
-        if (v == 1) { PC_CPY(0x230064F0, 0x0E085890, 0x290); R8(0x2300AE7A) = 1; PC_SAVE(8, 0); return; }
+        if (v == 1) { PC_CPY(0x230064F0, (u32)(uintptr_t)RODATA(0x0E085890), 0x290); R8(0x2300AE7A) = 1; PC_SAVE(8, 0); return; }
         if (v == 2) EXT(0x0E071144, void (*)(void))();
         return;
     case 0x02: PC_CPY(0x23006782, 0x23009CEA, P[3]); PC_SAVE(4, 0); return;
@@ -2427,7 +2427,7 @@ __attribute__((used)) void proto_cmd(void)
     case 0x0D:
         v = P[6];
         if (!v) break;
-        PC_CPY(0x230064F0 + 0xD6 * (v - 1) + 6, 0x0E085890 + 0xD6 * (v - 1) + 6, 0xD6);
+        PC_CPY(0x230064F0 + 0xD6 * (v - 1) + 6, (u32)(uintptr_t)RODATA(0x0E085890 + 0xD6 * (v - 1) + 6), 0xD6);
         EXT(0x0E06EC8C, void (*)(u32, u32, u32))((v - 1) & 0xFFFF, 0x230046CF + 0x12 * (v - 1), 0x12);
         PC_SAVE(8, 0);
         EXT(0x0E06ED4C, void (*)(u32))(3);
@@ -2864,6 +2864,58 @@ __attribute__((used)) void read_disp(void)
         R16(0x2300A94E) = 0;
     }
     EXT(0x0E06B964, u32 (*)(void))();
+}
+
+/* ---- 0x0E069B04: the buttons' init (from the vendor's main, at start-up, under the lock): the mode (0x2300836C: 3 above sensor mode 2, else
+   stock's table at 0x0E0864D9) and its flag 0x23008368, the 7 button state records at 0x2300A977 cleared (12 bytes: [0] 1, [9] 1, [10] 0),
+   0x0E069798, the lift-off thread (0x23006B70: stack 0x23010940, 1 KB, priority 5, named, started), the 10 bindings' (0x2300452D, 7 bytes)
+   pointer pairs with the timer 0x23003B44 (each armed with its byte 5 unless 0xFF), each binding's code from stock's table 0x0E085890
+   (16-byte rows: [0x6D] the key, [0x6C] the code; | 0x80 when byte 6 was 0xFE), the profile's two flags, 0x230083E0 clear, 0x0E06A93C.
+   Stock's atomic_set keeps r1 (its caller compares the value after the call). */
+__attribute__((used)) void btn_init(void)
+{
+    void (*aset)(u32, u32) = EXT(0x0E07D73E, void (*)(u32, u32));
+    u32 key = irq_lock(), t = R8(0x23006799), v;
+    if (t > 2) { aset(0x2300836C, 3); v = 3; }
+    else { v = RODATA(0x0E0864D9)[t]; aset(0x2300836C, v); }
+    aset(0x23008368, v == 2);
+    copy_set((volatile u8 *)0x2300A977, 0x54);
+    for (u32 k = 0; k < 7; k++) {
+        volatile u8 *r = (volatile u8 *)0x2300A977 + 12 * k;
+        r[9] = 1; r[10] = 0; r[0] = 1;
+    }
+    EXT(0x0E069798, void (*)(void))();
+    EXT(0x0E07B870, u32 (*)(u32, u32, u32, u32, u32, u32, u32, u32, u32, unsigned long long))(0x23006B70, 0x23010940, 0x400,
+        (u32)(uintptr_t)EXT(0x0E068A00, void (*)(void)), 0, 0, 0, 5, 0, 0);   /* (the lift-off thread: our C's, wherever it is) */
+    EXT(0x0E082E58, void (*)(u32, const volatile u8 *))(0x23006B70, RODATA(0x0E0864C3));
+    EXT(0x0E07BF3C, void (*)(u32))(0x23006B70);
+    static const u32 PA[10] = { 0x230083BC, 0x230083B8, 0x230083AC, 0x230083A8, 0x2300839C, 0x23008394, 0x23008390, 0x23008384, 0x2300837C, 0x23008378 },   /* (whole RAM */
+                     PB[10] = { 0x230083B4, 0x230083B0, 0x230083A4, 0x230083A0, 0x23008398, 0x2300838C, 0x23008388, 0x23008380, 0x23008374, 0x23008370 };  /*  addresses: moved) */
+    for (u32 k = 0; k < 10; k++) {
+        if (k == 5) aset(0x23008368, EXT(0x0E07D6E2, u32 (*)(u32))(0x2300836C) == 2);
+        u32 rec = 0x2300452D + 7 * k;
+        R32(PA[k]) = rec; R32(PB[k]) = 0x23003B44;
+        if (R8(rec + 5) != 0xFF) EXT(0x0E078B30, void (*)(u32, u32))(0x23003B44, rec + 5);
+    }
+    for (u32 k = 0; k < 12; k++) {
+        volatile u8 *rec = (volatile u8 *)0x2300452D + 7 * k;
+        u32 b = rec[0];
+        if (!b) continue;
+        for (u32 j = 0; j < 7; j++) {
+            const volatile u8 *row = RODATA(0x0E085890) + 16 * j;
+            if (row[0x6D] != b) continue;
+            u32 c = row[0x6C];
+            if (rec[6] == 0xFE) c |= 0x80;
+            rec[6] = (u8)c;
+            break;
+        }
+    }
+    volatile u8 *P = (volatile u8 *)0x230064F0;
+    aset(0x230083C8, P[0xD6 * P[4] + 0x12] != 0);
+    aset(0x230083C4, P[0xD6 * P[4] + 0x13] != 0);
+    aset(0x230083E0, 0);
+    EXT(0x0E06A93C, void (*)(void))();
+    irq_unlock(key);
 }
 
 /* ---- 0x0E06C348: the packet send to the sensor link's transport (0x0E06CF08, 16-byte frames: [0] type (| 0x80 on the last), [2..13] data,

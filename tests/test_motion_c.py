@@ -63,6 +63,10 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "proto_cmd", "P[10] = 0x00; P[11] = 0x6A;", "P[10] = 0x00; P[11] = 0x6B;"), ("mouse", "proto_cmd", "pr[0x15] = P[9]; pr[0x16] = P[8];", "pr[0x15] = P[8]; pr[0x16] = P[9];"),
        ("mouse", "proto_cmd", "if (v >= 3) v = 3;\n        ((volatile u8 *)0x230064F0)[5]", "if (v >= 4) v = 4;\n        ((volatile u8 *)0x230064F0)[5]"), ("mouse", "proto_cmd", "P[3] = (u8)(P[7] + 2);", "P[3] = (u8)(P[7] + 1);"),
        ("mouse", "proto_cmd", "{ on(0, 2); off(1, 2); } else { off(0, 2); on(1, 2); }", "{ on(0, 2); off(1, 2); } else { off(0, 1); on(1, 2); }"), ("mouse", "proto_cmd", "EXT(0x0E082800, void (*)(u32))(100);", "EXT(0x0E082800, void (*)(u32))(101);"),
+       ("mouse", "btn_init", "void (*)(void)), 0, 0, 0, 5, 0, 0);", "void (*)(void)), 0, 0, 0, 4, 0, 0);"), ("mouse", "btn_init", "void (*)(void)), 0, 0, 0, 5, 0, 0);", "void (*)(void)), 0, 0, 0, 5, 0, 1);"),
+       ("mouse", "btn_init", "if (k == 5) aset", "if (k == 4) aset"), ("mouse", "btn_init", "if (rec[6] == 0xFE) c |= 0x80;", ""), ("mouse", "btn_init", "r[9] = 1; r[10] = 0; r[0] = 1;", "r[9] = 1; r[10] = 0; r[0] = 0;"),
+       ("mouse", "btn_init", "0x2300837C, 0x23008378 },", "0x23008378, 0x2300837C },"), ("mouse", "btn_init", "if (t > 2) { aset(0x2300836C, 3); v = 3; }", "if (t > 2) { aset(0x2300836C, 3); v = 2; }"),
+       ("mouse", "btn_init", "if (row[0x6D] != b) continue;", "if (row[0x6D] != b + 1) continue;"),
        ("mouse", "pkt_send", "case 9: ch = 8; ty = 6; break;", "case 9: ch = 8; ty = 7; break;"), ("mouse", "pkt_send", "buf[0] = (u8)(ty | 0x80);", "buf[0] = (u8)ty;"),
        ("mouse", "pkt_send", "buf[14] = (u8)(k + 2);", "buf[14] = (u8)(k + 1);"), ("mouse", "pkt_send", "if (Q[0x284] <= h) h = 0;", "if (Q[0x284] < h) h = 0;"),
        ("mouse", "pkt_send", "y = y < -0x8000 ? -0x8000 : y > 0x7FFF ? 0x7FFF : y;", ""), ("mouse", "pkt_send", "if ((f[0] & 0x3F) != 3)", "if ((f[0] & 0x7F) != 3)"),
@@ -170,3 +174,20 @@ def test_hex_is_the_checked_image(dev, tmp_path):
     mp.write_hex(dev, new, p)
     base, buf = ko1_flash.load_hex(p)[:2]
     assert base == new.base and bytes(buf) == bytes(new.buf)
+
+
+def test_no_raw_stock_flash_address():
+    """In a source build stock's code and constants move (EXT: S_ symbols, RODATA: d_rodata); a raw 0x0E06....-0x0E08.... in our C points at
+    whatever is there then (proto_cmd's factory copy and btn_init's thread entry did, 2026-12-02)."""
+    import re
+    text = re.sub(r"/\*.*?\*/", "", open(os.path.join(sd.ROOT, "fw", "motion", "mouse_motion.c")).read(), flags=re.S)
+    bad = [l.strip() for l in text.split("\n") for m in re.finditer(r"0x0E0[6-8][0-9A-Fa-f]{4}", l) if not re.search(r"(EXT|RODATA)\($", l[:m.start()])]
+    assert not bad, bad
+
+
+def test_ram_addresses_are_whole():
+    """A source build moves stock's RAM by rewriting each 0x23xxxxxx literal in our C (work/relink.py ram_text); an address put together from a
+    base and an offset is not rewritten and lands in the old RAM (btn_init's binding pointers did: a BusFault at boot, 2026-12-02)."""
+    import re
+    text = re.sub(r"/\*.*?\*/", "", open(os.path.join(sd.ROOT, "fw", "motion", "mouse_motion.c")).read(), flags=re.S)
+    assert not re.findall(r"0x2300+u?\s*[+|]", text)
