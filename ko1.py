@@ -1527,6 +1527,8 @@ def cmd_install(argv):
             sys.path.insert(0, os.path.join(base_dir(), "out"))
             import debounce_patch as _dp
             names = [x[0] for x in _dp.FPS_PRESETS]
+            import json as _json                           # (+ source-build-only presets: src/sensor_values.json, e.g. 16k-b: the 62.5 us frame as 13.3k-b builds 75 us)
+            names += [k.split("=", 1)[1] for k in _json.load(open(os.path.join(base_dir(), "src", "sensor_values.json"))) if k.startswith("fps-fixed=") and k.split("=", 1)[1] not in names]
             if a.fps not in names:
                 ap.error(f"--fps {a.fps}: one of " + ", ".join(names))
         if getattr(a, "from_source", False) and not a.hot_ram and not a.stock_motion and a.motion_c in (None, "all") and a.target in ("mouse", "all"):
