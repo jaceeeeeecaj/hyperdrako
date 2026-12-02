@@ -55,6 +55,8 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "status_msg", "e[1] = SM_PROF()[0x59];", "e[1] = SM_PROF()[0x5A];"), ("mouse", "status_msg", "if (*H > 7) *H = 0;", "if (*H > 8) *H = 0;"),
        ("mouse", "status_msg", "b[0] = (u8)st;", "b[0] = (u8)(st + 1);"), ("mouse", "status_msg", "(u32)pr[0x54] << 1", "(u32)pr[0x54] << 2"),
        ("mouse", "status_msg", "e[2] = (u8)x; e[1] = (u8)(x >> 8);", "e[2] = (u8)(x + 1); e[1] = (u8)(x >> 8);"),
+       ("mouse", "btn_sample2", "0x20003u | (u32)(c[3] | c[4] << 8) << 4", "0x20002u | (u32)(c[3] | c[4] << 8) << 4"), ("mouse", "btn_sample2", "R32(0x5F9B2148) = 0;", ""),
+       ("mouse", "btn_sample2", "R8(0x2300452B) = 1;", "R8(0x2300452B) = 2;"), ("mouse", "btn_sample2", "u32 sh = (x - 1) & 0xFF;", "u32 sh = x & 0xFF;"),
        ("mouse", "btn_dispatch", "code << (v - 1)", "code << v"), ("mouse", "btn_dispatch", "u8 rep[8] = { m, 0", "u8 rep[8] = { m, 1"),
        ("mouse", "btn_dispatch", "bind[4], 0, 0, 0 }", "bind[3], 0, 0, 0 }"), ("mouse", "btn_dispatch", "(u16)(R16(0x2300A91E) | 1u << btn)", "(u16)(R16(0x2300A91E) | 2u << btn)"),
        ("dongle", "radio_irq", "x -= 6;", "x -= 5;"), ("dongle", "radio_irq", "(u8)(0xC8 - f)", "(u8)(0xC7 - f)"), ("dongle", "radio_irq", "(n + 20) % 39", "(n + 21) % 39"),

@@ -2068,6 +2068,69 @@ __attribute__((used)) void status_msg(u32 id)
     if (*H > 7) *H = 0;
 }
 
+/* ---- 0x230014C8: the two-pin button sample (from IRQ 434's handler 0x0E0693C0; RAM code). Only in mode 2 (atomic 0x2300836C): both records' pins
+   read (0x230037D8: records 0x230083AC, 0x230083A8 -> port byte 1, pin byte 2); the edge channel re-armed through the vendor's descriptor
+   (0x2300839C: the pin in bytes 3..4, the channel in byte 5) on the GPIOTE whose base 0x23008398 points at: CONFIG = 0x20003 | pin << 4, its
+   task, CONFIG = 0x10003 | pin << 4; the event at 0x5F9B2148 cleared. Then, with 0x23008368 set, each button against its cached level
+   (0x2300452C, 0x2300452B): a press (level 0 after 1) with no lockout, not held off (0x230036B8), a binding of type 1 and the link up
+   (0x23003748) sends the mask (0x23003344: 0x23009C70 | the binding's bit); the first button then 0x230037A8, the second ends in 0x230036B0
+   (a release only stores the level, and runs the same follow-up). */
+static inline __attribute__((always_inline)) u32 s2_bit(u32 x)        /* 1 << (x - 1) as the core shifts: by the low byte, 0 from 32 on */
+{
+    u32 sh = (x - 1) & 0xFF;
+    return sh < 32 ? 1u << sh : 0;
+}
+static inline __attribute__((always_inline)) void s2_press(u32 recp)
+{
+    volatile u8 *rec = (volatile u8 *)(uintptr_t)R32(recp);
+    u32 b = rec[6];
+    if ((s8)rec[6] < 0) b &= 0x7F;
+    if (R8(0x2300A977 + 12 * b + 0xA)) return;
+    if (EXT(0x230036B8, u32 (*)(void))()) return;
+    volatile u8 *t = (volatile u8 *)0x2300AA21;
+    if (t[7 * R8(0x2300AE77) + 16 * b + 2] != 1) return;
+    if (EXT(0x23003748, u32 (*)(void))() != 1) return;
+    u32 bit = s2_bit(t[7 * R8(0x2300AE77) + 16 * b + 4]);
+    EXT(0x23003344, void (*)(u32))((u8)(EXT(0x230036D8, u32 (*)(u32))(0x23009C70) | bit));
+}
+__attribute__((used)) void btn_sample2(void)
+{
+    u32 (*aget)(u32) = EXT(0x230036D8, u32 (*)(u32));
+    u32 (*pin)(u32, u32) = EXT(0x230037D8, u32 (*)(u32, u32));
+    if (aget(0x2300836C) != 2) return;
+    volatile u8 *ra = (volatile u8 *)(uintptr_t)R32(0x230083AC);
+    u8 l0 = (u8)pin(ra[1], ra[2]);
+    volatile u8 *rb = (volatile u8 *)(uintptr_t)R32(0x230083A8);
+    u8 l1 = (u8)pin(rb[1], rb[2]);
+    volatile u8 *c = (volatile u8 *)(uintptr_t)R32(0x2300839C);
+    u32 g = R32(0x23008398);
+    R32(R32(g) + 4 * (c[5] + 0x144)) = 0x20003u | (u32)(c[3] | c[4] << 8) << 4;
+    R32(R32(g) + 4 * c[5]) = 1;
+    c = (volatile u8 *)(uintptr_t)R32(0x2300839C); g = R32(0x23008398);
+    R32(R32(g) + 4 * (c[5] + 0x144)) = 0x10003u | (u32)(c[3] | c[4] << 8) << 4;
+    R32(0x5F9B2148) = 0;
+    if (aget(0x23008368) != 1) return;
+    if (!l0) {
+        if (R8(0x2300452C)) {
+            R8(0x2300452C) = 0;
+            s2_press(0x230083AC);
+            EXT(0x230037A8, void (*)(void))();
+        }
+    } else if (!R8(0x2300452C)) {
+        R8(0x2300452C) = 1;
+        EXT(0x230037A8, void (*)(void))();
+    }
+    if (!l1) {
+        if (!R8(0x2300452B)) return;
+        R8(0x2300452B) = 0;
+        s2_press(0x230083A8);
+    } else {
+        if (R8(0x2300452B)) return;
+        R8(0x2300452B) = 1;
+    }
+    EXT(0x230036B0, void (*)(void))();
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {

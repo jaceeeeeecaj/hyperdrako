@@ -271,6 +271,13 @@ def m_status(r, put):                                      # (the status message
     for a_ in (0x2300473C, 0x2300AE80, 0x2300AE81, 0x2300B395): put(a_, r.randbytes(1))
     put(0x23006780 + 0x19, u8(r.choice([2, 2, 0, 1]))); put(0x2300A974, u8(r.choice([1, 1, 0, 2])))
     return [r.choice(list(range(0, 37)) + [1, 9, 9, 6, 25, 33])]
+def m_sample2(r, put):                                     # (the two-pin sample, 0x230014C8: two records, the channel descriptor, the GPIOTE base, the levels, the lockouts)
+    for k, p in enumerate((0x230083AC, 0x230083A8)):
+        put(p, u32(OUTB + 0x40 + 8 * k)); put(OUTB + 0x40 + 8 * k, r.randbytes(6) + u8(r.choice([0, 1, 2, 0x81, 0x85, r.randrange(256)])) + r.randbytes(1))
+    put(0x2300839C, u32(OUTB + 0x60)); put(OUTB + 0x60, r.randbytes(8)); put(0x23008398, u32(OUTB + 0x70)); put(OUTB + 0x70, u32(0x5F934000))
+    put(0x2300452C, u8(r.choice([0, 1]))); put(0x2300452B, u8(r.choice([0, 1]))); put(0x2300A977, bytes(r.choice([0, 0, 1]) for _ in range(12 * 128)))
+    put(0x2300AE77, u8(r.randrange(3))); put(0x2300AA21, bytes(r.choice([1, 1, 0, 2, r.randrange(256)]) for _ in range(7 * 3 + 16 * 128)))
+    return []
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -435,6 +442,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x23003730: (["r0", "r1"], None)}),
                  Fn("status_msg", 0x0E06E608, 0x314, m_status, False, stubs={0x0E084E98: ([], [8, 8, 7, 3]), 0x0E06C2F8: (["r0", "r2", "m8@1"], None),
                     0x0E084EA0: (["r0", "m1@1", "m8@1+2"], None)}),
+                 Fn("btn_sample2", 0x230014C8, 0x1A6, m_sample2, False, stubs={0x230036D8: (["r0"], [2, 2, 1, 1, 0, 1], KEEP), 0x230037D8: (["r0", "r1"], [0, 1]),
+                    0x230036B8: ([], [0, 0, 3]), 0x23003748: ([], [1, 1, 0]), 0x23003344: (["r0"], None), 0x230037A8: ([], None), 0x230036B0: ([], None)}),
                  Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
