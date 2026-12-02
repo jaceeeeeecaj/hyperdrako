@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -297,6 +297,16 @@ def m_macro(r, put):                                       # (the macro tick, 0x
     return []
 PROTO_CMDS = [0x00, 0x02, 0x05, 0x06, 0x07, 0x08, 0x0D, 0x0E, 0x15, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x85, 0x86, 0x87, 0x88, 0x8A, 0x8E,
               0x95, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0xFF, 0x01, 0x10, 0x1E, 0x50, 0x7E, 0x84, 0x90, 0x9E, 0xC0, 0xFE]
+def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
+    lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
+    put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
+                           r.choice([0, 1, 1, 2])]))
+    put(0x2300473B, bytes([r.choice([0, 1]), lv(), r.choice([0, 0, 1])]))
+    put(0x2300AE7D, bytes([r.choice([0, 1, 2]), r.choice([0, 1]), r.choice([0, 1, 2]), r.choice([0, 1, 2]), r.choice([0, 1]), lv()]))
+    put(0x23004520, u8(r.randrange(256))); put(OUTB + 0x100, bytes([lv(), lv()])); put(0x23003AA8, r.randbytes(12))
+    return []
+
+
 def m_binit(r, put):                                       # (the buttons' init, 0x0E069B04: the sensor mode, the bindings' keys / timer bytes / codes, the profile flags)
     put(0x23006799, u8(r.choice([0, 1, 2, 3, 0xFF])))
     put(0x2300452D, bytes(r.choice([0, 0x10, 0x11, 1, 2, 3, 4, 5, 6, r.randrange(256)]) if j % 7 == 0 else r.choice([0xFF, r.randrange(256)]) if j % 7 == 5
@@ -522,6 +532,10 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("macro_step", 0x0E06DB14, 0x6F8, m_macro, False, stubs={0x0E06D5BC: (["r0"], None, (), (1, OUTB + 0x300, 8)), 0x0E06D4AC: (["r0"], None),
                     0x0E07D8BA: (["r0", "r1"], None, ("R0",) + KEEP), 0x0E06E448: ([], [0, 1, 1, 2]), 0x0E084E98: ([], [0, 7, 3]),
                     0x0E084EA0: (["r0", "m1@1+2|r0=7", "m1@1|r0=3"], None), 0x0E06B964: ([], None), 0x0E06C2F8: (["r0", "r2", "m1@1|r0=2"], None), 0x0E06EA40: (["r1"], None)}),
+                 Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
+                    0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
+                    0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
+                    0x0E06E608: (["r0"], None), 0x0E06B9C0: ([], None)}),
                  Fn("btn_init", 0x0E069B04, 0x22C, m_binit, False, stubs={0x0E07D73E: (["r0", "r1"], None, KEEP), 0x0E07D6E2: (["r0"], [0, 1, 2, 2, 3], KEEP),
                     0x0E069798: ([], None), 0x0E07B870: (["r0", "r1", "r2", "r3", "m20@sp", "m8@sp+24"], None), 0x0E082E58: (["r0", "r1"], None), 0x0E07BF3C: (["r0"], None),
                     0x0E078B30: (["r0", "r1"], None), 0x0E06A93C: ([], None)}),

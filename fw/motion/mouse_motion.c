@@ -2888,6 +2888,109 @@ __attribute__((used)) void read_disp(void)
     EXT(0x0E06B964, u32 (*)(void))();
 }
 
+/* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
+   the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
+   0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is
+   0 (or 2: slot 15), the ADC's semaphore (0x23005BC4); 16 samples: the first level (0x0E0682C0 -> 0x2300473C, 0x2300AE82); state 3: the
+   update (0x0E0681F8 -> 0x2300AE82) and its effects: the level kept / taken, 0x23004520 = the level on 0..255 (0xFF when full), the low
+   flags 0x2300AE7D..AE7F (0x0E06B9C0 at 0 %), status 3 when 0x2300A974 asks. Then 1 s (state set) or 50 ms (0x61B ticks) asleep. */
+#define BT_CHG() (EXT(0x0E068144, u32 (*)(void))() == 0)
+__attribute__((used)) void batt_thread(void)
+{
+    if (EXT(0x0E0681A0, u32 (*)(void))())
+        return;
+    EXT(0x0E0831B4, void (*)(u32))(0x23005A18);
+    EXT(0x0E07C580, void (*)(u32, unsigned long long, unsigned long long))(0x23005A18, 0x16E36, 0);
+    R8(0x2300A973) = 0;
+    for (;;) {
+        u32 was = R8(0x2300473B), x = BT_CHG();
+        if (x != was) {
+            R8(0x2300473B) = (u8)BT_CHG();
+            R8(0x2300A970) = 0;
+        } else {
+            u32 t = R8(0x2300A970);
+            R8(0x2300A970) = 0;
+            if (t != 0xFF && R8(0x2300AE81) != x) {
+                R8(0x2300AE81) = (u8)x;
+                R8(0x2300473C) = 100; R8(0x2300AE82) = 100;
+                R8(0x2300AE80) = 0; R8(0x2300AE7F) = 0;
+                R8(0x2300A971) = 0;
+            }
+        }
+        u32 s = R8(0x2300A972), go = 0;
+        if (!s) go = R8(0x2300A973) <= 0xF;
+        else if (s == 2) { R8(0x2300A973) = 0xF; go = 1; }
+        if (go) {
+            R32(0x23003AA8 + 8) = 0x2300A8FE + 2 * R8(0x2300A973);
+            EXT(0x0E06818C, void (*)(void))();
+        }
+        EXT(0x0E07B3D8, u32 (*)(u32, unsigned long long))(0x23005BC4, ~0ull);
+        if (!R8(0x2300A972) && R8(0x2300A973) > 0xF)
+            R8(0x2300A972) = 1;
+        s = R8(0x2300A972);
+        if (s == 1) {
+            EXT(0x0E0682C0, void (*)(u32, u32, u32, u32))(0x2300A8FE, 0x2300473C, 0x23008310, 0x2300A8FC);
+            R8(0x2300AE82) = R8(0x2300473C);
+            R8(0x2300A972) = 2;
+            EXT(0x0E07BEE0, s32 (*)(unsigned long long))(0x7A12);
+            continue;
+        }
+        if (s == 3) {
+            u32 sb = R8(0x2300AE81), flag;
+            EXT(0x0E0681F8, void (*)(u32, u32, u32, u32))(0x2300A8FE, 0x2300AE82, 0x23008310, sb);
+            R8(0x2300A972) = 2;
+            u32 nw = R8(0x2300AE82), old = R8(0x2300473C);
+            if (old == nw) {
+                flag = 0;
+                if (old > 0x63) { R8(0x23004520) = 0xFF; if (sb) goto settle; goto low_off; }
+                goto scale;
+            }
+            if (!sb) {
+                R8(0x2300473C) = (u8)nw;
+                flag = 1;
+                if (nw > 0x63) { R8(0x23004520) = 0xFF; goto low_off; }
+                goto scale;
+            }
+            if (nw == 100 || R8(0x2300A971)) {                  /* charging and full (or full once): held at 100 % */
+                if (nw == 100) R8(0x2300A971) = 1;
+                R8(0x2300473C) = 100; R8(0x23004520) = 0xFF;
+                flag = 1;
+                goto settle;
+            }
+            R8(0x2300473C) = (u8)nw;
+            flag = 1;
+            if (nw <= 0x63) goto scale;
+            R8(0x23004520) = 0xFF;
+            if (R8(0x2300AE80) != R8(0x2300AE7F)) R8(0x2300AE80) = R8(0x2300AE7F);
+            goto report;
+        low_off:
+            if (!R8(0x2300473D)) { R8(0x2300AE7E) = 0; R8(0x2300AE7F) = 0; R8(0x2300AE7D) = 0; }
+            goto settle;
+        scale:
+            R8(0x23004520) = (u8)((nw >> 1) + (nw << 1) + (nw >> 4));   /* (the level on 0..255) */
+            if (sb || R8(0x2300473D)) goto settle;
+            if (nw == 0) { R8(0x2300AE7D) = 0; R8(0x2300AE7E) = 1; R8(0x2300AE7F) = 1; EXT(0x0E06B9C0, void (*)(void))(); }
+            else if (nw == 1) { R8(0x2300AE7D) = 1; R8(0x2300AE7F) = 1; }
+            else if (nw - 2 > 0xD) { R8(0x2300AE7E) = 0; R8(0x2300AE7F) = 0; R8(0x2300AE7D) = 0; }
+            else { R8(0x2300AE7F) = 1; R8(0x2300AE7D) = 0; }
+        settle:
+            {
+                u32 f7 = R8(0x2300AE7F);
+                if (R8(0x2300AE80) == f7) { if (!flag) goto done; }
+                else R8(0x2300AE80) = (u8)f7;
+            }
+        report:
+            if (R8(0x2300A974) == 1) {
+                EXT(0x0E06E608, void (*)(u32))(3);
+                R8(0x2300AACE) = 1;
+                R16(0x2300A940) = 0;
+            }
+        }
+    done:
+        EXT(0x0E07BEE0, s32 (*)(unsigned long long))(R8(0x2300A972) ? 0x7A12 : 0x61B);
+    }
+}
+
 /* ---- 0x0E069B04: the buttons' init (from the vendor's main, at start-up, under the lock): the mode (0x2300836C: 3 above sensor mode 2, else
    stock's table at 0x0E0864D9) and its flag 0x23008368, the 7 button state records at 0x2300A977 cleared (12 bytes: [0] 1, [9] 1, [10] 0),
    0x0E069798, the lift-off thread (0x23006B70: stack 0x23010940, 1 KB, priority 5, named, started), the 10 bindings' (0x2300452D, 7 bytes)
