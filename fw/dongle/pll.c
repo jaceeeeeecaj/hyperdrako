@@ -29,7 +29,8 @@ void dtr_trigger(u32 why);
 #define PL_MAGIC 0x504C4C31u                               /* "PLL1" */
 #define PL_CAP 0xC5                                        /* the mouse's connect message: the spare byte (short m[3], full m[10]) */
 #ifndef PL_TARGET
-#define PL_TARGET 96                                       /* us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
+#define PL_TARGET 115                                      /* us after the SOF: the frame's CRCOK (plan/37: the sensor -> host age measured against it, 2026-12-02:
+                                                              96 -> 137 us, 110 -> 120, 115 -> 116 us with 4 us of spread, 120 -> a report missed its poll). Was 96: us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
                                                               SOF (~128..133 on this scale). The report is in the endpoint ~21 us after the frame's end (hardware 2026-11-28:
                                                               END -> dispatch 17, -> armed 21): 96 puts it at ~117 */
 #endif

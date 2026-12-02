@@ -11,13 +11,20 @@ import e2e_age as ea  # noqa: E402
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("--shifts", default="0,30,60,90,120,150,180,210"); ap.add_argument("--captures", type=int, default=3)
+    ap = argparse.ArgumentParser(); ap.add_argument("--shifts", default="-60,-40,-20,0,20,40,60"); ap.add_argument("--captures", type=int, default=3)
     ap.add_argument("--settle", type=float, default=3.0); ap.add_argument("--json")
+    ap.add_argument("--pll", action="store_true", help="sweep the radio PLL's target instead (`ko1 cfg pll --target T`, us after the SOF; builds with --pll)")
     a = ap.parse_args(); out = {}
     for s in [int(x) for x in a.shifts.split(",")]:
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "ko1.py"), "cfg", "rxservo", "on", "--shift", str(s)], capture_output=True, text=True, timeout=60)
-        if r.returncode: print(f"shift {s}: {r.stdout[-200:]} {r.stderr[-200:]}"); continue
+        what = ["pll", "--target", str(s)] if a.pll else ["rxservo", "on", "--shift", str(s)]
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "ko1.py"), "cfg", "--via", "receiver", *what], capture_output=True, text=True, timeout=60)
+        if r.returncode: print(f"{what[0]} {s}: {r.stdout[-200:]} {r.stderr[-200:]}"); continue
+        import mouse_trace as mt
+        ml, mtg = mt.link_for("wired"); ea.synth(ml, mtg, 1, a.settle + 2, 0)   # (frames flowing while it settles: the PLL steps only on frames)
         time.sleep(a.settle)
+        if a.pll:
+            st = subprocess.run([sys.executable, os.path.join(ROOT, "ko1.py"), "cfg", "--via", "receiver", "pll"], capture_output=True, text=True, timeout=60).stdout.strip().splitlines()
+            print(f"  pll after settling: {st[-1][:160] if st else '?'}", flush=True)
         f = os.path.join("/tmp", f"sweep_{s}.json")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -31,7 +38,7 @@ def main():
         out[s] = dict(n=len(ages), age=med("age"), p90=ages[int(.9 * (len(ages) - 1))], min=ages[0], max=ages[-1], read_to_frame=med("read_to_frame"),
                       frame_to_armed=med("frame_to_armed"), armed_to_taken=med("armed_to_taken"))
         o = out[s]
-        print(f"shift {s:3d}: n {o['n']:3d}  age med {o['age']:6.1f}  min {o['min']:6.1f}  p90 {o['p90']:6.1f}  max {o['max']:6.1f} | read->frame {o['read_to_frame']:6.1f}  "
+        print(f"{'target' if a.pll else 'shift'} {s:3d}: n {o['n']:3d}  age med {o['age']:6.1f}  min {o['min']:6.1f}  p90 {o['p90']:6.1f}  max {o['max']:6.1f} | read->frame {o['read_to_frame']:6.1f}  "
               f"frame->armed {o['frame_to_armed']:5.1f}  armed->taken {o['armed_to_taken']:6.1f}", flush=True)
     if a.json: json.dump(out, open(a.json, "w"))
 

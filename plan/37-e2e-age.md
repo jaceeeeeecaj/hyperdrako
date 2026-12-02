@@ -51,6 +51,25 @@ Where chain sync wins, in the gauge's terms:
 3. armed -> taken 67 us: the frame's place against the host's SOF is the stock servo's band; arriving a fixed few us before the poll: ~55 us.
 Together ~213 -> ~120 us, the spread (42 us now) set by the clocks instead of the band.
 
+## Measured against it (2026-12-02, 4 kHz, 21 pulses per point)
+
+Receiver with usbdirect (arm on arrival), stock servo: frame -> armed 34 -> **2.5 us**, but the age only 213 -> 204 us: the report then waits
+~100 us for the same poll. Arming earlier pays only if the frame also arrives just before the poll.
+Stock servo with a static SOF shift (`ko1 cfg rxservo on --shift S`, -60..60): best -40, age median 114 us but bimodal (p90 213: frames
+in the band drift past the poll); every other shift 196..203 us. A band cannot hold a frame a few us before the poll.
+The radio PLL (plan/31; both sides `--pll`, receiver `--usb-direct`), target swept (`work/shift_sweep.py --pll`):
+
+| target (us after SOF) | age median | min .. max | armed -> taken |
+|---|---|---|---|
+| 96 (the old default) | 137.0 | 129.3 .. 138.9 | 30.2 |
+| 105 | 125.9 | 125.6 .. 127.2 | 21.4 |
+| 110 | 120.3 | 118.9 .. 121.8 | 15.6 |
+| **115** | **116.1** | **112.4 .. 116.7** | 11.1 |
+| 120 | 111.1 | 93.8 .. 235.4 (one report missed its poll) | 5.7 |
+
+**Locked at 115: 213 -> 116 us median, the spread 42 -> 4 us.** The default target is 115 now (fw/dongle/pll.c). The user's earlier verdict on
+the PLL (feels like acceleration, plan/31) was at target 96 and unmeasured; what it does to the counts per report is the next measurement.
+
 ## State
 
 | Step | What | State |
