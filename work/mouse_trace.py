@@ -23,7 +23,7 @@ REQ, REP, MARK, PAGE, MOTION_Q = 11, 16, 0x54, 14, 2
 
 
 def link_for(via):
-    import ko1_cfg as kc
+    import ko1_cfg as kc, ko1_hid as kh
     if via == "auto":
         via = "wired" if kc.find_nodes(kc.PID_WIRED) else "receiver"
     t_end, said = time.monotonic() + 15, False
@@ -33,7 +33,7 @@ def link_for(via):
             link, target = kc.Link(dev, 0.02), 0 if pid == kc.PID_WIRED else 2
             if via == "wired": link.xfer(kc.pkt(target, REQ, 1, 0x96, 1, MARK, 0, 0, 0), rounds=4, poll=30)
             return link, target
-        except (OSError, SystemExit, kc.CfgError) as e:
+        except (OSError, SystemExit, kc.CfgError, kh.HidOpenError) as e:   # (HidOpenError: a node just re-created is root's until udev applies its rule)
             if time.monotonic() > t_end: raise SystemExit(f"mouse_trace: the mouse does not answer over {via}: {e}")
             if not said: print(f"waiting for the mouse on {via} (it resets when its link mode changes) ...", flush=True); said = True
             try: dev.close()
