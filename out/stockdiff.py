@@ -264,6 +264,13 @@ def m_bmain(r, put):                                       # (the button event t
     put(0x23009D28, u32(r.choice([0, OUTB + 0x400]))); put(OUTB + 0x410, u32(r.choice([0, 0x23003731])))
     put(0x230064F0, r.randbytes(0xD6 * 5 + 0x60)); put(0x230064F4, u8(r.randrange(5))); put(0x2300AE88, r.randbytes(1)); put(0x23009D44, r.randbytes(4)); put(0x23009D40, r.randbytes(4))
     return []
+def m_status(r, put):                                      # (the status message, 0x0E06E608: the ring, its head, the flags, the profile)
+    put(0x2300AE8C, r.randbytes(0x50)); put(0x2300AE41, u8(r.choice([0, 1, 5, 6, 7, 7, 8, 9])))
+    put(0x2300AE84, u8(r.choice([0, 0, 1]))); put(0x2300AE83, u8(r.choice([0, 1, 1, 2]))); put(0x2300AE46, r.randbytes(6))
+    put(0x230064F0, r.randbytes(0xD6 * 5 + 0x60)); put(0x230064F4, u8(r.randrange(5)))
+    for a_ in (0x2300473C, 0x2300AE80, 0x2300AE81, 0x2300B395): put(a_, r.randbytes(1))
+    put(0x23006780 + 0x19, u8(r.choice([2, 2, 0, 1]))); put(0x2300A974, u8(r.choice([1, 1, 0, 2])))
+    return [r.choice(list(range(0, 37)) + [1, 9, 9, 6, 25, 33])]
 def m_pin(r, put):                                         # (a pin's level, 0x0E068664: a port with an entry in stock's table, its IN register;
     port = r.choice([0, 1, 2, 6, 7, 9])                    #  ports 3, 4, 5, 8 have none (0): stock reads 0xC there, never used)
     base = struct.unpack("<I", bytes(STOCK_RO(0x0E085B8C + 4 * port, 4)))[0]
@@ -426,6 +433,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x0E07C580: (["r0", "r2", "r3"], None), 0x0E06EA40: (["r1"], None), 0x0E0711A4: (["r0", "r1"], None), 0x0E06E608: (["r0"], None),
                     0x0E06D3FC: (["r0", "r1"], [0, 0, 1]), 0x0E07D8CA: (["r0"], [0, 1, 1], (), (1, OUTB + 0x500, 0x44)), 0x0E06D430: (["m14@0", "m8@0+18"], None), 0x0E06D520: (["r0", "r1"], None),
                     0x23003730: (["r0", "r1"], None)}),
+                 Fn("status_msg", 0x0E06E608, 0x314, m_status, False, stubs={0x0E084E98: ([], [8, 8, 7, 3]), 0x0E06C2F8: (["r0", "r2", "m8@1"], None),
+                    0x0E084EA0: (["r0", "m1@1", "m8@1+2"], None)}),
                  Fn("btn_dispatch", 0x230016AC, 0x12A, m_disp, False, stubs={0x23003748: ([], [0, 1, 1, 2]), 0x23002834: ([], [0, 7, 3]), 0x23003700: (["r0"], [0, 1, 0x10, 0xFF], KEEP),
                     0x230028BC: (["r0", "m1@1+2"], None), 0x23003750: (["r0"], [0, 1]), 0x230037C0: (["m8@0", "r1"], None), 0x230036D0: (["r0"], None),
                     0x23003778: (["r0", "m1@1", "r2"], None), 0x230037F0: (["r0", "m9@1", "r2", "r3"], [0, 0, 0, 1]), 0x23003780: (["r0"], None), 0x23003758: (["r0", "r1"], [0])}),
@@ -609,7 +618,8 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                     bad.append(f"{f.name} trial {k}: {why} " + " ".join(str(d.get(w, "")) for w in why))
         # (literal pools and jump tables inside a function are not code; 0x23002C86 is the skipped-or-not `rsbs` of an IT block, which the hook does not see)
         DATA = [(0x23002FDE, 0x23003060), (0x23001E7C, 0x23001E88), (0x23001A4A, 0x23001A56), (0x23001FBE, 0x23002050), (0x230010EA, 0x230010F2), (0x2300206E, 0x230020BC), (0x23000D06, 0x23000D0C), (0x230008B8, 0x230008BE), (0x23002C86, 0x23002C88), (0x230023EC, 0x230023F4),
-                (0x0E069FA2, 0x0E069FEC), (0x0E06A0BA, 0x0E06A0C8), (0x0E06A23A, 0x0E06A270), (0x0E06A560, 0x0E06A568)]   # (btn_main: its type table, the DPI tbh, two pools)
+                (0x0E069FA2, 0x0E069FEC), (0x0E06A0BA, 0x0E06A0C8), (0x0E06A23A, 0x0E06A270), (0x0E06A560, 0x0E06A568),   # (btn_main: its type table, the DPI tbh, two pools)
+                (0x0E06E62E, 0x0E06E674), (0x0E06E8D2, 0x0E06E908)]   # (status_msg: its tbh, its pool)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

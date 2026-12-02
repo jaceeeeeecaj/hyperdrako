@@ -1993,6 +1993,81 @@ __attribute__((used, noreturn)) void btn_main(void)
     }
 }
 
+/* ---- 0x0E06E608: queue a status message (r0: its id 1..35; the button thread's DPI events send 1). An 8-entry ring at 0x2300AE9C (the head
+   0x2300AE41): the entry zeroed, byte 0 = the id, bytes 1..7 by id: the DPI stage and size (1), the profile (2), 0x2300473C / AE81 / AE80 (3),
+   link state 8 (6), 0x2300B395 when linked (25), one of the active profile's bytes (7, 8, 13, 15, 16, 17, 33, 34, 35), the packed status (9).
+   Sent wired (0x2300AE84 set: 0x0E06C2F8 7, the entry, 8) or over the radio (0x2300AE83 1 and link state 8: the send veneer 0x0E084EA0, type 4,
+   [0] = 8, [2..9] the entry). Ids 1..3, 5..8 and 25 move the head on (wrapping after 7); 9, 13, 15..17 and 33..35 send without moving it;
+   the rest only clear the entry. */
+#define SM_PROF() ((volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4)))
+__attribute__((used)) void status_msg(u32 id)
+{
+    volatile u8 *A = (volatile u8 *)0x2300AE8C, *H = (volatile u8 *)0x2300AE41;
+    u32 i = *H;
+    volatile u8 *e = A + 8 * (i + 2);
+    *(volatile u32 *)e = 0; *(volatile u32 *)(e + 4) = 0;
+    e[0] = (u8)id;
+    u32 adv = 1;                                           /* (1: wired / radio, then the head on; 2: wired / radio, the head stays; 0: nothing) */
+    switch (id) {
+    case 1: {
+        e[1] = (u8)(R8(0x2300AE47) + 1);
+        u32 x = R16(0x2300AE42), y = R16(0x2300AE44);
+        e[3] = (u8)x; e[2] = (u8)(x >> 8); e[4] = (u8)(y >> 8); e[5] = (u8)y;
+        break;
+    }
+    case 5: break;
+    case 2: e[1] = (u8)(R8(0x230064F4) + 1); break;
+    case 3: e[1] = R8(0x2300473C); e[2] = R8(0x2300AE81); e[3] = R8(0x2300AE80); break;
+    case 6: case 25: {
+        u32 st = EXT(0x0E084E98, u32 (*)(void))();
+        e = A + 8 * (*H + 2);
+        e[1] = id == 6 ? (u8)(st == 8) : st == 8 ? R8(0x2300B395) : 0;
+        break;
+    }
+    case 7: e[1] = SM_PROF()[0x59]; break;
+    case 8: e[1] = SM_PROF()[0x53]; break;
+    case 9: {
+        u32 p = R8(0x230064F4);
+        volatile u8 *pr = (volatile u8 *)(0x230064F0 + 0xD6 * p);
+        e[1] = (u8)(p << 6 | (u32)pr[0x3D] << 3 | pr[0x3E]);
+        u32 hi = R8(0x23006780 + 0x19) == 2 ? 0x80u : 0u;
+        e[2] = (u8)(hi | (R8(0x2300A974) == 1 ? (R8(0x2300473C) & 0x7Fu) : 0u));
+        u32 x = pr[0x35] | (u32)pr[0x36] << 8;
+        e[4] = (u8)x; e[3] = (u8)(x >> 8); e[5] = pr[0x53]; e[6] = R8(0x2300B395);
+        e[7] = (u8)((u32)pr[0x13] << 3 | (u32)pr[7] << 4 | pr[0x5B] | (u32)pr[0x12] << 2 | (u32)pr[0x54] << 1);
+        adv = 3;                                           /* (radio only, the head stays) */
+        break;
+    }
+    case 33: {
+        volatile u8 *pr = SM_PROF();
+        u32 x = pr[0x39] | (u32)pr[0x3A] << 8, y = pr[0x3B] | (u32)pr[0x3C] << 8;
+        e[2] = (u8)x; e[1] = (u8)(x >> 8); e[3] = (u8)(y >> 8); e[4] = (u8)y;
+        adv = 2; break;
+    }
+    case 13: { volatile u8 *pr = SM_PROF(); e[1] = pr[0x57]; e[2] = pr[0x5B]; adv = 2; break; }
+    case 15: e[1] = SM_PROF()[0x54]; adv = 2; break;
+    case 16: e[1] = SM_PROF()[0x56]; adv = 2; break;
+    case 17: e[1] = SM_PROF()[0x55]; adv = 2; break;
+    case 34: e[1] = SM_PROF()[0x0F]; adv = 2; break;
+    case 35: e[1] = SM_PROF()[0x58]; adv = 2; break;
+    default: adv = 0; break;
+    }
+    if (adv && adv != 3 && R8(0x2300AE84)) {
+        EXT(0x0E06C2F8, void (*)(u32, volatile u8 *, u32))(7, e, 8);
+    } else if (adv && R8(0x2300AE83) == 1) {
+        u32 st = EXT(0x0E084E98, u32 (*)(void))();
+        if (st == 8) {
+            volatile u8 *f = A + 8 * (*H + 2);
+            u8 b[12];
+            b[0] = (u8)st; b[1] = 0;
+            for (u32 k = 0; k < 8; k++) b[2 + k] = f[k];
+            EXT(0x0E084EA0, void (*)(u32, u8 *))(4, b);
+        }
+    }
+    if (adv == 1) *H = (u8)(*H + 1);
+    if (*H > 7) *H = 0;
+}
+
 /* 0x0E068664: a pin's level (port, pin) from the port table (stock's constants at 0x0E085B8C); a port above 9: stock faults (a null read, udf) */
 __attribute__((used)) u32 pin_level(u32 port, u32 pin)
 {
