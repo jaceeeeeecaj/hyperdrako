@@ -85,3 +85,22 @@ PLL on and off live (`ko1 cfg --via receiver pll --on/--off`); work/pause_starts
   was 104.6, up to 113.9), armed -> taken 9.9 (8.6 .. 13.2; was 6.8, down to 4.9), age 115.7 us (111.4 .. 116.6), no poll missed in 36 (was
   1 in 38). Target 110 (old receiver) also had no miss, at +5 us of age (120.4); not needed now.
 
+## Single channels compared (2026-12-02 evening, work/chan_compare.py, the receiver's linkstat counters, 30 s each, synthetic motion at 4 kHz)
+
+| MHz | good frames / s above the 4000 reports | CRC errors / s | RSSI of good frames |
+|---|---|---|---|
+| 2456 | 19.4 | 1.15 | -38.9 dBm |
+| 2478 (the built-in) | 20.6 | 0.03 | -36.5 dBm |
+| 2474 | 20.9 | 0.79 | -39.7 dBm |
+| 2428 | 20.5 | 1.71 | -40.7 dBm |
+| 2450 | 23.9 | 2.77 | -39.9 dBm |
+| 2444 | 21.6 | 5.41 | -40.4 dBm |
+| 2404 | 26.1 | 0.99 | -39.3 dBm |
+| 2414 | 36.0 | 1.09 | -39.9 dBm |
+
+* A quiet evening: the ~20 / s above the report rate on every channel is a floor (H: the non-motion frames: status, buttons), not losses;
+  2478 has the fewest CRC errors and the strongest signal. No channel is better than 2478 now; the bursts were not happening.
+* A single channel cannot escape a burst when it comes. The resend path hops (slot_timer: hop_step before a resend), so with distinct
+  channels in the table a lost frame's resend goes out on another frequency at once (H: the 11-resend wait would become 1..2). The slot
+  timing does not change with the channel.
+
