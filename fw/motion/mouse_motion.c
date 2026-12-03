@@ -3403,6 +3403,52 @@ __attribute__((used)) void gpio_dispatch(u32 key)
     if (GD_KEY(R32(0x23008378)) == key) sense(R32(0x23008378));
 }
 
+/* ---- 0x0E06E920: the report-rate apply (a work item, its pointer at 0x0E06E3D4): the active profile's rate code (+0x53) to 0x2300AE89
+   (wired: 0x0E07D74C(4) first; radio mode 1 (0x2300AE83): the link's rate 0x0E07254C(code)); both then status 8. The driver's rate hook
+   (0x23009D28 + 0x38). Then by the code: up to 0x10 the read divider 0x2300AE8A = the code (0x10 -> 1), the read period 0x0E06C240(1000 us),
+   0x0E07D74C(1); 0x20: divider 1, 500 us, (2); 0x40 / 0x80: divider 1, 250 / 125 us, (3); another code: nothing more. Last the sensor's mode
+   through the driver (+8 now, +0xC set): 5 when profile + 0x5B asks (unless it is 5 already), else 2 (codes up to 0x10) or 4. */
+__attribute__((used)) void rate_apply(void)
+{
+    void (*sig)(u32) = EXT(0x0E07D74C, void (*)(u32));
+    volatile u8 *pr = PA_PR();
+    if (R8(0x2300AE84)) {
+        sig(4);
+        R8(0x2300AE89) = PA_PR()[0x53];
+        EXT(0x0E06E608, void (*)(u32))(8);
+    } else if (R8(0x2300AE83) == 1) {
+        u32 code = pr[0x53];
+        R8(0x2300AE89) = (u8)code;
+        EXT(0x0E07254C, void (*)(u32))(code);
+        EXT(0x0E06E608, void (*)(u32))(8);
+    }
+    u32 q = R32(0x23009D28), f;
+    if (q && (f = R32(q + 0x38))) ((void (*)(u32))(uintptr_t)f)(R8(0x2300AE89));
+    u32 c = R8(0x2300AE89), slow;
+    if (c <= 0x10) {
+        R8(0x2300AE8A) = (u8)(c == 0x10 ? 1 : c);
+        EXT(0x0E06C240, void (*)(u32))(1000);
+        sig(1);
+        slow = 1;
+    } else if (c == 0x20 || c == 0x40 || c == 0x80) {
+        R8(0x2300AE8A) = 1;
+        EXT(0x0E06C240, void (*)(u32))(c == 0x20 ? 500 : c == 0x40 ? 250 : 125);
+        sig(c == 0x20 ? 2 : 3);
+        slow = 0;
+    } else {
+        return;
+    }
+    q = R32(0x23009D28);
+    if (PA_PR()[0x5B]) {
+        if (!q || !R32(q + 0xC)) return;
+        if (((u32 (*)(void))(uintptr_t)R32(q + 8))() == 5) return;
+        ((void (*)(u32))(uintptr_t)R32(R32(0x23009D28) + 0xC))(5);
+    } else {
+        if (!q || !(f = R32(q + 0xC))) return;
+        ((void (*)(u32))(uintptr_t)f)(slow ? 2 : 4);
+    }
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is

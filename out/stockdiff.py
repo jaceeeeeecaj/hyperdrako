@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb", "radio_init", "sensor_init", "spi_init", "btn_sense", "gpio_dispatch")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb", "radio_init", "sensor_init", "spi_init", "btn_sense", "gpio_dispatch", "rate_apply")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -399,6 +399,17 @@ def m_gdisp(r, put):                                       # (the port interrupt
     return [key]
 
 
+def m_rate(r, put):                                        # (the report-rate apply, 0x0E06E920: wired / radio mode, the profile's rate code and sensor-mode byte, the driver)
+    prof = bytearray(r.randbytes(0xD6 * 5))
+    for p_ in range(5):
+        prof[0xD6 * p_ + 0x53] = r.choice([1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0, 3, 0x11, 0xFF]); prof[0xD6 * p_ + 0x5B] = r.choice([0, 0, 1])
+    put(0x230064F0, bytes(prof)); put(0x230064F4, u8(r.randrange(5)))
+    put(0x2300AE83, bytes([r.choice([0, 1, 1, 2]), r.choice([0, 0, 1])])); put(0x2300AE89, r.randbytes(2))
+    put(0x23009D28, u32(r.choice([0, OUTB + 0x400, OUTB + 0x400, OUTB + 0x400])))
+    put(OUTB + 0x400, u32(0) + u32(0) + u32(0x2301B501) + u32(r.choice([0, 0x2301B401, 0x2301B401])) + bytes(0x28) + u32(r.choice([0, 0x2301B401])))
+    return []
+
+
 def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
     lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
     put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
@@ -658,6 +669,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x23003748: ([], [0, 1, 1, 2]), 0x23003344: (["r0"], None), 0x23000E10: (["r0", "r1"], None)}),
                  Fn("gpio_dispatch", 0x23001348, 0x100, m_gdisp, False, stubs={0x230036D8: (["r0"], [0, 1, 1, 3, 3], KEEP), 0x23001058: (["r0", "r1"], None),
                     0x23001130: (["r0", "r1"], None), 0x23001208: (["r0"], None)}),
+                 Fn("rate_apply", 0x0E06E920, 0x106, m_rate, False, stubs={0x0E07D74C: (["r0"], None), 0x0E06E608: (["r0"], None), 0x0E07254C: (["r0"], None),
+                    0x0E06C240: (["r0"], None), 0x2301B400: (["r0"], None), 0x2301B500: ([], [2, 4, 5])}),
                  Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
                     0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
