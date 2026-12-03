@@ -3174,6 +3174,82 @@ __attribute__((used)) void prof_apply_work(u32 w)
     EXT(0x0E06E608, void (*)(u32))(2);
 }
 
+/* ---- 0x0E070D90: the USB status callback (its pointer at 0x0E070D60), the event at [r1]: the link mode 0x2300AE73 (0 none, 1 wired,
+   2 wireless, 3 suspended; the mode before a suspend in 0x2300AE71), USB on in 0x2300AE72. 0: USB on (0x0E07EBAA with 0x23009D34's device;
+   -EALREADY (-116) as on), then wired; 1: USB off (0x0E07EC06), then none; 2: out of a suspend back to the mode before it; 3: into a suspend
+   (0x0E06B9E4 when a HID report is busy); 4: the mode as 0 / 1; 5: wireless. A change from a suspend, or with a HID report busy (0x23003BDC
+   + 0x5A / 0xB6 / 0x112), calls 0x0E06BA20 and only records the mode; otherwise the mode's own call: none 0x0E06E518(0, 0), wired 0x0E06E454(1),
+   wireless 0x0E06E4C0(1) and the two link words (0x23009D30, 0x23009D2C) cleared. */
+#define US_BUSY() (R8(0x23003BDC + 0x5A) || R8(0x23003BDC + 0xB6) || R8(0x23003BDC + 0x112))
+static inline __attribute__((always_inline)) void us_wireless(void)
+{
+    EXT(0x0E06E4C0, void (*)(u32))(1);
+    a_set(0x23009D30, 0);
+    a_set(0x23009D2C, 0);
+}
+__attribute__((used)) void usb_status_cb(u32 a0, const volatile u8 *ev)
+{
+    (void)a0;
+    volatile u8 *M = (volatile u8 *)0x2300AE73;
+    u32 e = ev[0], m = *M, nm;
+    switch (e) {
+    case 0:
+        if (!R8(0x2300AE72)) {
+            int r = EXT(0x0E07EBAA, int (*)(u32))(R32(0x23009D34));
+            if (r != -116) {
+                if (r) return;
+                R8(0x2300AE72) = 1;
+            }
+            m = *M;
+        }
+        if (m == 1) return;
+        nm = 1;
+        if (m != 3) { EXT(0x0E06E454, void (*)(u32))(1); goto set; }
+        goto check;
+    case 1:
+        if (R8(0x2300AE72)) {
+            if (EXT(0x0E07EC06, int (*)(u32))(R32(0x23009D34))) return;
+            m = *M;
+            R8(0x2300AE72) = 0;
+        }
+        if (!m) return;
+        nm = 0;
+        if (m != 3) { EXT(0x0E06E518, void (*)(u32, u32))(0, 0); goto set; }
+        goto check;
+    case 2:
+        if (m != 3) return;
+        nm = R8(0x2300AE71);
+        if (nm == 3) return;
+        goto check;
+    case 3:
+        R8(0x2300AE71) = (u8)m;
+        if (m == 3) return;
+        if (US_BUSY()) EXT(0x0E06B9E4, void (*)(void))();
+        nm = 3;
+        goto set;
+    case 4:
+        nm = m != 0;
+        if (m == nm) return;
+        if (m == 3) goto check;
+        goto mode;
+    case 5:
+        if (m == 2) return;
+        nm = 2;
+        if (m != 3) { us_wireless(); goto set; }
+        goto check;
+    default:
+        return;
+    }
+check:
+    if (US_BUSY()) { EXT(0x0E06BA20, void (*)(void))(); goto set; }
+mode:
+    if (nm == 0) EXT(0x0E06E518, void (*)(u32, u32))(0, 0);
+    else if (nm == 1) EXT(0x0E06E454, void (*)(u32))(1);
+    else if (nm == 2) us_wireless();
+set:
+    *M = (u8)nm;
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is
