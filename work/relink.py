@@ -17,6 +17,11 @@ RAMS = {"mouse": dict(data=(0x23003820, 0x23005E68), bss=(0x23005E70, 0x2300BD30
 MPU = {"mouse": (0x0E085E4C, 0x23000C60), "dongle": (0x0E0C3BDC, 0x230007A0)}      # the MPU's RAM-code region: the word with its size, its start
 
 
+# functions reached only through b.w tail calls (a call would make them starts): listed, so a neighbour our C replaces does not take them along
+# (the link then fails "undefined reference to L_<a>", the sign of another one). 0x23001480: from 0x230017E8's switch, after gpio_dispatch (2026-12-03)
+EXTRA_STARTS = {"mouse": {0x23001480}}
+
+
 class Split:
     """Addresses here are run addresses (RAM code at its RAM address)."""
     def __init__(self, dev, path=None):
@@ -44,6 +49,7 @@ class Split:
                 x = next(CS.disasm(i.get(a, 4), a), None)          #  otherwise shared 0x0E06C348's unit, replaced by our C since vendor batch 12)
                 if x is not None and x.mnemonic == "b.w" and self.incode(int(x.op_str[1:], 0)): todo.add(int(x.op_str[1:], 0))
         todo |= {f.addr for f in sd.FNS[self.dev]}
+        todo |= EXTRA_STARTS.get(self.dev, set())            # (functions reached only by tail-call jumps: not found as starts, they share a neighbour's unit)
         import glob
         srcs = [os.path.join(ROOT, "fw", "motion", f"{self.dev}_motion.c")] + glob.glob(os.path.join(ROOT, "fw", self.dev, "*.[cS]")) + (glob.glob(os.path.join(ROOT, "fw", "sensor", "*.c")) if self.dev == "mouse" else [])
         for f in srcs:                                     # (what our C calls)
