@@ -162,3 +162,10 @@ the timed arm (SOF + 118). Not to be turned on again without a USB-core model or
   and of the mouse's read path (~15 us) would roughly halve at 256: an estimated 10..15 us of age. The user's call.
 * The PLL target: 100 leaves ~15 us between the arm and the host's earliest poll seen (SOF + 5.7) against m ~12. Not tighter.
 * The SPI clock (the transfer is ~12 us) and the radio slot geometry (frame build -> END ~43 us): stock design, not touched.
+
+### Buttons and the read (2026-12-03, NVIC read on the device)
+
+* The button edge interrupt is IRQ 105 (GPIOTE130 group 5; 308 is not enabled on this mouse), priority byte 0x80; the read chain (418, 421)
+  is at 0x60, higher. A read preempts a click's handler; a click cannot delay a read. Nothing to change. Click-core's per-read work runs
+  inside the read interrupt, overlapped with the SPI transfer since bf17dca. On the radio, buttons, wheel and motion share one frame per
+  slot; on the receiver, a button change splits a report only while motion is still waiting for a poll (rare at target 100).
