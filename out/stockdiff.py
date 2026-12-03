@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb", "radio_init")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb", "radio_init", "sensor_init", "spi_init")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -363,6 +363,20 @@ def m_rinit(r, put):                                       # (the radio's set-up
     return []
 
 
+def m_sinit(r, put):                                       # (the sensor's start-up, 0x0E070808: the type, the active profile, the driver's answers)
+    prof = bytearray(r.randbytes(0xD6 * 5))
+    for p_ in range(5): prof[0xD6 * p_ + 0x5C] = r.choice([0, 0, 1])
+    put(0x230064F0, bytes(prof)); put(0x230064F4, u8(r.randrange(5))); put(0x2300AE70, r.randbytes(0x20)); put(0x23009D24, r.randbytes(8))
+    return [r.choice([2, 3, 3, 3, 3, 0, 1, 4])]
+
+
+def m_spiinit(r, put):                                     # (the sensor SPI's set-up, 0x0E06BB0C; the 0x8E instances (0x5F8E....) refuse the retained-RAM buffers: the 0 path)
+    base = r.choice([0x5F9A5000, 0x5F9A5000, 0x5F9A5000, 0x5F8E6000, 0x5F8E7000])   # (the mouse's: 0x5F9A5000, read 2026-12-03; its byte 2 is the "instance" test's)
+    put(0x23003B4C, u32(base))
+    put(0x230084C0, u32(r.choice([0, 0, 1]))); put(0x230084C4, r.randbytes(12)); put(0x2300AAC8, u8(r.randrange(256)))
+    return []
+
+
 def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
     lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
     put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
@@ -613,6 +627,11 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x0E06BA20: ([], None), 0x0E06B9E4: ([], None), 0x0E06E454: (["r0"], None), 0x0E06E518: (["r0", "r1"], None), 0x0E06E4C0: (["r0"], None)}),
                  Fn("radio_init", 0x0E071EA4, 0x1C6, m_rinit, False, stubs={0x0E0737EC: (["r0"], None), 0x0E073814: (["r0", "r1", "r2"], None), 0x0E0737D0: (["r0"], None),
                     0x0E071DD0: ([], None)}),
+                 Fn("sensor_init", 0x0E070808, 0x118, m_sinit, True, stubs={0x0E0705E4: (["r0"], None), 0x0E0707F4: (["r0"], None), 0x0E07D92E: (["r0"], None),
+                    0x0E07CBF8: (["m12@0+4"], [0, 1, 1, 2]), 0x0E07C934: (["r0", "r1"], None), 0x0E07C904: (["r0"], None), 0x0E07C8D4: (["r0"], None),
+                    0x0E07C874: (["r0"], None), 0x0E07C844: (["r0"], None), 0x0E07C8A4: (["r0"], None), 0x0E07C814: (["r0"], None)}),
+                 Fn("spi_init", 0x0E06BB0C, 0x132, m_spiinit, True, stubs={0x0E06BA58: (["r0", "r1", "r2", "r3"], None), 0x0E07D83A: (["r0"], None), 0x0E07D852: (["r0"], None),
+                    0x0E07D86A: (["r0", "r1"], None), 0x0E073814: (["r0", "r1", "r2"], None), 0x0E07D89A: (["r0", "r1"], None, ("R1",)), 0x0E0737D0: (["r0"], None)}),
                  Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
                     0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
@@ -826,7 +845,8 @@ def check(dev, trials=1500, only=None, mut=None, limit=3, verbose=True, cc="gcc"
                 (0x0E06C35E, 0x0E06C370),   # (pkt_send: its tbh)
                 (0x0E06F824, 0x0E06F82A),   # (led_cmd: its tbh)
                 (0x0E06FA4E, 0x0E06FA54), (0x0E06FA5C, 0x0E06FA64),   # (macro_store_cmd: its two tbb)
-                (0x0E070DA0, 0x0E070DA6), (0x0E070E46, 0x0E070E4A)]   # (usb_status_cb: its two tbb)
+                (0x0E070DA0, 0x0E070DA6), (0x0E070E46, 0x0E070E4A),   # (usb_status_cb: its two tbb)
+                (0x0E06BB50, 0x0E06BB60), (0x0E06BBEC, 0x0E06BBEE), (0x0E06BC3A, 0x0E06BC3E)]   # (spi_init: dead in stock: its buffers are a constant the 0x8E instances refuse, so their 0x28 too)
         body = [i.address for i in cs.disasm(bytes(m.uc.mem_read(f.addr, f.size)), f.addr) if not any(lo <= i.address < hi for lo, hi in DATA)]
         # instructions reached (literal pools and jump tables at the end are outside size)
         cov = sum(x in seen for x in body) / len(body)

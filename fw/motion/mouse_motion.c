@@ -3250,6 +3250,85 @@ set:
     *M = (u8)nm;
 }
 
+/* ---- 0x0E070808: the sensor's start-up (from the vendor's init, its type in r0): the read divider and its count cleared (0x2300AE8A / B),
+   the sensor's supply pin 0x48 set / cleared / set with 1.5 ms between (0x0E0705E4 / 0x0E0707F4, 0x0E07D92E); type 2: 0x2300AE70 = 2; type 3
+   (the PAW3950): 0x2300AE70 = 3, the driver = stock's ops in ROM (0x0E086454) at 0x23009D28, its init (+4) with three callbacks (the motion
+   callback 0x0E0705F8, 0x0E06BC70, 0x0E06CC88; the context's first word left as stock leaves it), and on success the sensor type 0x23009D24
+   = 3 and the active profile's settings through the driver: the DPI (+0x10, the profile's own x / y at +0x39 when + 0x5C, else +0x35),
+   +0x14 / +0x18 / +0x20 / +0x24 / +0x1C with bytes 0x54 / 0x59 / 0x56 / 0x5A / 0x55, then +0x28 (0). No init: the driver cleared, 0. */
+__attribute__((used)) u32 sensor_init(u32 type)
+{
+    R8(0x2300AE8A) = 0; R8(0x2300AE8B) = 0;
+    void (*on)(u32) = EXT(0x0E0705E4, void (*)(u32)), (*off)(u32) = EXT(0x0E0707F4, void (*)(u32)), (*wait)(u32) = EXT(0x0E07D92E, void (*)(u32));
+    on(0x48); wait(1500); off(0x48); wait(1500); on(0x48); wait(1500);
+    if (type == 2) { R8(0x2300AE70) = 2; return 1; }
+    if (type != 3) return 1;
+    R8(0x2300AE70) = 3;
+    const volatile u32 *ops = (const volatile u32 *)RODATA(0x0E086454);
+    R32(0x23009D28) = (u32)(uintptr_t)ops;
+    u32 init = ops[1];
+    if (!init) { R32(0x23009D28) = 0; return 0; }
+    volatile u32 ctx[4];
+    ctx[1] = (u32)(uintptr_t)EXT(0x0E0705F8, void (*)(void));
+    ctx[2] = (u32)(uintptr_t)EXT(0x0E06BC70, void (*)(void));
+    ctx[3] = (u32)(uintptr_t)EXT(0x0E06CC88, void (*)(void));
+    if (((u32 (*)(volatile u32 *))(uintptr_t)init)(ctx) != 1)
+        return 1;
+    R8(0x23009D24) = 3;
+    volatile u8 *pr = PA_PR();
+    u32 f = PA_DRV(0x10);
+    if (f) {
+        if (pr[0x5C]) ((void (*)(u32, u32))(uintptr_t)f)((u32)pr[0x39] | (u32)pr[0x3A] << 8, (u32)pr[0x3B] | (u32)pr[0x3C] << 8);
+        else ((void (*)(u32, u32))(uintptr_t)f)((u32)pr[0x35] | (u32)pr[0x36] << 8, (u32)pr[0x37] | (u32)pr[0x38] << 8);
+    }
+    pa_hook(0x14, 0x54); pa_hook(0x18, 0x59); pa_hook(0x20, 0x56); pa_hook(0x24, 0x5A); pa_hook(0x1C, 0x55);
+    f = PA_DRV(0x28);
+    if (f) ((void (*)(u32))(uintptr_t)f)(0);
+    return 1;
+}
+
+/* ---- 0x0E06BB0C: the sensor SPI's set-up (from the vendor's init): the DMA buffers in retained RAM (0x2FC0E800, + 0x14 at 0x230084C8 / C4),
+   refused (0) when they are not where this instance (0x23003B4C: [0] its registers, [2] 0x8E or not) can reach; the pins (0x0E06BA58: 7 in,
+   2 / 10 out with their levels, 0x47 out low; 0x0E07D83A / 0x0E07D852 / 0x0E07D86A), the SPIM's registers in stock's order (its frequency
+   0x28 on the two fast instances 0x5F8E6000 / 0x5F8E7000, else 2), its interrupt (421) at priority 4 once (0x230084C0), on, the ready flags
+   0x2300AAC8 and 0x230084CC; 1. */
+__attribute__((used)) u32 spi_init(void)
+{
+    const u32 buf = 0x2FC0E800u, b2 = buf + 0x14;
+    R32(0x230084C8) = buf; R32(0x230084C4) = b2;
+    int ok;
+    if (R8(0x23003B4C + 2) == 0x8E)
+        ok = ((buf & 0xEFF00000u) == 0x2F000000u || (buf & 0xEFF80000u) == 0x2F880000u) &&
+             ((b2 & 0xEFF00000u) == 0x2F000000u || (b2 & 0xEFF80000u) == 0x2F880000u);
+    else
+        ok = (buf & 0xEFFE0000u) == 0x2FC00000u && (b2 & 0xEFFE0000u) == 0x2FC00000u;
+    if (!ok)
+        return 0;
+    void (*cfg)(u32, u32, u32, u32) = EXT(0x0E06BA58, void (*)(u32, u32, u32, u32));
+    cfg(7, 0, 0, 5);
+    EXT(0x0E07D83A, void (*)(u32))(2);
+    cfg(2, 1, 1, 5);
+    EXT(0x0E07D852, void (*)(u32))(10);
+    cfg(10, 1, 1, 5);
+    EXT(0x0E07D86A, void (*)(u32, u32))(2, 1);
+    EXT(0x0E07D86A, void (*)(u32, u32))(10, 1);
+    cfg(0x47, 1, 1, 0);
+    EXT(0x0E07D83A, void (*)(u32))(0x47);
+    volatile u32 *S = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    u32 sb = (u32)(uintptr_t)S;
+    S[0x610 / 4] = 0xFFFFFFFFu; S[0x554 / 4] = 6; S[0x5C0 / 4] = 0xFF; S[0x608 / 4] = 7; S[0x604 / 4] = 10; S[0x600 / 4] = 2;
+    S[0x52C / 4] = sb == 0x5F8E6000u || sb == 0x5F8E7000u ? 0x28 : 2;
+    S[0x5AC / 4] = 1; S[0x5B0 / 4] = 2; S[0x304 / 4] = 4; S[0x500 / 4] = 7;
+    if (!a_load(0x230084C0)) {
+        EXT(0x0E073814, void (*)(u32, u32, u32))(0x1A5, 4, 0);
+        EXT(0x0E07D89A, void (*)(u32, u32))(0x230084C0, 1);
+    }
+    EXT(0x0E0737D0, void (*)(u32))(0x1A5);
+    R8(0x2300AAC8) = 1;
+    EXT(0x0E07D89A, void (*)(u32, u32))(0x230084CC, 1);
+    return 1;
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is

@@ -63,6 +63,14 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "proto_cmd", "P[10] = 0x00; P[11] = 0x6A;", "P[10] = 0x00; P[11] = 0x6B;"), ("mouse", "proto_cmd", "pr[0x15] = P[9]; pr[0x16] = P[8];", "pr[0x15] = P[8]; pr[0x16] = P[9];"),
        ("mouse", "proto_cmd", "if (v >= 3) v = 3;\n        ((volatile u8 *)0x230064F0)[5]", "if (v >= 4) v = 4;\n        ((volatile u8 *)0x230064F0)[5]"), ("mouse", "proto_cmd", "P[3] = (u8)(P[7] + 2);", "P[3] = (u8)(P[7] + 1);"),
        ("mouse", "proto_cmd", "{ on(0, 2); off(1, 2); } else { off(0, 2); on(1, 2); }", "{ on(0, 2); off(1, 2); } else { off(0, 1); on(1, 2); }"), ("mouse", "proto_cmd", "EXT(0x0E082800, void (*)(u32))(100);", "EXT(0x0E082800, void (*)(u32))(101);"),
+       ("mouse", "spi_init", "cfg(2, 1, 1, 5);", "cfg(2, 1, 0, 5);"), ("mouse", "spi_init", "S[0x604 / 4] = 10; S[0x600 / 4] = 2;", "S[0x600 / 4] = 2; S[0x604 / 4] = 10;"),
+       ("mouse", "spi_init", "EXT(0x0E073814, void (*)(u32, u32, u32))(0x1A5, 4, 0);", "EXT(0x0E073814, void (*)(u32, u32, u32))(0x1A5, 3, 0);"),
+       ("mouse", "spi_init", "if (!a_load(0x230084C0)) {", "if (a_load(0x230084C0)) {"), ("mouse", "spi_init", "R8(0x2300AAC8) = 1;", "R8(0x2300AAC8) = 0;"),
+       ("mouse", "spi_init", "EXT(0x0E07D86A, void (*)(u32, u32))(10, 1);", "EXT(0x0E07D86A, void (*)(u32, u32))(10, 0);"),
+       ("mouse", "sensor_init", "on(0x48); wait(1500); off(0x48); wait(1500); on(0x48);", "on(0x48); wait(1500); off(0x48); wait(1499); on(0x48);"),
+       ("mouse", "sensor_init", "if (type == 2) { R8(0x2300AE70) = 2; return 1; }", "if (type == 2) { R8(0x2300AE70) = 2; return 0; }"),
+       ("mouse", "sensor_init", "ctx[3] = (u32)(uintptr_t)EXT(0x0E06CC88,", "ctx[3] = (u32)(uintptr_t)EXT(0x0E06CC8A,"), ("mouse", "sensor_init", "R8(0x23009D24) = 3;", "R8(0x23009D24) = 2;"),
+       ("mouse", "sensor_init", "if (f) ((void (*)(u32))(uintptr_t)f)(0);", "if (f) ((void (*)(u32))(uintptr_t)f)(1);"), ("mouse", "sensor_init", "R8(0x2300AE8A) = 0; R8(0x2300AE8B) = 0;", "R8(0x2300AE8A) = 0;"),
        ("mouse", "radio_init", "R[0x208 / 4] = 0; (void)R[0x208 / 4];\n    R[0x204 / 4] = 0;", "R[0x204 / 4] = 0; (void)R[0x208 / 4];\n    R[0x208 / 4] = 0;"),
        ("mouse", "radio_init", "R[0xE20 / 4] = (((u32)((s32)~0x610 >> m) & 1) ^ 1) << 24 | 6;", "R[0xE20 / 4] = (((u32)((s32)~0x610 >> m) & 1)) << 24 | 6;"),
        ("mouse", "radio_init", "EXT(0x0E073814, void (*)(u32, u32, u32))(0x2C, 1, 1);", "EXT(0x0E073814, void (*)(u32, u32, u32))(0x2C, 2, 1);"),
@@ -248,3 +256,10 @@ def test_status_yield():
     assert y[:16] == [2] * 16 and y[16] == 0x14, y         # (16 motion frames, then the chunk anyway)
     assert run(["MOD_YIELD=1"], False, 1) == [0x14]        # (nothing else queued: at once)
     assert run(["MOD_YIELD=1"], True, 2, cap=1) == [2, 0x14]   # (queue depth 1, its one entry: full, which q_count reads as 0; the motion first)
+
+
+def test_sensor_init_without_a_driver_init():
+    """sensor_init's branch for a driver with no init (stock's ROM table has one: the check zeroes it, 0x0E086454 + 4): the driver cleared, 0."""
+    bad, table = sd.check("mouse", 600, only="sensor_init", patches=[(0x0E086458, bytes(4))], verbose=False)
+    assert not bad, bad[0]
+    assert "0xe070862" not in table[0][9]                  # (the branch reached)
