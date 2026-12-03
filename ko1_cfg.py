@@ -876,6 +876,33 @@ class Mouse:
                                                      "mouse slot vs dongle": round(mouse, 1) if mouse is not None else None, "slots measured": w(11),
                                                      "mouse vs host": round(mouse - host, 1) if mouse is not None and host is not None else None}}
 
+    def pll_poll(self, auto=None):
+        """plan/40: the set point's measures (group 6 cmd 0x7D op 3): the edge (the latest arm in a microframe that still makes the host's next
+        poll, from empty probe reports armed while the mouse is idle), R1 (the frame's CRCOK -> its arm), misses in use, the penalty, the
+        derived target; the probe bins (op 4). auto: the derived target on / off (op 5)."""
+        try:
+            n = self.l.xfer(pkt(0, 2, 6, 0x7D, 5, int(auto)) if auto is not None else pkt(0, 2, 6, 0x7D, 3, 0), rounds=3, poll=5)
+        except CfgError:
+            raise CfgError("the receiver did not answer: not a source dongle with --pll") from None
+        if n[6] != 0x51:
+            raise CfgError("the receiver did not answer the set point's measures: a receiver build from before plan/40")
+        w = lambda k: struct.unpack_from("<i", n, 8 + 4 * k)[0]
+        us = lambda v: round(v / 16, 2)
+        cnt = [[0] * 64 for _ in range(3)]
+        for d in range(3):
+            for half in range(2):
+                h = self.l.xfer(pkt(0, 2, 6, 0x7D, 4, 2 * d + half), rounds=3, poll=5)
+                for j in range(32): cnt[d][32 * half + j] = h[8 + j]
+        bins = {f"{2 * b}-{2 * b + 2}": f"{cnt[0][b]}/{cnt[1][b]}/{cnt[2][b]}" for b in range(63) if cnt[0][b] + cnt[1][b] + cnt[2][b]}
+        r1n = w(5)
+        return {"derived target": "off (--auto off)" if n[7] else "on", "target in use_us": us(w(12)), "derived_us": us(w(11)) if w(11) else None,
+                "edge_us (the best arm phase after the SOF)": us(w(0)) if w(0) else None,
+                "probes": {"judged": w(1), "dropped": w(2), "scheduled": w(3)},
+                "R1_us (CRCOK -> arm)": {"15/16 quantile": us(w(4) / 256), "mean": us(w(6) / r1n) if r1n else None, "min": us(w(7) & 0xFFFF) if r1n else None,
+                                         "max": us((w(7) >> 16) & 0xFFFF) if r1n else None, "n": r1n},
+                "reports judged": w(8), "missed a poll": w(9), "penalty_us": us(w(10)),
+                "probe bins (arm us after the SOF: taken in 0 / 1 / 2+ microframes)": bins}
+
     def rxservo_status(self):
         n = self._rs_req(0x69)
         return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
@@ -3859,6 +3886,8 @@ def build_parser():
     pl.add_argument("--target", type=int, default=None, metavar="US")
     pl.add_argument("--on", dest="pll_on", action="store_const", const=True, default=None)
     pl.add_argument("--off", dest="pll_on", action="store_const", const=False)
+    pl.add_argument("--poll", action="store_true", help="plan/40: the set point's measures (the host's poll edge, R1, misses, the derived target, the sweep)")
+    pl.add_argument("--auto", choices=("on", "off"), default=None, help="plan/40: the target derived from the host's poll (on, the default) or the build's constant (off)")
     ud = sub.add_parser("usbdirect", help="dongle --usb-direct (plan/30): whether the dongle arms the mouse's endpoint itself, its counters; --offset US sets the arm's place after the SOF")
     ud.add_argument("--offset", type=int, default=None, metavar="US")
     ud.add_argument("--arrival", choices=("on", "off"), default=None, help="arm on the frame's arrival (default on) or only at SOF + offset")
@@ -4226,7 +4255,9 @@ def main(argv=None):
                 m.pll(target=a.target)
             if a.pll_on is not None:
                 m.pll(on=a.pll_on)
-            print(m.pll())
+            if a.auto is not None:
+                m.pll_poll(auto=a.auto == "on")
+            print(m.pll_poll() if a.poll else m.pll())
         elif a.cmd == "usbdirect":
             if a.offset is not None and not 20 <= a.offset <= 122:
                 raise CfgError("--offset: 20..122 us")

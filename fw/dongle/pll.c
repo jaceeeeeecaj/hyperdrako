@@ -80,15 +80,241 @@ struct pl {
     u8 wpad[2];
 };
 #define P ((volatile struct pl *)(uintptr_t)PL_BASE)
+_Static_assert(sizeof(struct pl) <= 0x100, "pll's state past its block");
+static int ok(void) { return P->magic == PL_MAGIC; }
+
+/* plan/40: the set point from the host, not a constant. Whether a report goes with the host's next poll depends on when it is armed in the
+   microframe: armed before the host's token less the USB core's need (a report some us in the endpoint before it), it goes in that microframe;
+   after it, a microframe later. Measured directly, on any host: while the mouse is idle the receiver arms empty reports (no motion, the
+   buttons as they are: nothing for the host to act on) at chosen phases over the whole microframe, and the SOF records say in how many
+   microframes each went (0, 1, 2 or more). Per 2 us bin of arm phase the counts of each; the take delay steps up by a microframe where the
+   arm passes the host's poll less the core's need. The best arm phase is the last clean bin (its probes all agree) before a step: the one
+   minimizing 125 * delay - phase. The target: that edge - safety - R1 (the frame's CRCOK -> its arm, a high quantile) - a penalty, which a
+   sustained miss rate in use raises and nothing lowers by itself; changed only past 2 us; `ko1 cfg pll --target` overrides it. A host that
+   polls late in the microframe gets the edge in the poll's own microframe: a lower age than any constant. */
+#define PQ_BASE (PL_BASE + 0x100u)                          /* (0x23028800: free up to the trace's ring at 0x23029000) */
+#define PQ_MAGIC 0x50513033u                               /* "PQ03" */
+#define PQ_NB 63                                           /* bins of 2 us over the microframe */
+#define PQ_LAST 61                                         /* bins the edge is chosen from: up to 122 us after the SOF */
+#ifndef PQ_S
+#define PQ_S (16 * 5)                                      /* ticks of safety between the arm and the edge */
+#endif
+#define PQ_CAL 12                                          /* probes per bin for the first calibration */
+#define PQ_DOWN 1024                                       /* Q8 ticks: the R1 quantile tracker's step above its estimate; below it DOWN / 15: the 15/16 quantile (the rarer
+                                                              tail, a dispatch held by another interrupt up to ~50 us, would cost every report age to save rare misses; the
+                                                              penalty answers if they are not rare) */
+#define PQ_UP (PQ_DOWN / 15)
+#define PQ_NR1 256                                         /* R1 samples before it is trusted */
+#define PQ_HYST 32                                         /* ticks: a new target only past 2 us of difference */
+#define PQ_IDLE (16u * 30000)                              /* ticks without an arm on arrival: idle (30 ms) */
+struct pq {
+    u32 magic;
+    u8 d0[PQ_NB], d1[PQ_NB], d2[PQ_NB];                    /* per bin: probes taken in their own microframe, the next, later (halved together at 255) */
+    u8 cal_done, pad1[2];                                  /* the first calibration done (every bin PQ_CAL probes) */
+    u32 c, k;                                              /* SOFs seen; probes scheduled */
+    u32 p_t, p_arm;                                        /* the probe in flight: its scheduled time, then its arm (ticks); n_arm after it */
+    s32 lat;                                               /* ticks: the compare -> the probe's arm (IRQ 41's latency), averaged: the schedule takes it off */
+    u8 p_state, p_bin, p_age, p_recent;                    /* 0 none, 1 scheduled (CC4), 2 armed; its bin; SOFs since its arm; SOFs left in which usbdirect's poll count skips (a probe near) */
+    u32 n_probe, n_drop;                                   /* probes judged; dropped (an arm of the mouse's between, the compare late) */
+    u32 t_act;                                             /* the last arm on a frame's arrival (ticks): idle when long ago */
+    s32 edge;                                              /* ticks after the grid's SOF: the best arm phase (0: not measured yet) */
+    s32 r1_est;                                            /* Q8 ticks: R1's 15/16 quantile */
+    u32 r1_n, r1_sum;
+    u16 r1_min, r1_max;
+    u32 n_judged, n_miss, w_n, w_miss;                     /* reports in use judged at a SOF, of them through a whole microframe; the current window */
+    u16 pen;                                               /* ticks: the penalty (misses in use) */
+    u8 manual_auto, pend;                                  /* 1: the derived target off (`ko1 cfg pll --auto off`); a report in the endpoint at the last SOF */
+    s32 tgt;                                               /* ticks: the derived target in use (0: none yet, PL_TARGET) */
+};
+#define Q ((volatile struct pq *)(uintptr_t)PQ_BASE)
+_Static_assert(sizeof(struct pq) <= 0x200, "pq's state past its block");
+
+static void pq_boot(void)
+{
+    volatile u32 *b = (volatile u32 *)Q;                   /* (by words: this can run in the USB interrupt's SOF pass, the first time) */
+    for (u32 k = 0; k < (sizeof(struct pq) + 3) / 4; k++) b[k] = 0;
+    Q->magic = PQ_MAGIC;
+    Q->r1_est = (16 * 16) << 8;                            /* (a start: 16 us) */
+    Q->r1_min = 0xFFFF;
+}
+
+static s32 pq_target(void)                                 /* ticks: the target the loop holds the CRCOK at */
+{
+    if (P->tgt)
+        return 16 * (s32)P->tgt;
+    if (Q->magic == PQ_MAGIC && Q->tgt)
+        return Q->tgt;
+    return 16 * PL_TARGET;
+}
+
+static void pq_derive(u32 force)                           /* force: the penalty moved (applied at once) */
+{
+    if (Q->manual_auto || !Q->edge)
+        return;
+    s32 per = (s32)(P->p >> 8);
+    s32 r1 = Q->r1_est >> 8;
+    if (Q->r1_n < PQ_NR1 && r1 < 16 * 16) r1 = 16 * 16;     /* (R1 not measured yet: 16 us, above what the hardware shows; the target is right before the first motion) */
+    s32 t = Q->edge - PQ_S - r1 - (s32)Q->pen;
+    while (t < 0) t += per;                                /* (a phase: the frame in the microframe before the arm's) */
+    while (t >= per) t -= per;
+    if (!t) t = 1;
+    s32 d = t - Q->tgt;
+    if (d > per / 2) d -= per;
+    if (d < -per / 2) d += per;
+    if (!Q->tgt || force || d > PQ_HYST || d < -PQ_HYST)    /* (a move only past 2 us either way: noise in the estimates does not move the frames) */
+        Q->tgt = t;
+}
+
+static void pq_edge(void)                                  /* the best arm phase: over bins with enough probes that all (but 1 in 16) agree, the least 125 * delay - phase */
+{
+    s32 best = 0x7FFFFFFF, bb = -1;
+    for (u32 b = 0; b < PQ_LAST; b++) {                    /* (not the last 3 us before the next SOF: a probe there races the SOF's interrupt, its delay misread) */
+        u32 n0 = Q->d0[b], n1 = Q->d1[b], n2 = Q->d2[b], n = n0 + n1 + n2;
+        if (n < PQ_CAL / 2)
+            continue;
+        u32 mode = n0 >= n1 && n0 >= n2 ? 0 : n1 >= n2 ? 1 : 2, nm = mode == 0 ? n0 : mode == 1 ? n1 : n2;
+        if ((n - nm) * 16 > n || mode == 2)                /* (not clean, or a miss bin) */
+            continue;
+        s32 cost = 2000 * (s32)mode - 32 * (s32)b;         /* (ticks: a microframe per delay, less the phase) */
+        if (cost < best) { best = cost; bb = (s32)b; }
+    }
+    if (bb < 0)
+        return;
+    u32 nb = (u32)bb + 1;                                  /* (the next bin must be known: the edge is real only with the step seen after it, or the microframe's end) */
+    if (nb < PQ_LAST && Q->d0[nb] + Q->d1[nb] + Q->d2[nb] < PQ_CAL / 2)
+        return;
+    Q->edge = 32 * bb + 16;                                /* (the bin's middle) */
+    pq_derive(0);
+}
+
+static u32 pq_least(void)                                  /* the fewest probes in a bin */
+{
+    u32 mn = 0xFFFF;
+    for (u32 b = 0; b < PQ_NB; b++) { u32 n = Q->d0[b] + Q->d1[b] + Q->d2[b]; if (n < mn) mn = n; }
+    return mn;
+}
+
+static void pq_count(u32 b, u32 d)                         /* (the USB interrupt: the bin scans only every 8th probe) */
+{
+    volatile u8 *a = d == 0 ? Q->d0 : d == 1 ? Q->d1 : Q->d2;
+    if (a[b] == 255)
+        for (u32 j = 0; j < PQ_NB; j++) { Q->d0[j] >>= 1; Q->d1[j] >>= 1; Q->d2[j] >>= 1; }
+    a[b]++;
+    if ((++Q->n_probe & 7) == 0) {
+        if (!Q->cal_done && pq_least() >= PQ_CAL) Q->cal_done = 1;
+        pq_edge();
+    }
+}
+
+/* usbdirect's SOF (the USB interrupt, after pl_sof): judge the probe in flight; schedule one (CC4) -> 1 and *at */
+__attribute__((used)) u32 pq_schedule(u32 en, u32 n_arm, u32 now, u32 *at)
+{
+    if (!ok() || Q->magic != PQ_MAGIC || !P->valid)
+        return 0;
+    Q->c++;
+    if (Q->p_recent) Q->p_recent--;
+    u32 st = Q->p_state;
+    if (st) Q->p_recent = 3;
+    if (st == 1) {                                         /* (scheduled, not armed yet: its time may be in this microframe; dropped after two SOFs) */
+        if (++Q->p_age > 2) { Q->p_state = 0; Q->n_drop++; }
+        return 0;
+    }
+    if (st == 2) {                                         /* (armed: the SOFs after it count the microframes until it went) */
+        if (n_arm != Q->p_arm) { Q->p_state = 0; Q->n_drop++; }
+        else {
+            u32 a = Q->p_age++;
+            if (!en) { pq_count(Q->p_bin, a); Q->p_state = 0; }
+            else if (a >= 2) { pq_count(Q->p_bin, 2); Q->p_state = 0; }
+        }
+        return 0;
+    }
+    if (en || Q->manual_auto)                              /* (the endpoint holding a report; or `--auto off`: no probes either) */
+        return 0;
+    if (Q->t_act && now - Q->t_act < PQ_IDLE)              /* (the mouse moving: no probes; its reports are judged by pq_sof) */
+        return 0;
+    u32 every = Q->cal_done ? 256 : 3;                     /* (calibrating: every 3rd microframe; then a slow refresh, 1 in 256: a probe holds the endpoint up to a
+                                                              microframe, a first frame then waits one: ~0.2 % of movement starts) */
+    if (Q->c % every)
+        return 0;
+    u32 k = ++Q->k, b = (k * 29) % PQ_NB;                  /* (a stride over the bins) */
+    s32 per = (s32)(P->p >> 8);
+    u32 t = P->g + 32 * b + ((k * 11) & 31) - (u32)Q->lat; /* (in the bin, dithered, less the arm's latency) */
+    if ((s32)(t - now) < 16 * 3) t += (u32)per;            /* (passed in this microframe: the next one's) */
+    Q->p_state = 1; Q->p_t = t; Q->p_age = 0;
+    *at = t;
+    return 1;
+}
+
+/* usbdirect's per-microframe poll count: a probe in flight (its arms and tokens are not the host's normal polling) */
+__attribute__((used)) u32 pq_busy(void)
+{
+    return Q->magic == PQ_MAGIC && (Q->p_state != 0 || Q->p_recent);
+}
+
+/* usbdirect's CC4 (IRQ 41): arm the probe now? (1: usbdirect arms an empty report and calls pq_probe_armed) */
+__attribute__((used)) u32 pq_probe_go(void)
+{
+    return Q->magic == PQ_MAGIC && Q->p_state == 1;
+}
+
+/* usbdirect armed the probe at t (ticks), n_arm after it; armed = 0: it could not (the endpoint busy) */
+__attribute__((used)) void pq_probe_armed(u32 armed, u32 t, u32 n_arm)
+{
+    if (!armed || !P->valid) { Q->p_state = 0; Q->n_drop++; return; }
+    s32 l = (s32)(t - Q->p_t);
+    if (l >= 0 && l < 16 * 20) Q->lat += (l - Q->lat) / 8;
+    s32 ph = (s32)(t - P->g), per = (s32)(P->p >> 8);      /* (P->g: the grid point of this microframe's SOF) */
+    while (ph >= per) ph -= per;
+    while (ph < 0) ph += per;
+    u32 b = (u32)ph / 32;
+    if (b >= PQ_NB) b = PQ_NB - 1;
+    Q->p_bin = (u8)b; Q->p_t = t; Q->p_arm = n_arm; Q->p_state = 2; Q->p_age = 0;
+}
+
+/* usbdirect's arm on a frame's arrival: r1 = ticks from the frame's CRCOK capture to the arm, t = the arm */
+__attribute__((used)) void pq_r1(u32 r1, u32 t)
+{
+    if (Q->magic != PQ_MAGIC)
+        return;
+    Q->t_act = t | 1;
+    if (r1 > 16 * 100)
+        return;
+    s32 x = (s32)r1 << 8;
+    Q->r1_est += x > Q->r1_est ? PQ_UP : -PQ_UP / 15;      /* (the 15/16 quantile: up by UP above it, down by UP / 15 below) */
+    Q->r1_n++; Q->r1_sum += r1;
+    if (r1 < Q->r1_min) Q->r1_min = (u16)r1;
+    if (r1 > Q->r1_max) Q->r1_max = (u16)r1;
+    if (Q->r1_n == PQ_NR1) pq_derive(0);
+}
+
+/* usbdirect's SOF: en = a report in the endpoint now, armed = one armed since the last SOF */
+__attribute__((used)) void pq_sof(u32 en, u32 armed, u32 now)
+{
+    if (Q->magic != PQ_MAGIC)                              /* (its own start: a state block left by something else, or a loop booted before this one) */
+        pq_boot();
+    if (Q->pend && !armed && Q->p_state != 2 && Q->t_act && now - Q->t_act < 16u * 2000) {   /* (a report in use, the mouse moving (an arm on arrival
+                                                              in the last 2 ms), in the endpoint at the last SOF, nothing armed since; not a probe) */
+        Q->n_judged++; Q->w_n++;
+        if (en) { Q->n_miss++; Q->w_miss++; }              /* (still there: the whole microframe's poll missed it, or the host did not poll) */
+        if (Q->w_n >= 2048) {
+            if (Q->w_miss * 64 > Q->w_n && Q->pen < 16 * 16) {   /* (above 1/64: well above the hosts' microframes without a poll, ~0.3 %) */
+                Q->pen = (u16)(Q->pen + 16);
+                pq_derive(1);
+            }
+            Q->w_n = Q->w_miss = 0;
+        }
+    }
+    Q->pend = (u8)en;                                      /* (in the endpoint at this SOF: the next SOF judges it) */
+}
 
 __attribute__((used)) void pl_boot(void)
 {
     volatile u8 *b = (volatile u8 *)P;
     for (u32 k = 0; k < sizeof(struct pl); k++) b[k] = 0;
     P->magic = PL_MAGIC;
+    pq_boot();
 }
 
-static int ok(void) { return P->magic == PL_MAGIC; }
 
 __attribute__((used)) int pl_on(void) { return ok() && P->on; }
 
@@ -245,8 +471,7 @@ __attribute__((used)) int pl_frame(u32 arg)
     s32 ph = (s32)(a - gg);
     while (ph < 0) ph += (s32)per;
     while (ph >= (s32)per) ph -= (s32)per;
-    u32 tgt = P->tgt ? P->tgt : PL_TARGET;
-    s32 e = ph - (s32)(16u * tgt);
+    s32 e = ph - pq_target();
     if (e > (s32)per / 2) e -= (s32)per;
     if (e < -(s32)per / 2) e += (s32)per;
     P->e_last = e;
@@ -359,8 +584,27 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
         P->on = on;
         __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
     }
+    if (q[6] == 3 || q[6] == 4 || q[6] == 5) {               /* plan/40: 3 the set point's measures, 4 the probe bins, 5 the derived target on ([7] 1) / off */
+        if (Q->magic != PQ_MAGIC) pq_boot();
+        if (q[6] == 5) { Q->manual_auto = !q[7]; if (!Q->manual_auto) pq_derive(1); }
+        if (q[6] == 4) {                                   /* ([7] = 2 * delay (0, 1, 2) + half: 32 bins' counts from [8]) */
+            u32 d = (q[7] >> 1) > 2 ? 2 : q[7] >> 1, h = q[7] & 1;
+            volatile u8 *a = d == 0 ? Q->d0 : d == 1 ? Q->d1 : Q->d2;
+            q[6] = 0x52;
+            for (u32 j = 0; j < 32; j++) q[8 + j] = 32 * h + j < PQ_NB ? a[32 * h + j] : 0;
+            return 1;
+        }
+        q[6] = 0x51;
+        s32 w[13] = { Q->edge, (s32)Q->n_probe, (s32)Q->n_drop, (s32)Q->k, Q->r1_est, (s32)Q->r1_n, (s32)Q->r1_sum,
+                      (s32)(Q->r1_min | (u32)Q->r1_max << 16), (s32)Q->n_judged, (s32)Q->n_miss, (s32)Q->pen, Q->tgt, pq_target() };
+        q[7] = Q->manual_auto;
+        for (u32 k = 0; k < 13; k++)
+            for (u32 j = 0; j < 4; j++)
+                q[8 + 4 * k + j] = (u8)((u32)w[k] >> 8 * j);
+        return 1;
+    }
     q[6] = 0x50;
-    q[7] = P->cap; q[8] = P->on; q[9] = P->tgt ? P->tgt : PL_TARGET; q[10] = (u8)(P->locked | P->valid << 1);
+    q[7] = P->cap; q[8] = P->on; q[9] = (u8)((pq_target() + 8) / 16); q[10] = (u8)(P->locked | P->valid << 1);
     s32 v[13] = { (s32)P->n_sof, (s32)P->n_rej, (s32)P->n_frame, (s32)P->n_step, (s32)P->n_reacq, (s32)P->n_out, P->e_last, P->e_min, P->e_max,
                   P->hs_sum, P->ck_sum, (s32)P->ck_n, (s32)P->hs_n };   /* (11 + 52 = 63: the reply's 64 bytes) */
     for (u32 k = 0; k < 13; k++)

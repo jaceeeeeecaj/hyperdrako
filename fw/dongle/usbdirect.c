@@ -22,6 +22,12 @@ void dtr_trigger(u32 why);
 #ifdef MOD_PLL
 void pl_sof(u32 c);
 void pl_boot(void);
+u32 pq_schedule(u32 en, u32 n_arm, u32 now, u32 *at);
+u32 pq_probe_go(void);
+u32 pq_busy(void);
+void pq_probe_armed(u32 armed, u32 t, u32 n_arm);
+void pq_r1(u32 r1, u32 t);
+void pq_sof(u32 en, u32 armed, u32 now);
 #endif
 #define USB 0x2F700000u
 #define IEP(n, o) R32(USB + 0x900 + 0x20u * (n) + (o))   /* +0 DIEPCTL, +8 DIEPINT, +0x10 DIEPTSIZ, +0x18 DTXFSTS */
@@ -106,6 +112,9 @@ static void build(u8 *r, u32 btn, s32 dx, s32 dy, s32 wh)
 }
 
 static void arm(u32 e, u32 radio);
+#ifdef MOD_PLL
+static volatile u8 ud_probe;                               /* (plan/40: the arm in progress is the set point's probe: an empty report when nothing is pending) */
+#endif
 __attribute__((used)) void ud_put(const u8 *r)               /* the radio interrupt (the highest priority here: nothing preempts it) */
 {
     u32 b = r[0];
@@ -161,6 +170,10 @@ static void t021_init(void)
     R32(T021 + 0x200) = 0;                                 /* no shortcuts */
     R32(T021 + 0x140) = 0;                                 /* EVENTS_COMPARE[0] */
     R32(T021 + 0x304) = 1u << 16;                          /* INTENSET COMPARE[0] */
+#ifdef MOD_PLL
+    R32(T021 + 0x150) = 0;                                 /* (plan/40: COMPARE[4], the host-poll sample, fw/dongle/pll.c pq_*) */
+    R32(T021 + 0x304) = 1u << 20;
+#endif
     R32(T021 + 0x000) = 1;                                 /* START */
     EXT(0x0E0B5B88, void (*)(u32, u32, u32))(41, 2, 0);   /* arm_irq_priority_set: below the radio, above the threads */
     EXT(0x0E0B5B44, void (*)(u32))(41);                    /* arm_irq_enable */
@@ -206,6 +219,9 @@ static void ud_sof(void)                                   /* a SOF: read by our
         u32 ok = on_time && U->tk_ok;
         U->tk_cap = cap;
         U->tk_ok = (u8)on_time;
+#ifdef MOD_PLL
+        if (pq_busy()) ok = 0;                             /* (plan/40: the set point's probe in flight) */
+#endif
         if (ok && !en && !U->tk_en && U->tk_arm == ud_n_arm) {
             U->tk_valid++;
             if (di & (1u << 4 | 1u << 13)) {
@@ -223,6 +239,16 @@ static void ud_sof(void)                                   /* a SOF: read by our
     }
 #ifdef MOD_PLL
     pl_sof(R32(T021 + 0x544));                             /* (plan/31: the SOF grid, fw/dongle/pll.c) */
+    {                                                      /* plan/40: misses in use; the set point's probe (CC4) */
+        u32 at, now;
+        R32(T021 + 0x058) = 1;                             /* CAPTURE[6]: now */
+        now = R32(T021 + 0x558);
+        pq_sof(trx & 1, trx >> 1 & 1, now);
+        if (pq_schedule(trx & 1, ud_n_arm, now, &at)) {
+            R32(T021 + 0x150) = 0;
+            R32(T021 + 0x550) = at;
+        }
+    }
 #endif
     TR(15, trx);
     (void)trx;
@@ -264,7 +290,13 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
         TR(14, 0);
     }
     u8 r[8] __attribute__((aligned(4)));
-    int have = take(r);                                    /* (interrupts off, arm below: the USB interrupt (above the timer's) */
+    int have = take(r);
+#ifdef MOD_PLL
+    if (!have && ud_probe && !ud_qn && !acc_dirty) {       /* plan/40: a probe: an empty report (the buttons as they are, no motion: nothing for the host to act on) */
+        build(r, acc_btn, 0, 0, 0);
+        have = 1;
+    }
+#endif                                    /* (interrupts off, arm below: the USB interrupt (above the timer's) */
     if (have) {                                            /* sees the transfer only once it is whole and marked busy: the host collects it at once when */
         IEP(e, 8) = 1u | 1u << 4 | 1u << 5 | 1u << 13;    /* it polls right after the arm, its XFERCOMPL then the next USB interrupt's (2026-11-28: busy set;
                                                               also INTKNTXFEMP, INTKNEPMIS and NAK cleared: at a slip they say whether an IN token came at all */
@@ -278,6 +310,13 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
     if (!have)
         return;
     ud_n_arm++;
+#ifdef MOD_PLL
+    if (radio) {                                           /* plan/40: R1, the frame's CRCOK (CC3, by DPPI) -> this arm (fw/dongle/pll.c pq_r1) */
+        R32(T021 + 0x05C) = 1;                             /* CAPTURE[7]: now */
+        u32 t = R32(T021 + 0x55C);
+        pq_r1(t - R32(T021 + 0x54C), t);
+    }
+#endif
     TR(12, radio ? 0x80u | r[0] : r[0]);                   /* (bit 7: armed on arrival, from the radio interrupt) */
 }
 
@@ -293,6 +332,23 @@ static void arm(u32 e, u32 radio)                          /* the whole arm with
 __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its software-ISR entry) */
 {
     (void)arg;
+#ifdef MOD_PLL
+    if (R32(T021 + 0x150)) {                               /* plan/40: COMPARE[4], the host-poll sample: the endpoint now (fw/dongle/pll.c pq_sample) */
+        R32(T021 + 0x150) = 0;
+        (void)R32(T021 + 0x150);
+        u32 e = ud_ep;
+        if (ud_on && e && pq_probe_go()) {                 /* (an empty report armed now: does it go with the next poll? fw/dongle/pll.c) */
+            ud_probe = 1;
+            u32 a0 = ud_n_arm;
+            arm(e, 0);
+            ud_probe = 0;
+            R32(T021 + 0x054) = 1;                         /* CAPTURE[5]: now (this interrupt's own channel, as the poll probe's) */
+            pq_probe_armed(ud_n_arm != a0, R32(T021 + 0x554), ud_n_arm);
+        }
+        if (!R32(T021 + 0x140))
+            return;
+    }
+#endif
     R32(T021 + 0x140) = 0;
     (void)R32(T021 + 0x140);
     u32 e = ud_ep;

@@ -98,3 +98,30 @@ phase (the poll's early edge). For this PC: 125 + 9 - 12 - 5 - 16 ~ 101 (the han
 
 Hardware gates for each step: report_counts (odd 0), e2e_age stream and pulse mode (polls missed 0, the age), `ko1 cfg pll` (steps per
 second, ppm), and for A the read-interval spread from the mouse trace.
+
+## Status, 2026-12-03 night: B done (host-agnostic set point)
+
+* What changed from the plan above: timer samples of the host's token do not work. The receiver's USB interrupt runs the SOF pass for
+  several us and the host polls inside it (this PC ~9 us after the SOF); a lower-priority sample cannot be on time there (and the old poll
+  probe's numbers were skewed by the same shadow). Measured instead, directly and for any host: **probe arms**. While the mouse is idle
+  the receiver arms empty reports (no motion, the buttons as they are) at chosen phases over the whole microframe; the SOF records say in
+  how many microframes each went (0, 1, 2+). Per 2 us bin of arm phase, the counts; the best arm phase ("edge") is the clean bin that
+  minimizes 125 * delay - phase (a microframe of wait against the phase), excluding the last 3 us (probes there race the SOF's interrupt).
+  Target = edge - 5 us - R1 (15/16 quantile, the frame's CRCOK -> its arm) - penalty (sustained misses in use, never lowered by itself).
+  First calibration ~0.3 s of idle (every 3rd microframe), then 1 probe in 256 microframes while idle. `ko1 cfg pll --poll` shows it all;
+  `--auto off` stops the probes and the derived target; `--target` still overrides.
+* Lessons: work added to the USB interrupt's SOF pass shifts what the host's tokens look like (a 63-bin scan per SOF made a valid
+  microframe read as unpolled: now the scans run every 8th probe); a state block must be cleared by words if it can boot inside the ISR.
+* Chain sim (tests/test_setpoint.py, the calibrated chain):
+
+  | Host polls at | Edge | Target | Late | Age p50 | With the constant 100 |
+  |---|---|---|---|---|---|
+  | SOF + 9 (this PC) | 121 us | 100 | 0 | 114.1 | same |
+  | SOF + 70 | 55 | 34 | 0 | 114.5 | 175 |
+  | SOF + 4 | 113 | 92 | 0 | 116.5 | arms past the edge |
+  | spread 8 + exp(6) | 117 | 98 | 0 | 118.2 | -- |
+  | SOF + 30 | (inside the USB interrupt's shadow: no clean bin) | 100, the constant | 0 | 135 | same |
+
+* Hardware (this PC): edge 121 us, derived target 100.0..100.7 us (the hand-found 100), stream age median 119.3 us p99 121.4, no missed
+  poll in 92; host 80001 reports 0 odd in 20 s; misses in use 57 of 310733 (0.018 %, link-up included); penalty 0.
+* Next: A (the mouse's frequency feed-forward, the grid in phase through pauses: movement starts).
