@@ -121,6 +121,34 @@ def test_pll_fine_steps_with_slot16():
         assert abs(b["mouse_ppm"] - drift) < 5
 
 
+def _window_sim(target):
+    """plan/39: the chain at 4 kHz on the 125 us grid with the hardware's calibration (chain2.HW_2026_12), the PLL's target set."""
+    import mouse_build as sb, selections, chain2, dongle
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=45, grid125=True, pll=True, slot16=True)
+    D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True)
+    def tw(s):
+        raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([2, 2, 0, 0, target]) + bytes(0x77))
+    s = chain2.Sim2(M, D, period=250, radio=125, seed=3, hops=[78] * 5, drift=-18.0, tweak=tw, slot16=True, **chain2.HW_2026_12)
+    s.run(120000)
+    a2c = [x[3] - x[1] for x in s.stage if x[0] > 30000]    # (arm -> taken by the host, us)
+    return a2c, s.result()
+
+
+def test_arm_window_default_target_makes_the_next_poll():
+    """plan/39: the report is armed ~13 us after the frame's END and goes with the host's IN token only if armed ~12 us before it. The
+    default target (fw/dongle/pll.c PL_TARGET 100) leaves a margin: every report taken at the next poll; at 110 (the old 115 too) they go a
+    microframe (~125 us) late -- steadily, which the host's report spacing does not show (hardware, 2026-12-03)."""
+    a2c, r = _window_sim(100)
+    print("target 100: arm -> take max", max(a2c), "reports", r["reports"])
+    assert len(a2c) > 300 and max(a2c) < 40 and r["sensed"] == r["delivered"]
+    a2c, r = _window_sim(110)
+    late = sum(x > 60 for x in a2c)
+    print("target 110: late", late, "of", len(a2c))
+    assert late > 0.9 * len(a2c)
+
+
 def test_host_clock_from_the_microframe_count():
     """plan/31 (fw/dongle/pll.c pl_sof, the real code emulated): SOF captures of a host clock off by +150 / -80 ppm, each capture late by an interrupt's
     latency at random (0..12.5 us, never early), 1 % of SOFs not seen, the controller's microframe number (DSTS.SOFFN) counting all: the host

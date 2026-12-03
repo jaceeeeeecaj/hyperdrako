@@ -26,13 +26,13 @@ SOF grid (built from usbdirect's SOF capture at the USB interrupt's entry) and s
 | M3 | Frame build + TX (slot timer CC6 = p - 10 us; CC2 p - 17, CC5 p - 47, CC0 p - 100) | the slot grid | the slot; a queued status chunk can take it (--status-yield) | TR_TX, TR_GRID | yes |
 | M3b | Isolated frame (first after a gap): sent at once from the read, not on the slot boundary | the read | -- | receiver: ~3.6 us earlier than stream frames | H (fits; not traced on the mouse) |
 | A1 | Air: ADDRESS -> END | radio | -- | 21 us (receiver trace) | yes |
-| R1 | Receiver END -> ACK payload -> dispatch (EGU) -> usbdirect arm on arrival | radio ISR, EGU ISR | -- | END +6 ACK, +15 dispatch, **+20 ud arm** | yes (trace) |
-| R2 | PLL: END held at SOF + target | pll.c (target, default 115) | puts R1's arm at **target - 105 us from the next SOF** | `ko1 cfg pll` error, -1..-0.3 us locked | yes |
+| R1 | Receiver END -> ACK payload -> dispatch (EGU) -> usbdirect arm on arrival | radio ISR, EGU ISR | -- | from the END event (median): +5.4 ACK payload, +13.1 dispatch, **+15.7 ud arm** (14.9..32.8); air ADDRESS -> END 20.8 | yes (trace, 1334 frames) |
+| R2 | PLL: END held at SOF + target | pll.c (target, default 100 since 2026-12-03; was 115) | puts R1's arm at **~target + 16 us after the receiver's SOF event** (100 -> 115.0, 105 -> 119.5, 110 -> 126.6) | `ko1 cfg pll` error, -1..-0.3 us locked | yes |
 | R3 | usbdirect timed arm (leftovers, queued buttons) | SOF + 118 us (ud_off, TIMER021 CC0 -> IRQ 41) | -- | -- | -- |
 | U1 | Host poll (IN token) | host controller | the report must be in the endpoint **m us before** it | poll probe: SOF capture + 8.9 .. 28.4 us, mean 12.1 (107 polls) | yes, but 1 in 16 arms and only for reports still in the endpoint at R3 |
 | U2 | Host driver -> evdev | host | -- | report_counts.py (userspace times: coarse) | coarse |
 
-**The window that matters now (R1 + R2 vs U1):** arm at target - 105 us relative to the next SOF; the host takes it at its next poll if the
+**The window that matters now (R1 + R2 vs U1):** arm at ~target + 16 us after the SOF (i.e. ~target - 109 us before the next); the host takes it at its next poll if the
 arm is at least m before it, else one microframe (125 us) later.
 
 | Target | Arm vs next SOF | Host-side odd reports / 20 s | Probe: reports still waiting at R3 | Reading |
@@ -61,7 +61,7 @@ So the default 115 makes most reports a microframe (125 us) late, steadily. **m 
 that long before the host's IN token (arm at 119.5 vs ud SOF: none late; at 123.2: late from time to time; the poll is at SOF capture +9 in
 these runs). Pooled probe (46117 polls): the host polls at SOF capture +5.7 .. 71.9 us, mean 11.2.
 
-Set point from it: END = SOF + target, arm = END + 20 (R1), must be <= next poll - m - safety = (125 + ~6) - 14 - 5 -> target <= ~97..100.
+Set point from it: arm = SOF + target + ~16 must be <= next poll (SOF + 125 + ~9) - m (~12) - safety (5) -> target <= ~101.
 Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more than 105.
 
 ## Measurements that were wrong or blind (do not reuse)
@@ -71,9 +71,19 @@ Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more tha
 * **e2e_age.py's "taken" is inferred**: the first SOF after the arm + a fixed poll offset (--poll-us 10.2). It cannot see a missed poll: the
   plan/38 "age 115.7 us at target 115" is that assumption, not a measurement.
 * **report_counts.py's odd count sees only flips**: a delay that is the same for every report keeps the gaps even.
-* **The chain simulator's host polled at SOF + 7.5 +-0.6 us** (real: 8.9..28.4). Now settable (Sim2 poll=). With the measured spread it
-  shows an edge at targets 118..120 (sim) against 110..112 (hardware): the sim's R1 is ~8 us fast, or it lacks m. Calibrate R1 and m from a
-  trace, then the sweep is a regression test.
+* **The chain simulator** polled at SOF + 7.5 +-0.6 us, took a report however late it was armed, and timed the receiver's code at 256 MHz
+  (the user's builds run 128). Calibrated 2026-12-03 (chain2.HW_2026_12: clock 128, fifo_m 12 us, poll SOF + 9 + |N(0, 1.5)|): END -> arm
+  13.3 us (hardware 15.7 from the END event, which is itself an interrupt entry late), and the target sweep reproduces the hardware's edge:
+
+  | Target | sim m 12: late | hardware |
+  |---|---|---|
+  | 103, 105 | 0 / 529 | 105: 0 (probe) |
+  | 107 | 380 / 529 | -- |
+  | 108 | 492 / 529 | late from time to time |
+  | 110, 115 | all, arm -> take ~125 us | most |
+
+  Regression test: tests/test_usbdirect.py test_arm_window_default_target_makes_the_next_poll (100: every report at the next poll; 110:
+  > 90 % a microframe late). Residual: R1 2.4 us short in the sim (radio / EGU interrupt costs, H).
 * The simulator's IT-block guard missed RAM code past stock's block (fixed 2026-12-03).
 
 ## What is missing to decide by measurement, not by sweep
@@ -83,7 +93,7 @@ Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more tha
       receiver's start-up path, no recovery: needs the boot emulator or the user's explicit go;
    b. the poll probe on every arm, also on arrival (busy-waits up to 120 us: a diagnostic build only);
    c. host side: usbmon completion times (kernel us) -- no microframe number, so only relative timing.
-2. **m**: how long before the IN token the report must be in the FIFO (from 1a against the arm times).
+2. **m**: ~12 us from the sim fit to the hardware's edge; a direct measurement still wants 1a.
 3. **R1's spread** at each target (have: trace) and **U1's spread** (have: 107 probe samples; want the full distribution).
 4. **The mouse side of M3b**: which path sends the isolated frame and its offset (TR_TX on the mouse).
 
@@ -97,5 +107,5 @@ Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more tha
 
 ## Status
 
-* Target 100 at runtime (`ko1 cfg pll --target 100`; resets to 115 with the receiver).
-* Default stays 115 in pll.c until 1a/1b gives m and the derived set point.
+* Target 100: the receiver's default now.
+* PL_TARGET 100 in pll.c (flashed 2026-12-03). The derived set point (poll measured live) is the next design step.
