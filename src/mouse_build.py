@@ -25,7 +25,7 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False):   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False):   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
@@ -40,6 +40,12 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         mods.get("values", {}).pop(0x0E08762A, None)       # (click-core's drop in the dispatch: our C does it with MOD_CLICK, fw/motion/mouse_motion.c btn_dispatch)
     if c and "click-core" in on and (motion is True or (motion and "btn_send" in motion)) and "btn_send" not in (() if VENDOR_C else UNPROVEN):
         mods.get("values", {}).pop(0x0E06A6CA, None)       # (the same drop in the thread's send: btn_send with MOD_CLICK)
+    if slot16:                                             # (plan/38: the stock timer set-ups at 16 MHz; the C below with MOD_SLOT16)
+        v = mods.setdefault("values", {})
+        if bytes(b[0x0E071E76 - mb.IMAGE_BASE:0x0E071E78 - mb.IMAGE_BASE]) != b"\x05\x21": raise SystemExit("slot16: 0x0E071E76 is not stock's movs r1, #5")
+        v[0x0E071E76] = b"\x01\x21"                         # slot timer init: PRESCALER 5 -> 1 (32 MHz / 2: 16 MHz)
+        if bytes(b[0x0E06C190 - mb.IMAGE_BASE:0x0E06C19E - mb.IMAGE_BASE]) != bytes.fromhex("c3f810254ff47a72c3f840250022"): raise SystemExit("slot16: 0x0E06C190 is not stock's read timer start")
+        v[0x0E06C190] = bytes.fromhex("4ff47a52c3f840250022c3f81025")   # read timer start: CC0 16000 (1000 us), PRESCALER 4 -> 0 (16 MHz)
     for x, v in mods.get("values", {}).items(): b[x - mb.IMAGE_BASE:x - mb.IMAGE_BASE + len(v)] = v
     f = os.path.join(tempfile.mkdtemp(prefix="src_"), "values.hex"); ko1_flash.write_hex(f, mb.IMAGE_BASE, bytes(b))
     if clock:
@@ -93,6 +99,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if pll:                                                # (plan/31: the dongle's fine step and the capability in the connect message, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--pll: in fw/motion's link code: not with --stock-motion / --motion-c")
         tdefs += ["MOD_PLL=1"]
+    if slot16:                                             # (plan/38: the slot timer (TIMER020) and the read timer (TIMER130) at 16 MHz: the PLL's steps and the phase lock in 1/16 us)
+        if motion is not True or not pll: raise SystemExit("--slot16: fw/motion's timers with --pll: not with --stock-motion / --motion-c")
+        if {"eager-wake", "click-irq"} & set(on): raise SystemExit("--slot16: eager-wake / click-irq time the read timer in us: not with them")
+        tdefs += ["MOD_SLOT16=1"]
 
     def edit(f, text):
         if not f.endswith("scripts.h"): return text

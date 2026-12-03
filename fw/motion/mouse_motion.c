@@ -21,6 +21,7 @@ int spi_burst(u32 reg, u32 n);
 
 /* ---- radio queues: 0x12A bytes each from 0x2300B4E9: full, empty, head, tail, capacity, then 12-byte slots at +10 */
 #define Q(i) ((volatile u8 *)(uintptr_t)(0x2300B4E9u + 0x12Au * (i)))
+#include "timeunit.h"                                      /* (--slot16: the slot and read timers at 16 MHz; SU(us) -> ticks) */
 #ifndef SY_MAX
 #define SY_MAX 16                                          /* (status yield: the most slots a chunk waits, 2 ms on the 125 us grid) */
 #endif
@@ -611,14 +612,14 @@ __attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4
         m[8] = (u8)R16(LINK_OPS + 0x10);
         m[9] = 0xFF;
 #ifdef MOD_PLL
-        m[10] = 0xC5;                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
+        m[10] = SLOT_TPU > 1 ? 0xC6 : 0xC5;               /* (0xC6: --slot16, the fine step 0xAC in ticks) */                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
 #else
         m[10] = 0xFF;
 #endif
         m[0] = 0xA;
     } else {
 #ifdef MOD_PLL
-        m[3] = 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
+        m[3] = SLOT_TPU > 1 ? 0xC6 : 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
 #endif
         m[7] = 0xFF;
         m[0] = 3;
@@ -748,21 +749,21 @@ __attribute__((used)) void link_start(void)
         RADIO(0xE40) = 1;
         RADIO(0x710) = 3;
         RADIO(0x708) = R8(0x2300476C + R8(0x2300B3A6));
-        t[0x54C / 4] = 500;
+        t[0x54C / 4] = SU(500);
     } else {
         R8(0x2300B207) = 1;
         RADIO(0xE3C) = 1;
         RADIO(0xE40) = 2;
         RADIO(0x710) = 0x1C;
         RADIO(0x708) = R8(0x23004768 + 2u * R8(0x2300B206) + R8(0x2300B3A6));
-        t[0x54C / 4] = R16(0x2300A960);
+        t[0x54C / 4] = SU(R16(0x2300A960));
     }
-    t[0x540 / 4] = t[0x54C / 4] - 0x64;
-    t[0x548 / 4] = t[0x54C / 4] - 0x11;
+    t[0x540 / 4] = t[0x54C / 4] - SU(0x64);
+    t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
     t[0x544 / 4] = 0;
     t[0x550 / 4] = 0;
-    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
-    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+    t[0x554 / 4] = t[0x54C / 4] - SU(0x2F);
+    t[0x558 / 4] = t[0x54C / 4] - SU(0xA);
     DPPI_SET = 2;
     DPPI_CLR = 1;
     DPPI_SET = 8;
@@ -981,7 +982,7 @@ __attribute__((used)) int send_now(u32 v)
     t[0x5C / 4] = 1;                                       /* CAPTURE[7] */
     if (RADIO(0x520) != 0)
         return 1;
-    if ((u32)(R16(0x2300A962) - t[0x55C / 4] - 10) <= 0x55)
+    if ((u32)(SU(R16(0x2300A962)) - t[0x55C / 4] - SU(10)) <= SU(0x55))
         return 1;
     RADIO(0) = 1;
     RADIO(0x400) |= 0x20000;
@@ -1145,9 +1146,9 @@ idle:
             RADIO(0x10) = 1;
             DPPI_CLR = 8;
             R32(0x53028304) = 0x100000;
-            u32 v = R16(0x2300A962);
-            R32(0x53028540) = v - 0x29;
-            R32(0x53028550) = v - 0x3F;
+            u32 v = SU(R16(0x2300A962));
+            R32(0x53028540) = v - SU(0x29);
+            R32(0x53028550) = v - SU(0x3F);
         } else if (m == 2) {
             RADIO(0x400) &= ~4u;
             RADIO(0x10) = 1;
@@ -1177,8 +1178,8 @@ static __attribute__((noinline)) void grid_tail(u32 cc1, u32 cc0, u32 cc4)
     t[0x544 / 4] = cc1;
     t[0x540 / 4] = cc0;
     t[0x550 / 4] = cc4;
-    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
-    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+    t[0x554 / 4] = t[0x54C / 4] - SU(0x2F);
+    t[0x558 / 4] = t[0x54C / 4] - SU(0xA);
 }
 
 __attribute__((used)) void slot_boundary(void)
@@ -1194,19 +1195,19 @@ __attribute__((used)) void slot_boundary(void)
         u32 m = R8(0x2300B399);
         if (m == 1 || m == 2) {
             BASE(t);
-            u32 now = t[0x54C / 4], p = R16(0x2300A962);
+            u32 now = t[0x54C / 4], p = SU(R16(0x2300A962));
             if (now != p) {                                /* the period changed: back to it */
                 TR(TR_GRID, 0x200);
                 t[0x54C / 4] = p;
-                t[0x548 / 4] = t[0x54C / 4] - 0x11;
+                t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
                 if (m == 1) {
-                    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+                    grid_tail(t[0x54C / 4] - SU(0x10), 0, 0);
                 } else {
                     t[0x544 / 4] = 0;
-                    t[0x540 / 4] = t[0x54C / 4] - 0x29;
-                    t[0x550 / 4] = t[0x54C / 4] - 0x3F;
-                    t[0x554 / 4] = t[0x54C / 4] - 0x2F;
-                    t[0x558 / 4] = t[0x54C / 4] - 0xA;
+                    t[0x540 / 4] = t[0x54C / 4] - SU(0x29);
+                    t[0x550 / 4] = t[0x54C / 4] - SU(0x3F);
+                    t[0x554 / 4] = t[0x54C / 4] - SU(0x2F);
+                    t[0x558 / 4] = t[0x54C / 4] - SU(0xA);
                 }
             }
         }
@@ -1316,7 +1317,7 @@ static void ack_search(void)
     RADIO(0x10) = 1;
     DPPI_CLR = 8;
     DPPI_SET = 8;
-    TMR(0x548) = TMR(0x54C) - 0x11;
+    TMR(0x548) = TMR(0x54C) - SU(0x11);
     TMR(0x544) = 0;
     TMR(0x550) = 0;
     g[0x186] = 8;
@@ -1342,12 +1343,24 @@ static __attribute__((noinline)) void grid_shift(void)     /* 0xAA: the dongle m
     volatile u32 *t = (volatile u32 *)0x53028000;
     BASE(t);
     TR(TR_GRID, 0x100 | R8(0x2300B357));
-    t[0x54C / 4] = R16(0x2300A962) + R8(0x2300B357);
-    t[0x548 / 4] = t[0x54C / 4] - 0x11;
-    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+    t[0x54C / 4] = SU(R16(0x2300A962) + R8(0x2300B357));
+    t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
+    grid_tail(t[0x54C / 4] - SU(0x10), 0, 0);
 }
 
 #ifdef MOD_PLL
+#if SLOT_TPU > 1
+static __attribute__((noinline)) void grid_fine16(void)    /* 0xAC (--slot16, plan/38): the dongle's step in slot-timer ticks (1/16 us, signed byte) */
+{
+    volatile u32 *t = (volatile u32 *)0x53028000;
+    BASE(t);
+    s32 d = (s8)R8(0x2300B357);
+    TR(TR_GRID, 0x300 | (u8)d);
+    t[0x54C / 4] = (u32)((s32)SU(R16(0x2300A962)) + d);
+    t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
+    grid_tail(t[0x54C / 4] - SU(0x10), 0, 0);
+}
+#endif
 static __attribute__((noinline)) void grid_fine(void)      /* 0xAB (plan/31): the dongle's phase-locked loop moves our grid by a signed step (-8..8 us), as 0xAA does */
 {
     volatile u32 *t = (volatile u32 *)0x53028000;
@@ -1356,9 +1369,9 @@ static __attribute__((noinline)) void grid_fine(void)      /* 0xAB (plan/31): th
     if (d < -8 || d > 8)
         return;
     TR(TR_GRID, (u8)d);
-    t[0x54C / 4] = (u32)((s32)R16(0x2300A962) + d);
-    t[0x548 / 4] = t[0x54C / 4] - 0x11;
-    grid_tail(t[0x54C / 4] - 0x10, 0, 0);
+    t[0x54C / 4] = (u32)SU((s32)R16(0x2300A962) + d);
+    t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
+    grid_tail(t[0x54C / 4] - SU(0x10), 0, 0);
 }
 #endif
 
@@ -1417,6 +1430,12 @@ static void ack_linked(void)
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_fine();
             R8(0x2300B173) = 1;
+#if SLOT_TPU > 1
+        } else if (g[0x148] == 0xAC) {
+            R8(0x2300B203) = (u8)(t ^ 1);
+            grid_fine16();
+            R8(0x2300B173) = 1;
+#endif
 #endif
         } else if (g[0x148] != 0xA8 && !R8(0x2300B3A7)) {
             R8(0x2300B203) = (u8)(R8(0x2300B203) ^ 1);
@@ -1446,9 +1465,9 @@ static void ack_linked(void)
         DPPI_CLR = 4;
         DPPI_CLR = 1;
         TMR(0x304) = 0x100000;
-        u32 p = R16(0x2300A962);
-        TMR(0x540) = p - 0x29;
-        TMR(0x550) = p - 0x3F;
+        u32 p = SU(R16(0x2300A962));
+        TMR(0x540) = p - SU(0x29);
+        TMR(0x550) = p - SU(0x3F);
         TMR(0x544) = 0;
     }
     f[0xA] = 1;
@@ -3403,6 +3422,20 @@ __attribute__((used)) void gpio_dispatch(u32 key)
     if (GD_KEY(R32(0x23008378)) == key) sense(R32(0x23008378));
 }
 
+#if SLOT_TPU > 1
+static void rd_period(u32 us)                              /* stock 0x0E06C240 in the read timer's ticks (--slot16: 16 MHz, prescaler 0, src/mouse_build.py): CC0 the period
+                                                              (125 us: stock's 115, the phase lock rounds it to whole slots), 0x2300AACB the reads per ms */
+{
+    if (!us) return;
+    volatile u32 *t = (volatile u32 *)0x5F9A2000;
+    t[0xC / 4] = 1;
+    t[0x540 / 4] = us == 0x7D ? SU(0x73) : SU(us);
+    R8(0x2300AACB) = (u8)(us == 0x7D ? 8 : 1000 / us);
+}
+#define RD_PERIOD(us) rd_period(us)
+#else
+#define RD_PERIOD(us) EXT(0x0E06C240, void (*)(u32))(us)
+#endif
 /* ---- 0x0E06E920: the report-rate apply (a work item, its pointer at 0x0E06E3D4): the active profile's rate code (+0x53) to 0x2300AE89
    (wired: 0x0E07D74C(4) first; radio mode 1 (0x2300AE83): the link's rate 0x0E07254C(code)); both then status 8. The driver's rate hook
    (0x23009D28 + 0x38). Then by the code: up to 0x10 the read divider 0x2300AE8A = the code (0x10 -> 1), the read period 0x0E06C240(1000 us),
@@ -3427,12 +3460,12 @@ __attribute__((used)) void rate_apply(void)
     u32 c = R8(0x2300AE89), slow;
     if (c <= 0x10) {
         R8(0x2300AE8A) = (u8)(c == 0x10 ? 1 : c);
-        EXT(0x0E06C240, void (*)(u32))(1000);
+        RD_PERIOD(1000);
         sig(1);
         slow = 1;
     } else if (c == 0x20 || c == 0x40 || c == 0x80) {
         R8(0x2300AE8A) = 1;
-        EXT(0x0E06C240, void (*)(u32))(c == 0x20 ? 500 : c == 0x40 ? 250 : 125);
+        RD_PERIOD(c == 0x20 ? 500 : c == 0x40 ? 250 : 125);
         sig(c == 0x20 ? 2 : 3);
         slow = 0;
     } else {
@@ -4006,21 +4039,21 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
     if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
 
-    int e = (int)ph - ((int)fb - PL_LEAD);
+    int e = (int)ph - ((int)fb - SU(PL_LEAD));
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
-    TR(TR_PLOCK, (u32)(e + 128) & 0xFF);
+    TR(TR_PLOCK, (u32)(e / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */
 #if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
-    if (e > PL_STEP) e = PL_STEP;
-    if (e < -PL_STEP) e = -PL_STEP;
+    if (e > SU(PL_STEP)) e = SU(PL_STEP);
+    if (e < -SU(PL_STEP)) e = -SU(PL_STEP);
 #else                                                      /* the anchor (plan/34, 2026-11-30): a period changed each read moves counts per report
                                                               (the servo felt like acceleration); now: off by more than PL_JUMP (a re-sync, the start):
                                                               corrected at once, in one read; by more than PL_DB (the clocks' slow drift): 1 us per read;
                                                               else none, the read period exactly the slot's */
     {
         int a = e < 0 ? -e : e;
-        if (a <= PL_DB) e = 0;
-        else if (a <= PL_JUMP) e = e > 0 ? 1 : -1;
+        if (a <= SU(PL_DB)) e = 0;
+        else if (a <= SU(PL_JUMP)) e = e > 0 ? 1 : -1;     /* (one tick a read: 1 us, or 62.5 ns with --slot16) */
     }
 #endif
     u32 base = (pl_nom + p / 2) / p * p;                   /* (a whole number of slots: stock's 8 kHz period is 115 us, a read every 115 drifts against the 125 us

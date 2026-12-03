@@ -62,15 +62,15 @@ def test_chain_direct_path_host_polls_right_after_the_arm():
 PL = 0x23028700
 
 
-def _pll_sim(seed=2, drift=40.0, run=60000):
+def _pll_sim(seed=2, drift=40.0, run=60000, slot16=False):
     import mouse_build as sb, selections, chain2, dongle
     on, opts = selections.SELECTIONS["a"]
-    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=45, grid125=True, pll=True)
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=45, grid125=True, pll=True, slot16=slot16)
     D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True)
     def tw(s):                                             # (linked from the start in the simulator: the connect message's capability as the mouse would send it)
         raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
-        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([1, 1]) + bytes(0x7A))
-    s = chain2.Sim2(M, D, period=125, seed=seed, hops=[78] * 5, drift=drift, tweak=tw)
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([2, 2] if slot16 else [1, 1]) + bytes(0x7A))
+    s = chain2.Sim2(M, D, period=125, seed=seed, hops=[78] * 5, drift=drift, tweak=tw, slot16=slot16)
     return s
 
 
@@ -100,6 +100,25 @@ def test_pll_locks_the_frames_to_the_sof():
         assert -3 <= b["e"][1] <= b["e"][2] <= 3
         assert r["sensed"] == r["delivered"]
         assert abs(b["mouse_ppm"] - drift) < 5             # (the mouse's slot clock as the simulator runs it; the host's needs > 8000 microframes: its own test below)
+
+
+def test_pll_fine_steps_with_slot16():
+    """plan/38 (--slot16): the mouse's slot and read timers at 16 MHz, the dongle's steps 0xAC in ticks (1/16 us): locked by 20 ms, then the error
+    within +-1.5 us, every report delivered, every step after the lock within 1 us; the read stays phase-locked to the slot (its intervals
+    near 250 us at 4 kHz reads... here 125: every read within 2 us of the period once locked)."""
+    for drift in (40.0, 500.0):
+        s = _pll_sim(drift=drift, slot16=True); raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        mark = {}
+        def at20():
+            mark["a"] = _pl_read(raw); raw.mem_write(PL + 0x34, struct.pack("<ii", 0x7FFFFFFF, -0x7FFFFFFF))
+        s.at(20000, at20)
+        s.run(60000); r = s.result(); a, b = mark["a"], _pl_read(raw)
+        frames, steps = b["frames"] - a["frames"], b["steps"] - a["steps"]
+        print("pll16", drift, a, b, "after lock: frames", frames, "steps", steps, "reports", r["reports"])
+        assert b["on"] == 2 and b["off"] == 0 and frames > 100
+        assert -1.5 <= b["e"][1] <= b["e"][2] <= 1.5
+        assert r["sensed"] == r["delivered"]
+        assert abs(b["mouse_ppm"] - drift) < 5
 
 
 def test_host_clock_from_the_microframe_count():

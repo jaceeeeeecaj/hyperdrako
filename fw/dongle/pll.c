@@ -28,6 +28,10 @@ void dtr_trigger(u32 why);
 #define PL_BASE 0x23028700u                                /* above stock's RAM, as usbdirect's block (0x23028600) */
 #define PL_MAGIC 0x504C4C31u                               /* "PLL1" */
 #define PL_CAP 0xC5                                        /* the mouse's connect message: the spare byte (short m[3], full m[10]) */
+#define PL_CAP16 0xC6                                      /* (plan/38, --slot16: a mouse whose slot timer runs at 16 MHz: the step 0xAC + signed ticks (1/16 us), not 0xAB + us) */
+#ifndef PL_DB16
+#define PL_DB16 8                                          /* ticks (0.5 us) of the filtered error: the fine mode's dead band */
+#endif
 #ifndef PL_TARGET
 #define PL_TARGET 115                                      /* us after the SOF: the frame's CRCOK (plan/37: the sensor -> host age measured against it, 2026-12-02:
                                                               96 -> 137 us, 110 -> 120, 115 -> 116 us with 4 us of spread, 120 -> a report missed its poll). Was 96: us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
@@ -85,7 +89,7 @@ __attribute__((used)) int pl_on(void) { return ok() && P->on; }
 static void hand_back(void)                                /* the loop off: a step of ours still pending in stock's correction byte would go out as stock's 0xAA, a big
                                                               stretch (2026-11-29: after `pll --on` gave up, no servo held the link: reports slipped 8 %) */
 {
-    if (P->code == 0xAB) {
+    if (P->code == 0xAB || P->code == 0xAC) {
         R8(0x2300841C) = 0;
         R8(0x2300841A) = 0;
         R8(0x2300841B) = 0;
@@ -108,7 +112,7 @@ __attribute__((used)) void pl_cap(u32 v)                     /* the connect mess
     if (!ok())
         pl_boot();
     hand_back();
-    P->cap = v == PL_CAP;
+    P->cap = v == PL_CAP ? 1 : v == PL_CAP16 ? 2 : 0;
     P->on = P->cap;
     restart();
 }
@@ -265,6 +269,21 @@ __attribute__((used)) int pl_frame(u32 arg)
     if (pend || P->want_have || (P->locked && P->since < PL_GAP))
         return 1;
     s32 f = P->ef;
+    if (P->cap == 2) {                                     /* fine (--slot16): half the filtered error in ticks, at most 1 us a step locked (8 unlocked) */
+        if (f >= -PL_DB16 && f <= PL_DB16)
+            return 1;
+        s32 d = -f / 2;
+        if (!d) d = f < 0 ? 1 : -1;
+        s32 lim = P->locked ? 16 : 127;
+        if (d > lim) d = lim;
+        if (d < -lim) d = -lim;
+        P->ef += d;
+        P->want_d = (s8)d;
+        P->want_have = 1;
+        P->n_step++;
+        P->since = 0;
+        return 1;
+    }
     if (f >= -PL_DB && f <= PL_DB)
         return 1;
     s32 d = -f / 32;                                       /* half the filtered error, in us */
@@ -289,7 +308,7 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
     if (!P->on)
         return;
     s32 d = P->want_d;
-    P->code = 0xAB;
+    P->code = P->cap == 2 ? 0xAC : 0xAB;
     R8(0x2300841B) = (u8)(s8)d;
     R8(0x2300841C) = 1;
     R8(0x2300841A) = 0;
@@ -298,7 +317,7 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
 
 __attribute__((used)) u32 pl_code(void)                    /* ack_payload: the correction's code */
 {
-    if (ok() && P->code == 0xAB && P->on) return 0xAB;
+    if (ok() && (P->code == 0xAB || P->code == 0xAC) && P->on) return P->code;
     return 0xAA;
 }
 

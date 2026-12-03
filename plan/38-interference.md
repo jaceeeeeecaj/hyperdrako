@@ -109,3 +109,28 @@ PLL on and off live (`ko1 cfg --via receiver pll --on/--off`); work/pause_starts
   escape is wanted later: hops by the shared slot count (in every frame header: cannot desync) over measured-good channels, or a fallback
   channel only after a long run of losses; first measure stock's hopping with TR_TX / linkstat / the age gauge to confirm the desync.
 
+
+## --slot16: the slot and read timers at 16 MHz (2026-12-03)
+
+* Why: the receiver's PLL steps the mouse's slot grid in whole microseconds (0xAB + signed us), and the phase lock moves the read by a
+  whole microsecond (1 tick of TIMER130 at 1 MHz). ~17 ppm of clock offset meant ~17 one-microsecond corrections a second, each one a
+  report interval 1 us long or short. At 16 MHz a correction is 62.5 ns.
+* Mouse (`ko1 install mouse --from-source --pll --slot16`, MOD_SLOT16, fw/motion/timeunit.h SU()):
+  - TIMER020 (slot) PRESCALER 5 -> 1 (32 MHz / 2), a byte patch of stock's slot timer init (0x0E071E76); every slot time in fw/motion in
+    ticks (SU(): link_start, send_now, slot_boundary, grid_tail, grid_shift, grid_fine, the TMR() sites). 16-bit BITMODE stays: 1 ms is
+    16000 ticks.
+  - TIMER130 (read) PRESCALER 4 -> 0 (16 MHz) and its start's CC0 1000 -> 16000, a byte patch of stock's read timer start (0x0E06C190);
+    set-period is fw/motion's rd_period (stock 0x0E06C240 in ticks; only rate_apply called it, so stock's is unlinked).
+  - pl_step works in ticks (PL_LEAD, PL_DB, PL_JUMP, PL_STEP scaled; the anchor's drift step is one tick); TR_PLOCK stays in us.
+  - onset.c's ON_GUARD and ON_BUSY_MAX scaled. Settings page 7 reports the read timer raw (ticks).
+  - The connect message's capability byte 0xC6 (0xC5 without --slot16); the fine step 0xAC + signed ticks (grid_fine16).
+  - Not with eager-wake / click-irq (they time the read timer in us): the build refuses.
+* Receiver (fw/dongle/pll.c, always built in with --pll): capability 0xC6 -> fine mode: a step of half the filtered error in ticks (at most
+  1 us locked, 8 us acquiring), dead band 8 ticks (0.5 us), code 0xAC. A 0xC5 mouse gets 0xAB steps as before.
+* Simulator (out/chain2.py): the timers' tick from PRESCALER (slot 32 MHz, read 16 MHz base). Fixed on the way: the IT-block guard covered
+  only stock's RAM-code block (to 0x23003824), our RAM code past it was unguarded: a preemption inside pl_step's `ite` ran both arms
+  (v = e = 0: the read timer's period 0, reads stopped) -- an emulator artifact, in every build, seen first with --slot16 at 500 ppm.
+* Chain sim, 60 ms, 500 ppm (tests/test_usbdirect.py test_pll_fine_steps_with_slot16): locked by 20 ms, after it the frame error
+  0.625 .. 0.94 us (0.31 us spread; with 1 us steps 0.875 .. 2.0, 1.1 us), every report delivered, the read period 2000 +-1 tick.
+* Start-up path: yes (the slot timer's and the read timer's set-up run from boot); a prescaler / compare value cannot fault, but it was
+  not run on an emulated boot. The receiver's change is in the connect path only.

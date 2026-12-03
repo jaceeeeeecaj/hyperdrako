@@ -44,18 +44,24 @@ class Timer:
     def __init__(self, dev, base, n, scale=1.0):
         self.dev, self.base, self.n, self.scale, self.t0, self.pos, self.ver, self.inten, self.on = dev, base, n, scale, 0.0, 0, 0, 0, True
 
-    def count(self, t): return int((t - self.t0) / self.scale + 1e-6)
+    presc = 0.0                                            # (MHz: the tick from PRESCALER, presc >> n: the slot timer 32 (5 = stock's 1 us, 1 = --slot16's 62.5 ns),
+                                                           #  the read timer 16 (4 = stock's 1 us, 0 = --slot16's); 0: a fixed 1 us)
+    def per(self):
+        if not self.presc: return self.scale
+        return self.scale * (1 << (self.dev.r32(self.base + 0x510) & 0xF)) / self.presc
+
+    def count(self, t): return int((t - self.t0) / self.per() + 1e-6)
 
     def arm(self):
         d, b = self.dev, self.base
         if self.due and self.due[0] <= d.now: self.flush(d.now); return
         self.ver += 1; self.due = None
         if not self.on: return
-        cur = max(self.pos, (d.now - self.t0) / self.scale)
+        cur = max(self.pos, (d.now - self.t0) / self.per())
         cc = [d.r32(b + 0x540 + 4 * i) for i in range(self.n)]
         out = [v for v in cc if v and v > cur + 1e-6]
         if out:
-            v = min(out); self.due = (self.t0 + v * self.scale, v, [i for i in range(self.n) if cc[i] == v])
+            v = min(out); self.due = (self.t0 + v * self.per(), v, [i for i in range(self.n) if cc[i] == v])
             d.sim.at(self.due[0], self.fire, self.ver, dev=d)
 
     def flush(self, t):                                    # a compare the core's local time already passed
@@ -216,7 +222,10 @@ class Cpu(chain.Dev):
     def itset(self):
         if not hasattr(self, "_it"):
             import preempt
-            self._it = preempt.PM.itset(self)
+            n0, im = self.n, self.image                    # (the image's RAM code to where it ends: past stock's block, plan/38: pl_step's IT blocks were outside the guard)
+            if im is not None and hasattr(im, "A"): self.n = max(n0, max(im.s.rhi, getattr(im, "ramcode_end", 0)) - self.ram)
+            try: self._it = preempt.PM.itset(self)
+            finally: self.n = n0
         return self._it
 
     # ---- peripherals
@@ -383,7 +392,7 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
@@ -418,18 +427,21 @@ class Sim2:
         m.call(0x0E0720D0); d.call(0x0E0B4814)              # the images' DPPI set-up
         for q in range(7): m.call(0x0E0725C0, q)            # and the radio queues' (its own depths)
         if cap: m.w(0x2300B73D + 4, bytes([cap]))
+        s16 = getattr(mimg, "slot16", False) if slot16 is None else slot16      # (plan/38: the mouse's slot and read timers at 16 MHz, the image's --slot16)
         for x in (m, d):
-            x.timers[TMR] = Timer(x, TMR, 8, self.drift if x is m else 1.0); x.w32(TMR + 0x200, 8); x.radio = Radio(x); x.w32(RAD + 0x520, 0)
+            x.timers[TMR] = Timer(x, TMR, 8, self.drift if x is m else 1.0); x.timers[TMR].presc = 32.0; x.w32(TMR + 0x510, 1 if s16 and x is m else 5); x.w32(TMR + 0x200, 8); x.radio = Radio(x); x.w32(RAD + 0x520, 0)
             x.sub = [(RAD + o, RAD + 0x100 + o) for o in (0, 4, 8, 0xC, 0x10)] + [(TMR + o, TMR + 0x80 + o) for o in (0, 4, 8, 0xC, *range(0x40, 0x60, 4))]
+        if s16:                                             # (the start state's slot compares are chain.Sim's, in us: in the 16 MHz timer's ticks)
+            for o in range(0x540, 0x560, 4): m.w32(TMR + o, m.r32(TMR + o) * 16)
         m.timers[TMR].inten = 0x480000; d.timers[TMR].inten = 0xE0000; m.radio.inten = 0x8C; d.radio.inten = 0x48
-        m.timers[RDT] = Timer(m, RDT, 4, self.drift); m.w32(RDT + 0x200, 1); m.timers[RDT].inten = 0x10000
+        m.timers[RDT] = Timer(m, RDT, 4, self.drift); m.timers[RDT].presc = 16.0; m.w32(RDT + 0x510, 0 if s16 else 4); m.w32(RDT + 0x200, 1); m.timers[RDT].inten = 0x10000
         d.timers[SOFT] = Timer(d, SOFT, 4); d.w32(SOFT + 0x200, 8)
         m.w32(TMR + 0x300, 0x480000)
         # mouse: driver up, read path
         m.w(0x2300BD2D, b"\1"); m.w(0x2300A8F4, bytes(4)); m.w(0x2300BD2C, b"\0"); m.w(0x2300BD22, b"\xB7\0"); m.w(0x2300AE8A, b"\1\0"); m.w32(0x23009D28, m.A(0x0E086454)); m.w32(0x2300A868, m.A(0x0E0705F8) | 1)
         m.w(0x2300AAC6, bytes([6, 0, 1])); m.w32(0x230084CC, 1); m.w32(0x230084C4, m.R(sd.OUTB)); m.w32(0x230084C8, m.R(sd.OUTB) + 0x40); m.w32(0x23003B4C, SPI); m.w(0x2300AACC, b"\0"); m.w(0x2300AAC9, b"\0")
         for a in (SPI + 0x108, RDT + 0x140): m.w32(a, 0)
-        m.w32(RDT + 0x540, m.r8(m.A(0x0E06C24C)) if period == 125 else period); m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
+        m.w32(RDT + 0x540, ((0x73 if s16 else m.r8(m.A(0x0E06C24C))) if period == 125 else period) * (16 if s16 else 1));   # (--slot16: set-period is fw/motion's rd_period, stock's unlinked) m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
         self.read = m.r32(RDT + 0x540)
         m.w32(RAD + 0x400, 0x40000); m.chen = 0; d.chen = 2; m.w32(RAD + 0xED0, m.R(0x2300B354)); d.w32(RAD + 0xED0, d.R(sd.H + 0x149))
         vec = lambda x, q: x.r32((0x0E067000 if x is m else 0x0E0B1000) + 4 * (16 + q)) & ~1      # the image's own vectors (a module's wrapper is in its place)
@@ -498,7 +510,7 @@ class Sim2:
         self.hx = self.hy = 0.0; self.lastf = 0; self.fcount = (0, 0); self.taken = (0, 0); self.hist = []
         off = self.srng.uniform(0, 100)
         m.timers[TMR].t0 = 0.0; m.timers[TMR].arm(); d.timers[TMR].t0 = -60.0; d.timers[TMR].pos = 60; d.timers[TMR].arm()
-        m.timers[RDT].t0 = -off; m.timers[RDT].pos = off; m.timers[RDT].arm(); d.timers[SOFT].arm()
+        m.timers[RDT].t0 = -off; m.timers[RDT].pos = off / m.timers[RDT].per(); m.timers[RDT].arm(); d.timers[SOFT].arm()
         d.radio.set(RXIDLE)
         self.fphase = self.srng.uniform(0, self.fper); self.at(self.fphase, self.sensor_frame)
         self.sof_base = self.srng.uniform(100, 225) if f0 is None else 125 + (37.5 - f0) % 125; self.nsof = 0; self.at(self.sof_base, self.sof)      # f0: the first frames' arrival after the last SOF

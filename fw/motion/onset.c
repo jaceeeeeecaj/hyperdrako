@@ -8,6 +8,7 @@
      (fw/motion/mouse_motion.c) runs one extra read, the grid, the divider, the wheel and the phase lock untouched.
    The channel stays on while the trace records (every edge recorded), else only while armed. */
 #include "onset.h"
+#include "timeunit.h"
 #include "trace.h"
 
 u8 on_ch;                                                  /* (.bss: the trace RAM survives a reset, the allocator's state does not) */
@@ -58,9 +59,9 @@ static u32 edge(void)
     u32 k = irq_lock(), why;
     R32(ON_RT + 0x4C) = 1;
     u32 cnt = R32(ON_RT + 0x54C), per = R32(ON_RT + 0x540);
-    if (on_busy && cnt < ON_BUSY_MAX) {
+    if (on_busy && cnt < SU(ON_BUSY_MAX)) {
         why = 3;
-    } else if (cnt + ON_GUARD >= per) {
+    } else if (cnt + SU(ON_GUARD) >= per) {
         why = 2;
     } else {
         why = 4;
