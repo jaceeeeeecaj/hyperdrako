@@ -191,6 +191,25 @@ static FAR void far_case5(const u8 *b, u32 n, u32 fin, u32 seq)
     }
 }
 
+static inline __attribute__((always_inline)) void motion_report(const u8 *b, u32 n, u8 *out)   /* a motion frame ([n, header, payload]) -> the HID report */
+{
+    union { u8 b[8]; u16 h[4]; u32 w[2]; } e;
+    e.w[0] = e.w[1] = 0;
+    u32 v = b[2];
+    e.b[0] = v & 0x1F;
+    if (n != 1) {
+        u32 w = v >> 6, dir = v >> 5 & 1;
+        if (w == 1)
+            e.b[1] = dir ? 1 : 0xFF;
+        else if (w == 2)
+            e.b[1] = dir ? 2 : 0xFE;
+        e.h[1] = ((const struct un16 *)(b + 3))->v;
+        e.h[2] = ((const struct un16 *)(b + 5))->v;
+    }
+    ((struct un32 *)out)->v = e.w[0];
+    ((struct un32 *)(out + 4))->v = e.w[1];
+}
+
 /* 0x23000CD4: one received frame, in the EGU interrupt */
 #ifdef MOD_PLL
 extern volatile u32 pl_due;
@@ -216,19 +235,8 @@ __attribute__((used)) u32 rx_dispatch(void)
     TR(3, h);
     switch (h & 7) {
     case 2: {                                              /* motion: buttons | wheel direction, count | dx dy */
-        union { u8 b[8]; u16 h[4]; u32 w[2]; } e;
-        e.w[0] = e.w[1] = 0;
-        u32 v = b[2];
-        e.b[0] = v & 0x1F;
-        if (n != 1) {
-            u32 w = v >> 6, dir = v >> 5 & 1;
-            if (w == 1)
-                e.b[1] = dir ? 1 : 0xFF;
-            else if (w == 2)
-                e.b[1] = dir ? 2 : 0xFE;
-            e.h[1] = ((const struct un16 *)(b + 3))->v;
-            e.h[2] = ((const struct un16 *)(b + 5))->v;
-        }
+        union { u8 b[8]; u32 w[2]; } e;
+        motion_report(b, n, e.b);
         if (!LINKED)
             return 2;
 #ifdef MOD_USBDIRECT                                       /* plan/30: into the state, armed on the USB clock (fw/dongle/usbdirect.c) */
@@ -700,6 +708,19 @@ static void rx_frame(volatile u8 *h, u32 again)
     if (fresh) {
         if ((u8)(h[0x10B] + 0x58) > 1 && !R8(0x23006FC4) && h[0x109] > 2) {
             u32 n = (u8)(h[0x109] - 1);
+#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
+            if ((h[0x10B] & 7) == 2 && LINKED && ud_is_on()) {   /* plan/39: a motion frame armed here, in the radio interrupt, not through the EGU's dispatch (~8 us
+                                                              later on the hardware at 128 MHz): the same decode as rx_dispatch's, the same ud_put */
+                u8 b[12];
+                union { u8 b[8]; u32 w[2]; } e;
+                b[0] = (u8)n;
+                copy(b + 1, h + 0x10B, n > 11 ? 11 : n);
+                motion_report(b, (u8)(n - 1), e.b);
+                TR(3, h[0x10B]);
+                ud_put(e.b);
+                goto dispatched;
+            }
+#endif
             R8(0x230083CD) = (u8)n;
             copy((void *)0x230083CE, h + 0x10B, n);
             PUBLISH();
@@ -709,6 +730,9 @@ static void rx_frame(volatile u8 *h, u32 again)
             R32(0x53025000) = 1;
 #ifdef MOD_CHAINSTAT                                       /* module chainstat: the frame's stamp, after the EGU write */
             cs_rx();
+#endif
+#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
+dispatched: __attribute__((unused));
 #endif
         }
         if (!R8(0x230083CC))

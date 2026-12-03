@@ -136,14 +136,8 @@ __attribute__((used)) uint32_t ck_send_spy(uint32_t type, uint8_t *msg, uint32_t
 #endif
 
 /* ------------------------------------------------------------------ the read tick */
-__attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint32_t d)   /* (the burst takes two; r2, r3 passed on too) */
+static inline __attribute__((always_inline)) void ck_steps(void)
 {
-#if CK_MARK && !defined(MUT_NOMARK)
-    if (R8(CK_MARK)) {                 /* an eager read: no filter step (the filters count regular reads), the mark taken */
-        R8(CK_MARK) = 0;
-        goto burst;
-    }
-#endif
     ck_core();
 #if CK_RETRY
     report_retry();
@@ -156,6 +150,26 @@ __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint3
 #endif
 #if CK_CLG
     ck_clg();
+#endif
+}
+
+__attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint32_t d)   /* (the burst takes two; r2, r3 passed on too) */
+{
+#if CK_MARK && !defined(MUT_NOMARK)
+    if (R8(CK_MARK)) {                 /* an eager read: no filter step (the filters count regular reads), the mark taken */
+        R8(CK_MARK) = 0;
+        goto burst;
+    }
+#endif
+#if CK_BURST_FIRST                     /* plan/39: the sensor's burst started first (DMA), the click core while it runs: the motion reaches the queue
+                                          that much sooner (the button work does not need the burst; the SPI end interrupt waits for this one) */
+    {
+        uint32_t r = stock_burst(a, b, c, d);
+        ck_steps();
+        return r;
+    }
+#else
+    ck_steps();
 #endif
 burst: __attribute__((unused));
     [[clang::musttail]] return stock_burst(a, b, c, d);

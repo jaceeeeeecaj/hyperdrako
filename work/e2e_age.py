@@ -17,11 +17,11 @@ the arm + the measured poll offset, --poll-us). Printed: read -> frame received 
 Needs: the mouse with `ko1 install mouse --from-source --trace --usb-isr-debug` (its SOFs), the receiver with `ko1 install dongle --from-source
 --trace` from 2026-12-01 on (SOF numbers in its trace), the mouse in link mode (`ko1_dbg.py --via wired link wireless`).
 """
-import argparse, json, os, struct, sys, time
+import argparse, json, math, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
 M_READ, M_DECODE, M_USOF, M_PULSE = 1, 4, 22, 23            # (fw/motion/trace.h)
-D_FRAME, D_SOF, D_ARMED, D_INC, D_UDARM = 3, 8, 11, 7, 12   # (work/dongle_trace.py NAMES)
+D_FRAME, D_SOF, D_ARMED, D_INC, D_UDARM, D_UDSOF = 3, 8, 11, 7, 12, 15   # (work/dongle_trace.py NAMES)
 UF = 125.0                                                   # us per microframe
 
 
@@ -62,39 +62,65 @@ def to_uf(g, t):
 
 def mouse_events(ev, mhz):
     g = fit_grid([(a, t) for t, i, a in ev if i == M_USOF], mhz)
-    pulses, last_read = [], None
+    pulses, last_read, reads = [], None, []
     for t, i, a in ev:
-        if i == M_READ: last_read = t
+        if i == M_READ: last_read = t; reads.append((len(reads), t, None))
         if i == M_PULSE and last_read is not None: pulses.append((a, last_read, t))
-    return g, pulses
+    return g, (pulses or reads[1:-1])                                         # (plan/39 stream mode, --period 0: every read carries motion, each its own frame)
 
 
 def dongle_events(ev, mhz):
     g = fit_grid([(a & 0x3FFF, t) for t, i, a in ev if i == D_SOF], mhz)
     frames = [t for t, i, a in ev if i == D_FRAME and (a & 0x0F) == 2]         # (motion frames: type 2 in the header's low bits)
     armed = [t for t, i, a in ev if i in (D_ARMED, D_UDARM)]                   # (stock path: armed; usbdirect: its own arm)
-    return g, frames, armed
+    usof = [(t, a) for t, i, a in ev if i == D_UDSOF]                         # (plan/39: usbdirect's SOF, bit 0 a report in the endpoint, bit 1 one armed since the last SOF)
+    return g, frames, armed, usof
+
+
+def taken_rx(usof, a_t, mhz, poll_us):
+    """(receiver time of the host's take, polls missed) for the report armed at receiver time a_t, from usbdirect's SOF records (bit 0 a report
+    in the endpoint, bit 1 one armed since the last SOF): the poll of the microframe that ends at the first SOF after the arm finding the
+    endpoint empty (or a newer arm: the endpoint was free for it). Receiver time only: no grid fit. None when the records stop first."""
+    after = [(t, x) for t, x in usof if ((t - a_t) & 0xFFFFFFFF) < 0x7FFFFFFF]
+    before = [t for t, x in usof if ((t - a_t) & 0xFFFFFFFF) >= 0x7FFFFFFF]
+    if not after: return None
+    p = poll_us * mhz
+    prev = before[-1] if before else None
+    first_own = prev is not None and ((a_t - prev) & 0xFFFFFFFF) < p - 12 * mhz        # (armed early enough in its own microframe for that one's poll)
+    for k, (t, x) in enumerate(after):
+        if not x & 1 or (k and x & 2):                                     # (bit 1 at the first SOF is this arm's own)
+            if k == 0:                                                     # (taken in the arm's own microframe: by a poll after the arm, later than poll_us)
+                if prev is None: return None
+                return (prev + p, 0) if ((a_t - (prev + p)) % 2**32) > 2**31 else (a_t + 2 * mhz, 0)
+            return (after[k - 1][0] + p, k - 1 + (1 if first_own else 0))
+    return None
 
 
 def join(mcap, dcap, mhz_m, mhz_d, poll_us):
     gm, pulses = mouse_events(mcap, mhz_m)
-    gd, frames, armed = dongle_events(dcap, mhz_d)
+    pulses_mode = any(i == M_PULSE for _, i, _ in mcap)
+    gd, frames, armed, usof = dongle_events(dcap, mhz_d)
+    exact = any(x & 2 for _, x in usof)                                       # (firmware with the SOF records: the take observed, not assumed)
     if not gm or not gd:
         return [], dict(why="no SOF grid on " + ("the mouse" if not gm else "the receiver"))
     # both grids count the same microframes mod 2^14: a time on one side minus a time on the other, taken modulo 2^14 to the nearest
     d = lambda x, y: ((x - y + 0x2000) % 0x4000) - 0x2000
     rows = []
-    fu = [to_uf(gd, t) for t in frames]; au = [to_uf(gd, t) for t in armed]
+    fu = [to_uf(gd, t) for t in frames]; au = [to_uf(gd, t) for t in armed]; araw = dict(zip(au, armed))
     for n, tr, tp in pulses:
         r = to_uf(gm, tr)
-        f = next((x for x in fu if 0 < d(x, r) < 16), None)                   # (the first motion frame within 2 ms after the read)
+        f = next((x for x in fu if 0 < d(x, r) < 16), None) if pulses_mode else next((x for x in fu if 20 / UF < d(x, r) < 230 / UF), None)   # (pulses: the first motion frame within 2 ms; stream: the frame 20..230 us after the read, before the next read's)
         if f is None: continue
         a = next((x for x in au if 0 <= d(x, f) < 16), None)
         if a is None: continue
-        f, a = r + d(f, r), r + d(a, r)                                       # (in the mouse's numbering)
-        sof = int(a) if (a - int(a)) * UF < poll_us else int(a) + 1           # (the host polls poll_us after each SOF: the first poll after the arm)
-        take = sof + poll_us / UF
-        rows.append(dict(pulse=n, read_to_frame=(f - r) * UF, frame_to_armed=(a - f) * UF, armed_to_taken=(take - a) * UF, age=(take - r) * UF))
+        tk = taken_rx(usof, araw[a], mhz_d, poll_us) if exact else None
+        if exact and tk is None: continue
+        f, a0 = r + d(f, r), r + d(a, r)                                      # (in the mouse's numbering)
+        if exact:                                                             # (the take observed: receiver time from the arm, the poll's place in its microframe poll_us)
+            take = a0 + ((tk[0] - araw[a]) % 2**32) / mhz_d / UF; late = tk[1]
+        else:                                                                 # (assumed: the first poll after the arm, poll_us after its SOF)
+            take = (int(a0) if (a0 - int(a0)) * UF < poll_us else int(a0) + 1) + poll_us / UF; late = 0
+        rows.append(dict(pulse=n, read_to_frame=(f - r) * UF, frame_to_armed=(a0 - f) * UF, armed_to_taken=(take - a0) * UF, age=(take - r) * UF, polls_missed=late, exact=exact))
     return rows, dict(mouse_sofs=gm["n"], dongle_sofs=gd["n"], mouse_jitter_us=gm["jit"], dongle_jitter_us=gd["jit"],
                       mouse_ppm=(gm["k"] / (mhz_m * UF) - 1) * 1e6, dongle_ppm=(gd["k"] / (mhz_d * UF) - 1) * 1e6)
 
@@ -110,6 +136,10 @@ def report(rows, infos):
     for i in infos: print("  " + ", ".join(f"{k} {v:.2f}" if isinstance(v, float) else f"{k} {v}" for k, v in i.items()))
     for k in ("read_to_frame", "frame_to_armed", "armed_to_taken", "age"):
         print(f"  {k:16s} {q([r[k] for r in rows])}")
+    if rows:
+        ex = all(r.get("exact") for r in rows); pm = [r.get("polls_missed", 0) for r in rows]
+        print(f"  the take: {'observed (usbdirect SOF records)' if ex else 'ASSUMED at the first poll after the arm (receiver without the SOF records)'}; "
+              f"polls missed: " + ", ".join(f"{k}: {pm.count(k)}" for k in sorted(set(pm))))
 
 
 def ring_full(link, target, mcmd, head):                     # (the mouse's ring with the events' whole 24-bit argument)
@@ -138,7 +168,9 @@ def synth(link, target, amp, seconds, period):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="e2e_age.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--captures", type=int, default=5); ap.add_argument("--period", type=int, default=16); ap.add_argument("--amp", type=int, default=2)
+    ap.add_argument("--captures", type=int, default=5); ap.add_argument("--amp", type=int, default=2)
+    ap.add_argument("--period", type=int, default=16, help="synthetic pulses every N reads (each an isolated frame: the mouse sends it at once, not on the slot grid); "
+                    "0: stream mode, motion in every read (slot-timed frames, as in use), each read joined to its own frame (plan/39)")
     ap.add_argument("--poll-us", type=float, default=10.2, help="the host's poll after its SOF (usbdirect's probe measured 7.4..25.9, mean 10.2 at 4 kHz)")
     ap.add_argument("--json"); ap.add_argument("--from-json")
     a = ap.parse_args(argv)

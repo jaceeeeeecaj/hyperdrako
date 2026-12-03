@@ -194,6 +194,8 @@ static void ud_sof(void)                                   /* a SOF: read by our
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
     U->nosof = 0;
+    u32 trx;                                               /* (the trace's SOF argument, plan/39: bit 0 a report in the endpoint at this SOF, bit 1 one armed since the
+                                                              last SOF: a report armed before a SOF and still there at the next one missed that microframe's poll) */
     {                                                      /* the host's polls, microframe by microframe: an IN token on the empty endpoint is NAKed and sets NAK (13) /
                                                               INTKNTXFEMP (4); counted only when the endpoint was empty at both SOFs and nothing was armed between
                                                               (a token taking a report sets neither). Cleared for the next microframe */
@@ -215,13 +217,15 @@ static void ud_sof(void)                                   /* a SOF: read by our
                 if (U->tk_run > U->tk_runmax) U->tk_runmax = U->tk_run;
             }
         }
+        trx = en | (U->tk_arm != ud_n_arm ? 2u : 0u);
         U->tk_en = (u8)en;
         U->tk_arm = ud_n_arm;
     }
 #ifdef MOD_PLL
     pl_sof(R32(T021 + 0x544));                             /* (plan/31: the SOF grid, fw/dongle/pll.c) */
 #endif
-    TR(15, 0);
+    TR(15, trx);
+    (void)trx;
 }
 
 static void arm_locked(u32 e, u32 radio)                   /* the endpoint free -> the next report into it (radio: from ud_put, on the frame's arrival) */

@@ -3311,9 +3311,15 @@ __attribute__((used)) u32 sensor_init(u32 type)
    2 / 10 out with their levels, 0x47 out low; 0x0E07D83A / 0x0E07D852 / 0x0E07D86A), the SPIM's registers in stock's order (its frequency
    0x28 on the two fast instances 0x5F8E6000 / 0x5F8E7000, else 2), its interrupt (421) at priority 4 once (0x230084C0), on, the ready flags
    0x2300AAC8 and 0x230084CC; 1. */
+#ifdef MOD_SPIFAST
+static volatile u32 spi_fast;                              /* (spi_burst's, below: cleared here) */
+#endif
 __attribute__((used)) u32 spi_init(void)
 {
     const u32 buf = 0x2FC0E800u, b2 = buf + 0x14;
+#ifdef MOD_SPIFAST
+    spi_fast = 0;
+#endif
     R32(0x230084C8) = buf; R32(0x230084C4) = b2;
     int ok;
     if (R8(0x23003B4C + 2) == 0x8E)
@@ -3935,27 +3941,63 @@ __attribute__((used)) void led_thread(void)
 
 /* ---- the read chain: 0x0E06C0A8 (vector 418), 0x0E07CC84 (the driver's tick op), 0x0E06BF3C (burst start). The dispatcher 0x0E0709B4 is part of the
    interrupt here; with no driver up its own fallback (stock) runs. */
+#ifdef MOD_SPIFAST                                         /* plan/39: the SPIM and its DMA buffers are in the global domain, ~1 us an access from this core. A motion burst
+                                                              repeats the last one's TX buffer and DMA pointers: those writes are skipped while nothing else used the SPIM
+                                                              (every other transfer goes through stock's 0x0E06BD78, the SPIM's off switch is 0x0E06BCD4, its set-up our
+                                                              spi_init: each clears spi_fast, src/mouse_build.py wraps the two stock ones) */
+static volatile u32 spi_fast;                              /* (reg | n << 8 | 1 << 16 of the burst whose set-up stands; 0: none) */
+extern u32 orig_0e06bd78(u32, u32, u32, u32);
+__attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d) { spi_fast = 0; return orig_0e06bd78(a, b, c, d); }
+extern u32 orig_0e06bcd4(void);
+__attribute__((used)) u32 spiw_off(void) { spi_fast = 0; return orig_0e06bcd4(); }
+#endif
 TRB(int, spi_burst)(u32 reg, u32 n)
 {
+    TR(TR_STEP, 2);
     if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC))
         return 0;
     R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
+    TR(TR_STEP, 3);
     a_set(0x230084CC, 0);
     u32 k = irq_lock();
     R8(0x2300AAC7) = 1;
     R8(0x2300AAC6) = (u8)n;
+#ifdef MOD_SPIFAST
+    if (spi_fast == ((reg & 0x7F) | n << 8 | 1u << 16)) {  /* the same burst again, the set-up untouched: only the end event cleared and the start */
+        volatile u32 *s = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+        TR(TR_STEP, 6);
+        s[0x108 / 4] = 0;
+        s[0] = 1;
+        irq_unlock(k);
+        TR(TR_STEP, 4);
+        return 1;
+    }
+#endif
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
-    tx[0] = (u8)(reg & 0x7F);
-    clear(tx + 1, n);
+    if (n == 6 && !((uintptr_t)tx & 3)) {                   /* plan/39: the buffer is in the global domain's RAM (0x2FC0E800, the SPIM's DMA), each access ~1 us
+                                                              from here: the motion burst's command and its six zeros as a word, a halfword and a byte, not 7 bytes */
+        ((volatile u32 *)tx)[0] = reg & 0x7F;
+        ((volatile u16 *)tx)[2] = 0;
+        tx[6] = 0;
+    } else {
+        tx[0] = (u8)(reg & 0x7F);
+        clear(tx + 1, n);
+    }
+    TR(TR_STEP, 5);
     volatile u32 *s = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
     u32 rx = R32(0x230084C4);
     s[0x73C / 4] = (u32)(uintptr_t)tx;
     s[0x740 / 4] = n + 1;
     s[0x704 / 4] = rx;
     s[0x708 / 4] = n + 1;
+#ifdef MOD_SPIFAST
+    spi_fast = (reg & 0x7F) | n << 8 | 1u << 16;
+#endif
+    TR(TR_STEP, 6);
     s[0x108 / 4] = 0;
     s[0] = 1;
     irq_unlock(k);
+    TR(TR_STEP, 4);
     return 1;
 }
 
@@ -3964,6 +4006,7 @@ extern u32 ck_poll(u32 reg, u32 n, u32 c, u32 d);
 #endif
 __attribute__((used)) void paw_tick(void)
 {
+    TR(TR_STEP, 1);
     if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C))
         return;
     if (R8(0x2300BD23) == 1 || (R8(0x2300BD22) & 0xF7) != 0xB7) {          /* the last burst looked wrong: four in a row restart the driver */

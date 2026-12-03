@@ -128,7 +128,8 @@ def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None, opts
             for i in [i for i in range(0, 0x40000, 4) if ra[i:i + 4] != rb[i:i + 4]]:      # a code address: the same function, where it is in each image
                 p_, q_ = struct.unpack_from("<I", ra, i)[0], struct.unpack_from("<I", rb, i)[0]
                 if p_ & 1 and 0x0E067000 < p_ < 0x0E08C000 and q_ == N.A(p_ & ~1) | 1: rb[i:i + 4] = ra[i:i + 4]
-            why = [q for q in ("fault", "log", "regs") if X[q] != Y[q]] + (["ram"] if ra != rb else []) + (["r0"] if ret and X["r0"] != Y["r0"] else []) + (["stock fault"] if X["fault"] else [])
+            lg = (lambda L: sorted(map(repr, L))) if name == "read tick" else (lambda L: L)   # (plan/39: source builds start the sensor's burst before click-core's per-read work (CK_BURST_FIRST): the same accesses and calls, in another order)
+            why = [q for q in ("fault", "regs") if X[q] != Y[q]] + (["log"] if lg(X["log"]) != lg(Y["log"]) else []) + (["ram"] if ra != rb else []) + (["r0"] if ret and X["r0"] != Y["r0"] else []) + (["stock fault"] if X["fault"] else [])
             w += len(X["log"]) > 0
             if why:
                 d += 1

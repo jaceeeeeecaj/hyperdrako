@@ -35,7 +35,7 @@ MUT = [("mouse", "spi_end_isr", "R32(0x5F938404) = 0x80", "R32(0x5F938404) = 0x4
        ("mouse", "radio_send", "q_put(2, m + 4, 4)", "q_put(2, m + 4, 3)"), ("mouse", "motion_cb", "f_and(EV2, ~0x20u);", ""),
        ("mouse", "frame_build", "R8(0x2300B20B) = 0;", ""), ("mouse", "frame_build", "out[0] = 7;", "out[0] = 6;"),
        ("mouse", "slot_timer", "T(0x148) = 0;", ""), ("mouse", "q_count", "% c);", "% c - 1);"), ("mouse", "q_put", "q_adv(q, 2, 3, 0, 1);", "q_adv(q, 2, 3, 0, 0);"),
-       ("mouse", "slot_start", "R8(0x2300B39F) = 1;", ""), ("mouse", "slot_start", "% 5;", "% 4;"), ("mouse", "slot_start", "v - 0x3F", "v - 0x3E"),
+       ("mouse", "slot_start", "R8(0x2300B39F) = 1;", ""), ("mouse", "slot_start", "% 5;", "% 4;"), ("mouse", "slot_start", "v - SU(0x3F)", "v - SU(0x3E)"),
        ("mouse", "slot_start", "DPPI_SET = 0x10;\n    RADIO(0xED0) = TXB", "RADIO(0xED0) = TXB"),
        ("mouse", "slot_boundary", "(int)c[7] - 1", "(int)c[7]"), ("mouse", "slot_boundary", "d > 0x19", "d > 0x18"), ("mouse", "slot_boundary", "a_set(0x23009E08, 1);\n            a_set(0x23009E1C, 0);", "a_set(0x23009E08, 1);"),
        ("mouse", "radio_irq", "R16(0x2300A962) + R8(0x2300B357)", "R16(0x2300A962) - R8(0x2300B357)"), ("mouse", "radio_irq", "if (k > 2)", "if (k > 1)"),

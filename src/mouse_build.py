@@ -25,11 +25,11 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
 import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False):   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False, burst_first=True, spi_fast=True):   # burst_first, spi_fast: plan/39's read-path timing (off: the same timing as the patched build, work/native_chain.py)   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
-    mods = modules.build(on, opts, ["MOD_PHASELOCK=1"] if phase_lock is not None else []); b = bytearray(b)
+    mods = modules.build(on, opts, (["MOD_PHASELOCK=1"] if phase_lock is not None else []) + (["CK_BURST_FIRST=1"] if burst_first else [])); b = bytearray(b)   # (CK_BURST_FIRST, plan/39: the read tick starts the sensor's burst before click-core's per-read work, fw/features/click_glue.c); b = bytearray(b)
     if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
         assert 3 <= irq_level <= 6; P = (irq_level - 11) & 7
         mods.setdefault("values", {}).update({0x0E0699D0: bytes([P, 0x21]), 0x0E06C152: bytes([0x4F, 0xF0, P, 0x01])}); mods["calls"][0x0E06BC16] = "irq421_connect"; mods["defines"] = mods["defines"] + [f"IRQ_PRIO={P}"]
@@ -93,6 +93,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if grid125:                                            # (plan/29: in our rate_set, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--grid125: in fw/motion's rate_set: not with --stock-motion / --motion-c")
         tdefs += ["MOD_GRID125=1"]
+    if motion is True and spi_fast:                        # (plan/39: the motion burst skips its unchanged set-up writes to the global domain; every other SPIM user clears it: fw/motion/mouse_motion.c spi_burst)
+        tdefs += ["MOD_SPIFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
     if status_yield:                                       # (plan/38: frame_build sends queued motion before a status message's chunk, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--status-yield: in fw/motion's frame_build: not with --stock-motion / --motion-c")
         tdefs += ["MOD_YIELD=1"]
