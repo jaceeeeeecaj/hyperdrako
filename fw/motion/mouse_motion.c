@@ -3139,6 +3139,41 @@ __attribute__((used)) void key_action_work(void)
     EXT(0x0E06E608, void (*)(u32))(7);
 }
 
+/* ---- 0x0E06EA9C: the profile-apply work item (its k_work at 0x23007490): 0x0E06D568 (the work), 0x0E07D8F0; the active profile's 32 DPI
+   bytes (+0x3D) to 0x2300AE46 and the current stage's x / y to 0x2300AE42 and the profile (+0x35, +0x37); the driver (0x23009D28, not checked,
+   as stock): +0x10 the DPI (the profile's own x / y at +0x39 / +0x3B when +0x5C is set), then +0x14 / +0x18 / +0x20 / +0x24 / +0x1C with
+   the profile's bytes 0x54 / 0x59 / 0x56 / 0x5A / 0x55; each profile's rate index 0x2300AE74[k] = 0x0E06E428(its + 0x53); 0x0E06E410(3); the
+   key records' copy (0x2300AA21 <- + 0x6C, 0x70 bytes); status 2. */
+#define PA_PR() ((volatile u8 *)(0x230064F0 + 0xD6 * R8(0x230064F4)))
+#define PA_DRV(o) R32(R32(0x23009D28) + (o))
+static inline __attribute__((always_inline)) void pa_hook(u32 o, u32 b)
+{
+    u32 f = PA_DRV(o);
+    if (f) ((void (*)(u32))(uintptr_t)f)(PA_PR()[b]);
+}
+__attribute__((used)) void prof_apply_work(u32 w)
+{
+    EXT(0x0E06D568, void (*)(u32))(w);
+    EXT(0x0E07D8F0, void (*)(void))();
+    volatile u8 *pr = PA_PR(), *D = (volatile u8 *)0x2300AE46;
+    for (u32 k = 0; k < 32; k++) D[k] = pr[0x3D + k];
+    u32 st = D[1];
+    u32 x = *(volatile u16 *)(D + 2 + 4 * st), y = *(volatile u16 *)(D + 4 + 4 * st);
+    pr[0x35] = (u8)x; pr[0x36] = (u8)(x >> 8); R16(0x2300AE42) = (u16)x;
+    R16(0x2300AE44) = (u16)y; pr[0x37] = (u8)y; pr[0x38] = (u8)(y >> 8);
+    u32 f = PA_DRV(0x10);
+    if (f) {
+        if (pr[0x5C]) ((void (*)(u32, u32))(uintptr_t)f)((u32)pr[0x39] | (u32)pr[0x3A] << 8, (u32)pr[0x3B] | (u32)pr[0x3C] << 8);
+        else ((void (*)(u32, u32))(uintptr_t)f)(x, y);
+    }
+    pa_hook(0x14, 0x54); pa_hook(0x18, 0x59); pa_hook(0x20, 0x56); pa_hook(0x24, 0x5A); pa_hook(0x1C, 0x55);
+    for (u32 k = 0; k < 3; k++)
+        R8(0x2300AE74 + k) = (u8)EXT(0x0E06E428, u32 (*)(u32))(((volatile u8 *)(0x230064F0 + 0xD6 * k))[0x53]);
+    EXT(0x0E06E410, void (*)(u32))(3);
+    copy_cold((volatile u8 *)0x2300AA21, PA_PR() + 0x6C, 0x70);
+    EXT(0x0E06E608, void (*)(u32))(2);
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is

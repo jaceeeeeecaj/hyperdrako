@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -337,6 +337,16 @@ def m_kaw(r, put):                                         # (the key-action wor
     return []
 
 
+def m_papply(r, put):                                      # (the profile-apply work item, 0x0E06EA9C: the profiles, the active one, the driver's hooks)
+    prof = bytearray(r.randbytes(0xD6 * 5))
+    for p_ in range(5): prof[0xD6 * p_ + 0x3E] = r.choice([0, 1, 2, 4, 7, r.randrange(256)]); prof[0xD6 * p_ + 0x5C] = r.choice([0, 0, 1])
+    put(0x230064F0, bytes(prof)); put(0x230064F4, u8(r.randrange(5)))
+    put(0x23009D28, u32(OUTB + 0x400))
+    hk = lambda o: r.choice([0, 0x2301B001 if o == 0x10 else 0x2301B401, 0x2301B001 if o == 0x10 else 0x2301B401])   # (+0x10 the DPI: two arguments; the rest one)
+    put(OUTB + 0x400, b"".join(u32(hk(4 * k)) for k in range(12)))
+    return [0x23007490]
+
+
 def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
     lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
     put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
@@ -581,6 +591,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x0E06DA38: (["r0", "r1", "r2"], [0, 3, 0x7F]), 0x0E06D718: (["r0", "r1", "r2"], None, (), (2, OUTB + 0x220, 1))}),
                  Fn("key_action_work", 0x0E069DE4, 0x170, m_kaw, False, stubs={0x0E06E448: ([], [0, 1, 1]), 0x0E0724DC: (["r0"], [0, 1, 2]), 0x0E06D568: (["r0"], None),
                     0x0E0711A4: (["r0", "r1"], None), 0x0E06E608: (["r0"], None), 0x0E06E410: (["r0"], None)}),
+                 Fn("prof_apply_work", 0x0E06EA9C, 0x114, m_papply, False, stubs={0x0E06D568: (["r0"], None), 0x0E07D8F0: ([], None), 0x0E06E428: (["r0"], [0, 1, 3, 6]),
+                    0x0E06E410: (["r0"], None), 0x0E06E608: (["r0"], None), 0x2301B400: (["r0"], None)}),
                  Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
                     0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
