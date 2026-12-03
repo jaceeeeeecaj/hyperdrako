@@ -12,10 +12,31 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.1 (2026-12-03) - alpha
+
+An alpha snapshot of the whole chain measured end to end (plan/37..39). Hardware-run by the agent on the user's devices. Wireless, 4 kHz:
+sensor read -> host take **117.9 us median, p99 121.6** (stock servo 202.5; the PLL at its old default 115 us 230.2).
+- Receiver PLL: default target 100 us (`fw/dongle/pll.c`). The report is armed ~16 us after the frame's END and must sit ~12 us in the
+  endpoint before the host's poll: at 115 most reports went a microframe late, steadily (invisible in the report spacing). Isolated motion
+  frames (the first after > 1.1 ms; the mouse sends them at once, not on the slot) are no longer measured (each was a false step). The
+  PLL's step runs after the frame's dispatch, parked for the next ACK.
+- `--slot16` (mouse, with `--pll`): the slot and read timers at 16 MHz; the receiver's PLL steps in 1/16 us (capability 0xC6, step 0xAC).
+- Mouse read path: the sensor burst starts before click-core's per-read work; the burst's DMA set-up in the global domain (~1 us an access) is
+  not rewritten while nothing else used the SPIM. Read -> queue 31.5 -> 27.6 us. Recommended `--phase-lock 40` (was 45).
+- `--status-yield`: motion before the link-quality report's chunks. fps-fixed 16k-b. The sensor's register access in every source build.
+- Vendor C: batches 2..21 (button, macro, LED, battery, protocol, radio set-up, sensor start-up, SPI set-up, GPIO edge, rate apply, ...): the
+  mouse runs 94 stock functions as our C; stockdiff and mutation-checked.
+- Debug: the debug channel answered in the USB interrupt (`--usb-isr-debug`), Teensy SWD tooling.
 - Mouse, source builds: a crash log (`fw/mouse/fault.c`, plan/34 step 2). Every fault (CPU fault or Zephyr's fatal error) leaves a
   record in retained RAM (PC, LR, registers, fault status, uptime; the last two kept) and resets the mouse instead of halting until a power
   cycle; two faults in a row, each within 5 s of boot, go to the vendor bootloader instead of a boot loop (`ko1` can flash it there,
   `ko1_flash.py --yes exit-bl` leaves it). `work/ko1_dbg.py crash [clear|test N]`. Proven on the device.
+- Measurement: `work/e2e_age.py --period 0` (stream mode: slot-timed frames as in use, the host's take observed from usbdirect's SOF records);
+  `report_counts.py`, `pause_starts.py`, `tx_kinds.py`, `sensor_regs.py`, `chan_compare.py`; TR_TX / TR_GRID / TR_STEP in the mouse trace.
+- Chain simulator calibrated to the hardware (`chain2.HW_2026_12`: 128 MHz cores, arm margin, host poll, global-domain access cost, SPI
+  time); regression tests hold the arm window and the age. Its IT-block guard now covers all RAM code.
+- Known: the receiver's inline arm (MOD_ARMRX) wedged usbdirect's endpoint on the hardware: in, off. `ko1 cfg fps-status` fails on source
+  builds (it queries the debounce module). The PLL target is tuned to this host's poll (next: host-agnostic).
 
 ## 0.5.0-beta.2 (2026-11-30) - beta
 
