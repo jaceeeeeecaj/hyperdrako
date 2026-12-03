@@ -467,7 +467,7 @@ def apply_mods(s, asm, mods):
         for i, x in enumerate(L):
             if x == f"L_{a:08x}:": L[i] = f"\t.thumb_func\n\t.global orig_{a:08x}\norig_{a:08x}:\nL_{a:08x}:"; break
         else: raise SystemExit(f"wrap {a:#x}: not a function")
-        assert n or a in mods.get("wraps_optional", ()), f"wrap {a:#x}: nothing refers to it"   # (a trace wrap of a stock function our C made unused: nothing to trace there)
+        assert n or a in mods.get("wraps_optional", ()) or a in mods.get("wraps_c_refs", ()), f"wrap {a:#x}: nothing refers to it"   # (a trace wrap of a stock function our C made unused: nothing to trace there)
     for a, sy in mods.get("ptrs", {}).items():             # a pool word that holds a function's address: ours instead
         i = mods["lines"][a]; assert L[i].lstrip().startswith((".word", ".4byte")) and "+ 1" in L[i], (hex(a), L[i]); L[i] = f"\t.4byte {sy}\t@ module"
     for a, (n, sy) in mods.get("sites", {}).items():       # n bytes of straight-line instructions: one call of ours, which does what they did
@@ -500,6 +500,12 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
     # calls as the original. Our C must not call it by its own name (that would go around the wrapper): checked on the objects below.
     wc = {a: (n, (mods or {}).get("wraps", {})[a]) for n, a in (c or {"names": {}})["names"].items() if a in (mods or {}).get("wraps", {})}
     if wc: mods = dict(mods, wraps_c=set(wc))
+    if c and mods and mods.get("wraps"):                   # (a wrapped function our C calls through S_0x<a> (EXT): redirected to the wrapper below; it counts as a reference,
+                                                           #  e.g. linkmode's wrap of 0x0E06E4C0 once our C replaced its only stock caller, the USB status callback, 2026-12-03)
+        und = set()
+        for o in c["objs"]:
+            und |= {m[1] for m in re.finditer(r"^\s+U (S_0x([0-9A-F]{8}))$", subprocess.run([SDK + "nm", o], capture_output=True, text=True).stdout, re.M)}
+        mods = dict(mods, wraps_c_refs={int(x[4:], 16) for x in und} & set(mods["wraps"]))
     asm, ld, stat, miss, log = emit(s, us, pad, order, drop, (c and c["sections"]) or (mods and dict(flash=[], ram=[])), ramdelta, mods=mods)
     if mods: asm = apply_mods(s, asm, mods)
     if c:
