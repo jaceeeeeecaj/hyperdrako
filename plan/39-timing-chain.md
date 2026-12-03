@@ -109,3 +109,52 @@ Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more tha
 
 * Target 100: the receiver's default now.
 * PL_TARGET 100 in pll.c (flashed 2026-12-03). The derived set point (poll measured live) is the next design step.
+
+## Results, 2026-12-03 evening (stream mode: continuous synthetic motion, every take observed)
+
+The age is the sensor read -> the host's take (work/e2e_age.py --period 0; the take from usbdirect's SOF records, receiver time).
+
+| Build / setting | Age median | p99 | Reports a poll late |
+|---|---|---|---|
+| PLL target 115 (the old default) | 230.2 us | 234.5 | 88 / 90 |
+| Stock servo (PLL off) | 202.5 | 209.0 | 1 / 112 |
+| PLL target 100, lead 45 | 123.8 | 128.6 | 0 / 93 |
+| + burst first, SPI set-up skipped (bf17dca), lead 45 | 123.7 | 252.7 (one late) | 1 / 90 |
+| **+ `--phase-lock 40`** | **117.9** | **121.6** | **0 / 136** |
+
+* e2e_age's old pulse mode measured isolated frames (one motion read in 16): the mouse sends those at once from the read, ~24 us after the
+  receiver's SOF, nowhere near the PLL's grid. Its old "taken" was assumed (the first poll after the arm). Both fixed.
+
+### The mouse's read path (TR_STEP points, hardware, us after the read interrupt's TR_READ)
+
+| Point | Before | After bf17dca |
+|---|---|---|
+| paw_tick entry | 1.7 | 1.7 |
+| spi_burst entry / chip select down | 2.7 / 3.9 | 2.7 / 3.9 |
+| TX buffer filled | 10.8 | -- (skipped when unchanged) |
+| SPI started | 15.3 | 6.4 |
+| SPI end | 23.5 | 18.2 |
+| queue put (median / p99 / max) | 31.5 / 35.3 / 39.3 | 27.6 / 32.9 / 37.6 |
+
+* The SPIM's DMA buffers are in the global domain's RAM (0x2FC0E800); from the radio core every access there or to the SPIM costs ~1 us,
+  posted writes drain at that rate whatever their width: what counts is the number of accesses. The motion burst's TX buffer and DMA
+  pointers repeat from read to read: skipped while nothing else used the SPIM (MOD_SPIFAST; stock's other SPI paths wrapped to clear it).
+* click-core's per-read work ran before the burst: now after its start (CK_BURST_FIRST), overlapping the transfer.
+* The read is placed `--phase-lock` us before the slot's frame build. Queue put -> frame sent: min 11.4 us at lead 40 (17.8 at 45). The
+  frame build reads the queue a few us before "frame sent". 40 is the recommendation now.
+* The chain sim's mouse read path is 5.1 us from the read timer to the burst start against ~12+ on the hardware: its global-domain access
+  cost (T apb_global 0.35 us) is ~3x low. Next calibration item.
+
+### The receiver: inline arm (MOD_ARMRX) -- a hazard, off
+
+Arming the report in the radio interrupt (not through the EGU's dispatch) cut END -> arm from 13.3 to 8.2 us in the sim, but on the
+hardware it wedged usbdirect's endpoint at some targets: EPENA set, PKTCNT 2, the TX FIFO empty, every IN token NAKed, no reports at all
+until the receiver was reflashed. The sim does not model the USB core's FIFO / PKTCNT. H: the earlier arrival arm now lands just before
+the timed arm (SOF + 118). Not to be turned on again without a USB-core model or a trace of the wedge's start.
+
+### Remaining levers (not done)
+
+* The cores' clock: the user's builds run 128 MHz (`--clock 128`, the user's choice). The CPU part of the receiver's END -> arm (~15 us)
+  and of the mouse's read path (~15 us) would roughly halve at 256: an estimated 10..15 us of age. The user's call.
+* The PLL target: 100 leaves ~15 us between the arm and the host's earliest poll seen (SOF + 5.7) against m ~12. Not tighter.
+* The SPI clock (the transfer is ~12 us) and the radio slot geometry (frame build -> END ~43 us): stock design, not touched.
