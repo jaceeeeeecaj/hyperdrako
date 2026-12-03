@@ -3329,6 +3329,80 @@ __attribute__((used)) u32 spi_init(void)
     return 1;
 }
 
+/* ---- 0x23001208: stock's GPIO edge handler for a button (RAM code): the record at r0 ([0] its type, [1] port, [2] pin, [6] the button). The
+   pin's SENSE before the edge (its PIN_CNF through stock's port table 0x0E085B8C), then SENSE flipped for the next edge (ports 0 / 1 / 2 / 6 /
+   7 / 9). Type 3: the button's mirrored state from the link words (0x230083E0 set: 0x230083D4[0x230083DC] != 0, then 0x230083E0 cleared). A held
+   button state (+0xA) ends it. SENSE low (pressed): with 0x230036B8 clear and the key record (0x2300AA21 + 7 * 0x2300AE77 + 16 * button) asking
+   for it, and the radio in state 1 (0x23003748), the one-shot button byte 0x23003344(the mask | 1 << (record [4] - 1)); then btn_edge(button, 0).
+   SENSE high: btn_edge(button, 1). A port above 9 traps, as stock (its table has 10 entries). */
+__attribute__((used)) void btn_sense(const volatile u8 *rec)
+{
+    u32 port = rec[1], pin = rec[2];
+    if (port > 9)
+        __builtin_trap();
+    u32 base = ((const volatile u32 *)RODATA(0x0E085B8C))[port];
+    u32 sense = R32(base + 4 * (pin + 0x20)) >> 16 & 3;
+    static const u8 FLIP[10] = { 1, 1, 1, 0, 0, 0, 1, 1, 0, 1 };
+    if (FLIP[port]) {
+        volatile u32 *cnf = (volatile u32 *)(uintptr_t)(base + 4 * pin + 0x80);
+        *cnf ^= 0x10000;
+    }
+    u32 (*aget)(u32) = EXT(0x230036D8, u32 (*)(u32));
+    volatile u8 *st0 = (volatile u8 *)0x2300A977;
+    if (rec[0] == 3 && aget(0x230083E0)) {
+        u32 x = aget(0x230083DC);
+        st0[12 * rec[6] + 0xA] = R32(0x230083D4 + 4 * x) != 0;
+        EXT(0x23003738, void (*)(u32, u32))(0x230083E0, 0);
+    }
+    u32 b = rec[6];
+    if (st0[12 * b + 0xA])
+        return;
+    void (*edge)(u32, u32) = EXT(0x23000E10, void (*)(u32, u32));
+    if (sense == 3) {
+        if (!EXT(0x230036B8, u32 (*)(void))()) {
+            const volatile u8 *kr = (const volatile u8 *)0x2300AA21 + 7 * R8(0x2300AE77) + 16 * rec[6];
+            if (kr[2] == 1 && EXT(0x23003748, u32 (*)(void))() == 1) {
+                const volatile u8 *kr2 = (const volatile u8 *)0x2300AA21 + 7 * R8(0x2300AE77) + 16 * rec[6];
+                u32 sh = (u32)(kr2[4] - 1) & 0xFF, m = sh < 32 ? 1u << sh : 0;
+                EXT(0x23003344, void (*)(u32))((u8)(aget(0x23009C70) | (u32)(s32)(s8)m));
+            }
+        }
+        edge(rec[6], 0);
+    } else if (sense == 2) {
+        edge(rec[6], 1);
+    }
+}
+
+/* ---- 0x23001348: the port interrupt's pin dispatch (RAM code): the pin key (port << 8 | pin, at a record's +3) to the records that use it.
+   The two two-pin records (0x230083BC with 0x230083B4, 0x230083B8 with 0x230083B0): the two-pin sampler 0x23001058 when the link mode
+   (0x2300836C) is 1, or 3 with their mirror flag (0x230083C8 / 0x230083C4) not 1; otherwise the dispatch ends. The mirrored records
+   (0x23008394 with 0x2300838C, 0x23008390 with 0x23008388): btn_rise only in mode 3 with the flag, else the dispatch ends. The single-pin
+   records 0x23008384, 0x2300837C, 0x23008378 (not checked for null, as stock): btn_sense. Stock reads the mode a second time in the fallbacks. */
+#define GD_KEY(p) ((u32)((const volatile u8 *)(uintptr_t)(p))[3] | (u32)((const volatile u8 *)(uintptr_t)(p))[4] << 8)
+__attribute__((used)) void gpio_dispatch(u32 key)
+{
+    u32 (*aget)(u32) = EXT(0x230036D8, u32 (*)(u32));
+    void (*two)(u32, u32) = EXT(0x23001058, void (*)(u32, u32)), (*rise)(u32, u32) = EXT(0x23001130, void (*)(u32, u32));
+    static const u32 TP[2] = { 0x230083BC, 0x230083B8 }, TA[2] = { 0x230083B4, 0x230083B0 }, TF[2] = { 0x230083C8, 0x230083C4 };
+    for (u32 k = 0; k < 2; k++) {
+        u32 r = R32(TP[k]);
+        if (!r || GD_KEY(r) != key) continue;
+        if (aget(0x2300836C) != 1 && (aget(0x2300836C) != 3 || aget(TF[k]) == 1)) return;
+        two(R32(TA[k]), R32(TP[k]));
+    }
+    static const u32 MP[2] = { 0x23008394, 0x23008390 }, MA[2] = { 0x2300838C, 0x23008388 };
+    for (u32 k = 0; k < 2; k++) {
+        u32 r = R32(MP[k]);
+        if (!r || GD_KEY(r) != key) continue;
+        if (aget(0x2300836C) != 3 || aget(TF[k]) != 1) return;
+        rise(R32(MA[k]), R32(MP[k]));
+    }
+    void (*sense)(u32) = EXT(0x23001208, void (*)(u32));
+    if (GD_KEY(R32(0x23008384)) == key) sense(R32(0x23008384));
+    if (GD_KEY(R32(0x2300837C)) == key) sense(R32(0x2300837C));
+    if (GD_KEY(R32(0x23008378)) == key) sense(R32(0x23008378));
+}
+
 /* ---- 0x0E06834C: the battery thread. Off when 0x0E0681A0 says so; else the ADC's timer (0x23005A18, 0x16E36 ticks once), then a loop:
    the charger's state (0x0E068144 = 0: on the charger -> 0x2300473B; a change restarts the 0xFF run counter 0x2300A970, a settled one sets
    0x2300AE81 and starts the level over at 100 %), the next of 16 ADC samples (0x23003AA8 + 8 = the slot in 0x2300A8FE) while 0x2300A972 is
