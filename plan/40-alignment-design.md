@@ -125,3 +125,27 @@ second, ppm), and for A the read-interval spread from the mouse trace.
 * Hardware (this PC): edge 121 us, derived target 100.0..100.7 us (the hand-found 100), stream age median 119.3 us p99 121.4, no missed
   poll in 92; host 80001 reports 0 odd in 20 s; misses in use 57 of 310733 (0.018 %, link-up included); penalty 0.
 * Next: A (the mouse's frequency feed-forward, the grid in phase through pauses: movement starts).
+
+## Status: A done (the grid in phase through pauses), C not needed
+
+* **Slot clock trim** (0xAD, capability 0xC7: --slot16 mice of this tree): the receiver measures the mouse's slot clock against the host's
+  microframes over long baselines (1 s first, then 4 s; separate from the status counters), sends the remainder as a trim in 1/4 ppm (at
+  most 10 ppm change on the first update, 2 ppm after), the mouse spreads it as single 62.5 ns ticks on slot periods by an accumulator
+  (fw/motion/mouse_motion.c slot_boundary). Hardware: 12 -> 16 -> 17.25 ppm in ~20 s; PLL steps from ~18/s to ~0.3/s; mouse vs host
+  residual 0.0 ppm.
+* **Keep-alives measured**: the trim alone left the phase wandering a few us per second while the mouse was idle (its accuracy, and no
+  measurement: the loop measured motion frames only). The mouse's keep-alives go on the same slot with the same length (7), so the loop
+  now measures them too: the phase stays locked through any pause.
+* **Movement starts (hardware, e2e_age pulse mode, isolated frames, take observed)**:
+
+  | Pulses every | Before (0.5.2-alpha.1) | Now: arm -> take | polls missed | age median |
+  |---|---|---|---|---|
+  | 4 ms | ages 100..350, median ~200 | 2..22 us | 0 / 44 | 121.3 us |
+  | 10 ms | 5 / 18 missed a poll | 19..31 us | 0 / 18 | 123.5 us |
+  | 25 ms | median 167, 103..219 | 17..25 us | 0 / 9 | 123.0 us |
+
+  Steady motion: median 121.4 us, p99 122.8; misses in use 0.025 % (the host's own unpolled microframes are ~0.3 %); penalty 0.
+* C (the first frame on the slot path): not needed: with the phase held, isolated frames go with the poll after their arm. The tail left
+  (~10 % of isolated frames read -> frame +125 us) is on the mouse: they go a slot later (a resend or a slot without TX at that moment).
+  Next item.
+* Tests: tests/test_setpoint.py (hosts at SOF + 4 / + 70; the trim through a pause; keep-alives with 25 ms pulses).

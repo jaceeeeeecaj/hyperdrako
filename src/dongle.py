@@ -23,12 +23,12 @@ def clocked(dev, mhz, img=None):
     f = os.path.join(tempfile.mkdtemp(prefix="clock_"), "clock.hex"); kf.write_hex(f, base, bytes(b)); return f
 
 
-def mods(on, channels=None, manifest=None, trace=False):
+def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # extra_defines: test builds (e.g. a short PLL rate baseline, tests/test_setpoint.py)
     import cbuild
     on = set(on)
     if "usbdirect" in on and "chainstat" in on: raise SystemExit("usbdirect: TIMER021 is chainstat's: not with chainstat")
     if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
-    defs = [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
+    defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
     # if "usbdirect" in on: defs.append("MOD_ARMRX=1")       # (plan/39: a motion frame armed in the radio interrupt, not through the EGU's dispatch: fw/motion/dongle_motion.c rx_frame)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
@@ -80,11 +80,11 @@ def link8k(path):
     f = os.path.join(tempfile.mkdtemp(prefix="link8k_"), "link8k.hex"); kf.write_hex(f, base_, bytes(b)); return f
 
 
-def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False, link8k_=False, grid125=False):
+def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), base=None, clock=None, manifest=None, trace=False, link8k_=False, grid125=False, extra_defines=()):
     base = base or clocked('dongle', clock)
     if link8k_:
         base = link8k(base or os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex"))
-    m = mods(on, channels if "chanset" in on else None, manifest, trace)
+    m = mods(on, channels if "chanset" in on else None, manifest, trace, extra_defines)
     C = relink.c_replacements("dongle", defines=m["defines"] + (["MOD_GRID125=1"] if grid125 else []), more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
     M = relink.Moved("dongle", pad, order, C, ramdelta, base, m); M.grid125 = grid125
     return M

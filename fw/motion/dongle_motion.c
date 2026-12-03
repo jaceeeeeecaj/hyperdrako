@@ -662,7 +662,9 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h, u32 *arg)   /* -> 1:
     if (!pend && !n)
         pl_apply();                                        /* (after the taken check, which is about the step before; with no message queued, which goes first: a step
                                                               the last frame's pl_frame parked, out with this frame's ACK) */
-    *arg = (pend || n || R8(0x2300841C)) | ((h[0x10B] & 7) == 2 ? 2u : 0u);   /* (bit 0: a correction pending (pl_apply's included) or a message queued; bit 1: a motion frame) */
+    u32 meas = h[0x109] == 7 && ((h[0x10B] & 7) == 2 || h[0x10B] == 0xA8);   /* (plan/40: the frames the loop measures: motion, and keep-alives, which the mouse sends on the
+                                                              same slot with the same length (7) while idle: the phase stays locked through pauses, so a movement starts in phase) */
+    *arg = (pend || n || R8(0x2300841C)) | (meas ? 2u : 0u);   /* (bit 0: a correction pending (pl_apply's included) or a message queued; bit 1: a frame to measure) */
     return 1;
 }
 volatile u32 pl_due;                                       /* (plan/38: pl_frame's argument | 0x100 for after the frame's dispatch, rx_dispatch below) */

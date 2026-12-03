@@ -901,6 +901,7 @@ class Mouse:
                 "R1_us (CRCOK -> arm)": {"15/16 quantile": us(w(4) / 256), "mean": us(w(6) / r1n) if r1n else None, "min": us(w(7) & 0xFFFF) if r1n else None,
                                          "max": us((w(7) >> 16) & 0xFFFF) if r1n else None, "n": r1n},
                 "reports judged": w(8), "missed a poll": w(9), "penalty_us": us(w(10)),
+                "slot clock trim (plan/40 A)": {"ppm": struct.unpack_from("b", n, 60)[0] / 4, "updates": n[61], "mouse capability": {1: "0xC5", 2: "0xC6 (slot16)", 3: "0xC7 (slot16 + trim)"}.get(n[62], n[62]), "to send": bool(n[63])},
                 "probe bins (arm us after the SOF: taken in 0 / 1 / 2+ microframes)": bins}
 
     def rxservo_status(self):

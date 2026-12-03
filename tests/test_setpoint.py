@@ -45,3 +45,52 @@ def test_set_point_from_the_host(name, poll, edge, age_max):
     assert r["target"] > 0
     assert max(r["arm_take"]) < 40                         # (every report with the poll after its arm: none waits a microframe)
     assert r["age"]["p50"] < age_max and r["sensed"] == r["delivered"]
+
+
+def _sim(M1, P1, M2, cap, drift, pulses=None, extra=()):
+    import mouse_build as sb, selections, chain2, dongle
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=40, grid125=True, pll=True, slot16=True)
+    D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True, extra_defines=list(extra))
+    def mot(t):
+        if pulses and t >= M1:                             # (single-count pulses every `pulses` us after M1: isolated frames)
+            k = int((t - M1) // pulses); return (40 + M1 * 0.02 + 3 * k, 0.0)
+        tm = t if t < M1 else M1 if t < P1 else M1 + (t - P1)
+        a = tm / 1e6 * 5.5 * 2 * math.pi
+        return (40 * math.cos(a) + tm * 0.02, 40 * math.sin(a))
+    def tw(s):
+        raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([cap, cap]) + bytes(0x7A))
+    s = chain2.Sim2(M, D, period=250, radio=125, seed=3, hops=[78] * 5, drift=drift, tweak=tw, slot16=True, motion=mot, **chain2.HW_2026_12)
+    raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+    errs, last = [], [0]
+    def samp():
+        b = bytes(raw.mem_read(PL, 0x40)); nf = struct.unpack_from("<I", b, 0x20)[0]
+        if nf != last[0]: last[0] = nf; errs.append((s.now, struct.unpack_from("<i", b, 0x30)[0] / 16))
+        s.at(s.now + 20, samp)
+    s.at(0, samp)
+    s.run(M2)
+    q = bytes(raw.mem_read(PQ, 0x140))
+    return s, errs, struct.unpack_from("<i", q, 292)[0]
+
+
+def test_slot_clock_trim_holds_the_phase_through_a_pause():
+    """plan/40 A: the mouse's slot clock 30 ppm off; the receiver learns the trim from the long baselines (short ones here) and sends it
+    (0xAD, capability 0xC7); after a 250 ms pause the frames are where they were (the receiver's error within 1.5 us), every report on time.
+    Without the trim (capability 0xC6) the same pause leaves them ~8 us off and two reports a microframe late."""
+    ex = ["PL_HS_BASE=1000", "PQ_RATE_N0=1500", "PQ_RATE_N=3000", "PQ_RATE_H=1000", "PQ_RATE_LIM0=127", "PQ_RATE_LIM=127"]   # (short baselines, no step limit: the simulated time)
+    s, errs, rate = _sim(300000.0, 550000.0, 640000.0, 3, 30.0, extra=ex)
+    after = [e for t, e in errs if t >= 550000.0][:8]
+    print("trim", rate, "errors after the pause", after)
+    assert -127 <= rate <= -100                            # (~-30 ppm in 1/4 ppm)
+    assert after and max(abs(e) for e in after) < 1.5
+    assert not [x for x in s.stage if x[0] > 550000.0 and x[3] - x[1] > 125]
+
+
+def test_keepalives_keep_isolated_frames_in_phase():
+    """plan/40: the loop measures the mouse's keep-alives too (the same slot, the same length): single motion frames 25 ms apart (each the
+    first after a gap, the movement-start case) all go with the poll after their arm."""
+    s, errs, rate = _sim(150000.0, 150000.0, 150000.0 + 10 * 25000.0 + 2000, 2, -18.0, pulses=25000.0)
+    a2t = [x[3] - x[1] for x in s.stage if x[0] > 151000.0]
+    print("arm -> take of the pulses", a2t)
+    assert len(a2t) >= 8 and max(a2t) < 40

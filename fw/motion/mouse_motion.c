@@ -612,14 +612,14 @@ __attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4
         m[8] = (u8)R16(LINK_OPS + 0x10);
         m[9] = 0xFF;
 #ifdef MOD_PLL
-        m[10] = SLOT_TPU > 1 ? 0xC6 : 0xC5;               /* (0xC6: --slot16, the fine step 0xAC in ticks) */                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
+        m[10] = SLOT_TPU > 1 ? 0xC7 : 0xC5;               /* (0xC6: --slot16, the fine step 0xAC in ticks) */                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
 #else
         m[10] = 0xFF;
 #endif
         m[0] = 0xA;
     } else {
 #ifdef MOD_PLL
-        m[3] = SLOT_TPU > 1 ? 0xC6 : 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
+        m[3] = SLOT_TPU > 1 ? 0xC7 : 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
 #endif
         m[7] = 0xFF;
         m[0] = 3;
@@ -1171,6 +1171,11 @@ typedef u32 (*f1_t)(u32);
 #define FUI  EXT(0x0E06790C, f1_t)
 #define FFIX EXT(0x0E067D48, f1_t)
 
+#if SLOT_TPU > 1
+static volatile s8 rate_v;                                 /* plan/40 A: the slot clock's trim from the dongle (0xAD), 1/4 ppm of the slot: +1 tick on a slot each time rate_acc
+                                                              passes 2000 (rate_v / 2000 ticks a slot), so the grid keeps its phase to the host's SOF through pauses */
+static s32 rate_acc;
+#endif
 static __attribute__((noinline)) void grid_tail(u32 cc1, u32 cc0, u32 cc4)
 {
     volatile u32 *t = (volatile u32 *)0x53028000;
@@ -1196,7 +1201,12 @@ __attribute__((used)) void slot_boundary(void)
         if (m == 1 || m == 2) {
             BASE(t);
             u32 now = t[0x54C / 4], p = SU(R16(0x2300A962));
-            if (now != p) {                                /* the period changed: back to it */
+#if SLOT_TPU > 1
+            rate_acc += rate_v;                            /* (plan/40 A: this slot's tick of the trim) */
+            if (rate_acc >= 2000) { rate_acc -= 2000; p++; }
+            else if (rate_acc <= -2000) { rate_acc += 2000; p--; }
+#endif
+            if (now != p) {                                /* the period changed: back to it (with the trim's tick, plan/40 A) */
                 TR(TR_GRID, 0x200);
                 t[0x54C / 4] = p;
                 t[0x548 / 4] = t[0x54C / 4] - SU(0x11);
@@ -1434,6 +1444,11 @@ static void ack_linked(void)
         } else if (g[0x148] == 0xAC) {
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_fine16();
+            R8(0x2300B173) = 1;
+        } else if (g[0x148] == 0xAD) {                     /* plan/40 A: the slot clock's trim (capability 0xC7) */
+            R8(0x2300B203) = (u8)(t ^ 1);
+            rate_v = (s8)R8(0x2300B357);
+            TR(TR_GRID, 0x400 | (u8)rate_v);
             R8(0x2300B173) = 1;
 #endif
 #endif

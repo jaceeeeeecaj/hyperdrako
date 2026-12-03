@@ -28,6 +28,7 @@ void dtr_trigger(u32 why);
 #define PL_BASE 0x23028700u                                /* above stock's RAM, as usbdirect's block (0x23028600) */
 #define PL_MAGIC 0x504C4C31u                               /* "PLL1" */
 #define PL_CAP 0xC5                                        /* the mouse's connect message: the spare byte (short m[3], full m[10]) */
+#define PL_CAP16R 0xC7                                     /* (plan/40 A: --slot16 and the slot clock's trim 0xAD) */
 #define PL_CAP16 0xC6                                      /* (plan/38, --slot16: a mouse whose slot timer runs at 16 MHz: the step 0xAC + signed ticks (1/16 us), not 0xAB + us) */
 #ifndef PL_DB16
 #define PL_DB16 8                                          /* ticks (0.5 us) of the filtered error: the fine mode's dead band */
@@ -106,6 +107,18 @@ static int ok(void) { return P->magic == PL_MAGIC; }
 #define PQ_UP (PQ_DOWN / 15)
 #define PQ_NR1 256                                         /* R1 samples before it is trusted */
 #define PQ_HYST 32                                         /* ticks: a new target only past 2 us of difference */
+#ifndef PL_HS_BASE
+#define PL_HS_BASE 8000                                    /* microframes between the host clock measure's bases (~1 s) */
+#endif
+#ifndef PQ_RATE_N0
+#define PQ_RATE_N0 8000                                    /* plan/40 A: slots of the mouse's frames before the first trim (1 s), then PQ_RATE_N (4 s); microframes of the host's */
+#define PQ_RATE_N 32000
+#define PQ_RATE_H 8000
+#endif
+#ifndef PQ_RATE_LIM0
+#define PQ_RATE_LIM0 40                                    /* 1/4 ppm: the most the first update changes the trim (10 ppm), then PQ_RATE_LIM (2 ppm) each */
+#define PQ_RATE_LIM 8
+#endif
 #define PQ_IDLE (16u * 30000)                              /* ticks without an arm on arrival: idle (30 ms) */
 struct pq {
     u32 magic;
@@ -125,6 +138,9 @@ struct pq {
     u16 pen;                                               /* ticks: the penalty (misses in use) */
     u8 manual_auto, pend;                                  /* 1: the derived target off (`ko1 cfg pll --auto off`); a report in the endpoint at the last SOF */
     s32 tgt;                                               /* ticks: the derived target in use (0: none yet, PL_TARGET) */
+    s32 rk_sum, rk_n, rh_sum, rh_n;                        /* plan/40 A: the clock measures over long baselines (not reset by a status read): the mouse's slots, the host's microframes */
+    s32 rate_v;                                            /* the slot clock's trim sent to the mouse (0xAD), 1/4 ppm of the slot */
+    u8 rate_want, rate_n, rpad[2];                         /* a trim to send; trims sent */
 };
 #define Q ((volatile struct pq *)(uintptr_t)PQ_BASE)
 _Static_assert(sizeof(struct pq) <= 0x200, "pq's state past its block");
@@ -271,6 +287,27 @@ __attribute__((used)) void pq_probe_armed(u32 armed, u32 t, u32 n_arm)
     Q->p_bin = (u8)b; Q->p_t = t; Q->p_arm = n_arm; Q->p_state = 2; Q->p_age = 0;
 }
 
+/* plan/40 A: the slot clock's trim from the long baselines: the host's microframe against the mouse's slot, both in this timer's ticks; the mouse
+   applies it as single ticks spread by an accumulator (fw/motion/mouse_motion.c slot_boundary), so its grid holds the phase through pauses.
+   The trim measured includes the one applied (the frames' intervals carry it): each update adds the remainder. 1 s for the first, then 4 s */
+static void pq_rate(void)
+{
+    if (P->cap != 3 || Q->rk_n < (Q->rate_n ? PQ_RATE_N : PQ_RATE_N0) || Q->rh_n < PQ_RATE_H)
+        return;
+    s32 dq = (Q->rh_sum << 12) / Q->rh_n - (Q->rk_sum << 12) / Q->rk_n;   /* (ticks a slot, Q12: the host's longer than the mouse's -> a longer slot) */
+    s32 dv = (dq * 2000 + (dq >= 0 ? 2048 : -2048)) / 4096;   /* (1/4 ppm of a 2000-tick slot = 1/2000 tick a slot) */
+    s32 lim = Q->rate_n ? PQ_RATE_LIM : PQ_RATE_LIM0;                          /* (a change of at most 10 ppm on the first update, 2 ppm after: a baseline spoiled by a link-up or a jump
+                                                              cannot throw the trim far; the next updates walk the rest) */
+    if (dv > lim) dv = lim;
+    if (dv < -lim) dv = -lim;
+    s32 v = Q->rate_v + dv;
+    if (v > 127) v = 127;
+    if (v < -127) v = -127;
+    Q->rk_sum = Q->rk_n = Q->rh_sum = Q->rh_n = 0;
+    if (Q->rate_n < 255) Q->rate_n++;
+    if (v != Q->rate_v) { Q->rate_v = v; Q->rate_want = 1; }
+}
+
 /* usbdirect's arm on a frame's arrival: r1 = ticks from the frame's CRCOK capture to the arm, t = the arm */
 __attribute__((used)) void pq_r1(u32 r1, u32 t)
 {
@@ -321,7 +358,7 @@ __attribute__((used)) int pl_on(void) { return ok() && P->on; }
 static void hand_back(void)                                /* the loop off: a step of ours still pending in stock's correction byte would go out as stock's 0xAA, a big
                                                               stretch (2026-11-29: after `pll --on` gave up, no servo held the link: reports slipped 8 %) */
 {
-    if (P->code == 0xAB || P->code == 0xAC) {
+    if (P->code == 0xAB || P->code == 0xAC || P->code == 0xAD) {
         R8(0x2300841C) = 0;
         R8(0x2300841A) = 0;
         R8(0x2300841B) = 0;
@@ -344,7 +381,8 @@ __attribute__((used)) void pl_cap(u32 v)                     /* the connect mess
     if (!ok())
         pl_boot();
     hand_back();
-    P->cap = v == PL_CAP ? 1 : v == PL_CAP16 ? 2 : 0;
+    P->cap = v == PL_CAP ? 1 : v == PL_CAP16 ? 2 : v == PL_CAP16R ? 3 : 0;
+    if (P->cap == 3 && Q->magic == PQ_MAGIC && Q->rate_v) Q->rate_want = 1;   /* (a mouse that may have rebooted: the trim again) */
     P->on = P->cap;
     restart();
 }
@@ -386,11 +424,12 @@ __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture 
             P->hs_c = c; P->hs_fn = fn; P->hs_have = 1;
         } else {
             u32 m = (fn - P->hs_fn) & 0x3FFF;
-            if (m >= 8000) {
+            if (m >= PL_HS_BASE) {
                 s32 x = (s32)(c - P->hs_c - 2000u * m);
                 if (x > -16 * 200 && x < 16 * 200) {      /* (within 200 us: else a reset or a wrap missed) */
                     P->hs_sum += x;
                     P->hs_n += m;
+                    if (Q->magic == PQ_MAGIC) { Q->rh_sum += x; Q->rh_n += (s32)m; }
                 }
                 P->hs_c = c; P->hs_fn = fn;
             }
@@ -451,6 +490,7 @@ __attribute__((used)) int pl_frame(u32 arg)
             if (r > -64 && r < 64) {                       /* (within 4 us of k slots: a plain interval) */
                 P->ck_sum += r;
                 P->ck_n += k;
+                if (Q->magic == PQ_MAGIC) { Q->rk_sum += r; Q->rk_n += (s32)k; pq_rate(); }
             } else if (P->locked) {
                 TRIG(2);                                   /* (the slip trigger: an interval off the slot grid) */
             }
@@ -505,7 +545,7 @@ __attribute__((used)) int pl_frame(u32 arg)
     if (pend || P->want_have || (P->locked && P->since < PL_GAP))
         return 1;
     s32 f = P->ef;
-    if (P->cap == 2) {                                     /* fine (--slot16): half the filtered error in ticks, at most 1 us a step locked (8 unlocked) */
+    if (P->cap >= 2) {                                     /* fine (--slot16): half the filtered error in ticks, at most 1 us a step locked (8 unlocked) */
         if (f >= -PL_DB16 && f <= PL_DB16)
             return 1;
         s32 d = -f / 2;
@@ -538,13 +578,24 @@ __attribute__((used)) int pl_frame(u32 arg)
 __attribute__((used)) void pl_apply(void)                  /* rx_frame, before ack_payload: a parked step into stock's correction byte and its pending flag (ack_payload
                                                               sends it until the mouse takes it), as pl_frame wrote it itself before plan/38 */
 {
-    if (!ok() || !P->want_have)
+    if (!ok())
         return;
+    if (!P->want_have) {                                   /* plan/40 A: no step parked: a trim to send goes out the same way (code 0xAD) */
+        if (Q->magic == PQ_MAGIC && Q->rate_want && P->on && P->cap == 3) {
+            Q->rate_want = 0;
+            P->code = 0xAD;
+            R8(0x2300841B) = (u8)(s8)Q->rate_v;
+            R8(0x2300841C) = 1;
+            R8(0x2300841A) = 0;
+            TR(17, 0x100u | ((u32)Q->rate_v & 0xFF));
+        }
+        return;
+    }
     P->want_have = 0;
     if (!P->on)
         return;
     s32 d = P->want_d;
-    P->code = P->cap == 2 ? 0xAC : 0xAB;
+    P->code = P->cap >= 2 ? 0xAC : 0xAB;
     R8(0x2300841B) = (u8)(s8)d;
     R8(0x2300841C) = 1;
     R8(0x2300841A) = 0;
@@ -553,7 +604,7 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
 
 __attribute__((used)) u32 pl_code(void)                    /* ack_payload: the correction's code */
 {
-    if (ok() && (P->code == 0xAB || P->code == 0xAC) && P->on) return P->code;
+    if (ok() && (P->code == 0xAB || P->code == 0xAC || P->code == 0xAD) && P->on) return P->code;
     return 0xAA;
 }
 
@@ -601,6 +652,7 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
         for (u32 k = 0; k < 13; k++)
             for (u32 j = 0; j < 4; j++)
                 q[8 + 4 * k + j] = (u8)((u32)w[k] >> 8 * j);
+        q[60] = (u8)Q->rate_v; q[61] = Q->rate_n; q[62] = P->cap; q[63] = Q->rate_want;   /* (plan/40 A: the slot clock's trim, 1/4 ppm; updates; the mouse's capability) */
         return 1;
     }
     q[6] = 0x50;
