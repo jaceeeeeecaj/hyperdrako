@@ -121,6 +121,23 @@ def test_pll_fine_steps_with_slot16():
         assert abs(b["mouse_ppm"] - drift) < 5
 
 
+def test_chain_age_as_on_the_hardware():
+    """plan/39: the calibrated chain (chain2.HW_2026_12) at the build the user runs (--phase-lock 40, PLL target 100, 4 kHz on the 125 us grid):
+    the sensor read -> the host's take as the hardware's stream measurement shows it (117.9 us median from the read interrupt, 2026-12-03; the
+    simulator's read is the SPI burst's start, ~6.4 us later), steady (p99 within 6 us of the median), every report delivered."""
+    import mouse_build as sb, selections, chain2, dongle
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=40, grid125=True, pll=True, slot16=True)
+    D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True)
+    def tw(s):
+        raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([2, 2, 0, 0, 100]) + bytes(0x77))
+    s = chain2.Sim2(M, D, period=250, radio=125, seed=3, hops=[78] * 5, drift=-18.0, tweak=tw, slot16=True, **chain2.HW_2026_12)
+    s.run(100000); r = s.result(30000); a = r["stages"]["age_read"]
+    print("age", a)
+    assert 117.9 - 6.4 - 5 < a["p50"] < 117.9 - 6.4 + 5 and a["p99"] - a["p50"] < 6 and r["sensed"] == r["delivered"]
+
+
 def _window_sim(target):
     """plan/39: the chain at 4 kHz on the 125 us grid with the hardware's calibration (chain2.HW_2026_12), the PLL's target set."""
     import mouse_build as sb, selections, chain2, dongle

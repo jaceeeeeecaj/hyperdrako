@@ -142,8 +142,12 @@ The age is the sensor read -> the host's take (work/e2e_age.py --period 0; the t
 * click-core's per-read work ran before the burst: now after its start (CK_BURST_FIRST), overlapping the transfer.
 * The read is placed `--phase-lock` us before the slot's frame build. Queue put -> frame sent: min 11.4 us at lead 40 (17.8 at 45). The
   frame build reads the queue a few us before "frame sent". 40 is the recommendation now.
-* The chain sim's mouse read path is 5.1 us from the read timer to the burst start against ~12+ on the hardware: its global-domain access
-  cost (T apb_global 0.35 us) is ~3x low. Next calibration item.
+* The chain sim's mouse read path was 5.1 us from the read timer to the burst start against ~12+ on the hardware: global-domain RAM
+  (0x2F..) cost nothing, its peripherals 0.35 us, the SPI burst 30 us (assumed). Calibrated: glob_us {"mouse": 1.1} (RAM and peripherals of
+  the global domain), spi_us 11.8 (measured) in HW_2026_12. The whole chain then: sim age 119.2 / 114.2 us at lead 45 / 40 (from the
+  SPI start; + ~6.4 to the hardware's read point: ~125.6 / 120.6) against the hardware's 123.7 / 117.9. Regression test:
+  test_chain_age_as_on_the_hardware. The receiver's USB core is a stub model: timing its accesses broke its sequence, so glob_us is per device
+  and the receiver's is not set (its END -> arm 13.3 sim vs 15.7 hardware stays the residual).
 
 ### The receiver: inline arm (MOD_ARMRX) -- a hazard, off
 

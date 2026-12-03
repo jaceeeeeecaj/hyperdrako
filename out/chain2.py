@@ -33,7 +33,7 @@ T = dict(ns_ram=6.0, ns_flash=9.0, apb=0.06, apb_global=0.35,                  #
 # plan/39 (2026-12-03): the user's hardware at --clock 128, 4 kHz on the 125 us grid, usbdirect: the receiver's END -> arm 13.3 us here (15.7
 # from the hardware's END event), a report goes with the IN token only if armed >= ~12 us before it, the host's poll at SOF + 9 (+ |N(0, 1.5)|).
 # With these the target sweep shows the hardware's edge (105 on time, 107..108 mostly late, 110+ a microframe late). Sim2(..., **HW_2026_12)
-HW_2026_12 = dict(clock={"mouse": 128, "dongle": 128}, fifo_m=12.0, poll=lambda r: 9.0 + abs(r.gauss(0, 1.5)))
+HW_2026_12 = dict(clock={"mouse": 128, "dongle": 128}, fifo_m=12.0, poll=lambda r: 9.0 + abs(r.gauss(0, 1.5)), glob_us={"mouse": 1.1}, spi_us=11.8)   # (glob_us, spi_us: the mouse's read path, TR_STEP-traced on the hardware)
 
 UD_BASE = 0x23028600                                    # fw/dongle/usbdirect.c's state (magic, ep, on, busy, ...)
 
@@ -185,6 +185,7 @@ class MovedRam:
 class Cpu(chain.Dev):
     """One device: its core (jobs, levels, local time) and its peripherals."""
     cpu_scale = 1.0                                        # (256 MHz / the core's clock: Sim2 clock=)
+    glob_us = None                                         # (Sim2 glob_us=)
     def __init__(self, dev, sim, image=None):
         super().__init__(dev, sim, image)
         self.image = image
@@ -251,7 +252,7 @@ class Cpu(chain.Dev):
     def _mem(self, uc, acc, a, size, v, _):
         from unicorn import UC_MEM_WRITE
         if not self.timed: return chain.Dev._mem(self, uc, acc, a, size, v, _)
-        self.t += T["apb"] if a < 0x58000000 else T["apb_global"]
+        self.t += T["apb"] if a < 0x58000000 else (T["apb_global"] if self.glob_us is None else self.glob_us)
         if acc != UC_MEM_WRITE: return
         page, o = a & ~0xFFF, a & 0xFFF
         if page in self.timers:
@@ -397,13 +398,14 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None, poll=None, fifo_m=0.0, clock=None):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None, poll=None, fifo_m=0.0, clock=None, glob_us=None, spi_us=None):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
         self.loss, self.ack_loss, self.crc, self.period = loss, ack_loss, crc, period
         self.hdrift, self.fper, self.jitter, self.miss, self.slow, self.slow_us, self.tail = 1 + hdrift * 1e-6, T["frame"] * (1 + fdrift * 1e-6), jitter, miss, slow, slow_us, tail
         self.speed, self.circles, self.noise, self.motion, self.outage, self.badch, self.next_o, self.oout = speed, circles, noise, motion, outage, badch, 0.0, False
+        self.spi_us = T["spi"] if spi_us is None else spi_us   # (the sensor's SPI burst, us: plan/39 measured 11.8 on the hardware, T's 30 assumed)
         self.fifo_m = fifo_m                                # (us: a report must be in the endpoint this long before the IN token to go out with it; plan/39: ~11..14 on the hardware)
         self.poll = poll                                    # (the host's poll after its SOF, us: a function of a random.Random; None: col + gauss(jitter))
         self.subs = []; self.soft = []; self.trace, self.host, self.reads, self.stage, self.frames, self.rxlog = [], [], [], [], [], []
@@ -413,6 +415,12 @@ class Sim2:
         if getattr(dimg, "grid125", False) and code in (0x20, 0x10, 0x08, 0x04, 0x02, 0x01): slot = 125          # (plan/29: 4 kHz's radio set-up at 2 and 1 kHz)
         base = chain.Sim(None if hasattr(mimg, "A") else mimg, None if hasattr(dimg, "A") else dimg, period=slot, seed=seed, hop=hop, cap=cap or 8, hops=hops)
         m, d = self.m, self.d = Cpu("mouse", self, mimg), Cpu("dongle", self, dimg)
+        for x in (m, d):                                    # (plan/39: an access to the global domain (its peripherals, and its RAM 0x2F..: the SPIM's DMA buffers, the
+            x.glob_us = (glob_us or {}).get(x.kind)          #  receiver's USB core) from a radio core: glob_us[kind] us each, timed; None: T's apb_global for the peripherals, the RAM free.
+            if x.glob_us is not None:                       #  The receiver's USB core is a stub model: timing it broke its sequence (a NULL read), so per device
+                from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+                raw = x.uc._uc if isinstance(x.uc, MovedRam) else x.uc
+                raw.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda u, acc, a, n, v, _, x=x: setattr(x, "t", x.t + x.glob_us) if getattr(x, "timed", False) else None, begin=0x2F000000, end=0x2FFFFFFF)
         for x in (m, d): x.cpu_scale = 256.0 / (clock or {}).get(x.kind, 256)      # (the core's clock, MHz: T's instruction times are 256 MHz's; plan/39: the user's builds run 128 (--clock 128))
         for a, b in ((base.m, m), (base.d, d)):
             ram = bytearray(a.uc.mem_read(0x23000000, 0x40000))
@@ -582,8 +590,8 @@ class Sim2:
         if t > self.quiet: dx = dy = 0
         rec = [t, getattr(self, "fcount_t", 0.0), dx, dy, None]
         if dx or dy: self.reads.append(rec)
-        self.at(t + T["spi"], self.motion_pin, False)
-        self.at(t + T["spi"], self.spi_end, dx, dy, rec)
+        self.at(t + self.spi_us, self.motion_pin, False)
+        self.at(t + self.spi_us, self.spi_end, dx, dy, rec)
 
     def spi_end(self, dx, dy, rec):
         m = self.m; p = m.r32(SPI + 0x704)
