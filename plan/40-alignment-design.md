@@ -146,6 +146,9 @@ second, ppm), and for A the read-interval spread from the mouse trace.
 
   Steady motion: median 121.4 us, p99 122.8; misses in use 0.025 % (the host's own unpolled microframes are ~0.3 %); penalty 0.
 * C (the first frame on the slot path): not needed: with the phase held, isolated frames go with the poll after their arm. The tail left
-  (~10 % of isolated frames read -> frame +125 us) is on the mouse: they go a slot later (a resend or a slot without TX at that moment).
-  Next item.
+  (~17 % of isolated frames read -> frame +125 us) is the radio: the mouse sends the first frame after a gap on time (48 us after its
+  read), the receiver logs nothing in that slot (no ADDRESS: it is not listening, not a CRC error; 15 of 85), the mouse resends a slot
+  later and that is received. The receiver's slot state machine (stock's, fw/motion/dongle_motion.c slot_end / slot_next, states 4/6/8)
+  does not listen in some slots while the link is idle. Changing it is link-protocol work (the wireless area the user parked): next item,
+  not done.
 * Tests: tests/test_setpoint.py (hosts at SOF + 4 / + 70; the trim through a pause; keep-alives with 25 ms pulses).

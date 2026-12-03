@@ -12,6 +12,16 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Receiver PLL (plan/40), with `--slot16` mice of this tree:
+  - The set point is measured from the host, not a constant: while the mouse is idle the receiver arms empty probe reports at chosen
+    phases and reads from the SOF records in how many microframes each went; the best arm phase minus safety minus R1 (measured) is the
+    target. A sustained miss rate in use adds a penalty. `ko1 cfg pll --poll` / `--auto on|off`. Chain sim: on time and ~115 us at hosts
+    polling at SOF + 4, 9 and 70 us (the old constant: 60 us older at + 70, misses at + 4); this PC: 100 us derived.
+  - The mouse's slot clock trimmed (0xAD, capability 0xC7): measured against the host's microframes over long baselines, applied as
+    single 62.5 ns ticks; the loop also measures keep-alives. The phase holds through pauses: isolated frames 4 / 10 / 25 ms apart all go
+    with the poll after their arm (age ~122 us; before ~200, misses at 10 ms and up). PLL steps ~18/s -> ~0.3/s.
+  - Known: ~17 % of first frames after a gap are not heard (the receiver does not listen in that slot while idle) and go a slot later.
+
 ## 0.5.2-alpha.1 (2026-12-03) - alpha
 
 An alpha snapshot of the whole chain measured end to end (plan/37..39). Hardware-run by the agent on the user's devices. Wireless, 4 kHz:
