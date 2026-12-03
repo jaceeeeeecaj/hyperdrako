@@ -22,12 +22,13 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
            0x0E07BAA0: "brw_tsusp", 0x0E07BCDC: "brw_tres", 0x0E06CDDC: "brw_main", 0x0E078024: "brw_clk", 0x0E07EBAA: "brw_usb", 0x0E06C138: "brw_rdt",  # wraps (plan/32,
            0x0E0723C4: "brw_link", 0x0E071E44: "brw_slot0", 0x0E071EA4: "brw_radio", 0x0E071B28: "brw_rftest", 0x0E078E74: "brw_grtc",                   # fw/mouse/bootrec.c)
            0x0E075FE4: "brw_udc", 0x0E0778F0: "brw_ipc", 0x0E0799C0: "brw_saadc", 0x0E07919C: "brw_pwm"}
-import ko1_flash, modbuild as mb, modules, own, relink  # noqa: E402
+import ko1_flash, modules, own, relink, stock as mb  # noqa: E402   (mb: plan/41, the stock image only; the patch composer is gone)
 
 
 def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False, burst_first=True, spi_fast=True):   # burst_first, spi_fast: plan/39's read-path timing (off: the same timing as the patched build, work/native_chain.py)   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
-    b = bytes(mb.compose(mb.sp.load_image(mb.STOCK_PATH), vals, vo)[0]) if vals else bytes(mb.sp.load_image(mb.STOCK_PATH))
+    if vals: raise SystemExit(f"modules {vals}: not in the source build (plan/41: v5's value modules are our C, src/own.py VALUES)")
+    b = mb.load_image()
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
     mods = modules.build(on, opts, (["MOD_PHASELOCK=1"] if phase_lock is not None else []) + (["CK_BURST_FIRST=1"] if burst_first else [])); b = bytearray(b)   # (CK_BURST_FIRST, plan/39: the read tick starts the sensor's burst before click-core's per-read work, fw/features/click_glue.c); b = bytearray(b)
     if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
