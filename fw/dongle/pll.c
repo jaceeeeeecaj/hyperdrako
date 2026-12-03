@@ -33,7 +33,10 @@ void dtr_trigger(u32 why);
 #define PL_DB16 8                                          /* ticks (0.5 us) of the filtered error: the fine mode's dead band */
 #endif
 #ifndef PL_TARGET
-#define PL_TARGET 115                                      /* us after the SOF: the frame's CRCOK (plan/37: the sensor -> host age measured against it, 2026-12-02:
+#define PL_TARGET 100                                      /* us after the SOF: the frame's CRCOK. 2026-12-03 (plan/39): the report is armed ~20 us after
+                                                              the CRCOK and must be in the endpoint ~11..14 us before the host's poll (SOF + ~9): 105 the edge, 108+
+                                                              a microframe late (115: most reports, steadily); 100 leaves 5 us. The figures below assumed the poll
+                                                              (e2e_age), they could not see a missed one. Was 115 (plan/37: the sensor -> host age measured against it, 2026-12-02:
                                                               96 -> 137 us, 110 -> 120, 115 -> 116 us with 4 us of spread, 120 -> a report missed its poll). Was 96: us after the SOF: the frame's CRCOK. Arm on arrival follows within ~3 us; the host's poll is just after the next
                                                               SOF (~128..133 on this scale). The report is in the endpoint ~21 us after the frame's end (hardware 2026-11-28:
                                                               END -> dispatch 17, -> armed 21): 96 puts it at ~117 */
@@ -43,6 +46,9 @@ void dtr_trigger(u32 why);
 #endif
 #define PL_GAP 4                                           /* frames between steps at least: the ACK payload stays free for messages (4 frames, up to 4 us: ~4000 ppm of slot clock offset followed) */
 #define PL_OUT (16 * 16)                                   /* ticks: a frame this far from the filtered error, once locked, is not used (counted) */
+#ifndef PL_ISO
+#define PL_ISO (16u * 1100)                                /* ticks (1.1 ms) since the last motion frame: more, an isolated frame (1 kHz reads are 1 ms apart) */
+#endif
 #define PL_LOST_N 16                                       /* frames in a row far from the filter: a jump, not a stray frame -> a new lock-in */
 #define PL_PAUSE (16u * 20000)                             /* ticks (20 ms) without a motion frame: no measurement, no step in it; the mouse's slot drifts against the host's
                                                               SOF (~18 ppm measured: 180 us in 10 s), so the next frames are anywhere: a new lock-in (2026-11-29: after a pause
@@ -208,6 +214,7 @@ __attribute__((used)) int pl_frame(u32 arg)
         restart();                                         /* (after a pause: lock in again from where the frames are now) */
         P->n_reacq++;
     }
+    u32 gap = P->have_mot ? a - P->t_mot : 0xFFFFFFFFu;     /* (plan/38: since the last motion frame) */
     P->t_mot = a;
     P->have_mot = 1;
     {                                                      /* the clock measure: consecutive frames' CRCOKs, k nominal 125 us slots apart; intervals with a step in them
@@ -226,6 +233,10 @@ __attribute__((used)) int pl_frame(u32 arg)
         P->ck_have = 1;
         P->ck_skip = 0;
     }
+    if (gap > PL_ISO)                                      /* an isolated frame (the first after a gap): the mouse sends it at once, from its read, not on the slot
+                                                              boundary as a stream's (2026-12-03, --slot16: such frames read ~3.6 us early, each a false 1.8 us step):
+                                                              not measured; the stream behind it is */
+        return 1;
     u32 pm, gp, gg;
     __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");   /* (the SOF grid as one pair: pl_sof, in the USB interrupt, may preempt this now) */
     gp = P->p; gg = P->g;

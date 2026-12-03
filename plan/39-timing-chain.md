@@ -1,0 +1,101 @@
+# 39 -- the chain's timing windows, end to end (2026-12-03)
+
+One place for every stage from the sensor to the host: its clock, what sets its phase, the window it has to hit, what is measured, whether
+the measurement is valid, what is unknown. Numbers are 4 kHz reads on the 125 us radio grid (grid125), the build of 2026-12-03 (--slot16,
+--pll, usbdirect), host = the user's PC. Each window lists its owner (the setting that moves it). "H:" = hypothesis, not yet shown.
+
+## Clocks
+
+| Domain | Timer | Tick | Reference |
+|---|---|---|---|
+| Mouse slot grid | TIMER020 | 62.5 ns (--slot16; 1 us stock) | the receiver's radio timing (link sync) + the PLL's steps |
+| Mouse read | TIMER130 | 62.5 ns (--slot16) | phase-locked to the slot grid (pl_step), same crystal as the slot timer |
+| Sensor | its own frame clock | -- | MOTION is tied to the reads (plan/38) |
+| Receiver | TIMER021 | 62.5 ns | its own crystal; host SOF vs receiver measured 18 ppm |
+| Host | USB SOF, 8 kHz microframes | 125 us | the host controller; mouse slot vs host -17.9 ppm |
+
+The PLL ties the mouse's slot grid to the host's SOF through the receiver: it measures each motion frame's END (TIMER021 capture) against the
+SOF grid (built from usbdirect's SOF capture at the USB interrupt's entry) and steps the mouse grid (0xAC, 1/16 us).
+
+## Stages and windows (one report, in order)
+
+| # | Stage | Phase set by | Window it must hit | Measured | Valid? |
+|---|---|---|---|---|---|
+| M1 | Sensor frame -> MOTION | the read (tied, plan/38) | -- | sensor_clock.py | yes |
+| M2 | Read (TIMER130 CC0, SPI burst, decode, motion_cb, queue put) | pl_step: read at CC6 - PL_LEAD (45 us) | done before CC6 (frame build) of its slot | TR_READ / TR_PLOCK, TR_QPUT | yes (trace) |
+| M3 | Frame build + TX (slot timer CC6 = p - 10 us; CC2 p - 17, CC5 p - 47, CC0 p - 100) | the slot grid | the slot; a queued status chunk can take it (--status-yield) | TR_TX, TR_GRID | yes |
+| M3b | Isolated frame (first after a gap): sent at once from the read, not on the slot boundary | the read | -- | receiver: ~3.6 us earlier than stream frames | H (fits; not traced on the mouse) |
+| A1 | Air: ADDRESS -> END | radio | -- | 21 us (receiver trace) | yes |
+| R1 | Receiver END -> ACK payload -> dispatch (EGU) -> usbdirect arm on arrival | radio ISR, EGU ISR | -- | END +6 ACK, +15 dispatch, **+20 ud arm** | yes (trace) |
+| R2 | PLL: END held at SOF + target | pll.c (target, default 115) | puts R1's arm at **target - 105 us from the next SOF** | `ko1 cfg pll` error, -1..-0.3 us locked | yes |
+| R3 | usbdirect timed arm (leftovers, queued buttons) | SOF + 118 us (ud_off, TIMER021 CC0 -> IRQ 41) | -- | -- | -- |
+| U1 | Host poll (IN token) | host controller | the report must be in the endpoint **m us before** it | poll probe: SOF capture + 8.9 .. 28.4 us, mean 12.1 (107 polls) | yes, but 1 in 16 arms and only for reports still in the endpoint at R3 |
+| U2 | Host driver -> evdev | host | -- | report_counts.py (userspace times: coarse) | coarse |
+
+**The window that matters now (R1 + R2 vs U1):** arm at target - 105 us relative to the next SOF; the host takes it at its next poll if the
+arm is at least m before it, else one microframe (125 us) later.
+
+| Target | Arm vs next SOF | Host-side odd reports / 20 s | Probe: reports still waiting at R3 | Reading |
+|---|---|---|---|---|
+| 95 | -10 | 0 | 42 (taken at SOF +17..18) | on time (the arm is before R3: waits for the poll; normal) |
+| 100 | -5 | 0 | 45 (taken at SOF +14..15) | on time |
+| 105 | 0 | 0..2 | 0 | on time (the arm is after R3) |
+| 110 | +5 | 179..184 (0.23 %) | 36 | **at the edge: some reports make the poll, some miss** |
+| 112 | +7 | 88 | -- | at the edge |
+| 115 (default) | +10 | 1..4 | 60, all taken at the next microframe's SOF +9 | H: **most miss, steadily: +125 us of age, invisible to the odd count** |
+| 117..120 | +12..15 | 1 | -- | H: all miss, steady |
+
+**Confirmed 2026-12-03 (poll probe joined with the arm times, 16 captures per target):** a report still in the endpoint at the next
+microframe's timed arm (R3) is one that missed its poll; the probe then times arm -> take:
+
+| Target | Arm vs ud SOF event (median) | Probed reports, arm -> take | Late |
+|---|---|---|---|
+| 100 | 115.0 | ~20 us | 0 / 35 (these waited at R3 for the poll: on time) |
+| 105 | 119.5 | -- (none waiting a microframe) | 0 |
+| 108 | 123.2 | 120..130 us | 11 / 11 |
+| 110 | 126.6 | 90..130 us | 34 / 34 |
+| 112 | 128.5 | 100..130 us | 41 / 41 |
+| 115 | 130.9 | 120..130 us | 45 / 45 |
+
+So the default 115 makes most reports a microframe (125 us) late, steadily. **m ~ 11..14 us**: the arm has to be in the endpoint at least
+that long before the host's IN token (arm at 119.5 vs ud SOF: none late; at 123.2: late from time to time; the poll is at SOF capture +9 in
+these runs). Pooled probe (46117 polls): the host polls at SOF capture +5.7 .. 71.9 us, mean 11.2.
+
+Set point from it: END = SOF + target, arm = END + 20 (R1), must be <= next poll - m - safety = (125 + ~6) - 14 - 5 -> target <= ~97..100.
+Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more than 105.
+
+## Measurements that were wrong or blind (do not reuse)
+
+* **`ud collected` (receiver trace event 14) is not the host's take**: written when the next arm attempt finds the endpoint empty
+  (usbdirect.c arm_locked). "Arm -> collected" is the time to the next arm attempt.
+* **e2e_age.py's "taken" is inferred**: the first SOF after the arm + a fixed poll offset (--poll-us 10.2). It cannot see a missed poll: the
+  plan/38 "age 115.7 us at target 115" is that assumption, not a measurement.
+* **report_counts.py's odd count sees only flips**: a delay that is the same for every report keeps the gaps even.
+* **The chain simulator's host polled at SOF + 7.5 +-0.6 us** (real: 8.9..28.4). Now settable (Sim2 poll=). With the measured spread it
+  shows an edge at targets 118..120 (sim) against 110..112 (hardware): the sim's R1 is ~8 us fast, or it lacks m. Calibrate R1 and m from a
+  trace, then the sweep is a regression test.
+* The simulator's IT-block guard missed RAM code past stock's block (fixed 2026-12-03).
+
+## What is missing to decide by measurement, not by sweep
+
+1. **The host's take, per report**: the IN transfer's completion time against the SOF. Options:
+   a. a trace event at XFERCOMPL in the receiver's USB interrupt (exact, every report) -- the USB interrupt runs from enumeration: the
+      receiver's start-up path, no recovery: needs the boot emulator or the user's explicit go;
+   b. the poll probe on every arm, also on arrival (busy-waits up to 120 us: a diagnostic build only);
+   c. host side: usbmon completion times (kernel us) -- no microframe number, so only relative timing.
+2. **m**: how long before the IN token the report must be in the FIFO (from 1a against the arm times).
+3. **R1's spread** at each target (have: trace) and **U1's spread** (have: 107 probe samples; want the full distribution).
+4. **The mouse side of M3b**: which path sends the isolated frame and its offset (TR_TX on the mouse).
+
+## The design this points to
+
+* The PLL's set point should not be a hand-picked "END at SOF + 115". The constraint is: arm (= END + R1) at least m + safety before the
+  host's poll. The receiver can measure the poll (U1) and R1 itself, so the set point can be derived: target = poll_min - m - safety - R1
+  (+ the SOF-capture offset), re-derived when the host's poll moves (another PC, another controller).
+* The timed arm (R3, SOF + 118) and the arrival arm must not fight the same window: R3 only for leftovers.
+* Each window above gets a chain-sim regression check once the sim is calibrated against the hardware traces (R1, U1, m).
+
+## Status
+
+* Target 100 at runtime (`ko1 cfg pll --target 100`; resets to 115 with the receiver).
+* Default stays 115 in pll.c until 1a/1b gives m and the derived set point.

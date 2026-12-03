@@ -38,8 +38,8 @@ for path in sys.argv[1:]:
         ple += pls
     kinds = {}
     for x in grid:
-        k = "0xAA shift" if x >> 8 == 1 else "restore" if x >> 8 == 2 else "PLL step"
-        v = x & 0xFF if x >> 8 else (x & 0xFF) - 256 * ((x & 0xFF) > 127)
+        k = "0xAA shift" if x >> 8 == 1 else "restore" if x >> 8 == 2 else "PLL fine step (ticks)" if x >> 8 == 3 else "PLL step"
+        v = x & 0xFF if x >> 8 in (1, 2) else (x & 0xFF) - 256 * ((x & 0xFF) > 127)   # (0xAB: signed us; 0xAC (--slot16): signed 1/16 us)
         kinds.setdefault(k, []).append(v)
     print(path)
     print("  read intervals, 8 reads after a pulse:", q(after))

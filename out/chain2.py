@@ -392,13 +392,14 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None, poll=None):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
         self.loss, self.ack_loss, self.crc, self.period = loss, ack_loss, crc, period
         self.hdrift, self.fper, self.jitter, self.miss, self.slow, self.slow_us, self.tail = 1 + hdrift * 1e-6, T["frame"] * (1 + fdrift * 1e-6), jitter, miss, slow, slow_us, tail
         self.speed, self.circles, self.noise, self.motion, self.outage, self.badch, self.next_o, self.oout = speed, circles, noise, motion, outage, badch, 0.0, False
+        self.poll = poll                                    # (the host's poll after its SOF, us: a function of a random.Random; None: col + gauss(jitter))
         self.subs = []; self.soft = []; self.trace, self.host, self.reads, self.stage, self.frames, self.rxlog = [], [], [], [], [], []
         # the link's state in RAM: the zero-time loop's start state (chain.Sim), taken over
         rp = radio or period                                # (radio: the rate whose radio set-up both images get, reads still every `period` (plan/29: the 125 us grid at 1 and 2 kHz))
@@ -441,7 +442,7 @@ class Sim2:
         m.w(0x2300BD2D, b"\1"); m.w(0x2300A8F4, bytes(4)); m.w(0x2300BD2C, b"\0"); m.w(0x2300BD22, b"\xB7\0"); m.w(0x2300AE8A, b"\1\0"); m.w32(0x23009D28, m.A(0x0E086454)); m.w32(0x2300A868, m.A(0x0E0705F8) | 1)
         m.w(0x2300AAC6, bytes([6, 0, 1])); m.w32(0x230084CC, 1); m.w32(0x230084C4, m.R(sd.OUTB)); m.w32(0x230084C8, m.R(sd.OUTB) + 0x40); m.w32(0x23003B4C, SPI); m.w(0x2300AACC, b"\0"); m.w(0x2300AAC9, b"\0")
         for a in (SPI + 0x108, RDT + 0x140): m.w32(a, 0)
-        m.w32(RDT + 0x540, ((0x73 if s16 else m.r8(m.A(0x0E06C24C))) if period == 125 else period) * (16 if s16 else 1));   # (--slot16: set-period is fw/motion's rd_period, stock's unlinked) m.w(0x2300AACB, bytes([1000 // period]))      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
+        m.w32(RDT + 0x540, ((0x73 if s16 else m.r8(m.A(0x0E06C24C))) if period == 125 else period) * (16 if s16 else 1)); m.w(0x2300AACB, bytes([1000 // period]))   # (--slot16: set-period is fw/motion's rd_period, stock's unlinked)      # set-period's own immediate (125 us -> a read every 115; the function itself trips an emulator bug in its IT block)
         self.read = m.r32(RDT + 0x540)
         m.w32(RAD + 0x400, 0x40000); m.chen = 0; d.chen = 2; m.w32(RAD + 0xED0, m.R(0x2300B354)); d.w32(RAD + 0xED0, d.R(sd.H + 0x149))
         vec = lambda x, q: x.r32((0x0E067000 if x is m else 0x0E0B1000) + 4 * (16 + q)) & ~1      # the image's own vectors (a module's wrapper is in its place)
@@ -640,7 +641,7 @@ class Sim2:
             d.w32(0x2F700014, d.r32(0x2F700014) | 8); d.edge.add("udusb")
         d.irqs()
         miss = self.miss and self.hrng.random() < self.miss
-        if not miss: self.at(self.now + max(1.0, T["col"] + self.hrng.gauss(0, self.jitter)), self.collect)
+        if not miss: self.at(self.now + (self.poll(self.hrng) if self.poll else max(1.0, T["col"] + self.hrng.gauss(0, self.jitter))), self.collect)
         else: self.stat["polls missed"] += 1
         self.at(self.now + 125 * self.hdrift, self.sof)
 

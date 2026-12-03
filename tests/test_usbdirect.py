@@ -190,7 +190,7 @@ def test_host_poll_count_per_microframe():
 
 def test_pll_locks_in_again_after_a_pause():
     """plan/31 (pl_frame, emulated): locked on target, then 1 s without motion frames and the frames 40 us off (the mouse's slot drifted while idle):
-    a new lock-in (not locked, counted) and a correction sent at once, not 64 rejected frames and the loop given up (hardware 2026-11-29)."""
+    a new lock-in (not locked, counted) and a correction from the next frame (plan/38: the first after the gap is not slot-timed), not 64 rejected frames and the loop given up (hardware 2026-11-29)."""
     import relink_boot, stockdiff as sd, dongle
     N = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True); y = relink_boot.sym(N)
     m = sd.Machine("dongle", b""); m.uc.mem_write(N.base, bytes(N.buf)); m.uc.mem_write(0x230007A0, N.get(0x230007A0, 0x2000)); sd.map_nvic(m.uc)
@@ -220,4 +220,6 @@ def test_pll_locks_in_again_after_a_pause():
     pend, d = frame(t2)
     n_reacq = struct.unpack_from("<I", ram, 0x74)[0]
     assert n_reacq == 1 and ram[5] == 1, (n_reacq, ram[5])  # (a new lock-in, still on)
-    assert pend == 1 and struct.unpack("b", bytes([d]))[0] == -8   # (a full acquisition step at once: 40 us late -> 8 us earlier)
+    assert pend == 0                                       # (plan/38: the first frame after a gap is the mouse's at-once send, not slot-timed: not measured)
+    pend, d = frame(t2 + 4000)                             # (the stream behind it, a slot pair later)
+    assert pend == 1 and struct.unpack("b", bytes([d]))[0] == -8   # (a full acquisition step: 40 us late -> 8 us earlier)
