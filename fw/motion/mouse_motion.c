@@ -3483,6 +3483,46 @@ __attribute__((used)) u32 pkt_send(u32 op, const volatile u8 *src, u32 len)
     }
 }
 
+static inline __attribute__((always_inline)) void radio_trims(void)   /* the radio's trims from FICR (each word not erased) and its tuning words (rf_test, radio_init) */
+{
+    volatile u32 *R = (volatile u32 *)0x5302C000;
+    const volatile u32 *F = (const volatile u32 *)0x0FFFE000;
+    R[0x7E4 / 4] = (R[0x7E4 / 4] & ~0xFF0000u & ~0xF000u) | 0x12C000u;
+    static const u16 TO[10] = { 0x734, 0x738, 0x73C, 0x740, 0x74C, 0x7D8, 0x840, 0x844, 0x848, 0x84C };
+    for (u32 k = 0; k < 10; k++)
+        if (F[0x458 / 4 + k] + 1u) R[TO[k] / 4] = F[0x458 / 4 + k];
+    if (R[0x8A0 / 4] == 0x80000000u || R[0x8A0 / 4] == 0x58120Eu)
+        R[0x8A0 / 4] = 0x58090E;
+    R[0x8A4 / 4] = 0xF8AA5F; R[0x7AC / 4] = 0x8672827Au; R[0x7B0 / 4] = 0x7E768672u; R[0x7B4 / 4] = 0x0406007Eu;
+}
+/* ---- 0x0E071EA4: the radio's set-up at a link start (link_start): its interrupt (44) off, the radio's registers (MODE 9, the ramp,
+   the base / prefix words (+0x18 of the link ops: the address), the packet layout from the mode, CRC 16 (0x11021, 0xFFFF), the events cleared
+   with their read-backs, INTEN 0x8C), the interrupt's priority 1 and on, 0x0E071DD0, then the trims and tuning words as rf_test's. The
+   accesses in stock's order (the comparison checks the order). */
+__attribute__((used)) void radio_init(void)
+{
+    volatile u32 *R = (volatile u32 *)0x5302C000;
+    EXT(0x0E0737EC, void (*)(u32))(0x2C);
+    R[0x10 / 4] = 1; R[0x710 / 4] = 0x18; R[0x500 / 4] = 9; R[0x704 / 4] = 1;
+    R[0xE34 / 4] = 0x23C343E7u; R[0xE38 / 4] = 0x13E363A3u; R[0xE2C / 4] = 0xB2B4B6B8u;
+    R[0xE30 / 4] = R32(0x23009E20 + 0x18);
+    R8(0x2300B207) = 2;
+    R[0xE3C / 4] = 2; R[0xE40 / 4] = 4; R[0xED0 / 4] = 0;
+    u32 m = R[0x500 / 4] & 0xF;
+    R[0xE20 / 4] = (((u32)((s32)~0x610 >> m) & 1) ^ 1) << 24 | 6;
+    R[0xE28 / 4] = 0x1040040; R[0xE4C / 4] = 0xFFFF; R[0xE44 / 4] = 2; R[0xE48 / 4] = 0x11021;
+    R[0x200 / 4] = 0; (void)R[0x200 / 4];
+    R[0x208 / 4] = 0; (void)R[0x208 / 4];
+    R[0x204 / 4] = 0; (void)R[0x204 / 4];
+    R[0x21C / 4] = 0; (void)R[0x21C / 4];
+    R[0x220 / 4] = 0; (void)R[0x220 / 4];
+    R[0x488 / 4] = 0x8C;
+    EXT(0x0E073814, void (*)(u32, u32, u32))(0x2C, 1, 1);
+    EXT(0x0E0737D0, void (*)(u32))(0x2C);
+    EXT(0x0E071DD0, void (*)(void))();
+    radio_trims();
+}
+
 /* ---- 0x0E0702C4: the radio test thread (the factory's RF test): the radio's trims from FICR (each word not erased: 0x0FFFE458.. -> RADIO
    +0x734..), the fixed tuning words, the test's init (0x0E071B28), then per command from its queue (0x23005CB4; [5] the mode, [6] channel,
    [7] power, [8], [9], [11], [12] the pattern) the test block at 0x23009CBC (20 bytes) for the test's start (0x0E07194C), a running test
@@ -3498,15 +3538,7 @@ static inline __attribute__((always_inline)) void rt_pat(volatile u8 *d, u32 v)
 }
 __attribute__((used, noreturn)) void rf_test(void)
 {
-    volatile u32 *R = (volatile u32 *)0x5302C000;
-    const volatile u32 *F = (const volatile u32 *)0x0FFFE000;
-    R[0x7E4 / 4] = (R[0x7E4 / 4] & ~0xFF0000u & ~0xF000u) | 0x12C000u;
-    static const u16 TO[10] = { 0x734, 0x738, 0x73C, 0x740, 0x74C, 0x7D8, 0x840, 0x844, 0x848, 0x84C };
-    for (u32 k = 0; k < 10; k++)
-        if (F[0x458 / 4 + k] + 1u) R[TO[k] / 4] = F[0x458 / 4 + k];
-    if (R[0x8A0 / 4] == 0x80000000u || R[0x8A0 / 4] == 0x58120Eu)
-        R[0x8A0 / 4] = 0x58090E;
-    R[0x8A4 / 4] = 0xF8AA5F; R[0x7AC / 4] = 0x8672827Au; R[0x7B0 / 4] = 0x7E768672u; R[0x7B4 / 4] = 0x0406007Eu;
+    radio_trims();
     volatile u8 *P = (volatile u8 *)0x23009CBC;
     EXT(0x0E071B28, void (*)(volatile u8 *))(P);
     for (;;) {

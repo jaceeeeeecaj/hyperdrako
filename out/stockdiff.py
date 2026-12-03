@@ -53,7 +53,7 @@ RELINK_ONLY = {"mouse": ("link_hook38", "link_hook3c", "link_hook40", "set_chann
                          "search_tick", "search_reset", "long_pick", "ka_frame", "rate_set", "send_chunks", "link_start", "send_now", "rring_put", "rring_get", "msg_take", "long_done", "msg_post", "long_thread", "link_thread",
                          "btn_timer", "pin_level", "btn_tstart", "btn_edge", "btn_send", "btn_liftoff", "btn_main", "status_msg", "btn_sample2", "macro_step", "proto_cmd",
                          "btn_dispatch", "btn_wk_d8c", "btn_wk_dd8", "btn_wk_fe4", "btn_wk_903c", "btn_wk_9094", "btn_fall", "btn_rise", "wheel", "flag_ae83", "dppi_off04",
-                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
+                         "paw_kick", "evt_post", "boot_mode", "link_mode", "bring_put", "q_reset", "read_disp", "led_thread", "rf_test", "pkt_send", "btn_init", "batt_thread", "led_cmd", "key_cmd", "macro_store_cmd", "key_action_work", "prof_apply_work", "usb_status_cb", "radio_init")}   # (the vendor batches: LINK_C, source builds only)   # (plan/26 step 5: the source build's (work/relink.py); the patched image's C keeps stock's)
 
 
 def map_nvic(uc):
@@ -355,6 +355,14 @@ def m_usbcb(r, put):                                       # (the USB status cal
     return [r.getrandbits(32), OUTB]
 
 
+def m_rinit(r, put):                                       # (the radio's set-up, 0x0E071EA4: the address word, FICR's trims, the radio's registers read back)
+    put(0x23009E20 + 0x18, r.randbytes(4))
+    for k in range(10): put(0x0FFFE458 + 4 * k, u32(r.choice([0xFFFFFFFF, 0xFFFFFFFF, r.getrandbits(32)])))
+    put(0x5302C7E4, r.randbytes(4)); put(0x5302C8A0, u32(r.choice([0x80000000, 0x58120E, 0x58090E, r.getrandbits(32)])))
+    put(0x5302C500, u32(r.choice([9, r.getrandbits(32)])))
+    return []
+
+
 def m_batt(r, put):                                        # (the battery thread, 0x0E06834C: the state, the sample index, the levels, the flags)
     lv = lambda: r.choice([0, 1, 2, 5, 15, 16, 50, 98, 99, 100, 100, r.randrange(256)])
     put(0x2300A970, bytes([r.choice([0, 0xFF, 0xFF, r.randrange(256)]), r.choice([0, 0, 1]), r.choice([0, 1, 2, 3, 3, 3, 3]), r.choice([0, 5, 15, 16, 0x20]),
@@ -603,6 +611,8 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                     0x0E06E410: (["r0"], None), 0x0E06E608: (["r0"], None), 0x2301B400: (["r0"], None)}),
                  Fn("usb_status_cb", 0x0E070D90, 0x112, m_usbcb, False, stubs={0x0E07EBAA: (["r0"], [0, 0xFFFFFF8C, 0xFFFFFF8C, 5]), 0x0E07EC06: (["r0"], [0, 0, 3]),
                     0x0E06BA20: ([], None), 0x0E06B9E4: ([], None), 0x0E06E454: (["r0"], None), 0x0E06E518: (["r0", "r1"], None), 0x0E06E4C0: (["r0"], None)}),
+                 Fn("radio_init", 0x0E071EA4, 0x1C6, m_rinit, False, stubs={0x0E0737EC: (["r0"], None), 0x0E073814: (["r0", "r1", "r2"], None), 0x0E0737D0: (["r0"], None),
+                    0x0E071DD0: ([], None)}),
                  Fn("batt_thread", 0x0E06834C, 0x21A, m_batt, False, stop={0x0E07BEE0: 3}, stubs={0x0E0681A0: ([], [0, 0, 0, 0, 1]), 0x0E0831B4: (["r0"], None),
                     0x0E07C580: (["r0", "r2", "r3", "m8@sp"], None), 0x0E068144: ([], [0, 0, 1, 1, 5], ("R1", "R2", "R12")), 0x0E06818C: ([], None), 0x0E07B3D8: (["r0", "r2", "r3"], [0]),
                     0x0E0682C0: (["r0", "r1", "r2", "r3"], None, ("R1",), (1, OUTB + 0x101, 1)), 0x0E0681F8: (["r0", "r1", "r2", "r3"], None, (), (1, OUTB + 0x100, 1)),
