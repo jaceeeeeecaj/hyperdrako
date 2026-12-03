@@ -20,7 +20,8 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   - The mouse's slot clock trimmed (0xAD, capability 0xC7): measured against the host's microframes over long baselines, applied as
     single 62.5 ns ticks; the loop also measures keep-alives. The phase holds through pauses: isolated frames 4 / 10 / 25 ms apart all go
     with the poll after their arm (age ~122 us; before ~200, misses at 10 ms and up). PLL steps ~18/s -> ~0.3/s.
-  - Known: ~17 % of first frames after a gap are not heard (the receiver does not listen in that slot while idle) and go a slot later.
+  - The ~17 % of first frames after a gap that went a slot later were stock channel hopping (a receiver built without `--channels`): build
+    the receiver with `--channels 2478` (single channel, the recommended set-up); then none.
 
 ## 0.5.2-alpha.1 (2026-12-03) - alpha
 

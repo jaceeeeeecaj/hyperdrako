@@ -149,6 +149,8 @@ second, ppm), and for A the read-interval spread from the mouse trace.
   (~17 % of isolated frames read -> frame +125 us) is the radio: the mouse sends the first frame after a gap on time (48 us after its
   read), the receiver logs nothing in that slot (no ADDRESS: it is not listening, not a CRC error; 15 of 85), the mouse resends a slot
   later and that is received. The receiver's slot state machine (stock's, fw/motion/dongle_motion.c slot_end / slot_next, states 4/6/8)
-  does not listen in some slots while the link is idle. Changing it is link-protocol work (the wireless area the user parked): next item,
-  not done.
+  does not listen in some slots while the link is idle. -> Resolved: not the slot logic. The receiver had fallen back to stock's channel
+  hopping (5 channels; the user's single channel 2478 was built into earlier receiver builds and my rebuilds dropped `--channels`); after a
+  gap the mouse and the receiver disagree about the channel for a slot (the desync plan/38 names). Rebuilt with `--channels 2478`
+  (built in, survives reflashes): isolated frames 4 / 25 ms apart, read -> frame max 101 us (no resend in 53), age median 122.4 us.
 * Tests: tests/test_setpoint.py (hosts at SOF + 4 / + 70; the trim through a pause; keep-alives with 25 ms pulses).
