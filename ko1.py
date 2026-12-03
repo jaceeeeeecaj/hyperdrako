@@ -1460,7 +1460,7 @@ def cmd_install(argv):
     ap.add_argument("--resolve", action="store_true",
                     help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
     ap.add_argument("--from-source", action="store_true",
-                    help="build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
+                    help="(the default since plan/41: every build is from source; kept so older commands work) build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
                          "(src/mouse_build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
                          "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout, --scene. "
                          "Checked by emulation against the patch pipeline's build of the same selection")
@@ -1513,9 +1513,10 @@ def cmd_install(argv):
                     help="with --from-source, mouse: the hot-path timestamp trace (plan/27): TIMER022, a RAM ring above stock's RAM; read it with work/mouse_trace.py")
     ap.add_argument("--motion-variant", type=int, choices=(0, 1, 2, 3), default=0,
                     help="with --from-source, mouse: a bisect variant of our motion_cb: 1 stock's stack frame (0x48 bytes, the message at sp + 4), 2 stock's veneers to radio_send / radio_state, 3 both")
-    ap.add_argument("--source-selection", choices=("a", "b"), default="a",
-                    help="with --from-source: the mouse selection (src/selections.py): a = the base (default), b = the archived build B of 2026-11-20 (eager-wake, click-irq, crashlog; needs --irq-level 4)")
+    ap.add_argument("--source-selection", choices=("a",), default="a", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.build != "stock":
+        a.from_source = True                               # (plan/41: source only; patched mouse builds are gone)
     _mnames = {"sensor", "queue", "radio"} | {n for g in ("spi_end_isr paw_decode motion_cb spi_burst paw_tick read_isr", "q_put q_get q_get_len q_count",
                                                           "radio_state radio_send frame_build slot_timer slot_start slot_boundary radio_irq") for n in g.split()}
     if a.motion_c is not None and a.motion_c != "all" and (a.stock_motion or not set(a.motion_c.split(",")) - {""} <= _mnames):
