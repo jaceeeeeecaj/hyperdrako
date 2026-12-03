@@ -36,10 +36,26 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
 
 ## Steps (each: the affected tests, the three hashes above identical, a commit)
 
-1. [ ] The mouse source build's needs out of modbuild into src/ (native modules, stock image, fps values, clock edit); hashes identical.
+1. [x] The mouse source build's needs out of modbuild into src/ (native modules, stock image, fps values, clock edit); hashes identical.
 2. [ ] Delete the mouse patch pipeline: modbuild's patched composition, the mouse *_patch.py, their ko1 / ko1_cfg commands, tests,
        work/ tools, FEATURES / catalog entries.
 3. [ ] Receiver: drop the diagnostics above; keep the application core's patches.
 4. [ ] Panel: source builds (left uncommitted, as the panel's other edits).
 
 ## Progress
+
+* Step 1 done (e17f58a): src/modules.py reads src/native_v5.json (what modbuild's module classes produced for v5's configuration),
+  src/stock.py loads the stock image; mouse_build no longer imports modbuild or queue_build. Mouse image identical (437e8344).
+* Kept infrastructure (not features, despite the names): out/motion_patch.py (the image class, the C motion helpers: relink, the
+  simulators), out/stockdiff.py (the equivalence harness), out/manifest_patch.py (the build manifest), out/clock_patch.py (--clock).
+* Step 2's lists (from the import graph, 2026-12-03):
+  - mouse patch modules: out/modbuild.py, out/{abs,btn_resync,click_irq,click_log,crash_log,eager_busy,live_delta,pin_poll,plock,rlock}_patch.py,
+    out/thunk.py; out/debounce_patch.py (its frame-rate preset tables move first: option_specs.py, ko1.py use them); out/stats_patch.py
+    (receiver-side tools import it: out/rx_e2e.py, out/rx_link_patch.py, out/difftest.py, out/abs_e2e.py: check each).
+  - ko1 / ko1_cfg / ko1_args / ko1_features / feature_catalog / FEATURES.json / option_specs: the patched mouse install path and the
+    removed features' commands and entries; ko1_clicklog.py.
+  - work/: queue_build, native_check, own_check, buildb_check, queue_predict, chain2_replay, native_chain, manifest_src_check (their
+    patched references), anti_slam_probe, hotpath_ledger, scenarios/lock_budget, zclaims.
+  - tests: the removed features' files (live_delta, pin_poll, eager_busy, rlock, plock, motion_edge, probe, buttons, c_modules,
+    modbuild, resources, feature_catalog: rework) and the build-B parts of source_install.
+  - hyperdrako-panel/tools/build_site.py imports modbuild: step 4.

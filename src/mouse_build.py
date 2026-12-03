@@ -124,8 +124,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
 
 
 if __name__ == "__main__":
-    import queue_build as qb
+    import selections
     ap = argparse.ArgumentParser(); ap.add_argument("modules", nargs="*"); ap.add_argument("--opt", action="append", default=[]); ap.add_argument("--no-c", action="store_true"); ap.add_argument("--out"); ap.add_argument("--clock", type=int, default=128); ap.add_argument("--irq-level", type=int, default=4)
-    a = ap.parse_args(); on, opts = (a.modules, dict(x.split("=") for x in a.opt)) if a.modules else (qb.YOURS[0] + ["motion-queue"], qb.YOURS[1])
+    a = ap.parse_args(); on, opts = (a.modules, dict(x.split("=") for x in a.opt)) if a.modules else selections.SELECTIONS["a"]
     M = moved(on, opts, not a.no_c, clock=a.clock or None, irq_level=a.irq_level or None); print("image", len(M.buf), "bytes,", len(M.cf), "stock functions replaced by fw/motion")
     if a.out: ko1_flash.write_hex(a.out, M.base, M.buf); print("wrote", a.out)
