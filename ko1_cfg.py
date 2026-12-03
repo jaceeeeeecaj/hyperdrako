@@ -1361,6 +1361,19 @@ class Mouse:
         raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
                        "(flash a click build (ABLODLOCKDBTRACKCLICK[RX]) or ABLODSTATSDB).")
 
+    def source_fps(self):
+        """A source build (ko1 install --from-source): its frame rate is fixed at build time (the fps-fixed option, `--fps`); from the build
+        manifest. None when this is not a source build (or it has no manifest)."""
+        try:
+            import ko1_manifest as km
+            m = km.read_pages(km.mouse_fetch(self.l, self.t), km._mp().M_PAGE)
+        except Exception:                                  # noqa: BLE001  (no manifest reader: an older or patched build)
+            return None
+        if not m or not (m.get("options") or {}).get("source_selection") and "source" not in str(m.get("profile", "")):
+            return None
+        mods = (m.get("options") or {}).get("modules") or {}
+        return mods.get("fps-fixed", "the scripts' own (no fps-fixed)")
+
     def click_debounce(self, tries=3):
         """hyperdrako DB builds: {name: {raw, ms, stock_ms}} for pre, post, plock, relock (values in effect),
         plus "hyperfps". Not to be confused with debounce(), the panel's own setting."""
@@ -4075,6 +4088,15 @@ def build_parser():
     return ap
 
 
+def _has_db(m):
+    """The debounce command (patched click / DB builds) answers; a source build does not."""
+    try:
+        m.click_debounce(tries=1)
+        return True
+    except CfgError:
+        return False
+
+
 def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
@@ -4396,6 +4418,15 @@ def main(argv=None):
                   "Hyper off 6.7k-20k")
             print("Rates are computed from the registers (unit 07:42 x 1.25 us); the sensor's oscillator drifts "
                   "with temperature, so they are approximate.")
+        elif a.cmd in ("fps-status", "hyperfps-status", "fps-set", "hyperfps-on", "hyperfps-off") and not _has_db(m):
+            f = m.source_fps()
+            if f is None:
+                raise CfgError("the mouse did not answer the debounce query: it is not running a debounce build "
+                               "(flash a click build (ABLODLOCKDBTRACKCLICK[RX]) or ABLODSTATSDB).")
+            print(f"frame rate: {f} (a source build: fixed when it was built; another with `ko1 install mouse --from-source --fps PRESET`, "
+                  "the presets in `ko1 cfg fps-list`)")
+            if a.cmd != "fps-status" and a.cmd != "hyperfps-status":
+                return 1
         elif a.cmd in ("fps-status", "hyperfps-status"):
             d = m.click_debounce()
             if d["hyperfps"] is None:
