@@ -260,53 +260,6 @@ def test_tail_stub_into_shared_body_is_a_tail_call():
     assert f["sz"] <= 8 and len(f["b"]) == 1 and f["b"][0][2] == "tail"
 
 
-PATCHED_MOUSE = os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
-
-
-def test_patched_image_diff_and_hook_jump_back():
-    """A hook that jumps back into the middle of an original function must not make that function's cost vanish (it did, before pending targets
-    became function starts): the read-timer ISR cost barely changes, the direct path moves the motion callback into the SPI-end interrupt."""
-    if not os.path.exists(PATCHED_MOUSE):
-        return
-    import fwir_analyze
-    lf = fwir.Lifter(fwir.Image(PATCHED_MOUSE, fwir.MOUSE_BLOCK), fwir.Symbols(SYMS)).build()
-    tmp = tempfile.NamedTemporaryFile(suffix=".fwir", delete=False)
-    tmp.close()
-    fwir.write_ir(lf, tmp.name)
-    mp = fwir_analyze.Model(fwir.IR(tmp.name))
-    os.unlink(tmp.name)
-    d = fwir_analyze.diff(model(), mp)
-    roots = {r["key"]: r for r in d["roots"]}
-    a, b = roots["irq418"]["app"]
-    assert abs(a - b) < 0.2 * a
-    assert roots["irq421"]["app"][1] > roots["irq421"]["app"][0] + 300
-    assert any(x["name"].startswith("f0e0840") or x["name"].startswith("f0e0841") for x in d["added"])
-
-
-def test_irq_level_variant_is_read_back_from_the_built_image():
-    """R2: the analyzer decodes the patched priorities (including IRQ 421's, which goes through the 6-byte stub) and the interference list shrinks accordingly."""
-    if not os.path.exists(PATCHED_MOUSE):
-        return
-    import fwir_analyze
-    d = tempfile.mkdtemp()
-    spec, out = os.path.join(d, "q.json"), os.path.join(d, "q.hex")
-    tool = os.path.join(ROOT, "out", "irq_level_patch.py")
-    assert subprocess.run([sys.executable, tool, "spec", PATCHED_MOUSE, "--level", "3", "-o", spec], capture_output=True).returncode == 0
-    assert subprocess.run([sys.executable, os.path.join(ROOT, "out", "apply_patch.py"), PATCHED_MOUSE, spec, out], capture_output=True).returncode == 0
-    lf = fwir.Lifter(fwir.Image(out, fwir.MOUSE_BLOCK), fwir.Symbols(SYMS)).build()
-    tmp = os.path.join(d, "q.fwir")
-    fwir.write_ir(lf, tmp)
-    mq = fwir_analyze.Model(fwir.IR(tmp))
-    assert {s["hw"] for s in mq.irqs[418]} == {3} and {s["hw"] for s in mq.irqs[421]} == {3} and {s["hw"] for s in mq.irqs[308]} == {3}      # the button interrupt moves with them
-    names = {g["key"] for g in mq.interference("irq418")}
-    assert "irq40" in names and "irq44" in names and "irq434" not in names and "irq37" not in names
-    base = fwir.Lifter(fwir.Image(PATCHED_MOUSE, fwir.MOUSE_BLOCK), fwir.Symbols(SYMS)).build()
-    tmp2 = os.path.join(d, "b.fwir")
-    fwir.write_ir(base, tmp2)
-    mb = fwir_analyze.Model(fwir.IR(tmp2))
-    assert {"irq434", "irq37"} <= {g["key"] for g in mb.interference("irq418")}
-
-
 def test_software_isr_table_roots_are_lifted():
     """The software ISR table (swisr line) makes the handlers of IRQ 96/109/386/420/454 analysed roots with real code and hardware level 4."""
     m = model()

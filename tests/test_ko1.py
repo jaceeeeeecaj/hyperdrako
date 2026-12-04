@@ -26,18 +26,13 @@ import ko1_cfg                       # noqa: E402
 STOCK = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
 time.sleep = lambda s: None          # the simulator answers instantly
 
-# patched_*.hex are not shipped in the repo: build them with the repo's own apply_patch.py
+# an image that differs from stock (the flasher's round trips): stock with a few bytes of its sensor script changed
 sys.path.insert(0, os.path.join(ROOT, "out"))
-import apply_patch                   # noqa: E402
 _TMP = tempfile.mkdtemp(prefix="ko1test_")
-PATCHED = os.path.join(_TMP, "patched_AB.hex")        # AB is the default profile
-PATCHED_B = os.path.join(_TMP, "patched_B.hex")
-_argv = sys.argv
-for _prof, _out in (("AB", PATCHED), ("B", PATCHED_B)):
-    sys.argv = ["apply_patch", STOCK, os.path.join(ROOT, "out", f"patch_spec_{_prof}.json"), _out]
-    with contextlib.redirect_stdout(io.StringIO()):
-        apply_patch.main()
-sys.argv = _argv
+PATCHED = os.path.join(_TMP, "patched.hex")
+_b, _img = ko1_flash.load_hex(STOCK)
+_img = bytearray(_img); _img[0x1F000:0x1F004] = bytes(x ^ 0x5A for x in _img[0x1F000:0x1F004])
+ko1_flash.write_hex(PATCHED, _b, bytes(_img))
 
 
 def fresh_sim():
@@ -60,13 +55,6 @@ def run(fn, argv):
             if isinstance(e.code, str):
                 out.write(e.code + "\n")
     return code, out.getvalue()
-
-
-def test_patched_hexes_match_published_sha256():
-    import hashlib
-    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(ROOT, "out", "SHA256SUMS")) if len(l.split()) == 2}
-    for path, name in ((PATCHED, "patched_AB.hex"), (PATCHED_B, "patched_B.hex")):
-        assert hashlib.sha256(open(path, "rb").read()).hexdigest() == sums[name], name
 
 
 def test_hidraw_ioctl_numbers_unchanged():
@@ -145,6 +133,8 @@ RX_APP = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpuapp_App_v01.09.0
 RX_RAD = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex")
 RXCAN_APP = os.path.join(_TMP, "patched_RXCANARY_APP.hex")
 RXCAN_RAD = os.path.join(_TMP, "patched_RXCANARY_RAD.hex")
+import apply_patch                   # noqa: E402
+_argv = sys.argv
 for _stock, _prof, _out in ((RX_APP, "RXCANARY_APP", RXCAN_APP), (RX_RAD, "RXCANARY_RAD", RXCAN_RAD)):
     sys.argv = ["apply_patch", _stock, os.path.join(ROOT, "out", f"patch_spec_{_prof}.json"), _out]
     with contextlib.redirect_stdout(io.StringIO()):
@@ -246,7 +236,7 @@ def test_receiver_canaries_reproducible():
     os.chdir(ROOT)
     try:
         import find_canary
-        for stock, prof in ((RX_APP, "RXCANARY_APP"), (RX_RAD, "RXCANARY_RAD"), (STOCK, "CANARY")):
+        for stock, prof in ((RX_APP, "RXCANARY_APP"), (RX_RAD, "RXCANARY_RAD")):
             _, _, cands = find_canary.candidates(stock)
             addr = next(a for a, ok, *_ in cands if ok) + 1
             spec = json.load(open(os.path.join(ROOT, "out", f"patch_spec_{prof}.json")))
@@ -416,46 +406,22 @@ def test_rx_layout_builds_reproducible_and_checked():
 
     def run_(*a):
         return subprocess.run([sys.executable, *a], capture_output=True, text=True)
-    for tool, stock, name, hexname in (("rx_layout_patch.py", RX_APP, "RXLAYOUT_APP", "patched_RXLAYOUT_APP.hex"),
-                                       ("rx_link_patch.py", STOCK, "ABLODLOCKDBTRACKCLICKRX", "patched_ABLODLOCKDBTRACKCLICKRX.hex")):
+    for tool, stock, name, hexname in (("rx_layout_patch.py", RX_APP, "RXLAYOUT_APP", "patched_RXLAYOUT_APP.hex"),):
         spec = os.path.join(d, name + ".json")
-        base = ["--base", "ABLODLOCKDBTRACKCLICK"] if name.endswith("CLICKRX") else []
-        r = run_(os.path.join(out, tool), "spec", stock, *base, "-o", spec)
+        r = run_(os.path.join(out, tool), "spec", stock, "-o", spec)
         assert r.returncode == 0, r.stdout + r.stderr
         assert open(spec, "rb").read() == open(os.path.join(out, f"patch_spec_{name}.json"), "rb").read()
         hexout = os.path.join(d, hexname)
         r = run_(os.path.join(out, "apply_patch.py"), stock, spec, hexout)
         assert r.returncode == 0 and hashlib.sha256(open(hexout, "rb").read()).hexdigest() == sums[hexname]
-        r = run_(os.path.join(out, tool), "check", stock, hexout, *(["--spec", spec] if base else []))
+        r = run_(os.path.join(out, tool), "check", stock, hexout)
         assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
-        r = run_(os.path.join(out, tool), "check", stock, stock, *(["--spec", spec] if base else []))
+        r = run_(os.path.join(out, tool), "check", stock, stock)
         assert r.returncode != 0, tool + " must fail on the stock image"
-    # the mouse build also passes the independent verifier and the lock/debounce checker
-    hexout = os.path.join(d, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
-    r = run_(os.path.join(out, "verify_patch.py"), STOCK, hexout, os.path.join(out, "patch_spec_ABLODLOCKDBTRACKCLICKRX.json"))
-    assert r.returncode == 0, r.stdout[-3000:]
-    # the two long lock/debounce checks (this build and the dynamic-lead build) run side by side
-    hexa = os.path.join(d, "patched_ABLODLOCKDBTRACKCLICKRX.hex")
-    slow = [subprocess.Popen([sys.executable, os.path.join(out, "stats_patch.py"), "check", STOCK, h],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for h in (hexa,)]
-    # the status message end to end: mouse -> radio fragments -> dock Cpurad -> shared block -> dock app core -> screen
-    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
-             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
-    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexout, os.path.join(ROOT, "official-firmware",
-             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, RX_APP)
-    assert r.returncode != 0, "the stock dock app core must fail the pair check"
-    # the click build with the feed: full lock/track/click/debounce check and the pair check
-    r = run_(os.path.join(out, "rx_e2e.py"), "check", STOCK, hexa, os.path.join(ROOT, "official-firmware",
-             "54H_dongle_Cpurad_App_v01.09.02.05.hex"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"))
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-3000:]
     # and the receiver build passes the receiver verifier
     r = run_(os.path.join(out, "rx_verify_patch.py"), RX_APP, os.path.join(d, "patched_RXLAYOUT_APP.hex"),
              os.path.join(out, "patch_spec_RXLAYOUT_APP.json"), "--boot-steps", "20000")
     assert r.returncode == 0, r.stdout[-3000:]
-    for proc, want in zip(slow, ("", "")):
-        text = proc.communicate()[0]
-        assert proc.returncode == 0 and "RESULT: PASS" in text and want in text, text[-3000:]
 
 
 def test_battery_replay_level_steps():
@@ -498,24 +464,6 @@ def test_emu_harness_and_report_race():
         assert hits == want, (idx, hits)
 
 
-def test_track_build_reproducible_and_checked():
-    import hashlib, subprocess
-    try:
-        import unicorn, capstone, keystone  # noqa: F401
-    except ImportError:
-        print("  (skipped: unicorn/capstone/keystone not installed; ./ko1 setup)")
-        return
-    out = os.path.join(ROOT, "out")
-    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
-    d = tempfile.mkdtemp()
-    # click build: the spec regenerates, the hex matches; the full check runs in test_rx_layout_builds_reproducible_and_checked on the build with RX
-    spec3 = os.path.join(d, "s3.json")
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "spec", STOCK, "--base", "ABLOD",
-                        "--features", "lock,db,track,click", "-o", spec3], capture_output=True, text=True)
-    assert r.returncode == 0 and open(spec3, "rb").read() == open(os.path.join(out, "patch_spec_ABLODLOCKDBTRACKCLICK.json"), "rb").read()
-    hex3 = os.path.join(d, "t3.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), STOCK, spec3, hex3], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(hex3, "rb").read()).hexdigest() == sums["patched_ABLODLOCKDBTRACKCLICK.hex"]
     # the diagnostic builds (SYNC, LAT, PINLOG, RADIOLOG) are kept as files with their SHA256SUMS entries but are not re-checked here
 
 
@@ -817,31 +765,6 @@ def test_cfg_stats():
         == {"ticks": 2, "last_bad_status": 5}
 
 
-def test_stats_build_reproducible_and_checked():
-    import hashlib, json, subprocess, tempfile
-    out = os.path.join(ROOT, "out")
-    stock = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    tmp = os.path.join(tempfile.mkdtemp(), "s.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), stock,
-                        os.path.join(out, "patch_spec_ABLODSTATS.json"), tmp], capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
-    assert hashlib.sha256(open(tmp, "rb").read()).hexdigest() == sums["patched_ABLODSTATS.hex"]
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", stock, tmp],
-                       capture_output=True, text=True)
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    tmp2 = os.path.join(tempfile.mkdtemp(), "l.hex")
-    r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), stock,
-                        os.path.join(out, "patch_spec_ABLODLOCK.json"), tmp2], capture_output=True, text=True)
-    assert r.returncode == 0 and hashlib.sha256(open(tmp2, "rb").read()).hexdigest() == sums["patched_ABLODLOCK.hex"]
-    r = subprocess.run([sys.executable, os.path.join(out, "stats_patch.py"), "check", stock, tmp2],
-                       capture_output=True, text=True)
-    assert r.returncode == 0 and "lock build" in r.stdout and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    spec = json.load(open(os.path.join(out, "patch_spec_ABLODSTATS.json")))
-    assert spec["stats"]["fields"] == ko1_cfg.STATS_FIELDS[:len(spec["stats"]["fields"])]
-    assert 4 * len(ko1_cfg.STATS_FIELDS) <= spec["stats"]["length"] < 4 * len(ko1_cfg.STATS_FIELDS) + 16
-
-
 def test_cfg_debounce():
     sim, *_ = fresh_sim()
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-status"])
@@ -1037,6 +960,12 @@ def _run_rc(fn, argv):
     return code, out.getvalue()
 
 
+def _built(out):
+    """The files `ko1 install` built and flashes, from its listing (`  FILE  sha256 xxxxxxxx`)."""
+    import re
+    return re.findall(r"^  (\S+\.hex)  sha256 [0-9a-f]{8}$", out, re.M)
+
+
 def test_install_guided(tmp_path, monkeypatch):
     import builtins
     import ko1
@@ -1047,28 +976,34 @@ def test_install_guided(tmp_path, monkeypatch):
     # dongle: refuses without YES, changes nothing; with YES backs up (identical to stock) and flashes the pair
     sim = fresh_rx_sim()
     rb, ri = sim.regions[1]
-    sim.regions[1] = (rb, ri + bytearray(b"\xff" * 0xFFC))          # room behind the stock Cpurad image, as on the device
-    code, out = run(ko1.main, ["install", "dongle"])
+    sim.regions[1] = (rb, ri + bytearray(b"\xff" * 0x40000))        # room behind the stock Cpurad image, as on the device (the source radio core is longer)
+    ab, ai = sim.regions[0]
+    sim.regions[0] = (ab, ai + bytearray(b"\xff" * 0x10000))        # and behind the application core (the display engine's)
+    code, out = run(ko1.main, ["install", "dongle", "--skip-tests"])
     assert code == 1 and "aborted" in out and sim.erased == [], out
-    code, out = run(ko1.main, ["install", "dongle"])
+    code, out = run(ko1.main, ["install", "dongle", "--skip-tests"])
     assert code == 0 and "identical to the official firmware" in out and "dongle: done." in out, out
     assert sorted(sim.erased) == [0, 1], sim.erased
-    for t, path in ((0, "patched_RXLAYOUT_APP.hex"), (1, _flashed("patched_RXSERVO_RAD.hex"))):
+    files = _built(out)
+    assert len(files) == 2 and files[1].startswith("source_dongle_RAD"), files
+    for t, path in enumerate(files):
         base, img = ko1_flash.load_hex(path)
         assert sim.regions[t][0] == base and bytes(sim.regions[t][1][:len(img)]) == img, path
     assert len(list((tmp_path / "backups").glob("dongle-*_app.hex"))) == 1
-    # mouse: --yes, no prompts; backup of what was on it, then the main build
+    # mouse: --yes, no prompts; backup of what was on it, then the source build
     sim, base, img = fresh_sim()
     mb, mi = sim.regions[None]
     sim.regions[None] = (mb, mi + bytearray(b"\xff" * 0x1000))
-    code, out = run(ko1.main, ["install", "mouse", "--yes"])
+    code, out = run(ko1.main, ["install", "mouse", "--yes", "--skip-tests"])
     assert code == 0 and "mouse: done." in out, out
-    pb, pimg = ko1_flash.load_hex(_flashed("patched_ABLODLOCKDBTRACKCLICKRX.hex"))
+    files = _built(out)
+    assert len(files) == 1 and files[0].startswith("source_mouse"), files
+    pb, pimg = ko1_flash.load_hex(files[0])
     assert bytes(sim.regions[None][1][:len(pimg)]) == pimg and list((tmp_path / "backups").glob("mouse-*.hex")), out
     # dry run touches no device
     sim, base, img = fresh_sim()
     n = len(sim.erased) if hasattr(sim, "erased") else 0
-    code, out = run(ko1.main, ["install", "mouse", "--dry-run"])
+    code, out = run(ko1.main, ["install", "mouse", "--dry-run", "--skip-tests"])
     assert code == 0 and "dry run" in out and (not hasattr(sim, "erased") or len(sim.erased) == n), out
     assert bytes(sim.regions[None][1][:len(img)]) == img
 
@@ -1309,8 +1244,8 @@ def test_clock_patch_builds_reproducible_and_checked(tmp_path):
     cwd = os.getcwd(); os.chdir(tmp_path)
     try:
         # `ko1 install --clock N` builds the variant of the mouse build and of the dongle's radio core with the same one-byte tool
-        for src in ("patched_ABLODLOCKDBTRACKCLICKRX.hex", "patched_RXABSSOF_RAD.hex"):
-            shutil.copyfile(os.path.join(ROOT, src), src)
+        for src_, src in ((STOCK, "mouse.hex"), (os.path.join(ROOT, "out", "patched_RXABSSOF_RAD.hex"), "patched_RXABSSOF_RAD.hex")):
+            shutil.copyfile(src_, src)
             for mhz, freq in names.items():
                 v = ko1.build_clock_variant(src, mhz)
                 assert v == src[:-4] + f"_G{mhz}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json"), v
@@ -1354,50 +1289,30 @@ def test_cfg_channels_report():
     assert "no slots with a frame in the window" in lines[-1], lines
 
 
-def test_install_skip_tests_flag_and_builds(tmp_path, monkeypatch):
+def test_install_refusals_and_build_stock(tmp_path, monkeypatch):
     import ko1
     monkeypatch.chdir(tmp_path)
-    calls = []
-    monkeypatch.setattr(ko1, "ensure_stock", lambda files: ["stock_a.hex", "stock_b.hex"][:len(files)])
-    monkeypatch.setattr(ko1, "cmd_patch", lambda argv: calls.append(argv) or 0)
-    monkeypatch.setattr(ko1, "check_deps", lambda: calls.append("deps") or False)        # would stop a normal install; must not be asked with --skip-tests
-    monkeypatch.setattr(ko1, "_sha", lambda p: "0" * 64)
-    monkeypatch.setattr(ko1, "_fw", lambda args: True)
-    monkeypatch.setattr(ko1, "attach_manifest", lambda dev, src, info, skip=False: src)   # cmd_patch is faked: no image to attach to
-    out = io.StringIO()
-    for target in ("mouse", "dongle"):
-        calls.clear()
-        with contextlib.redirect_stdout(out):
-            ok = ko1.install_target(target, True, True, False, skip_tests=True)
-        assert ok and "deps" not in calls and calls and "--skip-tests" in calls[0], (target, calls)
-    # --build: the mouse profile comes from the table; every name in it is a profile `ko1 patch` knows, with a spec in out/
-    for build, (profile, _) in ko1.MOUSE_BUILDS.items():
-        if profile is None:                    # `stock` flashes the official image: nothing is patched
-            continue
-        calls.clear()
-        with contextlib.redirect_stdout(out):
-            assert ko1.install_target("mouse", True, True, False, skip_tests=True, build=build)
-        assert calls[0][0] == profile and "--skip-tests" in calls[0], (build, calls)
-        assert profile in ko1.PROFILES and os.path.exists(os.path.join(ROOT, "out", f"patch_spec_{profile}.json")), profile
-    # --screen-timeout: the dongle's application image is replaced by the variant, the radio core is untouched; the mouse refuses it
-    flashed = []
-    monkeypatch.setattr(ko1, "_fw", lambda args: flashed.append(args) or True)
-    monkeypatch.setattr(ko1, "build_screen_variant", lambda src, t: f"{src[:-4]}_S{t}.hex")
-    with contextlib.redirect_stdout(out):
-        assert ko1.install_target("dongle", True, True, False, skip_tests=True, screen_timeout="10m")
-    assert flashed[-1][-3:] == ["patched_RXLAYOUT_APP_S10m.hex", "patched_RXSERVO_RAD.hex", "--dry-run"], flashed[-1]
     code, text = _run_rc(ko1.main, ["install", "mouse", "--screen-timeout", "5m"])
     assert code != 0, text
     code, text = _run_rc(ko1.main, ["install", "dongle", "--screen-timeout", "banana"])
     assert code != 0, text
-    code, text = _run_rc(ko1.main, ["install", "--list-builds"])
-    assert code == 0 and "--build chan" in text and "ko1 cfg channels" in text, text
-    code, text = _run_rc(ko1.main, ["install", "dongle", "--build", "chan"])
+    code, text = _run_rc(ko1.main, ["install", "mouse", "--build", "chan"])            # (the patched diagnostic builds are gone: plan/41)
     assert code != 0, text
-    calls.clear()
+    code, text = _run_rc(ko1.main, ["install", "mouse", "--mouse-features=-rx"])
+    assert code != 0, text
+    flashed = []
+    monkeypatch.setattr(ko1, "ensure_stock", lambda files: [f"stock_{i}.hex" for i in range(len(files))])
+    monkeypatch.setattr(ko1, "_sha", lambda p: "0" * 64)
+    monkeypatch.setattr(ko1, "_fw", lambda args: flashed.append(args) or True)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert ko1.install_target("mouse", True, True, False, build="stock")
+    assert flashed[-1] == ["flash", "stock_0.hex", "--dry-run"], flashed
+    calls = []
+    monkeypatch.setattr(ko1, "check_deps", lambda: calls.append("deps") or False)
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        ok = ko1.install_target("mouse", True, True, False)
-    assert not ok and calls == ["deps"], calls                                             # normal install: no checks possible -> stops before building
+        ok = ko1.install_target("mouse", True, True, False, source=True)
+    assert not ok and calls == ["deps"], calls                                             # a checked install without the checkers: stops before building
 
 
 def test_cfg_channels_watch():
@@ -1598,37 +1513,6 @@ def test_cfg_resets():
         builtins.input = real
 
 
-def test_debounce_builds_reproducible_and_checked():
-    import hashlib, json, subprocess, tempfile
-    out = os.path.join(ROOT, "out")
-    stock = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    sums = {l.split()[1]: l.split()[0] for l in open(os.path.join(out, "SHA256SUMS")) if len(l.split()) == 2}
-    for prof in ("ABLODSTATSDB",):
-        tmp = os.path.join(tempfile.mkdtemp(), prof + ".hex")
-        r = subprocess.run([sys.executable, os.path.join(out, "apply_patch.py"), stock,
-                            os.path.join(out, f"patch_spec_{prof}.json"), tmp], capture_output=True, text=True)
-        assert r.returncode == 0 and hashlib.sha256(open(tmp, "rb").read()).hexdigest() == sums[f"patched_{prof}.hex"]
-        assert json.load(open(os.path.join(out, f"patch_spec_{prof}.json")))["debounce"]["defaults"]["pre"] == 0
-    r = subprocess.run([sys.executable, os.path.join(out, "debounce_patch.py"), "check", stock, tmp],
-                       capture_output=True, text=True)
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-2000:]
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("debounce_patch", os.path.join(out, "debounce_patch.py"))
-    dp = importlib.util.module_from_spec(spec); spec.loader.exec_module(dp)
-    # the configurator's preset table is the firmware's
-    assert ko1_cfg.FPS_PRESETS == dp.FPS_PRESETS and ko1_cfg.FPS_FIELDS == dp.FPS_FIELDS \
-        and ko1_cfg.FPS_STOCK == dp.FPS_STOCK
-    assert all(ko1_cfg.fps_values(i) == dp.fps_values(i) for i in range(len(dp.FPS_PRESETS)))
-    # the configurator's fine-debounce codes are the firmware's
-    assert all(ko1_cfg.code_us(b) == dp.code_us(b) for b in range(256))
-    assert all(ko1_cfg.db_code(str(t / 10)) == dp.us_code(t * 100) for t in range(0, 1001))
-    # the model: eager press, chatter and release bounce filtered by post, double clicks kept
-    for name, (edges, clicks) in dp.traces().items():
-        ev = dp.model(edges, 0, 5, 10, 10)
-        assert sum(1 for _, k in ev if k == "down") == clicks, (name, ev)
-        assert ev[0][0] == sorted(edges)[0][0], (name, ev)
-
-
 def test_link_stats():
     import ko1_link
     T = 0.0005
@@ -1736,28 +1620,6 @@ def test_lod_mm_mapping():
     assert code == 0 and sim.regs[(1, 0x88)] == 0x8A and "OK" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "lod-mm"])
     assert "1.5 mm" in out, out
-
-
-def test_lod_patch_emulation():
-    try:
-        import unicorn, capstone  # noqa: F401
-    except ImportError:
-        print("  (skipped: unicorn/capstone not installed)")
-        return
-    import lod_patch, verify_patch
-    for prof in ("LOD", "ABLOD"):
-        out = os.path.join(_TMP, f"patched_{prof}.hex")
-        spec = os.path.join(ROOT, "out", f"patch_spec_{prof}.json")
-        sys.argv = ["apply_patch", STOCK, spec, out]
-        with contextlib.redirect_stdout(io.StringIO()):
-            apply_patch.main()
-        code, txt = run(lambda a: (setattr(sys, "argv", ["v"] + a), verify_patch.main()), [STOCK, out, spec])
-        assert code == 0 and "RESULT: PASS" in txt, txt
-        code, txt = run(lod_patch.main, ["check", STOCK, out])
-        assert code == 0 and "RESULT: PASS" in txt, txt
-        code, txt = run(lod_patch.main, ["check", STOCK, STOCK])      # stock must FAIL the raw model
-        assert code != 0, txt
-    sys.argv = _argv
 
 
 def test_soak_detect_reboot():
@@ -1926,13 +1788,6 @@ def test_rxabs_receiver_hook_builds_checked_and_flashable():
         ko1_flash.write_hex(mut, base_, bytes(img2))
         r = run_(os.path.join(out, "rx_abs_patch.py"), "check", RX_RAD, mut)
         assert r.returncode != 0 and "FAIL" in r.stdout, (name, r.stdout[-800:])
-    # the whole link: the patched mouse callback feeding the patched receiver dispatcher, with lost frames and a full send queue
-    r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, built["abs"])
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout, r.stdout[-1500:]
-    badrx = os.path.join(d, "broken_rx.hex")
-    run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", "abs", "--broken", "-o", badrx)
-    r = run_(os.path.join(out, "abs_e2e.py"), STOCK, os.path.join(out, "patched_ABLODLOCKDBTRACKCLICK.hex"), RX_RAD, badrx)
-    assert r.returncode != 0 and "FAIL" in r.stdout, "the end-to-end check must fail a receiver that subtracts the wrong way"
     # the checker must fail a wrong function and a stock image
     bad = os.path.join(d, "broken.hex")
     r = run_(os.path.join(out, "rx_abs_patch.py"), "build", RX_RAD, "--mode", "abs", "--broken", "-o", bad)
@@ -1994,83 +1849,6 @@ def test_missing_backend_gives_clean_error():
     assert code != 0 and "pip install hidapi" in out, out
 
 
-
-def test_irq_level_patch_checked_refuses_unsafe_and_installs(tmp_path, monkeypatch):
-    import builtins, shutil, struct, subprocess, ko1
-    out = os.path.join(ROOT, "out")
-    tool = os.path.join(out, "irq_level_patch.py")
-    run_ = lambda *a: subprocess.run([sys.executable, *a], capture_output=True, text=True)
-    cwd = os.getcwd(); os.chdir(tmp_path)
-    try:
-        main = "patched_ABLODLOCKDBTRACKCLICKRX.hex"
-        shutil.copyfile(os.path.join(ROOT, main), main)
-        for level in (3, 4, 5, 6):
-            v = ko1.build_irq_variant(main, level)
-            assert v == main[:-4] + f"_Q{level}.hex" and os.path.exists(v) and not os.path.exists(v[:-4] + ".json")
-            r = run_(tool, "check", main, v, "--level", str(level))
-            assert r.returncode == 0 and "RESULT: PASS" in r.stdout and f"-> {level << 5:#x} (level {level}) on all three" in r.stdout and "IRQ 418, 421 and 308" in r.stdout, r.stdout
-            assert run_(tool, "check", main, v, "--level", str(level % 4 + 3)).returncode != 0        # a wrong level fails
-            assert run_(tool, "check", main, main, "--level", str(level)).returncode != 0            # the unchanged file fails
-        # the stub: `movs r1, #P; b.w irq_connect`, and a damaged stub or a damaged call site fails the check
-        v = main[:-4] + "_Q3.hex"
-        base, img = ko1_flash.load_hex(v)
-        stub = bytes(img).find(bytes.fromhex("0021e7f7fdbc"))
-        assert stub > 0
-        for off in (stub, stub + 3):
-            bad = bytearray(img); bad[off] ^= 0x01
-            base_, _ = ko1_flash.load_hex(main)
-            assert not _hex_check_ok(tool, main, bytes(bad), base, tmp_path, 3), off
-        # the button interrupt (IRQ 308) must move with the other two: a build that leaves only that site at stock fails the check
-        site = 0x0E0699D0 - base
-        assert bytes(img[site:site + 2]) == bytes.fromhex("0021"), bytes(img[site:site + 2]).hex()     # movs r1, #0 (level 3), was movs r1, #4
-        bad = bytearray(img); bad[site] = 0x04
-        assert not _hex_check_ok(tool, main, bytes(bad), base, tmp_path, 3)
-        # refused: a level the kernel's interrupt lock would not mask, the stock level, a build without room, a second application
-        for lv in ("2", "0", "7"):
-            assert run_(tool, "spec", main, "--level", lv, "-o", "x.json").returncode != 0
-        assert "kernel" in run_(tool, "spec", main, "--level", "2", "-o", "x.json").stderr
-        r = run_(tool, "spec", os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKLATRX.hex"), "-o", "x.json")
-        assert r.returncode != 0 and "no room" in r.stderr + r.stdout
-        assert run_(tool, "spec", v, "-o", "x.json").returncode != 0
-        assert run_(tool, "spec", RX_RAD, "-o", "x.json").returncode != 0                            # not the mouse image
-        # the stock image works too, and a build with a little free tail (SENS: 14 bytes) takes the 8-byte stub
-        for src in (STOCK, os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKSENSRX.hex")):
-            r = run_(tool, "spec", src, "-o", "s.json")
-            assert r.returncode == 0, r.stderr
-    finally:
-        os.chdir(cwd)
-    # `ko1 install mouse --irq-level 3` flashes exactly that variant; the dongle refuses the flag
-    monkeypatch.chdir(tmp_path)
-    sim, base, img = fresh_sim()
-    mb, mi = sim.regions[None]
-    sim.regions[None] = (mb, mi + bytearray(b"\xff" * 0x1000))
-    code, out_ = _run_rc(ko1.main, ["install", "mouse", "--yes", "--irq-level", "3"])
-    assert code == 0 and "hardware level 3" in out_ and "mouse: done." in out_, out_
-    pb, pimg = ko1_flash.load_hex(_flashed("patched_ABLODLOCKDBTRACKCLICKRX_Q3.hex"))
-    assert bytes(sim.regions[None][1][:len(pimg)]) == pimg
-    code, out_ = _run_rc(ko1.main, ["install", "dongle", "--irq-level", "3"])
-    assert code != 0 and "--irq-level is for the mouse" in out_
-
-
-def _hex_check_ok(tool, src, data, base, tmp_path, level):
-    """Write `data` (an image at `base`) as a hex file next to src, and return whether irq_level_patch check accepts it."""
-    import subprocess
-    out = str(tmp_path / "damaged.hex")
-    lines = []
-    for off in range(0, len(data), 16):
-        chunk = data[off:off + 16]
-        a = base + off
-        if off == 0 or (a >> 16) != ((a - 16) >> 16):
-            lines.append(_ihex(0, 0, 4, struct.pack(">H", a >> 16)))
-        lines.append(_ihex(len(chunk), a & 0xFFFF, 0, chunk))
-    lines.append(":00000001FF")
-    open(out, "w").write("\n".join(lines) + "\n")
-    return subprocess.run([sys.executable, tool, "check", src, out, "--level", str(level)], capture_output=True, text=True).returncode == 0
-
-
-def _ihex(n, addr, typ, data):
-    body = bytes([n, addr >> 8, addr & 0xFF, typ]) + bytes(data)
-    return ":" + body.hex().upper() + f"{(-sum(body)) & 0xFF:02X}"
 
 if __name__ == "__main__":
     failed = 0

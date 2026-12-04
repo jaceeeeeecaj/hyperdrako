@@ -78,11 +78,6 @@ def info():
     except Exception:
         pass
     try:
-        with open(os.path.join(base_dir(), "FEATURES.json")) as f:
-            out["feature_catalog"] = json.load(f).get("version")
-    except (OSError, ValueError):
-        pass
-    try:
         import ko1_scene
         out["display_engine"] = ko1_scene.ENGINE_VERSION
     except Exception:
@@ -108,7 +103,7 @@ def main(argv=None):
         print(json.dumps(i, indent=1))
         return 0
     print(f"hyperdrako {i['version']}")
-    for k, label in (("official_firmware", "official firmware"), ("feature_catalog", "feature catalog"), ("display_engine", "dock display engine")):
+    for k, label in (("official_firmware", "official firmware"), ("display_engine", "dock display engine")):
         if k in i:
             print(f"  {label}: {i[k]}")
     return 0

@@ -3,15 +3,12 @@
 ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows / macOS).
 
   ko1 fetch [--receiver]            download the official mouse (or 8K receiver) firmware (SHA-256 checked)
-  ko1 patch  [PROFILE] STOCK.hex    apply patch profile AB (default), A, B, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG (or a spec .json), then check it
-  ko1 patch  RXCANARY|RXSCREEN|RXLAYOUT CPUAPP.hex CPURAD.hex   receiver build (RXSCREEN: dock screen sleep, CE button = screen on/off; RXLAYOUT: + PHASE LOCK / signal-bars layout)
-  ko1 lod    spec|table|check ...   raw-LOD patch tools (bake a preset: ko1 lod spec --base AB --lod2 0x9F)
-  ko1 check  STOCK.hex PATCHED.hex SPEC     independent verification of a patched hex
-  ko1 install [mouse|dongle|all]    guided update: fetch stock, build + check, back up, flash (the main builds; --dry-run, --yes)
+  ko1 patch  RXPROFILE CPUAPP.hex CPURAD.hex   a receiver build from the patch specs (RXLAYOUT: dock screen layout; the rest: RX* profiles)
+  ko1 install [mouse|dongle|all]    guided update: fetch stock, build from source + check, back up, flash (--dry-run, --yes)
   ko1 clickwatch                    background click logger (Linux, sudo): every press / release / wheel step as the host sees it, against the
                                     mouse's own counters (stuck / missed clicks), rolling window, local page http://127.0.0.1:8777, CSV / JSON export
   ko1 restore mouse|dongle [BACKUP] flash a backup back (backups/, default the newest; --list); official firmware: ko1 install --build stock
-  ko1 features [build mouse|dongle]  switch ANY patch on/off (--mouse-features=-click,-track, --dongle-features=..., --features-file F): list, resolve, build; install takes the same options
+  ko1 features [build dongle|installed]  the receiver's patch selection (--dongle-features=...): list, resolve, build; `installed`: the build manifests on the devices
   ko1 e2e    smoke|compare ...      fast host-only end-to-end check of mouse + dongle + PC (about 10 s), and run-to-run comparison
   ko1 fw     <command> ...          flasher: list | info | flash | verify | dump | enter-bl | exit-bl
                                     (receiver: ko1 fw --device receiver ...)
@@ -20,7 +17,6 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 link live | once               the radio link as the dongle sees it: per channel, per slot phase, hops (dongle feature `linkstat`; ko1_linkview.py)
   ko1 chain start | live | once | stop   the dongle's report chain, frame to USB host, per stage in us (dongle feature `chainstat`; ko1_chainview.py)
   ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
-  ko1 rxpair MOUSE_STOCK MOUSE_PATCHED CPURAD CPUAPP_STOCK CPUAPP_PATCHED   dock status message end to end (mouse -> radio -> dock -> screen)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
   ko1 diag                          print what the HID layer sees (attach this to bug reports)
   ko1 build-exe                     build dist/ko1.exe from source (needs the build layer: ko1_setup.py --with-build)
@@ -36,8 +32,6 @@ import textwrap
 STOCK_NAME = "54H_mouse_Cpurad_App_v01.09.02.05.hex"
 STOCK_URL = "https://panel.crdrako.com/Config/fwfiles/TD013/" + STOCK_NAME
 STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6"
-PROFILES = ("ABSLITE", "ABLODSDS", "ABLODSDSPLOCK", "ABLODSDSPLOCKPATH", "A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODSTATSDB",
-            "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBTRACKCLICKSYNC", "ABLODLOCKDBTRACKCLICKSYNCRX", "ABLODLOCKDBTRACKCLICKLAT", "ABLODLOCKDBTRACKCLICKLATRX", "ABLODLOCKDBTRACKCLICKCHAN", "ABLODLOCKDBTRACKCLICKCHANRX", "ABLODLOCKDBTRACKCLICKSENS", "ABLODLOCKDBTRACKCLICKSENSRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBPINSCAN", "ABLODLOCKDBRADIOLOG")
 RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the mouse file
     "APP": ("54H_dongle_Cpuapp_App_v01.09.02.05.hex",
             "21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2fdcc141d"),
@@ -78,17 +72,6 @@ def _call_script(main, name, args):
         sys.argv = old
 
 
-def spec_path(profile):
-    if profile.upper() in PROFILES:
-        p = os.path.join(base_dir(), "out", f"patch_spec_{profile.upper()}.json")
-        if not os.path.exists(p):
-            sys.exit(f"bundled spec not found: {p}")
-        return p
-    if os.path.exists(profile):
-        return profile
-    sys.exit(f"unknown profile {profile!r}: use A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json")
-
-
 def check_deps():
     """The checks need unicorn, capstone and keystone; say so before building, not in a traceback after."""
     missing = []
@@ -107,68 +90,17 @@ def check_deps():
 
 
 def cmd_patch(argv):
+    """`ko1 patch RXPROFILE CPUAPP.hex CPURAD.hex`: a receiver build from the patch specs (the mouse is built from source: `ko1 install mouse`)."""
     import argparse
-    ap = argparse.ArgumentParser(
-        prog="ko1 patch",
-        description="Apply a patch profile to the stock hex (default profile: AB), then verify it independently.")
-    ap.add_argument("items", nargs="+", metavar="[PROFILE] STOCK.hex",
-                    help="PROFILE is A, B, AB, LOD, ABLOD, ABLODLOCK, ABLODSTATS, ABLODSTATSDB, ABLODLOCKDBTRACKCLICK, ABLODLOCKDBTRACKCLICKRX, ABLODLOCKDBTRACKCLICKSYNC, ABLODLOCKDBTRACKCLICKSYNCRX, ABLODLOCKDBTRACKCLICKLAT, ABLODLOCKDBTRACKCLICKLATRX, ABLODLOCKDBTRACKCLICKCHAN, ABLODLOCKDBTRACKCLICKCHANRX, ABLODLOCKDBTRACKCLICKSENS, ABLODLOCKDBTRACKCLICKSENSRX, ABLODLOCKDBPINLOG, ABLODLOCKDBPINSCAN, ABLODLOCKDBRADIOLOG or a path to a patch_spec .json (default AB); "
-                         "STOCK.hex is the official 54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    ap.add_argument("-o", "--output", help="default: patched_<PROFILE>.hex in the current folder")
-    ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true",
-                    help="skip the independent verification step (the emulation checks; the patch is still applied)")
+    ap = argparse.ArgumentParser(prog="ko1 patch", description="Apply a receiver patch profile to the two stock receiver images, then check it.")
+    ap.add_argument("profile", choices=RX_PROFILES, type=str.upper)
+    ap.add_argument("cpuapp", metavar="CPUAPP.hex", help="the official receiver images (either order)")
+    ap.add_argument("cpurad", metavar="CPURAD.hex")
+    ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true", help="skip the independent checks")
     a = ap.parse_args(argv)
     if not a.no_check and not check_deps():
         return 1
-    if a.items[0].upper() in RX_PROFILES:
-        if len(a.items) != 3 or a.output:
-            ap.error(f"receiver profile: ko1 patch {a.items[0].upper()} CPUAPP.hex CPURAD.hex  (no -o; writes "
-                     f"patched_{a.items[0].upper()}_APP.hex and _RAD.hex here)")
-        return cmd_patch_rx(a.items[0].upper(), a.items[1:], a.no_check)
-    if len(a.items) == 1:
-        profile, stock = "AB", a.items[0]
-    elif len(a.items) == 2:
-        profile, stock = a.items
-    else:
-        ap.error("expected: [PROFILE] STOCK.hex")
-    spec = spec_path(profile)
-    out = a.output or f"patched_{profile.upper() if profile.upper() in PROFILES else 'custom'}.hex"
-    ap_mod = _import_out("apply_patch")
-    rc = _call_script(ap_mod.main, "apply_patch", [stock, spec, out])
-    if rc or a.no_check:
-        return rc
-    print("\nVerifying the result independently (needs the unicorn + capstone packages)...")
-    try:
-        vp = _import_out("verify_patch")
-    except ImportError as e:
-        print(f"skipped: {e}. Install with `pip install unicorn capstone`, or run `ko1 check` later.")
-        return 0
-    rc = _call_script(vp.main, "verify_patch", [stock, out, spec])
-    if rc == 0 and json_lod(spec):
-        print("\nChecking the LOD handler on all 256 codes (Unicorn)...")
-        lp = _import_out("lod_patch")
-        lod = json_lod(spec)
-        rc = _call_script(lp.main, "lod_patch", ["check", stock, out,
-                                                 "--lod1", lod["preset_1mm"], "--lod2", lod["preset_2mm"]])
-    if rc == 0 and (json_key(spec, "stats") or json_key(spec, "lock") or json_key(spec, "debounce")):
-        print("\nChecking the telemetry / phase-lock / debounce hooks against stock behaviour (Unicorn)...")
-        sp = _import_out("stats_patch")
-        rc = _call_script(lambda: sys.exit(sp.main(["check", stock, out])), "stats_patch", [])
-    if rc == 0 and json_key(spec, "modular"):
-        print("\nChecking every module of the selection, its mutations' targets and the hot-path ledger (Unicorn)...")
-        mb = _import_out("modbuild")
-        rc = mb.main(["check", stock, out, "--spec", spec])
-    if rc == 0 and json_key(spec, "plock"):
-        print("\nChecking the phase lock (plock) against its model, in a closed loop and on the hot-path ledger (Unicorn)...")
-        pp = _import_out("plock_patch")
-        rc = pp.main(["check", stock, out])
-    if rc == 0 and json_key(spec, "rx_link"):
-        print("\nChecking the receiver-screen status feed (Unicorn)...")
-        rl = _import_out("rx_link_patch")
-        rc = rl.main(["check", stock, out, "--spec", spec])
-    if rc == 0:
-        print(f"\nOK. Next: ko1 fw flash {out} --dry-run")
-    return rc
+    return cmd_patch_rx(a.profile, [a.cpuapp, a.cpurad], a.no_check)
 
 
 def check_byte_diff(stock, patched, spec):
@@ -367,33 +299,6 @@ def json_key(spec, key):
         return None
 
 
-def json_lod(spec):
-    import json
-    try:
-        return json.load(open(spec)).get("lod")
-    except (OSError, ValueError):
-        return None
-
-
-def cmd_lod(argv):
-    lp = _import_out("lod_patch")
-    return _call_script(lp.main, "lod_patch", argv)
-
-
-def cmd_check(argv):
-    vp = _import_out("verify_patch")
-    return _call_script(vp.main, "verify_patch", argv)
-
-
-def cmd_rxpair(argv):
-    """ko1 rxpair STOCK_MOUSE PATCHED_MOUSE STOCK_CPURAD STOCK_CPUAPP PATCHED_CPUAPP: the status message end to end."""
-    try:
-        import unicorn, capstone  # noqa: F401
-    except ImportError as e:
-        sys.exit(f"needs unicorn and capstone ({e}); ./ko1 setup")
-    return _import_out("rx_e2e").main(["check", *argv])
-
-
 def cmd_emulate(argv):
     em = _import_out("emulate")
     return _call_script(em.main, "emulate", argv)
@@ -478,22 +383,7 @@ def cmd_build_exe(argv):
     return 0
 
 
-MAIN_MOUSE = "ABLODLOCKDBTRACKCLICKRX"          # what `ko1 install` builds: the recommended pair, one place to change
 MAIN_DONGLE = "RXSERVO"                         # RXABSSOF plus the servo at 4 kHz, on from power-up (--servo off: RXSERVOOFF); writes patched_RXLAYOUT_APP.hex + patched_RXSERVO_RAD.hex
-# mouse builds `ko1 install --build NAME` can put on the mouse: name -> (profile, what it is for). The diagnostic ones are measuring tools, not for daily use; `ko1 install mouse` puts the main build back.
-MOUSE_BUILDS = {
-    "main": (MAIN_MOUSE, "the everyday build (default)"),
-    "stock": (None, "the official firmware, no patches (mouse and dongle): the way back to stock; `ko1 restore` flashes a backup instead"),
-    "chan": ("ABLODLOCKDBTRACKCLICKCHANRX", "diagnostic: acked / missed slots per hop-table channel -> `ko1 cfg channels` (move the mouse while it counts)"),
-    "sens": ("ABLODLOCKDBTRACKCLICKSENSRX", "diagnostic: sensor trace: motion while lifted, lift-offs, spikes, landing delay -> `ko1 cfg sensor --reset`, then lift and slide on the surface, then `ko1 cfg sensor`"),
-    "sync": ("ABLODLOCKDBTRACKCLICKSYNCRX", "diagnostic: the dongle's slot-grid correction frames -> `ko1 cfg syncstat`"),
-    "lat": ("ABLODLOCKDBTRACKCLICKLATRX", "diagnostic: read-to-callback latency histograms -> `ko1 cfg latstat`, `ko1 cfg latpath`"),
-    "pinlog": ("ABLODLOCKDBPINLOG", "diagnostic: button-pin logger -> `ko1 cfg pinlog start|show|cfg` (no click modes, no phase lock)"),
-    "pinscan": ("ABLODLOCKDBPINSCAN", "diagnostic: pin scan, change counts on every pin of P0/P1/P2/P6 -> `ko1 cfg pinscan start|show|diff` (finds the sensor MOTION pin; no click modes, no phase lock)"),
-    "radiolog": ("ABLODLOCKDBRADIOLOG", "diagnostic: radio slot logger -> `ko1 cfg radiolog start|show` (no phase lock)"),
-}
-
-
 def stock_dir():
     return os.path.join(os.getcwd() if getattr(sys, "frozen", False) else base_dir(), "official-firmware")
 
@@ -827,29 +717,21 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
                                                                    #  what is still in flight when the run ends differs with the timing)
         if not ok or stray or not same:
             sys.exit(f"the RAM-moved build fails in the chain simulator (motion conserved {ok}, stray {stray}, delivered {dl} reports {rp} vs queue2 {ref and ref[1:3]}); nothing was sent to the device")
-        if selection == "b":                               # (the entries against the installed patched build B, on the moved RAM; a twin without the lock: the reference has none)
-            import buildb_check as bc
-            if irq_level != 4:
-                sys.exit("--source-selection b is checked against the installed build B, which has the sensor-read interrupts at level 4: add --irq-level 4")
-            nb = sb.moved(on_, op_, clock=mhz, irq_level=irq_level, motion=mv, to_ram=sb.HOT_RAM if hot_ram else ())
-            Fb = bc.check(60, True, N=nb)
-            for f in Fb[:6]: print("  [FAIL]", f)
-            if Fb: sys.exit("the source build B differs from the installed build B; nothing was sent to the device")
-            print("  [PASS] mouse source build B: its hooked entries equal to the installed patched build B on moved RAM (the phase lock aside)")
         print(f"  [PASS] mouse source build with RAM moved by {N1.ramdelta:#x}: start-up copies as linked; moved by 1 MB in the chain simulator, no access to the old RAM,"
               f" all motion delivered ({dl}){f', {rp} reports (queue2 {ref[2]})' if ref else ''}")
         return out
     import manifest_src_check as msc
     F = (msc.mouse if name == "mouse" else msc.dongle)(200, True, N0, N1, info)
-    if name == "mouse" and selection == "b":
-        import buildb_check as bc
-        if irq_level != 4:
-            sys.exit("--source-selection b is checked against the installed build B, which has the sensor-read interrupts at level 4: add --irq-level 4")
-        F += bc.check(150, True, N=N1)
-    elif name == "mouse":
+    if name == "mouse":
         import native_check as nc
         import own_check as oc
-        F += nc.check(150, True, ref=bool(irq_level), build_kw=dict(irq_level=irq_level), N=N1, opts_extra=dict(({"motion-queue": str(motion_queue)} if motion_queue else {}), **({"fps-fixed": fps} if fps else {})))
+        import patched_ref
+        extra = dict(({"motion-queue": str(motion_queue)} if motion_queue else {}), **({"fps-fixed": fps} if fps else {}))
+        o2 = dict(opts, **extra, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
+        if without or not patched_ref.have(on, o2, irq_level or None):
+            sys.exit(f"no frozen patched reference for this configuration (the patch composer is gone, plan/41: src/patched_ref.py has the v5 selection with "
+                     f"--queue-depth 1 or the default, --irq-level 4 or none, the default --fps). Build it with --skip-tests, or with those options")
+        F += nc.check(150, True, ref=bool(irq_level), build_kw=dict(irq_level=irq_level), N=N1, opts_extra=extra)
         F += oc.check(60)
     else:
         import dongle_native_check as dnc
@@ -858,7 +740,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         print("  [FAIL]", f)
     if F:
         sys.exit(f"the source build of the {name} failed its checks; nothing was sent to the device")
-    print(f"  [PASS] {name} source build: equal to the patch pipeline's on every hooked entry; manifest read back through the C reader")
+    print(f"  [PASS] {name} source build: equal to the patch pipeline's on every hooked entry (the mouse: its frozen build, src/patched_ref.py); manifest read back through the C reader")
     return out
 
 
@@ -984,30 +866,6 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
     return rad
 
 
-def mouse_free_cave(plan, stock):
-    """Free space in a retired script body of a module selection (out/modbuild.py free_cave), for a post-pass that finds the tail full; None otherwise."""
-    if not ((plan or {}).get("generate") or {}).get("modular"):
-        return None
-    mb = _import_out("modbuild")
-    return mb.free_cave(mb.sp.load_image(stock), plan["generate"]["features"], plan["generate"].get("options"))
-
-
-def build_irq_variant(src, level, cave=None):
-    """patched_X.hex -> patched_X_Q<level>.hex with the mouse's sensor-read interrupts (IRQ 418 read timer, IRQ 421 SPI end) at hardware level `level` (3..6; stock 7)
-    (out/irq_level_patch.py: two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); returns the new path. Mouse builds only."""
-    import json
-    ip = _import_out("irq_level_patch")
-    ap_mod = _import_out("apply_patch")
-    out = src[:-4] + f"_Q{level}.hex"
-    spec = out[:-4] + ".json"
-    with open(spec, "w") as f:
-        json.dump(ip.make_spec(src, level, cave), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]) or ip.check(src, out, level, cave):
-        sys.exit(f"the interrupt-level variant (level {level}) of {src} failed its check; nothing was sent to the device")
-    os.remove(spec)
-    return out
-
-
 def build_screen_variant(src, text):
     """patched_RXLAYOUT_APP.hex -> patched_RXLAYOUT_APP_S<time>.hex with the dock screen's sleep time changed (out/screen_patch.py: a few checked edits); returns the new path.
     `text` is off or a time such as 90, 90s, 10m, 2h."""
@@ -1080,30 +938,6 @@ def build_app_variants(plan, app, screen_timeout=None, skip_tests=False, scene=N
     return app
 
 
-def build_mouse_selection(plan, stock, skip_tests=False, out=None):
-    """Build the mouse firmware for a resolved patch selection (ko1_features.mouse_plan). A selection equal to a shipped profile uses that profile's spec unchanged; any other combination
-    is generated by out/stats_patch.py and goes through the same verification. Returns (rc, out path)."""
-    import ko1_features
-    import shutil
-    arg0, work = plan["profile"], None
-    if arg0 is None:
-        try:
-            arg0, work = ko1_features.generate_mouse_spec(plan, stock, f"patched_{plan['name']}.spec.json", base_dir())
-        except (SystemExit, Exception) as e:                    # the generator refuses combinations it cannot build; say so and stop before anything is flashed
-            print(f"cannot build {plan['name']}: {e if str(e) else type(e).__name__}", file=sys.stderr)
-            return 1, None
-        print(f"  generated the spec for {plan['name']} (no shipped profile; the generator and the checks are the shipped ones)")
-    out = out or f"patched_{plan['name']}.hex"
-    try:
-        rc = cmd_patch([arg0, stock, "-o", out] + (["--skip-tests"] if skip_tests else []))
-    finally:
-        if work:
-            shutil.rmtree(work, ignore_errors=True)
-        if arg0 and arg0.endswith(".spec.json") and os.path.exists(arg0):
-            os.remove(arg0)
-    return rc, out
-
-
 def build_dongle_selection(plan, stocks, skip_tests=False):
     """Build the dongle images for a resolved selection (ko1_features.dongle_plan). Returns (rc, [application file, radio core file]); a core that is not patched is the stock file."""
     import ko1_flash
@@ -1128,12 +962,10 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     mouse = name == "mouse"
     dev = [] if mouse else ["--device", "receiver"]
     stock_only = build == "stock"
-    profile = "official firmware" if stock_only else MOUSE_BUILDS[build][0] if mouse else MAIN_DONGLE if servo == "on" else "RXSERVOOFF"
-    if selection:
-        profile = selection["plan"]["name"] if mouse else selection["plan"]["profile"]
+    profile = "official firmware" if stock_only else "source" if mouse else MAIN_DONGLE if servo == "on" else "RXSERVOOFF"
+    if selection and not mouse:
+        profile = selection["plan"]["profile"]
     print(f"\n=== {name}: {profile}{'  (your patch selection)' if selection else ''}{'  (linked from source: ' + ('the whole image' if mouse else 'the radio core') + ')' if source else ''} ===")
-    if mouse and build not in ("main", "stock"):
-        print(f"  {MOUSE_BUILDS[build][1]}\n  A measuring build, not for daily use: `ko1 install mouse` puts the main build back.")
     print("[1/5] official firmware")
     stocks = ensure_stock([(STOCK_NAME, STOCK_SHA256)] if mouse else [RX_STOCK["APP"], RX_STOCK["RAD"]])
     if stock_only:
@@ -1148,23 +980,6 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     elif source and mouse:
         opts = {"clock": clock, "irq_level": irq_level, "from_source": True}
         outs, rc = [build_from_source("mouse", manifest_info(name, "source", {"on": None}, opts), clock, irq_level, None, skip_tests, selection=source_selection, motion=motion, variant=motion_variant, trace=trace, hot_ram=hot_ram, ram_shift=ram_shift, phase_lock=phase_lock, motion_queue=motion_queue, onset=onset, grid125=grid125, fps=fps, pll=pll, without=without, usbdbg=usbdbg, status_yield=status_yield, slot16=slot16)], 0
-    elif mouse and selection:
-        rc, o = build_mouse_selection(selection["plan"], stocks[0], skip_tests)
-        outs = [o]
-        if not rc and clock != 64:
-            outs[0] = build_clock_variant(outs[0], clock)
-            print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
-        on_ = set((selection or {}).get("on") or ())
-        _ewm = (getattr(selection.get("plan") or {}, "get", lambda *_: None)("options") or {}).get("eager-wake.mode")
-        _argv = " ".join(sys.argv)
-        _req = _ewm == "request" or "eager-wake.mode=request" in _argv or "eager-wake.mode request" in _argv
-        direct = ("rlock" in on_ and not _req) or _ewm == "direct" or "eager-wake.mode=direct" in _argv or "eager-wake.mode direct" in _argv
-        if not rc and "eager-wake" in on_ and direct and irq_level != 4:      # (only the old direct call reads from IRQ 105)
-            sys.exit("eager-wake starts a sensor read from the GPIO interrupt (IRQ 105, hardware level 4): the read chain must be at the same level, so it can "
-                     "neither preempt nor be preempted mid-read. Add --irq-level 4, or drop eager-wake")
-        if not rc and irq_level is not None:
-            outs[0] = build_irq_variant(outs[0], irq_level, mouse_free_cave(selection["plan"], stocks[0]))
-            print(f"  mouse with the sensor-read interrupts (418, 421) at hardware level {irq_level} (stock 7): {outs[0]}")
     elif selection:
         plan = selection["plan"]
         if screen_timeout is not None and not plan["layout"]:
@@ -1182,15 +997,6 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1], trace=trace, grid125=grid125, usb_direct=usb_direct, pll=pll)
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
-    elif mouse:
-        outs = [f"patched_{profile}.hex"]
-        rc = cmd_patch([profile, stocks[0], "-o", outs[0]] + extra)
-        if not rc and clock != 64:
-            outs[0] = build_clock_variant(outs[0], clock)
-            print(f"  mouse with the global clock at {clock} MHz: {outs[0]}")
-        if not rc and irq_level is not None:
-            outs[0] = build_irq_variant(outs[0], irq_level)
-            print(f"  mouse with the sensor-read interrupts (418, 421) at hardware level {irq_level} (stock 7): {outs[0]}")
     else:
         outs = ["patched_RXLAYOUT_APP.hex", f"patched_{profile}_RAD.hex"]
         rc = cmd_patch([profile] + stocks + extra)
@@ -1208,7 +1014,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if on & {"spaceprobe", "rxspaceprobe"}:
             print("  no build manifest: the space probe's markers end the image (a diagnostic build)")
         else:
-            opts = {"clock": clock, "build": build if mouse and build != "main" else None, "irq_level": irq_level if mouse else None}
+            opts = {"clock": clock, "irq_level": irq_level if mouse else None}
             if not mouse:
                 opts.update(servo=servo if servo != "on" else None, channels=(channels if channels == "auto" else [2400 + c for c in channels]) if channels else None,
                             fine_setpoint=fine_setpoint, fine_adaptive=fine_adaptive or None, scene=os.path.basename(scene) if scene else None,
@@ -1259,168 +1065,88 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
 
 
 def _resolve_selections(a, target):
-    """Patch selections from --mouse-features / --dongle-features / --features-file for the targets being installed. Returns ({device: {"on", "plan"}}, rc); rc != 0 stops the install."""
+    """The receiver's patch selection from --dongle-features. Returns ({"dongle": {"on", "plan"}}, rc); rc != 0 stops the install."""
     import ko1_features as kf
-    names = ("mouse", "dongle") if target == "all" else (target,)
+    if target not in ("dongle", "all"):
+        return {}, 0
     try:
-        cfg = kf.load_config(a.features_file) if a.features_file else {}
-        if a.clock == DEFAULT_CLOCK and cfg.get("clock") in (64, 128, 256, 320):
-            a.clock = cfg["clock"]
-        if a.irq_level is None and cfg.get("irq_level") in (3, 4, 5, 6):
-            a.irq_level = cfg["irq_level"]
-        if a.screen_timeout is None and cfg.get("screen_timeout") is not None:
-            a.screen_timeout = str(cfg["screen_timeout"])
-        dcfg = cfg.get("dongle") if isinstance(cfg.get("dongle"), dict) else {}
-        if a.servo == "on" and (dcfg.get("servo") or cfg.get("servo")) == "off":
-            a.servo = "off"
-        for dev, arg in (("mouse", a.mouse_features), ("dongle", a.dongle_features)):
-            if arg is not None and dev not in names:
-                raise kf.FeatureError(f"--{dev}-features given but {target} is the target; use `install {dev}` or `install all`")
-        if a.mouse_features is not None and a.build != "main":
-            raise kf.FeatureError("--mouse-features selects the main-family patches; the diagnostic builds are chosen with --build, not both")
-        resolved, sel = {}, {}
-        for dev in ("mouse", "dongle"):
-            spec = kf.selection_from(cfg, dev, a.mouse_features if dev == "mouse" else a.dongle_features)
-            if spec is not None:
-                resolved[dev] = kf.resolve(dev, spec, auto=a.resolve)
-        for dev in names:
-            if dev in resolved:
-                on = resolved[dev][0]
-                plan = kf.mouse_plan(on, base_dir(), kf.options_from(cfg, getattr(a, "mouse_options", None))) if dev == "mouse" else kf.dongle_plan(on, a.servo)
-                sel[dev] = {"on": on, "plan": plan}
+        on, notes = kf.resolve("dongle", a.dongle_features, auto=getattr(a, "resolve", False))
+        plan = kf.dongle_plan(on, a.servo)
     except kf.FeatureError as e:
         print(f"patch selection: {e}", file=sys.stderr)
         return {}, 2
-    except (OSError, ValueError) as e:
-        print(f"patch selection: {e}", file=sys.stderr)
-        return {}, 2
-    print("Patch selection (nothing is flashed yet):")
-    for dev, (on, notes) in resolved.items():
-        for line in kf.describe(dev, on, notes):
-            print("  " + line)
-    other = {d: (resolved[d][0] if d in resolved else kf.main_set(d)) for d in ("mouse", "dongle")}
-    for lvl, w in kf.warnings(other["mouse"], other["dongle"]):
-        print(f"  {lvl.upper()}: {w}" + ("" if len(resolved) == 2 else "  (assuming the other device runs the main build)"))
+    print("Receiver patch selection (nothing is flashed yet):")
+    for line in kf.describe("dongle", on, notes):
+        print("  " + line)
     print()
-    return sel, 0
+    return {"dongle": {"on": on, "plan": plan}}, 0
 
 
 def cmd_features(argv):
-    """`ko1 features`: list / resolve patch selections without touching a device; `ko1 features build mouse|dongle` builds and checks, never flashes;
+    """`ko1 features`: the receiver's patch selection without touching a device; `ko1 features build dongle` builds and checks, never flashes;
     `ko1 features installed` reads the build manifests from the devices."""
-    import ko1_args
-    try:
-        argv = ko1_args.translate(list(argv))          # per-feature flags (--click-core --click-core.left fast ...) -> the comma lists
-    except ko1_args.ArgError as x:
-        print(f"ko1: {x}", file=sys.stderr)
-        return 2
     if argv and argv[0] == "installed":
         import ko1_manifest
         return ko1_manifest.main(argv[1:])
     import argparse
     import ko1_features as kf
-    ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 epilog="per-feature flags (instead of the comma lists):\n" + ko1_args.__doc__.split("\n\n", 1)[1])
-    ap.add_argument("action", nargs="?", choices=("show", "build", "catalog"), default="show")
-    ap.add_argument("--json", action="store_true", help="catalog: the machine-readable form (FEATURES.json)")
-    ap.add_argument("device", nargs="?", choices=("mouse", "dongle"), help="build: which firmware")
-    ap.add_argument("stocks", nargs="*", help="build: the official hex file(s) (default: official-firmware/, fetched when missing)")
-    ap.add_argument("--mouse-features", metavar="SEL", default=None)
-    ap.add_argument("--mouse-options", metavar="K=V,...", default=None, help="module options, e.g. debounce-fixed.post=8,fps-fixed=13.3k (`ko1 features catalog` lists them)")
+    ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", nargs="?", choices=("show", "build"), default="show")
+    ap.add_argument("device", nargs="?", choices=("dongle",), help="build: which firmware (the mouse is built by `ko1 install mouse`, from source)")
+    ap.add_argument("stocks", nargs="*", help="build: the official hex files (default: official-firmware/, fetched when missing)")
     ap.add_argument("--dongle-features", metavar="SEL", default=None)
-    ap.add_argument("--features-file", metavar="FILE", default=None)
     ap.add_argument("--resolve", action="store_true")
     ap.add_argument("--servo", choices=("on", "off"), default="on")
-    ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK, help="build dongle: the radio core's global clock (MHz), as `ko1 install --clock`")
+    ap.add_argument("--clock", type=int, choices=(64, 128, 256, 320), default=DEFAULT_CLOCK, help="build: the radio core's global clock (MHz), as `ko1 install --clock`")
     ap.add_argument("--no-check", "--skip-tests", dest="no_check", action="store_true", help="build: skip the independent checks")
     a = ap.parse_args(argv)
-    if a.action == "catalog":                         # every feature: status (current / experimental / legacy / planned ...), cost, options, settings, replacements
-        import json
-        import feature_catalog as fc
-        c = fc.catalog()
-        print(json.dumps(c, indent=1) if a.json else fc.markdown(c))
-        return 0
     try:
-        cfg = kf.load_config(a.features_file) if a.features_file else {}
-        dcfg = cfg.get("dongle") if isinstance(cfg.get("dongle"), dict) else {}
-        servo = "off" if a.servo == "off" or (dcfg.get("servo") or cfg.get("servo")) == "off" else "on"
-        res = {dev: kf.resolve(dev, kf.selection_from(cfg, dev, arg), auto=a.resolve) for dev, arg in (("mouse", a.mouse_features), ("dongle", a.dongle_features))}
-        plans = {}
-        for dev in ("mouse", "dongle"):
-            try:
-                plans[dev] = kf.mouse_plan(res[dev][0], base_dir(), kf.options_from(cfg, a.mouse_options)) if dev == "mouse" else kf.dongle_plan(res[dev][0], servo)
-            except kf.FeatureError as e:
-                plans[dev] = str(e)
-    except (kf.FeatureError, OSError, ValueError) as e:
+        on, notes = kf.resolve("dongle", a.dongle_features, auto=a.resolve)
+        plan = kf.dongle_plan(on, a.servo)
+    except kf.FeatureError as e:
         print(f"patch selection: {e}", file=sys.stderr)
         return 2
     if a.action == "show":
-        for dev in ("mouse", "dongle"):
-            for line in kf.describe(dev, *res[dev]):
-                print(line)
-            p = plans[dev]
-            if isinstance(p, str):
-                print(f"  not buildable: {p}\n")
-            elif dev == "mouse":
-                print(f"  build: {'shipped profile ' + p['profile'] if p['profile'] else 'generated spec for ' + p['name'] + ' (no shipped profile; same generator and checks)'}\n")
-            else:
-                print(f"  build: profile {p['profile']}; application core {'RXLAYOUT' if p['layout'] else 'stock'}, radio core {p['rad'] or 'stock'}" + (f" (servo {servo})" if p['tier'] == 'servo' else "") + "\n")
-        for lvl, w in kf.warnings(res["mouse"][0], res["dongle"][0]):
-            print(f"{lvl.upper()}: {w}")
-        print("Switch patches with --mouse-features / --dongle-features / --features-file on `ko1 install` or `ko1 features build`.")
+        for line in kf.describe("dongle", on, notes):
+            print(line)
+        print(f"  build: profile {plan['profile']}; application core {'RXLAYOUT' if plan['layout'] else 'stock'}, radio core {plan['rad'] or 'stock'}"
+              + (f" (servo {a.servo})" if plan['tier'] == 'servo' else "") + "\n")
+        print("Switch patches with --dongle-features on `ko1 install` or `ko1 features build`. The mouse: `ko1 install mouse` (source, a fixed selection).")
         return 0
     if not a.device:
-        ap.error("build: say which firmware: ko1 features build mouse|dongle")
-    if isinstance(plans[a.device], str):
-        print(f"patch selection: {plans[a.device]}", file=sys.stderr)
-        return 2
+        ap.error("build: ko1 features build dongle")
     if not a.no_check and not check_deps():
         return 1
-    if a.device == "mouse":
-        stock = a.stocks[0] if a.stocks else ensure_stock([(STOCK_NAME, STOCK_SHA256)])[0]
-        rc, out = build_mouse_selection(plans["mouse"], stock, a.no_check)
-        outs = [out]
-    else:
-        stocks = a.stocks if len(a.stocks) == 2 else ensure_stock([RX_STOCK["APP"], RX_STOCK["RAD"]])
-        rc, outs = build_dongle_selection(plans["dongle"], stocks, a.no_check)
-        if not rc:
-            outs[1] = build_dongle_variants(plans["dongle"], outs[1], a.no_check, a.clock)
-            outs[0] = build_app_variants(plans["dongle"], outs[0], skip_tests=a.no_check)
+    stocks = a.stocks if len(a.stocks) == 2 else ensure_stock([RX_STOCK["APP"], RX_STOCK["RAD"]])
+    rc, outs = build_dongle_selection(plan, stocks, a.no_check)
+    if not rc:
+        outs[1] = build_dongle_variants(plan, outs[1], a.no_check, a.clock)
+        outs[0] = build_app_variants(plan, outs[0], skip_tests=a.no_check)
     if rc:
         print("the build or its checks failed; nothing was written for flashing.", file=sys.stderr)
         return 1
-    on = set(res[a.device][0] or ())
-    if not on & {"spaceprobe", "rxspaceprobe"}:
-        k = 0 if a.device == "mouse" else 1
-        info = manifest_info(a.device, plans[a.device].get("name") or plans[a.device].get("profile"), {"on": on, "plan": plans[a.device]}, {"clock": a.clock})
-        outs[k] = attach_manifest(a.device, outs[k], info, a.no_check)
-    print("\nBuilt (NOT flashed): " + " ".join(outs) + f"\nFlash with: ko1 fw {'--device receiver ' if a.device == 'dongle' else ''}flash {' '.join(outs)} --dry-run")
+    if not set(on) & {"rxspaceprobe"}:
+        info = manifest_info("dongle", plan.get("profile"), {"on": on, "plan": plan}, {"clock": a.clock})
+        outs[1] = attach_manifest("dongle", outs[1], info, a.no_check)
+    print("\nBuilt (NOT flashed): " + " ".join(outs) + f"\nFlash with: ko1 fw --device receiver flash {' '.join(outs)} --dry-run")
     return 0
 
 
 def cmd_install(argv):
-    import ko1_args
-    try:
-        argv = ko1_args.translate(list(argv))          # per-feature flags (--click-core --click-core.left fast ...) -> the comma lists
-    except ko1_args.ArgError as x:
-        print(f"ko1: {x}", file=sys.stderr)
-        return 2
     import argparse
     ap = argparse.ArgumentParser(
         prog="ko1 install", formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=textwrap.fill(f"Guided update with the main builds (mouse {MAIN_MOUSE}, dongle {MAIN_DONGLE}): fetches the official "
-                    "firmware, builds and checks the patch, backs up what is on the device, flashes and verifies. "
-                    "Asks for YES before anything is changed.", 100),
-        epilog="per-feature flags (instead of the comma lists):\n" + ko1_args.__doc__.split("\n\n", 1)[1])
+        description=textwrap.fill("Guided update: fetches the official firmware, builds the mouse from source and the receiver (its radio core from source, its "
+                    "application core patched), checks them, backs up what is on the device, flashes and verifies. "
+                    "Asks for YES before anything is changed.", 100))
     ap.add_argument("target", nargs="?", choices=("mouse", "dongle", "all"), help="default: ask")
     ap.add_argument("--dry-run", action="store_true", help="fetch, build and check, validate the images; touch no device")
     ap.add_argument("--yes", action="store_true", help="do not ask for YES (unattended)")
     ap.add_argument("--skip-tests", "--no-check", dest="skip_tests", action="store_true",
                     help="build without the independent checks (the emulation and byte checks that `ko1 patch` runs); needs no unicorn / capstone / keystone, but the files are "
                          "then not verified. The device flash still verifies what it wrote against the file")
-    ap.add_argument("--build", choices=sorted(MOUSE_BUILDS), default="main",
-                    help="mouse build: " + "; ".join(f"{k} = {v[1].split(' -> ')[0]}" for k, v in MOUSE_BUILDS.items()) + ". `ko1 install --list-builds` says how to read each one")
-    ap.add_argument("--list-builds", action="store_true", help="list the mouse builds --build can install, and how to read each diagnostic, then exit")
+    ap.add_argument("--build", choices=("main", "stock"), default="main",
+                    help="main = the source build (default); stock = the official firmware, unchanged (mouse and dongle): the way back to stock")
     ap.add_argument("--screen-timeout", metavar="TIME",
                     help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
                          "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
@@ -1448,22 +1174,13 @@ def cmd_install(argv):
                     help="mouse: hardware interrupt level of the sensor-read chain (read timer IRQ 418, SPI end IRQ 421) and of the button interrupt (IRQ 308) with it, so their calls to the radio queue never interleave (stock 7 = the lowest, preemptible by everything). 3 is the most urgent "
                          "level the kernel's interrupt lock still masks. Built into the firmware (two edits and an 8-byte stub in the free tail, checked by emulating the real irq_connect); to change it, "
                          "install again. Not applied by default; needs a build with free tail space (the main build; not --build lat). Experimental: plan/12-lift-off-and-surfaces.md, README_fwir.md")
-    ap.add_argument("--mouse-features", metavar="SEL", default=None,
-                    help="mouse: switch patches on/off, e.g. --mouse-features=-click,-track (relative to the main build) or --mouse-features=lock,db (an exact set). "
-                         "`ko1 features` lists the patches and what each needs. Use the = form for a leading minus")
-    ap.add_argument("--mouse-options", metavar="K=V,...", default=None,
-                    help="mouse: options of the modules in the selection, e.g. --mouse-options debounce-fixed.post=8,fps-fixed=13.3k (`ko1 features catalog` lists them; or mouse.options in --features-file)")
     ap.add_argument("--dongle-features", metavar="SEL", default=None,
                     help="dongle: the same for the dongle's patches (layout, abs, sof, servo, timelog), e.g. --dongle-features=-servo or --dongle-features=layout,abs")
-    ap.add_argument("--features-file", metavar="FILE", default=None,
-                    help="JSON file with the same selections (and clock, irq_level, screen_timeout, servo); arguments override it. Format: `ko1 features --help`")
-    ap.add_argument("--resolve", action="store_true",
-                    help="repair a selection with unmet dependencies instead of refusing it: add what an enabled patch needs, drop what needs a disabled one (and say so)")
     ap.add_argument("--from-source", action="store_true",
                     help="(the default since plan/41: every build is from source; kept so older commands work) build from source (plan/26-stock-as-source.md): the mouse image and the dongle's radio core linked from the stock code as relocatable units plus our C "
-                         "(src/mouse_build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is work/queue_build.py YOURS + motion-queue (no eager-wake, click-irq, crashlog yet), "
+                         "(src/mouse_build.py, src/dongle.py) instead of patched. Fixed selections: the mouse's is src/selections.py a + motion-queue, "
                          "the dongle's " + ",".join(SOURCE_DONGLE) + " (its application core still from the patches). Takes --clock, --irq-level, --channels, --screen-timeout, --scene. "
-                         "Checked by emulation against the patch pipeline's build of the same selection")
+                         "The dongle's radio core is checked by emulation against the patch pipeline's build of the same selection")
     ap.add_argument("--stock-motion", action="store_true",
                     help="with --from-source, mouse: keep stock's own motion / radio code (radio interrupt, slot timer, frame build, queue) instead of fw/motion's C; the rest as source")
     ap.add_argument("--motion-c", metavar="GROUPS", default=None,
@@ -1531,11 +1248,8 @@ def cmd_install(argv):
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
         if a.fps:
-            sys.path.insert(0, os.path.join(base_dir(), "out"))
-            import debounce_patch as _dp
-            names = [x[0] for x in _dp.FPS_PRESETS]
-            import json as _json                           # (+ source-build-only presets: src/sensor_values.json, e.g. 16k-b: the 62.5 us frame as 13.3k-b builds 75 us)
-            names += [k.split("=", 1)[1] for k in _json.load(open(os.path.join(base_dir(), "src", "sensor_values.json"))) if k.startswith("fps-fixed=") and k.split("=", 1)[1] not in names]
+            import json as _json                           # (the source build's frame-rate presets: src/sensor_values.json)
+            names = [k.split("=", 1)[1] for k in _json.load(open(os.path.join(base_dir(), "src", "sensor_values.json"))) if k.startswith("fps-fixed=")]
             if a.fps not in names:
                 ap.error(f"--fps {a.fps}: one of " + ", ".join(names))
         if getattr(a, "from_source", False) and not a.hot_ram and not a.stock_motion and a.motion_c in (None, "all") and a.target in ("mouse", "all"):
@@ -1544,8 +1258,7 @@ def cmd_install(argv):
         if a.grid125 and a.target != "all":
             print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost below 4 kHz "
                   "(4 and 8 kHz are unchanged). Flash the other one the same way, or use `install all`.")
-        bad = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--features-file", a.features_file), ("--fine-setpoint", a.fine_setpoint),
-                              ("--build", a.build if a.build != "main" else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
+        bad = [n for n, v in (("--fine-setpoint", a.fine_setpoint), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
         if bad:
             ap.error(f"--from-source builds a fixed selection; it cannot be combined with {', '.join(bad)}")
         if a.dongle_features is not None and a.dongle_features != ",".join(SOURCE_DONGLE):
@@ -1555,7 +1268,7 @@ def cmd_install(argv):
     if a.scene and a.target == "mouse":
         print("--scene is for the dongle (its dock screen)", file=sys.stderr)
         return 2
-    if a.scene and not (a.dongle_features or a.features_file):
+    if a.scene and not a.dongle_features:
         print("--scene needs the dock display engine: add --dongle-features=+display", file=sys.stderr)
         return 2
     if a.fine_setpoint is not None and not 15 <= a.fine_setpoint <= 50:
@@ -1577,14 +1290,8 @@ def cmd_install(argv):
         ap.error("--servo is for the dongle; use install dongle or install all")
     if a.irq_level is not None and a.target == "dongle":
         ap.error("--irq-level is for the mouse; use install mouse or install all")
-    if a.list_builds:
-        for k, (prof, what) in MOUSE_BUILDS.items():
-            print(f"  --build {k:9s} {prof}\n      {what}")
-        return 0
-    if a.build not in ("main", "stock") and a.target == "dongle":
-        ap.error("--build is for the mouse; the dongle has one build (the diagnostics read the mouse's counters). --build stock works for both")
     if a.build == "stock":
-        opts = [n for n, v in (("--mouse-features", a.mouse_features), ("--mouse-options", a.mouse_options), ("--dongle-features", a.dongle_features), ("--features-file", a.features_file), ("--irq-level", a.irq_level),
+        opts = [n for n, v in (("--dongle-features", a.dongle_features), ("--irq-level", a.irq_level),
                                ("--screen-timeout", a.screen_timeout), ("--clock", a.clock if a.clock != DEFAULT_CLOCK else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
         if opts:
             ap.error(f"--build stock flashes the official firmware unchanged; it cannot be combined with {', '.join(opts)}")
@@ -1602,12 +1309,12 @@ def cmd_install(argv):
     if a.skip_tests:
         print("WARNING: --skip-tests: the patched firmware will NOT be checked before it is flashed.")
     sel = {}
-    if a.mouse_features is not None or a.dongle_features is not None or a.features_file:
+    if a.dongle_features is not None:
         sel, rc = _resolve_selections(a, target)
         if rc:
             return rc
     for name in ("mouse", "dongle") if target == "all" else (target,):
-        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build if name == "mouse" or a.build == "stock" else "main",
+        if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build,
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, no_verify=getattr(a, "no_verify", False), source=a.from_source, source_selection=a.source_selection,
@@ -1745,8 +1452,8 @@ def main(argv=None):
     if cmd == "screen":
         import ko1_screen
         return ko1_screen.main(rest) or 0
-    table = {"clickwatch": cmd_clickwatch, "patch": cmd_patch, "check": cmd_check, "rxpair": cmd_rxpair, "emulate": cmd_emulate,
-             "fetch": cmd_fetch, "install": cmd_install, "restore": cmd_restore, "features": cmd_features, "lod": cmd_lod, "diag": cmd_diag, "build-exe": cmd_build_exe}
+    table = {"clickwatch": cmd_clickwatch, "patch": cmd_patch, "emulate": cmd_emulate,
+             "fetch": cmd_fetch, "install": cmd_install, "restore": cmd_restore, "features": cmd_features, "diag": cmd_diag, "build-exe": cmd_build_exe}
     if cmd in table:
         return table[cmd](rest)
     print(f"unknown command {cmd!r}\n", file=sys.stderr)

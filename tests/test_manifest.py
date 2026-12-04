@@ -9,7 +9,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), os.path.join(ROOT, "work")]
 DSTOCK = os.path.join(ROOT, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex")
 MSTOCK = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-MMODULE = os.path.join(ROOT, "patched_ABLODSDSCESDBFFPSFXTLRLOCKPATHEWLIVECLKASLAM_601944_G128_Q4.hex")     # rlock's handler at the GET 0x96 site
 INFO = {"ko1": "0.3.1+gabc1234", "built": "2026-11-17T12:00:00Z", "features": ["fix-a", "rlock", "xtal"], "base": "X",
         "options": {"clock": 128, "channels": [2478, 2478, 2478, 2478, 2478], "modules": {"rlock.lead": 64}}}
 
@@ -31,7 +30,7 @@ def test_round_trip_and_damage(mp):
         mp.parse(b"\0" * 20)
 
 
-@pytest.mark.parametrize("dev, path", [("dongle", DSTOCK), ("mouse", MSTOCK), ("mouse", MMODULE)])
+@pytest.mark.parametrize("dev, path", [("dongle", DSTOCK), ("mouse", MSTOCK)])
 def test_reader_through_the_real_site(mp, dev, path):
     if not os.path.exists(path):
         pytest.skip(f"{os.path.basename(path)} not built here")
@@ -46,8 +45,7 @@ def test_reader_through_the_real_site(mp, dev, path):
 
 
 @pytest.mark.parametrize("dev, path, mut", [("dongle", DSTOCK, m) for m in ("page", "bound", "copy")]
-                         + [("mouse", MSTOCK, m) for m in ("bound", "squal", "nolen", "copy")]
-                         + [("mouse", MMODULE, "chain")])
+                         + [("mouse", MSTOCK, m) for m in ("bound", "squal", "nolen", "copy")])
 def test_every_mutation_is_caught(mp, dev, path, mut):
     if not os.path.exists(path):
         pytest.skip(f"{os.path.basename(path)} not built here")

@@ -1,7 +1,7 @@
-"""own_check.py -- our C outside the motion path (src/own.py) against the image it came from: stock, and stock with the value modules patched in.   own_check.py [trials]"""
+"""own_check.py -- our C outside the motion path (src/own.py) against the image it came from: stock, and stock with the value modules patched in (frozen: src/patched_ref.py).   own_check.py [trials]"""
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import mouse_build as sb, modbuild as mb, motion_patch as mp, own, queue_build as qb, relink_boot, sensor_scripts as ss, stockdiff as sd, native_check as nc
+import mouse_build as sb, motion_patch as mp, own, patched_ref, relink_boot, selections, sensor_scripts as ss, stock, stockdiff as sd, native_check as nc
 
 
 COVER = {}
@@ -31,14 +31,14 @@ class S(nc.M):
         return super()._code(uc, a, size, u)
 
 
-CASES = {"fixed": (["fix-a", "fix-b", "sds", "ce-static", "fps-fixed", "debounce-fixed", "motion-queue", "lod"], dict(qb.YOURS[1])), "stock": ([], {}), "panel": (["debounce-fixed", "motion-queue", "fps-fixed"], {"debounce-fixed.post": "panel", "debounce-fixed.pre": "stock", "motion-queue": "5", "fps-fixed": "8-16k"})}
+CASES = {"fixed": (["fix-a", "fix-b", "sds", "ce-static", "fps-fixed", "debounce-fixed", "motion-queue", "lod"], dict(selections.SELECTIONS["a"][1])), "stock": ([], {}), "panel": (["debounce-fixed", "motion-queue", "fps-fixed"], {"debounce-fixed.post": "panel", "debounce-fixed.pre": "stock", "motion-queue": "5", "fps-fixed": "8-16k"})}
 
 
 def check(trials=60, quiet=True, wrong=None):
     bad = []
     for case, (on, opts) in CASES.items():
         opts = {k: v for k, v in opts.items() if k.split(".")[0] in on}
-        img = mp.Img.__new__(mp.Img); img.base, img.buf, img.fl, img.ram, img.n = mb.IMAGE_BASE, bytearray(mb.compose(mb.sp.load_image(mb.STOCK_PATH), on, opts)[0] if on else mb.sp.load_image(mb.STOCK_PATH)), *sd.IMG["mouse"]
+        img = mp.Img.__new__(mp.Img); img.base, img.buf, img.fl, img.ram, img.n = stock.IMAGE_BASE, bytearray(patched_ref.image(on, opts)[0] if on else stock.load_image()), *sd.IMG["mouse"]
         N = sb.moved(on, dict(opts, **(wrong or {})))
         A, B = S(img, lambda a: a), S(N, lambda a: N.A(a))
         for m in (A, B): m.sens = {m.A(ss.WR): "w", m.A(ss.RD): "r", m.A(ss.DLY): "d"}

@@ -3,7 +3,7 @@ readers in our C (mouse GET 0x96 'M' in fw/mouse/settings_cmd.c, dongle group 6 
 build without it.   manifest_src_check.py [trials]"""
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
-import mouse_build as sb, dongle as sdg, manifest_patch as mp_, own_check as oc, queue_build as qb, dongle_native_check as dnc
+import mouse_build as sb, dongle as sdg, manifest_patch as mp_, own_check as oc, selections, dongle_native_check as dnc
 
 INFO = {"dev": "mouse", "ko1": "test", "features": ["x"] * 40, "options": {"a": "b" * 90}, "base": "source"}
 
@@ -12,7 +12,7 @@ def mouse(trials=200, quiet=True, N0=None, N1=None, info=INFO):
     """N0, N1: the source build without and with the manifest `info` (built here when not given)."""
     INFO_ = info
     if N0 is None:
-        on, opts = qb.YOURS[0] + ["motion-queue"], qb.YOURS[1]
+        on, opts = selections.SELECTIONS["a"]
         N0, N1 = sb.moved(on, opts, irq_level=4), sb.moved(on, opts, irq_level=4, manifest=info)
     A, B = (oc.S(n, n.A) for n in (N0, N1))
     for m in (A, B): m.sens, m.kern = {}, {m.A(a): k for a, k in oc.CALLS.items()}

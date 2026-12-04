@@ -21,15 +21,19 @@ TSTART, EDGE, DISPATCH = 0x23000C60, 0x23000E10, 0x230016AC
 def collect(on, opts):
     """The C of the selected native modules with their defines -> [(sources, defines, {entry: section}, {symbol: stock address | ("orig", a) |
     ("entry", name)})]. plan/41: the patch-era generator (out/modbuild.py's module classes) is gone; its output for v5's configuration (the
-    four modules, anti-slam.window 40) is kept as data in src/native_v5.json. Another configuration is refused: v5's is the only one built."""
+    four modules, anti-slam.window 40), and for that with click-core.mark on (--onset-read) or click-core.left fast (a test's wrong build),
+    is kept as data in src/native_v5.json. Another configuration is refused."""
     import json
     f = json.load(open(FROZEN))
     sel = sorted(m for m in on if m in NATIVE)
     want = {k: str(v) for k, v in opts.items() if k.split(".")[0] in NATIVE}
-    if sel != f["on"] or want != f["opts"]:
-        raise SystemExit(f"native modules {sel} with {want}: only v5's configuration is built now ({f['on']}, {f['opts']}; plan/41)")
+    if not sel:
+        return []
+    c = next((c for c in f["configs"] if sel == c["on"] and want == c["opts"]), None)
+    if c is None:
+        raise SystemExit(f"native modules {sel} with {want}: not a frozen configuration (src/native_v5.json: " + "; ".join(str(c["opts"]) for c in f["configs"]) + "; plan/41)")
     unt = lambda v: tuple(v) if isinstance(v, list) else v
-    return [(m["src"] if isinstance(m["src"], str) else list(m["src"]), m["defines"], m["names"], {k: unt(v) for k, v in m["symbols"].items()}) for m in f["modules"]]
+    return [(m["src"] if isinstance(m["src"], str) else list(m["src"]), m["defines"], m["names"], {k: unt(v) for k, v in m["symbols"].items()}) for m in c["modules"]]
 
 
 def compile_movable(srcs, defines):

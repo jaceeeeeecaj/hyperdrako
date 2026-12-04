@@ -99,17 +99,6 @@ def test_depth_and_age():
     assert 1000 < a["stages"]["age"]["p50"] < 1400 and 300 < b["stages"]["age"]["p50"] < 600
 
 
-B = os.path.join(os.path.dirname(ROOT), "hyperdrako-buildB", "patched_ABLODSDSCESDBFFPSFXTLPATHEWCLKASLAMCIRQCRSH_378097_G128_Q4.hex")
-
-
-@pytest.mark.skipif(not os.path.exists(B), reason="build B is not here")
-def test_build_b():
-    """Build B runs (path, eager-wake, click-core, click-irq, anti-slam, crash log): motion from rest goes out on the MOTION edge."""
-    mo = lambda t: (0.0, 0.0) if (t / 1e5) % 2 < 1 else (3.0 * (t % 1e5) / 125, 0.0)
-    s = chain2.Sim2(chain2.load("mouse", B), motion=mo); s.run(450000); r = s.result(0)
-    assert r["sensed"] == r["delivered"] and r["reports"] > 1000 and s.stat["MOTION edges seen by the GPIOTE"] >= 1
-
-
 @pytest.mark.skipif(not os.path.exists(HWLOG), reason="the hardware log is not here")
 def test_reproduces_chainstat():
     """The dongle's stages at 8 kHz, with the phase the hardware shows (the arrival 68..72 us after the SOF): inside, or within 10 % of, the range of the hardware's 1.2 s windows."""

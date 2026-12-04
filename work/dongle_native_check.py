@@ -3,7 +3,8 @@ modules touch, on random states (stockdiff's dongle states and our own), the sam
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
 import dongle as sb, motion_patch as mp, relink, relink_boot, stockdiff as sd
-REF = "patched_RXSOFSERVO_RAD_K_C_T_D_X.hex"
+import os
+REF = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "patched_RXSOFSERVO_RAD_K_C_T_D_X.hex")
 REF_SHA256 = "b00724dbdfa2a994beba7d1c2a16a0aebfec581378bc5723743cf4b820206012"     # (built by: ko1 install dongle --dry-run --yes --dongle-features=sof,servo,layout,linkstat,chanset,chainstat,display,xtal --channels 2478; any other dongle install in this folder overwrites it)
 STUBS = {0x0E0B29B0: "group6 stock", 0x0E0B1F74: "hfxo", 0x0E0C0CF4: "xfer next", 0x0E0BFF3C: "hid write", 0x0E0B87DC: "clean", 0x0E0B87EC: "inval",
          0x0E0BCFE8: "alloc", 0x0E0C29CE: "append", 0x230007EC: "long msg", 0x0E0B1DCC: "b1dcc", 0x23001700: "rate", 0x0E0C2692: "wait", 0x23001098: "lost", 0x23001570: "lost2"}

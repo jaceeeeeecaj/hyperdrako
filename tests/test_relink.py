@@ -58,7 +58,7 @@ def test_start_up(dev, big):
     relink_boot.check(dev, big)
 
 
-BUILDS = [("mouse", os.path.join(ROOT, "queue2.hex")), ("mouse", os.path.join(os.path.dirname(ROOT), "hyperdrako-buildB", "patched_ABLODSDSCESDBFFPSFXTLPATHEWCLKASLAMCIRQCRSH_378097_G128_Q4.hex")),
+BUILDS = [("mouse", os.path.join(ROOT, "queue2.hex")),
           ("dongle", os.path.join(ROOT, "patched_RXSOFSERVO_RAD_K_C_T_D_X_G128.hex"))]
 
 

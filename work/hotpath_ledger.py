@@ -213,7 +213,7 @@ def mouse_rows(path, flags=None, lag=0, pre=()):
     """One motion report through every context at 4 kHz with the link up, each on the state the last one left. flags: the click build's saved flag byte
     (None = the build's shipped default; 0 for a build that has none). pre: [(address, bytes)] written first (a module's state after its one-time
     set-up, to measure its steady cost)."""
-    import stats_patch as sp
+    STATS, HD_FLAGS = 0x2300B7A8, 0x7F                 # (the patched click build's settings block, out/stats_patch.py until plan/41)
     rows = {}
     e = Run(path, "mouse", lag)
     for a_, data in pre:
@@ -221,7 +221,7 @@ def mouse_rows(path, flags=None, lag=0, pre=()):
     if flags is None:
         flags = CLICK_HD_FLAGS if is_click(path) else 0
     if flags:
-        e.w(sp.STATS + sp.HD_FLAGS, [flags])
+        e.w(STATS + HD_FLAGS, [flags])
     e.w(RSTATE + 1, [1]), e.w(RSTATE + 2, [1]), e.w(RSTATE + 0x186, [8])
     e.w(AE8A_DIV, [1]), e.w(AACB_TPMS, [4])
     e.w(Q2_EMPTY, [1])                                 # radio queue 2 empty, as its init leaves it (stock never reads it here; the abs module's send test does)

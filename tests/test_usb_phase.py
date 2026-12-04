@@ -315,42 +315,6 @@ def test_fine_watch_raw_saves_outside_main():
     assert "json." not in body                                 # main() has a local `import json`, so any use in its body before that line fails
 
 
-def test_abslite_is_smaller_than_stock_and_caught_when_wrong():
-    mouse = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    r = subprocess.run([sys.executable, "out/abs_lite_patch.py", "check", mouse, STOCK, os.path.join(ROOT, "patched_ABSLITE.hex"), os.path.join(ROOT, "patched_RXABSLITE_RAD.hex"), "--mutations"], cwd=ROOT, capture_output=True, text=True, timeout=900)
-    assert r.returncode == 0 and "RESULT: PASS" in r.stdout and "NOT CAUGHT" not in r.stdout, r.stdout[-600:]
-    import hotpath_ledger as hl
-    a, b = hl.mouse_rows(os.path.join(ROOT, "patched_ABSLITE.hex")), hl.mouse_rows(mouse)
-    assert not any(c["fault"] for c in a.values())
-    assert a["motion sample: sum and send"]["total"] < b["motion sample: sum and send"]["total"] and a["idle sample"]["total"] <= b["idle sample"]["total"]
-    assert a["slot end: build the frame"]["mram"] <= b["slot end: build the frame"]["mram"]
-    assert bytes.fromhex(a["slot end: build the frame"]["frame"])[2] == 0x0A and bytes.fromhex(b["slot end: build the frame"]["frame"])[2] == 0x02
-
-
-def test_abslite_features():
-    import ko1_features as kf
-    assert "abs" not in kf.main_set("mouse") and "abslite" not in kf.main_set("dongle")
-    pl = kf.mouse_plan(frozenset({"abs"}), ROOT)                       # (mouse abs is a modular build now, not the ABSLITE profile)
-    assert pl["profile"] is None and pl["generate"]["modular"] and pl["features"] == ["abs"]
-    assert kf.dongle_plan(frozenset({"abslite"}))["profile"] == "RXABSLITE"
-    assert any(l == "warning" and "abslite" in m for l, m in kf.warnings(frozenset({"abs"}), kf.main_set("dongle") - {"abs"}))   # (the main dongle set carries abs now)
-    assert not any("abslite" in m for l, m in kf.warnings(frozenset({"abs"}), frozenset({"abslite"})))
-    assert any("no receiver" in m or "layout" in m for l, m in kf.warnings(kf.main_set("mouse"), frozenset({"abs"})))
-
-
-def test_ablodsds_leaves_the_hot_path_exactly_as_stock():
-    import set_down_patch as sd
-    import hotpath_ledger as hl
-    import ko1_features as kf
-    mouse = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    assert sd.spec() == json.load(open(os.path.join(ROOT, "out", "patch_spec_ABLODSDS.json")))
-    a, b = hl.mouse_rows(os.path.join(ROOT, "patched_ABLODSDS.hex")), hl.mouse_rows(mouse)
-    for k in b:
-        assert (a[k]["total"], a[k]["mram"], a[k]["periph"]) == (b[k]["total"], b[k]["mram"], b[k]["periph"]), k
-    assert kf.mouse_plan(frozenset({"fix-a", "fix-b", "lod", "sds"}), ROOT)["profile"] == "ABLODSDS"
-    assert "sds" not in kf.main_set("mouse")
-
-
 def test_rxservo_is_the_main_build_and_logging_is_not():
     import ko1
     assert ko1.MAIN_DONGLE == "RXSERVO"
@@ -434,17 +398,12 @@ if __name__ == "__main__":
 
 
 def test_ledger_rows_reach_their_paths():
-    """Every ledger row must run the path it names, on stock and on the main build (plan/15: a row that stops early reports a false +0)."""
+    """Every ledger row must run the path it names, on stock (plan/15: a row that stops early reports a false +0)."""
     import hotpath_ledger as hl
     mouse = os.path.join(ROOT, "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-    for img in (mouse, os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKRX.hex")):
-        rows = hl.mouse_rows(img)
-        bad = {k: (c["missing"], c["fault"]) for k, c in rows.items() if c.get("missing") or c.get("fault") or c.get("hit_limit")}
-        assert not bad, (img, bad)
-    s, m = hl.mouse_rows(mouse), hl.mouse_rows(os.path.join(ROOT, "patched_ABLODLOCKDBTRACKCLICKRX.hex"))
-    k = f"slot end: idle, mean of {hl.IDLE_SLOTS}"
-    assert s[k]["pre"] == 0 and m[k]["pre"] > 0
-    assert m["read timer interrupt"]["total"] > s["read timer interrupt"]["total"]          # the click core runs at every read tick
+    rows = hl.mouse_rows(mouse)
+    bad = {k: (c["missing"], c["fault"]) for k, c in rows.items() if c.get("missing") or c.get("fault") or c.get("hit_limit")}
+    assert not bad, bad
     rows = hl.dongle_rows(os.path.join(ROOT, "patched_RXSERVO_RAD.hex"))
     assert not any(c.get("missing") or c.get("fault") for c in rows.values()), rows
     assert rows["dispatcher: totals frame"]["total"] > hl.dongle_rows(STOCK)["dispatcher: totals frame"]["total"]

@@ -28,7 +28,7 @@ def test_a_broken_reader_is_seen(dev, old, new, monkeypatch):
 def test_install_refuses_what_it_does_not_build():
     import ko1
     for argv in (["mouse", "--from-source", "--mouse-features=lock"], ["dongle", "--from-source", "--dongle-features=sof"], ["dongle", "--from-source", "--fine-setpoint", "20"], ["dongle", "--from-source", "--servo", "off"],
-                 ["--from-source"], ["mouse", "--from-source", "--build", "lat"]):
+                 ["--from-source"], ["mouse", "--from-source", "--build", "lat"], ["mouse", "--source-selection", "b"]):
         with pytest.raises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             ko1.cmd_install(argv + ["--dry-run", "--yes"])
 
@@ -46,45 +46,11 @@ def test_install_mouse_from_source_dry_run(tmp_path, monkeypatch):
     for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
 
 
-def test_build_b_from_source_equals_the_installed_build():
-    import buildb_check as bc
-    assert bc.check(40, True) == []
-
-
-@pytest.mark.parametrize("k", range(7))
-def test_build_b_planted_errors_are_seen(k, monkeypatch):
-    import buildb_check as bc
-    monkeypatch.setattr(bc, "MUTANTS", [bc.MUTANTS[k]])
-    (f, old, n), = bc.mutants(40)
-    assert n, (f, old)
-
-
-@pytest.mark.parametrize("sel", ["a", "b"])
+@pytest.mark.parametrize("sel", ["a"])
 def test_source_images_start_up(sel):
     import mouse_build as sb, selections, relink_boot
     on, opts = selections.SELECTIONS[sel]
     relink_boot.image_check(sb.moved(on, opts, irq_level=4, clock=128))
-
-
-@pytest.mark.parametrize("mut", ["noesf", "hdump", "hcombo", "hirq", "hdrv"])
-def test_crashlog_c_mutations_caught(mut):
-    import modbuild as mb, selections
-    on, opts = selections.SELECTIONS["b"]; opts = dict(opts, **{"crashlog.impl": "c"}); st = mb.sp.load_image(mb.STOCK_PATH)
-    assert mb.mutation_caught(st, on, opts, "crashlog", mut, mb.compose(st, on, opts)[0])[0] == "caught"
-
-
-def test_install_build_b_from_source_dry_run(monkeypatch):
-    import ko1
-    monkeypatch.chdir(ROOT); seen = []
-    monkeypatch.setattr(ko1, "_fw", lambda args: seen.append(args) or True)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        assert ko1.cmd_install(["mouse", "--from-source", "--source-selection", "b", "--dry-run", "--yes", "--irq-level", "4", "--clock", "128"]) == 0
-    assert "[PASS] mouse source build" in out.getvalue()
-    with pytest.raises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
-        ko1.cmd_install(["mouse", "--from-source", "--source-selection", "b", "--dry-run", "--yes", "--clock", "128"])      # (build B is checked at IRQ level 4 only)
-    import glob
-    for f in glob.glob(os.path.join(ROOT, "source_mouse_*.hex")): os.remove(f)
 
 
 def test_source_build_default_is_all_ours_from_ram():

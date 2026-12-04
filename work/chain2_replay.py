@@ -26,8 +26,8 @@ def one(a):
     s = chain2.Sim2(chain2.load("mouse", kw.pop("mouse", None)), chain2.load("dongle", kw.pop("dongle", None)), motion=motion, **kw)
     for x, a in ((s.m, 0x2300B3A0), (s.d, 0x230083C6)): x.w(a, bytes([78] * 5)); x.w32(chain2.RAD + 0x708, 78)      # (the user's setting: every channel 2478)
     s.d.w(0x23008423, bytes([78])); s.quiet = 1e18
-    import modbuild as mb
-    qs = lambda: [int.from_bytes(s.m.uc.mem_read(mb.sp.STATS + mb.QS_OFF + 2 * i, 2), "little") for i in range(11)]
+    QS = 0x2300B7A8 + 8                                                               # (the patched builds' queuestat counters: STATS + QS_OFF; zero on a source build)
+    qs = lambda: [int.from_bytes(s.m.uc.mem_read(QS + 2 * i, 2), "little") for i in range(11)]
     try: s.run(warm); s.q0 = qs(); s.run(warm + sec * 1e6)
     except RuntimeError as e: s.stat[str(e)] += 1
     return dict(qs=[(b - a) & 0xFFFF for a, b in zip(s.q0, qs())], host=[(t - warm + t0 * 1e6, *np.frombuffer(r[2:6], "<i2").tolist()) for t, r in s.host if t > warm], stage=[x for x in s.stage if x[3] > warm], stat=dict(s.stat), ages=[(o[2] - o[0][1]) for o in s.ages()[0] if o[0][0] > warm],

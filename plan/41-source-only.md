@@ -37,8 +37,8 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
 ## Steps (each: the affected tests, the three hashes above identical, a commit)
 
 1. [x] The mouse source build's needs out of modbuild into src/ (native modules, stock image, fps values, clock edit); hashes identical.
-2. [ ] Delete the mouse patch pipeline: modbuild's patched composition, the mouse *_patch.py, their ko1 / ko1_cfg commands, tests,
-       work/ tools, FEATURES / catalog entries.
+2. [x] Delete the mouse patch pipeline: modbuild's patched composition, the mouse *_patch.py, their ko1 / ko1_cfg commands, tests,
+       work/ tools, FEATURES / catalog entries. (a: the pipeline; b: ko1_cfg's commands for the patched builds.)
 3. [ ] Receiver: drop the diagnostics above; keep the application core's patches.
 4. [ ] Panel: source builds (left uncommitted, as the panel's other edits).
 
@@ -59,3 +59,12 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
   - tests: the removed features' files (live_delta, pin_poll, eager_busy, rlock, plock, motion_edge, probe, buttons, c_modules,
     modbuild, resources, feature_catalog: rework) and the build-B parts of source_install.
   - hyperdrako-panel/tools/build_site.py imports modbuild: step 4.
+* Step 2a: the mouse patch pipeline deleted (out/modbuild.py, the mouse *_patch.py and their specs and hex files, stats_patch, debounce_patch,
+  lod_patch, irq_level_patch, thunk, rx_link_patch / rx_e2e / abs_e2e / difftest; ko1_args, ko1_clicklog, feature_catalog, option_specs,
+  FEATURES.json / .md; the mouse half of ko1_features; `ko1 lod / check / rxpair`, `ko1 patch` for mouse profiles, `--build` other than
+  main / stock, `--mouse-features / --mouse-options / --features-file`; selection b). Not a hole in the checks: the install's equivalence
+  checks (work/native_check.py, own_check.py, native_chain.py) compare against the patch composer's images, now frozen as data
+  (src/patched_refs.json via src/patched_ref.py: the v5 selection with the motion queue at its default or 1, the interrupt level stock
+  or 4; own_check's two cases), reconstructed byte for byte; another configuration is refused before flashing unless --skip-tests.
+  src/native_v5.json holds three module configurations (v5's; with click-core.mark on for --onset-read; with click-core.left fast for
+  a test's wrong build). Hashes identical (437e8344 / d09fcbf8 / 29ef3159).

@@ -80,8 +80,7 @@ STOCK_SHA256 = "fd5bc42050cfc26d5e415fe208dd44560ed09ffe512a030f870a546459ae95d6
 
 PACK_FILES = ["ko1.cmd", "build.py", "setup.ps1", "ko1_setup.py", "ko1.py", "ko1_flash.py", "ko1_cfg.py", "ko1_hid.py",
               "README.md", "README_ko1_flash.md", "README_ko1_cfg.md",
-              "out/apply_patch.py", "out/verify_patch.py", "out/emulate.py", "out/SHA256SUMS",
-              "out/patch_spec_A.json", "out/patch_spec_B.json", "out/patch_spec_AB.json"]
+              "out/apply_patch.py", "out/verify_patch.py", "out/emulate.py", "out/SHA256SUMS"]
 
 
 def log(msg):
