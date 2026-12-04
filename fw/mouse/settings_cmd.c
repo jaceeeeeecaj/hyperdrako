@@ -19,47 +19,6 @@ extern void S_0x0E07C8D4(u32);                             /* LOD command to the
 extern const char d_rodata[];                              /* stock's constants */
 #define HOLD_2 (*(const u16 *)(d_rodata + (0x0E0864A4 - 0x0E084EB0)))      /* 0x0E0864A4 */
 
-#ifdef MOD_CRASHLOG                                       /* module crashlog's reader (out/crash_log_patch.py wcrr; the catcher: fw/features/crash_log.c) */
-extern void S_0x0E070F88(u32 off, const void *src, u32 n); /* the storage write (memory-mapped MRAM) */
-#define CRASH_REC 0x0E1A7840u                              /* the record: 64 bytes in MRAM */
-#define STATS 0x2300B7A8u
-static void crash_read(void)                               /* request length 12: [7] page 0..5 (12 bytes each), 0xFF clear, 0xFE a deliberate fault; 6, 7 eager-wake's */
-{
-    u32 page = PKT[7];
-    if (page == 0xFF) {
-        u32 z[16];
-        for (u32 k = 0; k < 16; k++)
-            ((volatile u32 *)z)[k] = 0;
-        S_0x0E070F88(CRASH_REC - 0x0E000000u, z, 64);
-    } else if (page == 0xFE) {
-        __asm__ volatile("udf #0x42");
-#ifdef MOD_EW_PAGES
-    } else if (page == 7) {                                /* the read timer (TIMER130): CC0, its count, the saved period; the driver's state */
-        u32 v = R32(0x5F9A2540);
-        PKT[8] = (u8)v; PKT[9] = (u8)(v >> 8);
-        R32(0x5F9A204C) = 1;
-        v = R32(0x5F9A254C);
-        PKT[10] = (u8)v; PKT[11] = (u8)(v >> 8);
-        PKT[12] = R8(STATS + 138); PKT[13] = R8(STATS + 139);
-        PKT[14] = R8(0x2300BD22); PKT[15] = R8(0x2300BD2C); PKT[16] = R8(0x2300BD2D); PKT[17] = R8(0x2300AAC7); PKT[18] = R8(0x2300A8F4); PKT[19] = R8(0x2300A964);
-    } else if (page == 6) {                                /* empty reads, channel + 1, edges and eager reads, GPIOTE INTENSET5 */
-        PKT[8] = R8(STATS + 136); PKT[9] = R8(STATS + 137);
-        u32 v = R32(STATS + 176);
-        for (u32 k = 0; k < 4; k++)
-            PKT[10 + k] = (u8)(v >> 8 * k);
-        v = R32(0x5F934354);
-        for (u32 k = 0; k < 4; k++)
-            PKT[14 + k] = (u8)(v >> 8 * k);
-        PKT[18] = 0; PKT[19] = 0;
-#endif
-    } else if (page <= 5) {
-        for (u32 k = 0; k < 12; k++)
-            PKT[8 + k] = R8(CRASH_REC + 12 * page + k);
-    }
-    PKT[6] = 0x58;
-    PKT[7] = (u8)page;
-}
-#endif
 #ifdef MOD_MANIFEST
 extern const u8 manifest[];
 extern const u32 manifest_len;
@@ -396,12 +355,6 @@ __attribute__((used)) void settings_command(void)
             dbg_peek();
             return reply(16);
         }
-#ifdef MOD_CRASHLOG
-        if (PKT[3] == 12) {
-            crash_read();
-            return reply(16);
-        }
-#endif
         S_0x0E07CD4C();
         PKT[6] = R8(0x2300BD21);
         return reply(1);
