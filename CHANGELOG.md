@@ -12,6 +12,27 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.3 (2026-12-04) - alpha
+
+The receiver PLL's penalty fixed; 8 kHz measured. Hardware-run by the agent on the user's devices. Wireless, sensor read -> host take:
+**4 kHz median 121.5 us, p99 123..124** (0.5.2-alpha.2: p99 238, the median 114..152 from run to run); 8 kHz median ~120 us.
+- Receiver PLL: the penalty comes back down (1 us after four clean windows, misses <= 1/1024) and goes up above 1/256 (was 1/64, and only
+  up: one transient held the target up to 16 us early until the receiver restarted). ~0.2 % of reports a poll late.
+- The receiver's source build passes its checks again (`work/dongle_native_check.py` now covers the set point's RAM, plan/40): receiver
+  installs no longer need `--skip-tests`.
+- `work/e2e_age.py` stream mode works at 8 kHz (both trace rings wrap and stop together).
+- Mouse trace: TR_RADIO records which radio event and the link state. plan/39: at 8 kHz the radio interrupt preempts ~96 % of sensor
+  reads (+5.4 us), and 2 % of reads miss their frame build: most of the 8 kHz tail.
+- Plans: 43 (the unattended build / check / flash / measure loop), 44 (a chain ready for 16 / 32 kHz; the sensor's SPI from the PAW3950
+  datasheet), 45 (a wireless algorithm against interference that cannot make things worse, proposal).
+
+## 0.5.2-alpha.2 (2026-12-04) - alpha
+
+(Tagged on a release commit on top of dfab56a, the middle-click fix; not an ancestor of later releases.)
+
+Source only, fast clicks, the middle-click fix. Hardware-run by the agent on the user's devices. **Breaks:** the mouse's
+patch pipeline is gone (plan/41): the mouse is built from source only; patched mouse builds, the mouse's `ko1 features` selection and the
+`ko1 cfg` settings only patched builds answered are removed. The receiver: radio core from source, application core patched, as before.
 - Receiver PLL (plan/40), with `--slot16` mice of this tree:
   - The set point is measured from the host, not a constant: while the mouse is idle the receiver arms empty probe reports at chosen
     phases and reads from the SOF records in how many microframes each went; the best arm phase minus safety minus R1 (measured) is the
@@ -22,6 +43,16 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
     with the poll after their arm (age ~122 us; before ~200, misses at 10 ms and up). PLL steps ~18/s -> ~0.3/s.
   - The ~17 % of first frames after a gap that went a slot later were stock channel hopping (a receiver built without `--channels`): build
     the receiver with `--channels 2478` (single channel, the recommended set-up); then none.
+- Source only (plan/41): the source build no longer needs the patch composer (native modules from frozen data, `src/native_v5.json`; the
+  frozen patched references `src/patched_refs.json.gz` for its checks); `ko1 install` builds from source by default; the patch-era C,
+  receiver diagnostics and unused experiments removed; the presets keep only settings the source builds have. `ko1 cfg fps-status` /
+  `fps-set` read the frame rate from a source build's manifest.
+- Clicks (plan/42): `--click-left` / `--click-right {stock,fast,safe}` (fast: pressed once the top contact has been open the fast time, or
+  the bottom contact closed; release after 3 read ticks closed; anti-slam applies), `--click-fast-us` (default 625: no press from any
+  recorded touch or tap) and per button `--click-fast-us-left` / `-right`; the contact log `--click-log` with `work/clicks/record.py`
+  (on the cable). Build-time toggles `--no-fix-a`, `--no-fix-b`, `--no-sds`, `--no-ce-static`. The user runs fast at 400 us on both.
+- Fix: middle click no longer locked out after the first lift-off (btn_timer ended a lockout with an atomic set missing its value, so the
+  middle hand-off flag stayed set); `out/stockdiff.py` now compares that argument too.
 
 ## 0.5.2-alpha.1 (2026-12-03) - alpha
 
