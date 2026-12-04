@@ -40,7 +40,7 @@ def image(on, opts, irq_level=None):
 
 def dongle_image():
     """The receiver radio core the dongle checks compare against (work/dongle_native_check.py, dongle_native_chain.py): the patched build of
-    sof, servo, layout, linkstat, chanset, chainstat, display, xtal at channel 2478 (patched_RXSOFSERVO_RAD_K_C_T_D_X.hex), frozen ->
+    sof, servo, layout, linkstat, chanset, display, xtal at channel 2478 (patched_RXSOFSERVO_RAD_K_C_D_X.hex), frozen ->
     (base, bytes). It used to be read from the repo root, where every dongle install overwrote it."""
     import ko1_flash
     r = _data()["dongle"]

@@ -369,12 +369,6 @@ class Mouse:
         read (stock firmware: always SQUAL, reg 0x07)."""
         return self.l.xfer(pkt(self.t, 1, 1, 0x96, self.profile))[6]
 
-    # ---- dongle timing log (receiver build RXTIMELOG, out/rx_timelog_patch.py): target 0, group 6, cmds 0x60..0x64, answered by the receiver itself; the mouse is not involved
-    def _tl_req(self, cmd, *args):
-        try:
-            return self.l.xfer(pkt(0, max(1, len(args)), 6, cmd, *args), rounds=3, poll=5)
-        except CfgError:
-            raise CfgError("the receiver did not answer the timing-log command: it is not running RXTIMELOG (`ko1 patch RXTIMELOG ...`), or the log was read past its end") from None
 
     # ---- the stock servo at 4 kHz (receiver build RXSERVO, out/rx_servo_patch.py): target 0, group 6, cmds 0x68, 0x69
     def _rs_req(self, cmd, *args):
@@ -462,62 +456,13 @@ class Mouse:
         n = self._rs_req(0x69)
         return {"on": bool(n[6] & 1), "shift": n[7] - 250 if n[7] > 125 else n[7], "sof_state": n[8], "rate_code": n[9], "pending": n[10]}
 
-    def rxservo_fine(self, setpoint, adaptive=False, measure=False):
-        """The fine servo's set point in d units, 15..50, or 0 for off (receiver build RXFINE). Held in the timer: lost at power-off. `rxservo_set` also turns it off.
-        adaptive (v9): the dongle then moves the set point itself, 1 us at a time, toward 125 + poll position - processing p99.9 - 8 us, within 15..50 (4 kHz) / 15..40 (8 kHz); `setpoint` is where it starts."""
-        if setpoint and not 15 <= setpoint <= 50:
-            raise CfgError("the set point is limited to 15..50 (d units): lower does not hold, and higher is too near the miss cliff, README_rxfine.md")
-        try:
-            self.l.xfer(pkt(0, 1, 6, 0x6A, setpoint, int(bool(adaptive)), int(bool(measure))), rounds=3, poll=5)
-        except CfgError:
-            raise CfgError("the receiver refused: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`), or the servo has a shift (`ko1 cfg rxservo on`, then set this)") from None
 
-    def rxservo_fine_status(self):
-        """v8 status (out/rx_fine_patch.py): the estimator's RAM block as the dongle holds it, plus the link-up count, the radio channel and stock's correction byte and pending flag."""
-        try:
-            n = self.l.xfer(pkt(0, 1, 6, 0x6B), rounds=3, poll=5)
-        except CfgError:
-            raise CfgError("the receiver did not answer: it is not running RXFINE (`ko1 install dongle --dongle-features=+fine`)") from None
-        (magic, phi, shadow, acc, state, run, jump, last_d, last_e, n_rej, n_sof, n_corr, n_jump, n_move, n_bypass, _) = struct.unpack("<IHHiBBBBhHHHHHHH", bytes(n[8:40]))
-        return {"setpoint": n[6], "magic_ok": bool(n[7]), "state": {1: "acquiring", 2: "locked", 3: "stretch in flight"}.get(state, f"? {state}"),
-                "phi_us": round(phi / 256, 2), "shadow_us": round(shadow / 256, 2), "run": run, "integrator": acc, "last_d": last_d, "last_error_us": round(last_e / 256, 2), "jump_byte": jump,
-                "rejected": n_rej, "sof_unusable": n_sof, "corrections": n_corr, "jumps": n_jump, "moves": n_move, "evaluations": n_bypass,       # 16-bit counters, wrapping
-                "link_ups": n[40] & 3, "channel": n[41], "last_byte": n[42], "pending": n[43], "switched_off": bool(n[44] & 1), **self._fine_stages()}       # switched_off: `fine off` since power-up, so the on-by-default setup will not come back until a replug
 
-    def _fine_stages(self):
-        """v9 (cmd 0x6C): the stage measurement. Processing = the frame's evaluation to the mouse's endpoint armed (p99.9 tracked, histogram); poll = where the host takes it after the SOF (median).
-        Empty on an older dongle (it does not answer 0x6C)."""
-        try:
-            n = self.l.xfer(pkt(0, 1, 6, 0x6C), rounds=3, poll=5)
-        except CfgError:
-            return {}
-        pq, cq, ad, tgt, n_arm, n_coll, n_big, upd, meas, _, *hist = struct.unpack("<IiBBHHHHBB6H", bytes(n[8:40]))
-        return {"adaptive": bool(ad), "measure": bool(meas or ad), "target": tgt, "processing_p999_us": round(pq / 65536, 2), "poll_us": round(cq / 65536, 2), "reports": n_arm, "collects": n_coll, "waited_behind": n_big,
-                "processing_hist": dict(zip(("<30", "30-40", "40-50", "50-60", "60-80", ">=80"), hist))}
 
-    def rxlog_start(self, mask=None, div=1):
-        """Clear the block and log; the log stops by itself when the block is full. Run `rxlog_probe` first: the block's RAM is not proven free."""
-        self._tl_req(0x60, TL_MASK if mask is None else mask, div)
 
-    def rxlog_stop(self):
-        self._tl_req(0x61)
 
-    def rxlog_status(self):
-        n = self._tl_req(0x62)
-        return {"records": struct.unpack_from("<I", bytes(n[6:10]))[0], "mask": n[10], "div": n[11], "free_timer": n[12], "running": n[13] == 0, "sof_state": n[14], "rate_code": n[15]}
 
-    def rxlog_probe(self):
-        n = self._tl_req(0x64)
-        return struct.unpack_from("<II", bytes(n[6:14]))
 
-    def rxlog_read(self, count):
-        """Words of the log, in order; 14 per request."""
-        out = []
-        for i in range(0, count, TL_PER_READ):
-            at = min(i, TL_RECORDS - TL_PER_READ)
-            n = self._tl_req(0x63, at & 0xFF, at >> 8)
-            out += list(struct.unpack_from(f"<{TL_PER_READ}I", bytes(n[8:8 + 4 * TL_PER_READ])))[i - at:]
-        return out[:count]
 
 
     PLOCK_MODES = {0x52: ("entry", "after"), 0x53: ("entry", "measure", "learn"), 0x54: ("entry", "measure")}   # by the query's marker: switch, diagnostic, frequency-lock builds
@@ -531,70 +476,9 @@ class Mouse:
     RULER_FIELDS = (("magic", 0, 4), ("rearms", 4, 2), ("age_rejects", 6, 2), ("samples", 8, 2), ("k16", 10, 2), ("age_min", 12, 2), ("age_max", 14, 2), ("age_last", 16, 2),
                     ("gap_max", 18, 2), ("long_gaps", 20, 2), ("gap_last_long", 22, 2))
 
-    def rxruler_status(self):
-        """The dongle's ruler (out/rx_ruler_patch.py, group 6 cmd 0x6E): armed (RADIO CRCOK routed to TIMER021), and its RAM block. samples: evaluations
-        that used the hardware arrival; age: the evaluation's distance from the frame's CRCOK, us (min / max since power-up, last); k16: the tracked mean
-        age (1/16 us) that the arrival is moved by, so d keeps v8's meaning; rearms: route set again (after power-up and link restarts); age_rejects:
-        samples refused for an implausible age (a stale capture)."""
-        n = self.l.xfer(pkt(0, 1, 6, 0x6E), rounds=3, poll=5)
-        if n[6] != 0x52:
-            raise CfgError("the dongle does not answer the ruler status: its radio core is not a build with `ruler` (`--dongle-features=+fine,+ruler`)")
-        raw = bytes(n[8:36])                       # (older ruler builds: 20 bytes; the gap fields then read 0)
-        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.RULER_FIELDS}
-        d["armed"], d["ram_ok"] = bool(n[7]), d["magic"] == 0x524C5552
-        return d
 
     COALESCE_FIELDS = (("magic", 0, 4), ("seen", 4, 4), ("merged", 8, 4), ("behind", 12, 4), ("edge", 16, 2), ("overflow", 18, 2), ("max_depth", 20, 1))
 
-    def rxcoalesce_status(self):
-        """The dongle's coalesce counters (out/rx_coalesce_patch.py, group 6 cmd 0x6F): seen = motion reports; behind = ones that arrived while a report
-        was already queued or on the bus (stock would make them wait); merged = added into the newest queued report; edge / overflow = not merged
-        because of a button edge (or another kind of entry) / a sum that would not fit; max_depth = the deepest HID ring since power-up (1 = only the
-        report on the bus). Counters wrap (u32, u16)."""
-        n = self.l.xfer(pkt(0, 1, 6, 0x6F), rounds=3, poll=5)
-        if n[6] != 0x43:
-            raise CfgError("the dongle does not answer the coalesce status: its radio core is not a build with `coalesce` (from 2026-11-14 on) "
-                           "(`--dongle-features=...,+coalesce`)")
-        raw = bytes(n[8:32])
-        d = {k: int.from_bytes(raw[o:o + sz], "little") for k, o, sz in self.COALESCE_FIELDS}
-        d["ram_ok"] = d["magic"] == 0x4C414F43
-        return d
-
-    def rxspaceprobe_call(self, idx):
-        """Call the dongle's space-probe marker number idx (out/rx_space_probe.py, group 6 cmd 0x74) -> (index or 0xEE refused, value, marker count).
-        Raises CfgError when the dongle does not answer the command (no rxspaceprobe in its radio core)."""
-        n = self.l.xfer(pkt(0, 2, 6, 0x74, idx), rounds=3, poll=5)
-        if n[6] != 0x53:
-            raise CfgError("the dongle does not answer the space probe: its radio core is not a build with `rxspaceprobe` (`--dongle-features=...,+rxspaceprobe`)")
-        return n[7], int.from_bytes(bytes(n[8:12]), "little"), n[12]
-
-    def rxprobe(self, op, addr, val=0):
-        """The dongle's register peek / poke (out/rx_probe_patch.py, dongle feature `rxprobe`): group 6 cmd 0x6D to the radio core, the mouse probe's ops
-        0, 1, 2, 3, 5. Peripheral, system control and DWT addresses only. Raises ko1_probe.ProbeLost when no reply comes (the dongle most likely reset)."""
-        import ko1_probe as kp
-        self._rtag = getattr(self, "_rtag", 0) % 255 + 1
-        req = pkt(0, 10, 6, 0x6D, op, *struct.pack("<II", addr & 0xFFFFFFFF, val & 0xFFFFFFFF), self._rtag)
-        marked = untagged = 0
-        for _ in range(3):
-            try:
-                n = self.l.xfer(req, rounds=3, poll=5)
-            except CfgRejected:
-                raise
-            except CfgError as x:
-                raise kp.ProbeLost(str(x)) from None
-            if n[6] == 0x50:
-                marked += 1
-                if n[12] == self._rtag:
-                    if n[7] == 0xEE:
-                        raise kp.Refused(f"the dongle probe refuses op {op} at {addr:#010x} (peripheral, system control and DWT addresses only)")
-                    return struct.unpack("<I", bytes(n[8:12]))[0]
-                untagged += n[12] == 0
-            time.sleep(0.05)                       # a stale reply (another tag): ask again
-        if not marked:
-            raise CfgError("the dongle does not answer the probe: its radio core is not a build with `rxprobe` (`--dongle-features=+rxprobe`)")
-        if untagged == marked:
-            raise CfgError("the dongle's probe answered without the tag: the request reached it shortened (the application core forwards fewer than 16 bytes)")
-        raise kp.ProbeLost("no reply carried this request's tag")
 
 
     def source_fps(self):
@@ -1405,183 +1289,8 @@ def _cursor_source():
     return pos
 
 
-def rxspaceprobe_lines(m):
-    """`ko1 cfg rxspaceprobe`: call each marker from the lowest address up; stop at the first wrong answer or no answer (a fault resets the dongle)."""
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
-    import rx_space_probe as rs
-    L = []
-    ok = 0
-    for k, a in enumerate(rs.MARKS):
-        try:
-            idx, v, cnt = m.rxspaceprobe_call(k)
-        except CfgError as x:
-            if k == 0:
-                raise
-            L.append(f"  {a:#010x}: NO ANSWER ({x}): the call most likely faulted and reset the dongle: flash from here on is not proven usable")
-            break
-        if cnt != len(rs.MARKS):
-            L.append(f"  the dongle reports {cnt} markers, this host expects {len(rs.MARKS)}: a different rxspaceprobe build; stopping")
-            break
-        if idx != k or v != rs.value(a):
-            L.append(f"  {a:#010x}: WRONG ({'refused' if idx == 0xEE else f'index {idx}'}, value {v:#010x}, want {rs.value(a):#010x}): stopping")
-            break
-        L.append(f"  {a:#010x}: ran, returned {v:#010x}")
-        ok += 1
-    top = rs.MARKS[ok - 1] + rs.BLOCK if ok else None
-    head = (f"space probe: {ok} of {len(rs.MARKS)} markers written and executable" +
-            (f"; dongle radio-core flash usable to at least {top:#x} ({top - rs.PAGE_END} bytes past the old limit {rs.PAGE_END:#x})" if ok else ""))
-    return [head] + L
-
-
-def rxcoalesce_text(a, seconds, b):
-    """Lines for `ko1 cfg rxcoalesce`: rates over the window (a -> b) and the deepest ring since power-up."""
-    d32 = lambda k: (b[k] - a[k]) & 0xFFFFFFFF
-    d16 = lambda k: (b[k] - a[k]) & 0xFFFF
-    seen = d32("seen")
-    L = [f"coalesce: {seen / seconds:.0f} motion reports/s over {seconds:g} s" + ("" if b["ram_ok"] else " (status block not set up yet: no motion since power-up)")]
-    if seen:
-        L.append(f"  arrived with a report already waiting or on the bus: {d32('behind')} ({d32('behind') / seen * 100:.2f} %); merged {d32('merged')} "
-                 f"({d32('merged') / seen * 100:.2f} %); not merged: button edge {d16('edge')}, sum too big {d16('overflow')}")
-    L.append(f"  deepest HID ring since power-up: {b['max_depth']} " + ("(only the report on the bus: the host collected every report in time)" if b["max_depth"] <= 1 else
-                                                                           "(a backlog formed at least once; with coalesce it stays at 2 for plain motion)"))
-    if seen and not d32("merged"):
-        L.append("  no merge in this window: with the host on time coalesce does nothing (every byte stock)")
-    return L
-
-
-def rxruler_text(a, seconds, b):
-    """Lines for `ko1 cfg rxruler`: the state now (b) and the counters' rates over the window (a -> b)."""
-    per = lambda k: ((b[k] - a[k]) & 0xFFFF) / seconds if seconds else 0.0
-    L = [f"ruler: {'armed (RADIO CRCOK -> TIMER021)' if b['armed'] else 'NOT armed (no evaluation since power-up, or v8 off)'}" + ("" if b["ram_ok"] else "; RAM block not set up yet")]
-    L.append(f"  over {seconds:g} s: samples {per('samples'):.1f}/s on the hardware arrival, age rejects {per('age_rejects'):.1f}/s, re-arms {(b['rearms'] - a['rearms']) & 0xFFFF} (total {b['rearms']})")
-    if b["ram_ok"] and b["samples"]:
-        L.append(f"  evaluation age (CRCOK -> evaluation): last {b['age_last']} us, since power-up {b['age_min']}..{b['age_max']} us, tracked mean {b['k16'] / 16:.1f} us "
-                 "(d is the arrival moved by this mean: the interrupt's spread is no longer in it)")
-    if b["ram_ok"] and b.get("gap_max"):
-        L.append(f"  arrivals: longest gap since power-up {b['gap_max']} us; gaps >= 5 ms: {(b['long_gaps'] - a['long_gaps']) & 0xFFFF} in the window (total {b['long_gaps']}, last "
-                 f"{b['gap_last_long']} us). A long gap here is on the radio side (mouse or air); a host-side gap without one is the dongle -> USB side")
-    if per("age_rejects") > 0.1 * max(per("samples"), 1):
-        L.append("  many age rejects: the capture is often not this frame's CRCOK (a stale one): report it, the servo is starved of samples")
-    return L
-
-
-def fine_watch(m, seconds, sleep=time.sleep, clock=time.monotonic, trace=None):
-    """Sample v8's status for `seconds` while the mouse moves: where the estimate and d sit, how much is rejected, and every correction, computed stretch, estimate move, relink and hop.
-    The dongle's counters are 16 bits; at 50 samples a second they cannot wrap unseen."""
-    t0, a = clock(), m.rxservo_fine_status()
-    if isinstance(trace, FineTrace):
-        trace.wall0 = time.time() - (clock() - t0)
-        trace.mono0 = t0 if clock is time.monotonic else None   # (CLOCK_MONOTONIC at t = 0: `ko1 e2e raw` timestamps its reports on that clock, EVIOCSCLOCKID)
-    ds, ph, last = [], [], a
-    tot = dict.fromkeys(("corrections", "jumps", "moves", "rejected", "sof_unusable", "evaluations", "reports", "collects", "waited_behind"), 0)
-    sps = []
-    locked = links = hops = magic_bad = 0
-    while clock() - t0 < seconds:
-        sleep(0.02)
-        s = m.rxservo_fine_status()
-        ds.append(s["last_d"])
-        ph.append(s["phi_us"])
-        for k in tot:
-            tot[k] += (s.get(k, 0) - last.get(k, 0)) & 0xFFFF
-        sps.append(s["setpoint"])
-        locked += s["state"] == "locked"
-        magic_bad += not s["magic_ok"]
-        hops += s["channel"] != last["channel"]                            # the dongle radio's FREQUENCY changed: a hop (two that return to the same channel within 20 ms are missed)
-        links += (s["link_ups"] - last["link_ups"]) & 3
-        last = s
-        if trace is not None:
-            trace.append((round(clock() - t0, 3), s["last_d"], s["phi_us"], s["last_error_us"], s["state"], s["integrator"], s["corrections"], s["jumps"], s["moves"], s["rejected"], s["sof_unusable"],
-                          s["last_byte"], s["link_ups"], s["channel"], int(s["magic_ok"]), s["setpoint"], s.get("processing_p999_us"), s.get("poll_us")))
-    t = clock() - t0
-    ds.sort()
-    ph.sort()
-    q = lambda v, x: v[min(len(v) - 1, int(x * len(v)))]
-    ev = max(tot["evaluations"], 1)
-    return {"setpoint": a["setpoint"], "samples": len(ds), "d_min": ds[0], "d_median": ds[len(ds) // 2], "d_max": ds[-1], "phi_p1": q(ph, 0.01), "phi_median": q(ph, 0.5), "phi_p99": q(ph, 0.99),
-            "locked_pct": round(100.0 * locked / len(ds), 1), "corrections_per_s": round(tot["corrections"] / t, 2), "jumps": tot["jumps"], "moves": tot["moves"],
-            "rejected_pct": round(100.0 * tot["rejected"] / ev, 2), "sof_unusable_pct": round(100.0 * tot["sof_unusable"] / ev, 2), "evaluations_per_s": round(tot["evaluations"] / t),
-            "link_ups_seen": links, "channel_changes": hops, "magic_bad_samples": magic_bad,
-            **({"setpoint_min": min(sps), "setpoint_max": max(sps), "adaptive": last.get("adaptive"), "target": last.get("target"), "processing_p999_us": last.get("processing_p999_us"),
-                "poll_us": last.get("poll_us"), "reports_per_s": round(tot["reports"] / t), "collects_per_s": round(tot["collects"] / t), "waited_behind_pct": round(100.0 * tot["waited_behind"] / max(tot["reports"] + tot["waited_behind"], 1), 2)}
-               if "target" in last else {})}
-
-
-class FineTrace(list):
-    wall0 = mono0 = None
-
-
-def fine_save(path, trace):
-    with open(path, "w") as f:
-        json.dump({"wall0": getattr(trace, "wall0", None), "mono0": getattr(trace, "mono0", None), "columns": ["t", "last_d", "phi_us", "last_error_us", "state", "integrator", "corrections", "jumps", "moves", "rejected", "sof_unusable", "last_byte", "link_ups", "channel", "magic_ok", "setpoint", "processing_p999_us", "poll_us"], "samples": trace}, f)
-    return f"saved {path}: {len(trace)} samples"
-
-
-TL_NAMES = ("SOF", "RX", "DISP", "SUBMIT", "ARM", "COLLECT", "DONE")   # mirrors out/rx_timelog_patch.py
-TL_RECORDS, TL_PER_READ, TL_MASK, TL_MASK_GROUP = 4080, 14, 0x7E, 0x80
-
-
-def tl_diff(a, b, wrap):
-    """b - a on the timer the record's low 16 bits come from."""
-    return (b - a) % wrap
-
-
-def rxlog_decode(words, status):
-    """The log words -> {"chains": [dict of event -> timer, plus phases], "wrap": ...}. A chain starts at RX and collects the events up to the next RX; one SOF-state timer wraps at 250."""
-    wrap = 250 if status["sof_state"] == 3 and not status["free_timer"] else 65536
-    fix = (lambda p: p - 6 if p >= 131 else p) if wrap == 250 else (lambda p: p)
-    chains, cur = [], None
-    for w in words:
-        t, ev, ph = w & 0xFFFF, (w >> 16) & 0xFF, w >> 24
-        if ev >= len(TL_NAMES):
-            continue
-        name = TL_NAMES[ev]
-        if name == "RX":
-            cur = {"RX": t, "phase": fix(ph)}
-            chains.append(cur)
-        elif cur is not None and name not in cur and name != "SOF":
-            cur[name] = t
-            if name == "COLLECT":
-                cur["collect_phase"] = fix(ph)
-    return {"chains": chains, "wrap": wrap}
-
-
 def pct(v, q):
     return v[min(len(v) - 1, int(q * len(v)))]
-
-
-def rxlog_summary(words, status):
-    """Measured numbers from one log: {name: (n, mean, p50, p99, max)} for each interval, the histograms of the arrival and the collect phase."""
-    d = rxlog_decode(words, status)
-    w = d["wrap"]
-    res = {"chains": len(d["chains"]), "wrap": w, "intervals": {}, "arrival_hist": [0] * 13, "collect_hist": [0] * 13}
-    dead = {n for n in TL_NAMES if not any(c.get(n) for c in d["chains"])}     # first RXTIMELOG build: CC6 and CC7 do not exist on TIMER131, those events read 0
-    for name, a, b in (("radio ISR -> dispatcher", "RX", "DISP"), ("dispatcher -> submit", "DISP", "SUBMIT"), ("submit -> endpoint armed", "SUBMIT", "ARM"),
-                       ("armed -> host collected", "ARM", "COLLECT"), ("radio ISR -> host collected", "RX", "COLLECT"), ("collected -> usbd callback", "COLLECT", "DONE")):
-        v = sorted(tl_diff(c[a], c[b], w) for c in d["chains"] if a in c and b in c)
-        if v and a not in dead and b not in dead:
-            res["intervals"][name] = (len(v), sum(v) / len(v), pct(v, 0.5), pct(v, 0.99), v[-1])
-    for c in d["chains"]:
-        res["arrival_hist"][min(12, c["phase"] // 10)] += 1
-        if "collect_phase" in c:
-            res["collect_hist"][min(12, c["collect_phase"] // 10)] += 1
-    return res
-
-
-def rxlog_text(words, status):
-    r = rxlog_summary(words, status)
-    code = status["rate_code"]
-    out = [f"{len(words)} records, {r['chains']} frames; polling code {code:#x}, SOF state {status['sof_state']} ({'stock servo running, timer wraps at 250' if r['wrap'] == 250 else 'servo not running, timer free'})"]
-    if status["mask"] & TL_MASK_GROUP:
-        out.append(f"decimated: every {status['div']}th frame")
-    out.append("interval                         n     mean    p50    p99    max (us)")
-    for name, (n, mean, p50, p99, mx) in r["intervals"].items():
-        out.append(f"{name:28s} {n:6d} {mean:8.1f} {p50:6d} {p99:6d} {mx:6d}")
-    for title, h in (("frame arrival, us after the SOF interrupt", r["arrival_hist"]), ("host collected, us after the SOF interrupt (the poll phase)", r["collect_hist"])):
-        peak = max(h) or 1
-        out.append(title)
-        for i, c in enumerate(h):
-            out.append(f"  {i * 10:3d}.. {c:6d} {'#' * (c * 40 // peak)}")
-    return out
 
 
 def setdown_events(samples, moves):
@@ -1816,21 +1525,9 @@ def build_parser():
     ud.add_argument("--arrival", choices=("on", "off"), default=None, help="arm on the frame's arrival (default on) or only at SOF + offset")
     ud.add_argument("--probe", choices=("on", "off"), default=None, help="the poll probe (diagnostic): where the host takes the report in the microframe")
     ud.add_argument("--clear-polls", action="store_true", help="clear the per-microframe poll count")
-    rs = sub.add_parser("rxservo", help="the host-SOF servo at 4 kHz (receiver builds RXSERVO, RXSERVOOFF): on, off, status; not saved, a replug goes back to the build's default; README_rxservo.md")
-    rs.add_argument("action", choices=("on", "off", "status", "fine"))
-    rs.add_argument("state", nargs="?", choices=("on", "off", "status", "watch"), help="after `fine`: the fine servo (receiver builds RXFINE, RXFINEOFF), default off; on, off, status, or watch: sample the hold for --seconds. README_rxfine.md")
+    rs = sub.add_parser("rxservo", help="the host-SOF servo at 4 kHz (receiver build RXSOFSERVO): on, off, status; not saved, a replug goes back to the build's default; README_rxservo.md")
+    rs.add_argument("action", choices=("on", "off", "status"))
     rs.add_argument("--shift", type=int, default=0, metavar="US", help="on: band later (+) or earlier (-), -60..60 us, default 0 (4 kHz, 2026-11-28: +30 = 30 us off every report)")
-    rs.add_argument("--seconds", type=float, default=10.0, help="fine watch: how long to sample, default 10")
-    rs.add_argument("--raw", metavar="FILE", help="fine watch: also save every sample as JSON (time, d, estimate, error, state, integrator, counters, last byte, link-ups, channel, magic)")
-    rs.add_argument("--setpoint", type=int, default=30, metavar="D", help="fine on: arrival to hold, in d units (arrival - SOF, us), 15..50, default 30. It changes behaviour on the air and is off after every power-up")
-    rs.add_argument("--measure", action="store_true", help="fine on (v9): measure processing and poll position without moving the set point (the hooks run only with --measure or --adaptive)")
-    rs.add_argument("--adaptive", action="store_true", help="fine on (v9): the dongle moves the set point itself toward the measured edge (processing p99.9 and poll position, 8 us margin), within 15..50 / 15..40 at 8 kHz; --setpoint is the start")
-    tl = sub.add_parser("rxlog", help="dongle timing log (receiver build RXTIMELOG, measurement only): probe, start, stop, status, show; README_rxlog.md")
-    tl.add_argument("action", choices=("probe", "start", "stop", "status", "show"), help="probe: read-only check of the log's RAM (run it twice, a minute apart, before the first start); "
-                    "start: clear and log until the block is full; show: stop and print the result")
-    tl.add_argument("--slow", type=int, metavar="N", help="start: log every Nth frame's chain, so the log spans seconds and shows a phase sweep")
-    tl.add_argument("--with-sof", action="store_true", help="start: record every SOF too (the window gets shorter)")
-    tl.add_argument("--raw", metavar="FILE", help="show: also save the words as JSON")
     sub.add_parser("fps-list", help="the sensor frame-rate presets (`ko1 install mouse --fps PRESET`)")
     sub.add_parser("fps-status", help="the frame rate the mouse's build has (its build manifest)")
     lp = sub.add_parser("lod-poke", help="write ANY value 0..255 straight to the LOD register 0x18:0x7A "
@@ -1842,18 +1539,6 @@ def build_parser():
     wa.add_argument("regs", nargs="*", default=["0x07"])
     wa.add_argument("--interval", type=float, default=0.1)
     wa.add_argument("--count", type=int)
-    rp = sub.add_parser("rxprobe", help="register peek / poke on the dongle's radio core (dongle feature rxprobe; diagnostic): r ADDR | w ADDR VALUE | wb ADDR VALUE | pair ADDR ADDR | cap2 ADDR ADDR")
-    rp.add_argument("op", choices=("r", "w", "wb", "pair", "cap2"))
-    rp.add_argument("addr", nargs="?", default="0", help="peripherals 0x5xxxxxxx, system control 0xE000Exxx, DWT 0xE0001xxx")
-    rp.add_argument("value", nargs="?", default="0")
-    sub.add_parser("rxspaceprobe", help="the dongle space probe (dongle feature rxspaceprobe): call each marker behind the radio core's last page (does the CPU run code there?)")
-    rco = sub.add_parser("rxcoalesce", help="the dongle's coalesce counters (dongle feature coalesce): reports that waited, merges, the deepest HID ring")
-    rco.add_argument("--seconds", type=float, default=10)
-    rru = sub.add_parser("rxruler", help="the dongle's ruler (fine servo on TIMER021, hardware arrival; dongle feature ruler): armed, samples / rejects per second, evaluation age")
-    rru.add_argument("--seconds", type=float, default=10)
-    rcp = sub.add_parser("rxchainprobe", help="the dongle's chain-sync questions (plan/17 WP2) through rxprobe: what stock uses on TIMER020 / DPPIC020 / RADIO, TIMER021, a free local DPPI channel, the DWT")
-    rcp.add_argument("--only", default="", help="comma-separated step names (after a lost reply: the steps that remain)")
-    rcp.add_argument("--raw", help="save every step's values as JSON")
     sd = sub.add_parser("setdown", help="measure the delay between landing and first cursor movement "
                                          "(Windows; research build)")
     sd.add_argument("--seconds", type=float, default=20)
@@ -2016,19 +1701,6 @@ def main(argv=None):
             if a.clear_polls:
                 m.usbdirect(clear_polls=True)
             print(m.usbdirect(a.offset))
-        elif a.cmd == "rxservo" and a.action == "fine":
-            if a.state in ("on", "off"):
-                m.rxservo_fine(a.setpoint if a.state == "on" else 0, a.adaptive and a.state == "on", a.measure and a.state == "on")
-            if a.state == "watch":
-                trace = FineTrace() if a.raw else None
-                print(fine_watch(m, a.seconds, trace=trace))
-                if a.raw:
-                    print(fine_save(a.raw, trace))
-            print(m.rxservo_fine_status())
-            st = m.rxservo_status()
-            print(st)
-            if st["rate_code"] not in (0x40, 0x80):
-                print("note: the fine servo only acts at 4 and 8 kHz (4 kHz only before v4); this link is at another rate")
         elif a.cmd == "rxservo":
             if a.action != "status":
                 m.rxservo_set(a.action == "on", a.shift if a.action == "on" else 0)
@@ -2036,28 +1708,6 @@ def main(argv=None):
             print(st)
             if st["rate_code"] != 0x40:
                 print("note: the setting only acts at 4 kHz; this link is at another rate")
-        elif a.cmd == "rxlog":
-            if a.action == "probe":
-                total, orr = m.rxlog_probe()
-                print(f"block sum {total:#010x}  or {orr:#010x}  (read only). Run it again a minute later with the mouse moving: the same sum means nothing else writes there.")
-            elif a.action == "start":
-                mask = TL_MASK | (1 if a.with_sof else 0) | (TL_MASK_GROUP if a.slow else 0)
-                m.rxlog_start(mask, a.slow or 1)
-                print("logging: move the mouse fast and steadily until `ko1 cfg rxlog status` says the block is full, then run `ko1 cfg rxlog show`")
-            elif a.action == "stop":
-                m.rxlog_stop()
-                print("stopped")
-            elif a.action == "status":
-                print(m.rxlog_status())
-            else:
-                st = m.rxlog_status()
-                m.rxlog_stop()
-                words = m.rxlog_read(st["records"])
-                if a.raw:
-                    import json
-                    json.dump({"status": st, "words": words}, open(a.raw, "w"))
-                for line in rxlog_text(words, st):
-                    print(line)
         elif a.cmd == "fps-list":
             for i, (name, k, slow, fast) in enumerate(FPS_PRESETS):
                 print(f"  {name:8s} {fps_range(k, slow, fast)}")
@@ -2091,26 +1741,6 @@ def main(argv=None):
             if any(r > 0x7F for r in regs):
                 raise CfgError("watch reads page-0 registers 0x00..0x7F")
             do_watch(m, regs, a.interval, a.count)
-        elif a.cmd == "rxprobe":
-            v = m.rxprobe({"r": 0, "w": 1, "wb": 2, "pair": 3, "cap2": 5}[a.op], int(a.addr, 0), int(a.value, 0))
-            print(f"{v:#010x}  ({v})" + (f"  first {v & 0xFFFF}, second {v >> 16}" if a.op == "cap2" else ""))
-        elif a.cmd == "rxspaceprobe":
-            for line in rxspaceprobe_lines(m):
-                print(line)
-        elif a.cmd == "rxcoalesce":
-            for line in rxcoalesce_text(m.rxcoalesce_status(), a.seconds, (time.sleep(a.seconds), m.rxcoalesce_status())[1]):
-                print(line)
-        elif a.cmd == "rxruler":
-            for line in rxruler_text(m.rxruler_status(), a.seconds, (time.sleep(a.seconds), m.rxruler_status())[1]):
-                print(line)
-        elif a.cmd == "rxchainprobe":
-            import json
-            import ko1_probe as kp
-            res = kp.run_dongle(m.rxprobe, only=[x for x in a.only.split(",") if x] or None)
-            if a.raw:
-                with open(a.raw, "w") as f:
-                    json.dump(res, f, indent=1)
-                print("saved", a.raw)
         elif a.cmd == "setdown":
             do_setdown(m, a.seconds)
         elif a.cmd == "lod-sweep":

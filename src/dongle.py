@@ -5,10 +5,10 @@ import argparse, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, os.path.join(ROOT, "out"), os.path.join(ROOT, "work"), ROOT]
 import ko1_flash, relink  # noqa: E402
 
-YOURS = ["sof", "servo", "linkstat", "chanset", "chainstat", "display", "xtal"]
-FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"], "chainstat": ["fw/dongle/chainstat.c"],
+YOURS = ["sof", "servo", "linkstat", "chanset", "display", "xtal"]
+FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"],
          "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"]}
-G6 = {"display", "chainstat", "chanset", "linkstat", "servo", "usbdirect", "pll"}
+G6 = {"display", "chanset", "linkstat", "servo", "usbdirect", "pll"}
 SWISR41 = 0x0E0C6C9C + 8 * 41 + 4                         # the software-ISR table's IRQ 41 handler word (TIMER021; stock: z_irq_spurious)
 
 
@@ -26,7 +26,6 @@ def clocked(dev, mhz, img=None):
 def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # extra_defines: test builds (e.g. a short PLL rate baseline, tests/test_setpoint.py)
     import cbuild
     on = set(on)
-    if "usbdirect" in on and "chainstat" in on: raise SystemExit("usbdirect: TIMER021 is chainstat's: not with chainstat")
     if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
     defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
     # if "usbdirect" in on: defs.append("MOD_ARMRX=1")       # (plan/39: a motion frame armed in the radio interrupt, not through the EGU's dispatch: fw/motion/dongle_motion.c rx_frame)
@@ -41,7 +40,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
         text = relink.ram_text("dongle", open(src).read()); p = os.path.join(t, os.path.basename(f))
         open(p, "w").write(text)
         objs += cbuild.compile_gcc([p], defines=["SRC_TREE=1", "MOTION_IMAGE=1", *defs], incs=[t, os.path.join(ROOT, "fw", "motion")])
-    if on & {"sof", "chainstat", "usbdirect"}:
+    if on & {"sof", "usbdirect"}:
         p = os.path.join(t, "hooks.S"); open(p, "w").write(open(os.path.join(ROOT, "fw", "dongle", "hooks.S")).read())
         o = os.path.join(t, "hooks.o"); cbuild._run([cbuild.gcc(), "-mcpu=cortex-m33", "-mthumb", *[f"-D{d}" for d in defs], "-c", p, "-o", o]); objs.append(o)
     import subprocess
@@ -56,9 +55,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     if "usbdirect" in on:                                  # (plan/30: fw/dongle/usbdirect.c)
         M["wraps"][0x0E0B768C] = "ud_txw"; M["wraps"][0x0E0B8034] = "ud_usb_isr"; M["ptrs"][SWISR41] = "ud_arm_isr"
     elif trace: M["wraps"][0x0E0B768C] = "dtr_arm"         # (chain sync: the IN endpoint's arm, fw/dongle/dtrace.c)
-    if on & {"sof", "chainstat", "usbdirect"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
-    if "chainstat" in on:
-        M["sites"][0x0E0B817C] = (4, "usb_col_hook"); M["calls"][0x0E0C1682] = "arm_hook";  # (the HID write: our report_submit stamps it, fw/motion)
+    if on & {"sof", "usbdirect"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
     if "servo" in on: M["ptrs"][0x23002614] = "servo_gate"
     if "linkstat" in on: M["ptrs"].update({0x0E0B4AC8: "ls_radio", 0x0E0B4AFC: "ls_slot"})
     if "chanset" in on: M["ptrs"][0x0E0B4C28] = "chanset_scan"; M["wraps"][0x23000E90] = "chanset_gen"

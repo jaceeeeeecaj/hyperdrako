@@ -131,9 +131,13 @@ if __name__ == "__main__":
     for x in check(int(sys.argv[1]) if len(sys.argv) > 1 else 200): print(x)
 
 
-MUTANTS = [("c -= 250;", "c -= 256;"), ("B16(p + 4) = (u16)(B16(p + 4) + 1);", "B16(p + 2) = (u16)(B16(p + 2) + 1);"), ("apart(ch, s[0]) > 2", "apart(ch, s[0]) > 1"),
-           ("if (b > 7) b = 7;", "if (b > 6) b = 6;"), ("| 2;\n        l[0] = 1;", "| 1;\n        l[0] = 1;"), ("q[10] = R8(PENDING);", "q[10] = R8(STATE);"), ("(int)RAD(0x70C) >= 0", "(int)RAD(0x70C) > 0"),
-           ("if (B8(6)) {", "if (!B8(6)) {"), ("since(6, t, INFL, FINFL);", "since(6, t, TARM, FINFL);")]
+MUTANTS = [('c -= 250;', 'c -= 256;'),
+           ('B16(p + 4) = (u16)(B16(p + 4) + 1);', 'B16(p + 2) = (u16)(B16(p + 2) + 1);'),
+           ('apart(ch, s[0]) > 2', 'apart(ch, s[0]) > 1'),
+           ('| 2;\n        l[0] = 1;', '| 1;\n        l[0] = 1;'),
+           ('q[10] = R8(PENDING);', 'q[10] = R8(STATE);'),
+           ('(int)RAD(0x70C) >= 0', '(int)RAD(0x70C) > 0'),
+           ('if (B8(6)) {', 'if (!B8(6)) {')]
 
 
 def mutants(trials=60):

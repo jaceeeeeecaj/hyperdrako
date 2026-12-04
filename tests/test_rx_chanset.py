@@ -86,8 +86,8 @@ def test_layout_and_compose(cs):
     import ko1_features as kf
     import rx_linkstat_patch as ls
     assert cs.OVR >= ls.BLOCK + ls.BLOCK_LEN and cs.OVR + cs.OVR_LEN <= 0x23028200                # behind linkstat, before the tracer's control
-    p = kf.dongle_plan({"layout", "abs", "sof", "servo", "xtal", "coalesce", "linkstat", "chanset"})
-    assert p.get("chanset") and p.get("linkstat") and p.get("coalesce")
+    p = kf.dongle_plan({"layout", "sof", "servo", "xtal", "linkstat", "chanset"})
+    assert p.get("chanset") and p.get("linkstat")
 
 
 class FakeLink:

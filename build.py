@@ -30,8 +30,7 @@ def main():
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--name", "ko1",
            "--onedir" if "--onedir" in sys.argv else "--onefile",
            "--paths", os.path.join(HERE, "out"), "--paths", os.path.join(HERE, "work"), "--paths", HERE]
-    for prof in ("A", "B", "AB", "LOD", "ABLOD", "ABLODLOCK", "ABLODSTATS", "ABLODDB", "ABLODLOCKDB", "ABLODSTATSDB",
-                 "ABLODLOCKDBRX", "ABLODLOCKDBTRACK", "ABLODLOCKDBTRACKRX", "ABLODLOCKDBTRACKCLICK", "ABLODLOCKDBTRACKCLICKRX", "ABLODLOCKDBPINLOG", "ABLODLOCKDBPINSCAN", "ABLODLOCKDBRADIOLOG", "RXCANARY_APP", "RXCANARY_RAD", "RXSCREEN_APP", "RXLAYOUT_APP", "RXHOOK0_RAD", "RXABS_RAD", "RXTIMELOG_RAD", "RXSERVO_RAD", "RXSERVOOFF_RAD", "RXFINE_RAD", "RXFINEOFF_RAD", "ABSLITE", "RXABSLITE_RAD", "ABLODSDS"):
+    for prof in [f[len("patch_spec_"):-5] for f in sorted(os.listdir(os.path.join(HERE, "out"))) if f.startswith("patch_spec_RX") and f.endswith(".json")]:
         cmd += ["--add-data", os.path.join(HERE, "out", f"patch_spec_{prof}.json") + os.pathsep + "out"]
     # the version: VERSION, and BUILD_INFO (the commit), since the exe carries no git (ko1_version.py)
     sys.path.insert(0, HERE)
@@ -48,7 +47,7 @@ def main():
         cmd += ["--hidden-import", "hid"]
     # ko1.py imports these by name at run time, so PyInstaller can't see them on its own
     for mod in ("ko1_version", "ko1_flash", "ko1_cfg", "ko1_hid", "ko1_link", "ko1_e2e", "ko1_soak", "apply_patch", "verify_patch", "emulate",
-                "ko1_features", "rx_layout_patch", "rx_verify_patch", "clock_patch", "screen_patch", "rx_screen_patch", "rx_abs_patch", "rx_timelog_patch", "rx_servo_patch", "rx_fine_patch", "abs_lite_patch", "hotpath_ledger", "sof_servo_model", "dongle_emu"):
+                "ko1_features", "rx_layout_patch", "rx_verify_patch", "clock_patch", "screen_patch", "rx_screen_patch", "rx_abs_patch", "rx_timelog_patch", "rx_servo_patch", "hotpath_ledger", "sof_servo_model", "dongle_emu"):
         cmd += ["--hidden-import", mod]
     cmd.append(os.path.join(HERE, "ko1.py"))
     print(" ".join(cmd))

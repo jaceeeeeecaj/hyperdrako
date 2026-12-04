@@ -60,8 +60,8 @@ def test_stock_facts(ls, base):
 def test_layout_and_compose(ls):
     import ko1_features as kf
     assert ls.BLOCK >= 0x23028078 and ls.BLOCK + ls.BLOCK_LEN <= 0x2302C000             # behind fine / ruler / coalesce, inside RXTIMELOG's proven 16 KiB
-    p = kf.dongle_plan({"layout", "abs", "sof", "servo", "xtal", "display", "coalesce", "linkstat"})
-    assert p.get("linkstat") and p.get("coalesce") and p.get("display")
+    p = kf.dongle_plan({"layout", "sof", "servo", "xtal", "display", "linkstat"})
+    assert p.get("linkstat") and p.get("display")
 
 
 class FakeLink:

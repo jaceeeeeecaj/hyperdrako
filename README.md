@@ -202,7 +202,7 @@ Scenes are JSON (`ko1_scene.py` has the format); the panel's Screen tab is an ed
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version. |
 | [README_latency.md](README_latency.md) | Sensor-to-USB latency. |
 | [README_lod.md](README_lod.md) | Lift-off distance and the sensor research tools. |
-| [README_rx_abs.md](README_rx_abs.md), [README_rxservo.md](README_rxservo.md), [README_rxfine.md](README_rxfine.md), [README_rx_layout.md](README_rx_layout.md), [README_rxlog.md](README_rxlog.md) | The dongle: absolute positions, the SOF servos, the screen layout and sleep, the timing log. |
+| [README_rxservo.md](README_rxservo.md), [README_rx_layout.md](README_rx_layout.md) | The dongle: the SOF servo, the screen layout and sleep. |
 | [AGENT_TASK_dongle_display.md](AGENT_TASK_dongle_display.md) | The dock display engine, the host API, scenes and their hardware gates. |
 | [README_ko1_cfg.md](README_ko1_cfg.md), [README_ko1_flash.md](README_ko1_flash.md) | `ko1 cfg` and `ko1 fw` in full. |
 | [README_e2e.md](README_e2e.md), [README_e2e_polling.md](README_e2e_polling.md) | End-to-end measurement, polling and CE, the soak logger. |

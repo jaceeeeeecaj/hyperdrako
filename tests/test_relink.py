@@ -103,7 +103,7 @@ def test_our_c_outside_the_motion_path():
 
 
 def test_dongle_modules_from_source():
-    """sof, servo, linkstat, chanset, chainstat, display, xtal as C (src/dongle.py): every entry they touch equals the patched build; planted errors show."""
+    """sof, servo, linkstat, chanset, display, xtal as C (src/dongle.py): every entry they touch equals the patched build; planted errors show."""
     import dongle_native_check as dc
     assert not dc.check(80, True)
     assert all(seen for _, seen in dc.mutants(60))

@@ -15,7 +15,6 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
   ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
   ko1 link live | once               the radio link as the dongle sees it: per channel, per slot phase, hops (dongle feature `linkstat`; ko1_linkview.py)
-  ko1 chain start | live | once | stop   the dongle's report chain, frame to USB host, per stage in us (dongle feature `chainstat`; ko1_chainview.py)
   ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
   ko1 diag                          print what the HID layer sees (attach this to bug reports)
@@ -39,8 +38,7 @@ RX_STOCK = {  # env-models.json Receiver4K8KFWFile_00 / _01, same folder as the 
             "921b7583c57d3a06a57af643e37229f75d2bf23546c56d6bc639f4b34bb99c08"),
 }
 # each is out/patch_spec_<NAME>_APP.json and/or out/patch_spec_<NAME>_RAD.json; a missing one = that core stays stock
-RX_PROFILES = ("RXCANARY", "RXSCREEN", "RXLAYOUT", "RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF", "RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE",
-               "RXSOF", "RXLAYOUTSOF", "RXSOFSERVO", "RXSOFSERVOOFF")       # (RXSOF*: the SOF fix and the servo without abs: the dispatcher stays stock)
+RX_PROFILES = ("RXCANARY", "RXSCREEN", "RXLAYOUT", "RXSOF", "RXLAYOUTSOF", "RXSOFSERVO", "RXSOFSERVOOFF")   # (plan/41: abs, fine, timelog, abslite gone)
 
 
 def base_dir():
@@ -126,23 +124,21 @@ def check_byte_diff(stock, patched, spec):
 
 
 def cmd_patch_rx_abs(profile, stocks, no_check):
-    """RXHOOK0 / RXABS: only the receiver's radio core (Cpurad) changes; the code is appended behind the stock image (out/rx_abs_patch.py).
-    RXLAYOUTABS: the same radio core, and the Cpuapp carries the dock screen layout (RXLAYOUT) -- the two cores do not interact.
-    RXABSSOF / RXLAYOUTABSSOF: the same, plus the SOF phase fix (diagnostic profile; out/analysis/dongle_flow.md): the radio core of RXABS with the USB
-    interrupt capturing the SOF-sync timer itself. It contains everything RXABS does, so it replaces RXABS on the receiver."""
+    """RXSOF: the SOF phase fix on the radio core (out/rx_abs_patch.py --mode sofonly: the USB interrupt captures the SOF-sync timer itself; the
+    dispatcher stays stock); RXLAYOUTSOF: the same, and the Cpuapp carries the dock screen layout (RXLAYOUT)."""
     import hashlib
     import ko1_flash
     ra = _import_out("rx_abs_patch")
-    mode = "pass" if profile == "RXHOOK0" else "sof" if profile in ("RXABSSOF", "RXLAYOUTABSSOF") else "sofonly" if profile in ("RXSOF", "RXLAYOUTSOF") else "abs"
+    mode = "sofonly"
     outs, rad = [], None
-    layout = profile in ("RXLAYOUTABS", "RXLAYOUTABSSOF", "RXLAYOUTSOF")
+    layout = profile == "RXLAYOUTSOF"
     if layout:
         rc = cmd_patch_rx("RXLAYOUT", stocks, no_check, tail=False)
         if rc:
             return rc
         outs.append("patched_RXLAYOUT_APP.hex")
         stocks = [x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base]
-        profile = {"sof": "RXABSSOF", "sofonly": "RXSOF"}.get(mode, "RXABS")
+        profile = "RXSOF"
     for stock in stocks:
         base, _ = ko1_flash.load_hex(stock)
         k = "APP" if base == ko1_flash.RX_APP.base else "RAD" if base == ko1_flash.RX_RAD.base else None
@@ -159,8 +155,7 @@ def cmd_patch_rx_abs(profile, stocks, no_check):
     if rad is None or len(outs) != 1:
         sys.exit("give both receiver stock images (Cpuapp and Cpurad), one each")
     if outs[0] == "patched_RXLAYOUT_APP.hex":
-        print(f"{ {'sof': 'RXLAYOUTABSSOF', 'sofonly': 'RXLAYOUTSOF'}.get(mode, 'RXLAYOUTABS') }: Cpuapp = RXLAYOUT (dock screen layout), Cpurad = {profile} "
-              f"({ {'sof': 'absolute positions + SOF phase fix', 'sofonly': 'SOF phase fix, no absolute positions'}.get(mode, 'absolute positions') })")
+        print(f"RXLAYOUTSOF: Cpuapp = RXLAYOUT (dock screen layout), Cpurad = {profile} (SOF phase fix)")
     out = f"patched_{profile}_RAD.hex"
     rc = ra.main(["build", rad, "--mode", mode, "-o", out])
     if rc:
@@ -178,16 +173,15 @@ def cmd_patch_rx_abs(profile, stocks, no_check):
         if rc:
             return rc
     outs.append(out)
-    print(f"\nOK. This is the first functional change to the receiver's radio core and its code sits behind the end of the stock image:")
-    print(f"back up the receiver first:  ko1 fw --device receiver dump -o receiver_backup "
+    print(f"\nOK. Back up the receiver first:  ko1 fw --device receiver dump -o receiver_backup "
           f"--like {RX_STOCK['APP'][0]} --like {RX_STOCK['RAD'][0]}")
     print(f"then:  ko1 fw --device receiver flash {' '.join(outs)} --dry-run")
     return 0
 
 
 def cmd_patch_rx_tail(profile, stocks, no_check, layout=True):
-    """RXTIMELOG (the dongle timing log, a measurement build) and RXSERVO (the stock servo at 4 kHz as a live setting): Cpuapp = RXLAYOUT, Cpurad = RXABSSOF plus the build's own code.
-    out/analysis/rxlog_build.md, README_rxservo.md."""
+    """RXSOFSERVO(OFF) (the stock servo at 4 kHz as a live setting, on the SOF fix): Cpuapp = RXLAYOUT (unless layout=False), Cpurad = RXSOF plus
+    the servo's code (out/rx_servo_patch.py --base sofonly). README_rxservo.md."""
     import hashlib
     import ko1_flash
     if layout:
@@ -197,18 +191,9 @@ def cmd_patch_rx_tail(profile, stocks, no_check, layout=True):
     rads = [x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base]
     if len(rads) != 1 or hashlib.sha256(open(rads[0], "rb").read()).hexdigest() != RX_STOCK["RAD"][1]:
         sys.exit(f"give the stock {RX_STOCK['RAD'][0]}")
-    if profile == "RXABSLITE":
-        import shutil
-        mod = _import_out("abs_lite_patch")
-        mouse = os.path.join(base_dir(), "official-firmware", "54H_mouse_Cpurad_App_v01.09.02.05.hex")
-        rc = mod.main(["build", mouse, rads[0]])
-        if not rc and not no_check:
-            rc = mod.main(["check", mouse, rads[0], "patched_ABSLITE.hex", "patched_RXABSLITE_RAD.hex"])
-        return rc
-    mod = _import_out("rx_timelog_patch" if profile == "RXTIMELOG" else "rx_fine_patch" if profile.startswith("RXFINE") else "rx_servo_patch")
+    mod = _import_out("rx_servo_patch")
     out = f"patched_{profile}_RAD.hex"
-    off = ["--off"] if profile in ("RXSERVOOFF", "RXFINEOFF", "RXSOFSERVOOFF") else []
-    off += ["--base", "sofonly"] if profile.startswith("RXSOFSERVO") else []
+    off = (["--off"] if profile == "RXSOFSERVOOFF" else []) + ["--base", "sofonly"]
     rc = mod.main(["build", rads[0], "-o", out] + off)
     if not rc and not no_check:
         print(f"\nChecking {out} (Unicorn): against the reference model, behaviour with the feature off, write guard...")
@@ -218,7 +203,7 @@ def cmd_patch_rx_tail(profile, stocks, no_check, layout=True):
     print(f"\nOK. Back up the receiver first:  ko1 fw --device receiver dump -o receiver_backup --like {RX_STOCK['APP'][0]} --like {RX_STOCK['RAD'][0]}")
     app_file = "patched_RXLAYOUT_APP.hex" if layout else next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_APP.base)
     print(f"then:  ko1 fw --device receiver flash {app_file} {out} --dry-run")
-    print("Measure: `ko1 cfg rxlog probe` first, then start / show (README_rxlog.md)." if profile == "RXTIMELOG" else "Use: `ko1 cfg rxservo fine status|watch|on|off`. On by default: adaptive from the first link-up after power-up; `fine off` holds until a replug (README_rxfine.md)." if profile.startswith("RXFINE") else "Use: `ko1 cfg rxservo on|off|status` (README_rxservo.md).")
+    print("Use: `ko1 cfg rxservo on|off|status` (README_rxservo.md).")
     return 0
 
 
@@ -226,9 +211,9 @@ def cmd_patch_rx(profile, stocks, no_check, tail=True, layout=True):
     import json
     import ko1_flash
     import hashlib
-    if profile in ("RXTIMELOG", "RXSERVO", "RXSERVOOFF", "RXFINE", "RXFINEOFF", "RXABSLITE", "RXSOFSERVO", "RXSOFSERVOOFF"):
+    if profile in ("RXSOFSERVO", "RXSOFSERVOOFF"):
         return cmd_patch_rx_tail(profile, stocks, no_check, layout=layout)
-    if profile in ("RXHOOK0", "RXABS", "RXLAYOUTABS", "RXABSSOF", "RXLAYOUTABSSOF", "RXSOF", "RXLAYOUTSOF"):
+    if profile in ("RXSOF", "RXLAYOUTSOF"):
         return cmd_patch_rx_abs(profile, stocks, no_check)
     specs = {}
     for k, mcu in (("APP", ko1_flash.RX_APP), ("RAD", ko1_flash.RX_RAD)):
@@ -383,7 +368,7 @@ def cmd_build_exe(argv):
     return 0
 
 
-MAIN_DONGLE = "RXSERVO"                         # RXABSSOF plus the servo at 4 kHz, on from power-up (--servo off: RXSERVOOFF); writes patched_RXLAYOUT_APP.hex + patched_RXSERVO_RAD.hex
+MAIN_DONGLE = "RXSOFSERVO"                      # the SOF fix plus the servo at 4 kHz, on from power-up (--servo off: RXSOFSERVOOFF)
 def stock_dir():
     return os.path.join(os.getcwd() if getattr(sys, "frozen", False) else base_dir(), "official-firmware")
 
@@ -467,107 +452,6 @@ def build_xtal_variant(src, skip_tests=False):
     return out
 
 
-def build_relink_variant(src, skip_tests=False):
-    """patched_X_RAD.hex (an abs radio core) -> X_L.hex in the working directory: the abs baseline invalidated at link-up, so a mouse reset cannot jump the cursor
-    (out/rx_relink_patch.py: the link-up veneer's literal redirected, a 32..36-byte stub appended, checked by emulating the real radio interrupt). Returns the new path."""
-    import json
-    rp = _import_out("rx_relink_patch")
-    ap_mod = _import_out("apply_patch")
-    out = os.path.basename(src)[:-4] + "_L.hex"
-    spec = out[:-4] + ".json"
-    with open(spec, "w") as f:
-        json.dump(rp.make_spec(src), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
-        sys.exit(f"the relink variant of {src} could not be applied; nothing was sent to the device")
-    try:
-        bad = rp.check(src, out, quick=skip_tests)
-    except ImportError:
-        if not skip_tests:
-            sys.exit("the relink check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
-        print("  WARNING: unicorn is missing, the relink stub was not emulated (--skip-tests)")
-        bad = 0
-    if bad:
-        sys.exit(f"the relink variant of {src} failed its check; nothing was sent to the device")
-    os.remove(spec)
-    return out
-
-
-def build_coalesce_variant(src, skip_tests=False):
-    """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_C.hex in the working directory: a new motion report is merged into the newest queued
-    HID report (out/rx_coalesce_patch.py: the consumer's type-2 case redirected, a 174-byte stub appended, checked on the real consumer, ring and IN-complete code).
-    Returns the new path."""
-    import json
-    cp = _import_out("rx_coalesce_patch")
-    ap_mod = _import_out("apply_patch")
-    out = os.path.basename(src)[:-4] + "_C.hex"
-    spec = out[:-4] + ".json"
-    with open(spec, "w") as f:
-        json.dump(cp.make_spec(src), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
-        sys.exit(f"the coalesce variant of {src} could not be applied; nothing was sent to the device")
-    try:
-        bad = cp.check(src, out, quick=skip_tests)
-    except ImportError:
-        if not skip_tests:
-            sys.exit("the coalesce check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
-        print("  WARNING: unicorn is missing, the coalesce stub was not emulated (--skip-tests)")
-        bad = 0
-    if bad:
-        sys.exit(f"the coalesce variant of {src} failed its check; nothing was sent to the device")
-    os.remove(spec)
-    return out
-
-
-def build_ruler_variant(src, skip_tests=False):
-    """patched_RXFINE*_RAD.hex -> X_R.hex in the working directory: the fine servo's ruler on TIMER021, the frame's ADDRESS captured in hardware
-    (out/rx_ruler_patch.py: three calls redirected, the stubs appended, checked on the real radio interrupt against v8's model). Returns the new path."""
-    import json
-    rp = _import_out("rx_ruler_patch")
-    ap_mod = _import_out("apply_patch")
-    out = os.path.basename(src)[:-4] + "_R.hex"
-    spec = out[:-4] + ".json"
-    with open(spec, "w") as f:
-        json.dump(rp.make_spec(src), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
-        sys.exit(f"the ruler variant of {src} could not be applied; nothing was sent to the device")
-    try:
-        bad = rp.check(src, out, quick=skip_tests)
-    except ImportError:
-        if not skip_tests:
-            sys.exit("the ruler check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
-        print("  WARNING: unicorn is missing, the ruler was not emulated (--skip-tests)")
-        bad = 0
-    if bad:
-        sys.exit(f"the ruler variant of {src} failed its check; nothing was sent to the device")
-    os.remove(spec)
-    return out
-
-
-def build_probe_variant(src, skip_tests=False):
-    """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_P.hex in the working directory: the register probe (group 6 cmd 0x6D) in front of
-    the group-6 handler (out/rx_probe_patch.py: one call redirected, a 272-byte stub appended, checked on the real stub and the handler behind it). Returns the new path."""
-    import json
-    pp = _import_out("rx_probe_patch")
-    ap_mod = _import_out("apply_patch")
-    out = os.path.basename(src)[:-4] + "_P.hex"
-    spec = out[:-4] + ".json"
-    with open(spec, "w") as f:
-        json.dump(pp.make_spec(src), f, indent=1)
-    if _call_script(ap_mod.main, "apply_patch", [src, spec, out]):
-        sys.exit(f"the probe variant of {src} could not be applied; nothing was sent to the device")
-    try:
-        bad = pp.check(src, out, quick=skip_tests)
-    except ImportError:
-        if not skip_tests:
-            sys.exit("the probe check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
-        print("  WARNING: unicorn is missing, the probe stub was not emulated (--skip-tests)")
-        bad = 0
-    if bad:
-        sys.exit(f"the probe variant of {src} failed its check; nothing was sent to the device")
-    os.remove(spec)
-    return out
-
-
 def build_linkstat_variant(src, skip_tests=False):
     """patched_X_RAD.hex (any dongle radio core) -> X_K.hex in the working directory: the link counters (out/rx_linkstat_patch.py: the radio and slot-timer
     shims' literals and the group-6 call redirected, 510 bytes of code behind the end), checked on the real wrappers against the model. Returns the new path."""
@@ -609,27 +493,6 @@ def build_chanset_variant(src, channels=None, skip_tests=False):
     return out
 
 
-def build_chainstat_variant(src, clock=DEFAULT_CLOCK, skip_tests=False):
-    """patched_X_RAD.hex (any dongle radio core) -> X_T.hex in the working directory: the report chain statistics (out/rx_chainstat_patch.py: five
-    hooks chained in front of whatever the passes before put at their sites, the group-6 call redirected), checked through the real sites against
-    the model. `clock` sets the histogram widths. Returns the new path."""
-    import ko1_flash
-    ct_mod = _import_out("rx_chainstat_patch")
-    out = os.path.basename(src)[:-4] + "_T.hex"
-    img, loc, _ = ct_mod.build(ct_mod.load(src), clock)
-    ko1_flash.write_hex(out, ct_mod.IMAGE_BASE, img)
-    try:
-        bad = ct_mod.check(src, out, quick=skip_tests)
-    except ImportError:
-        if not skip_tests:
-            sys.exit("the chainstat check needs unicorn and capstone (`./ko1 setup`); --skip-tests builds it unchecked")
-        print("  WARNING: unicorn is missing, the chain statistics were not emulated (--skip-tests)")
-        bad = 0
-    if bad:
-        sys.exit(f"the chainstat variant of {src} failed its check; nothing was sent to the device")
-    return out
-
-
 def attach_manifest(dev, src, info, skip_tests=False):
     """The last step of every patched build: the build manifest (out/manifest_patch.py: what made this image, including the hyperdrako version)
     and its reader, behind the image end. Returns the new path (X_M.hex)."""
@@ -658,7 +521,7 @@ def attach_manifest(dev, src, info, skip_tests=False):
 
 
 SOURCE_MOTION = True                                       # fw/motion's mouse C in the source build: all 17 (plan/27: motion_cb broke wireless only from flash; the hot path runs from RAM)
-SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "chainstat", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
+SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
 def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="a", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False):
@@ -691,7 +554,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {}), **({"trace": True} if trace else {}), **({"hot_ram": list(sb.HOT_RAM)} if hot_ram else {}), **({"ram_shift": ram_shift} if ram_shift else {}), **({"phase_lock_us": phase_lock} if phase_lock is not None else {}), **({"motion_queue": motion_queue} if motion_queue else {}), **({"onset_read": True} if onset else {}), **({"grid125": True} if grid125 else {}), **({"usb_isr_debug": True} if usbdbg else {}), **({"status_yield": True} if status_yield else {}), **({"slot16": True} if slot16 else {})))
     else:
         import dongle as sdg
-        dsel = ([x for x in sdg.YOURS if x != "chainstat"] + ["usbdirect"] if usb_direct else sdg.YOURS) + (["pll"] if pll else [])     # (plan/30: TIMER021 is chainstat's)
+        dsel = list(sdg.YOURS) + (["usbdirect"] if usb_direct else []) + (["pll"] if pll else [])
         mk = lambda m=None: sdg.moved(dsel, channels=channels, clock=mhz, manifest=m, trace=trace, grid125=grid125)
         if grid125 or usb_direct: info = dict(info, options=dict(info.get("options") or {}, **({"grid125": True} if grid125 else {}), **({"usb_direct": True} if usb_direct else {}), **({"pll": True} if pll else {})))
     N0 = mk()
@@ -757,23 +620,6 @@ def manifest_info(dev, profile, selection, opts):
             "features": on, "base": profile, "options": options}
 
 
-def build_spaceprobe_variant(src, skip_tests=False):
-    """patched_X_RAD.hex (any dongle radio core) -> X_SP.hex in the working directory: marker functions behind the last page and the group-6 cmd 0x74 that
-    calls them (out/rx_space_probe.py; checked byte for byte and on the real code, always: the check is quick and a wrong marker would fault). Returns the new path."""
-    import ko1_flash
-    sp_mod = _import_out("rx_space_probe")
-    out = os.path.basename(src)[:-4] + "_SP.hex"
-    img, loc, _ = sp_mod.build(sp_mod.load(src))
-    ko1_flash.write_hex(out, sp_mod.IMAGE_BASE, img)
-    try:
-        bad = sp_mod.check(src, out)
-    except ImportError:
-        sys.exit("the space-probe check needs unicorn and capstone (`./ko1 setup`)")
-    if bad:
-        sys.exit(f"the space-probe variant of {src} failed its check; nothing was sent to the device")
-    return out
-
-
 def build_display_relay(src, skip_tests=False):
     """patched_X_RAD.hex (any dongle radio core, the stock one too) -> X_D.hex in the working directory: the dock display host relay (group 6 cmds 0x70 / 0x71)
     in front of the group-6 handler (out/rx_display_patch.py: one call redirected, a 392-byte relay appended; protocol thread only, checked on the real shim
@@ -795,46 +641,9 @@ def build_display_relay(src, skip_tests=False):
     return out
 
 
-def build_fine_variant(src, setpoint, adaptive=False, skip_tests=False):
-    """patched_RXFINE*_RAD.hex -> ..._S<sp>[A].hex: the fine servo's power-up default changed to a static set point (or adaptive from it); two bytes, checked (out/rx_fine_patch.py variant)."""
-    import ko1_flash
-    import hashlib
-    fp = _import_out("rx_fine_patch")
-    default_on = not os.path.basename(src).startswith("patched_RXFINEOFF")
-    base_img = ko1_flash.load_hex(src)[1]
-    labels = fp.assemble(default_on)[1]
-    try:
-        img = fp.variant(base_img, labels, setpoint, adaptive)
-    except ValueError as e:
-        sys.exit(f"the fine servo default could not be set in {src}: {e}; nothing was sent to the device")
-    if not skip_tests:
-        bad = fp.check_variant(base_img, img, labels, setpoint, adaptive, default_on)
-        if bad:
-            sys.exit(f"the fine servo default variant of {src} failed its check: {bad[0]}; nothing was sent to the device")
-    out = os.path.basename(src)[:-4] + f"_S{setpoint}{'A' if adaptive else ''}.hex"
-    ko1_flash.write_hex(out, fp.ra.IMAGE_BASE, img)
-    print(f"  fine servo power-up default: {'adaptive from' if adaptive else 'static'} set point {setpoint}: {out}  sha256 {hashlib.sha256(img).hexdigest()[:8]}")
-    return out
-
-
-def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine_setpoint=None, fine_adaptive=False, channels=None):
-    """The post-passes of a dongle plan on its radio core, in their fixed order: the fine servo's default (first: it checks bytes at RXFINE's own addresses), the ruler, relink, coalesce, the probe, the display relay, xtal, the clock.
+def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, channels=None):
+    """The post-passes of a dongle plan on its radio core, in their fixed order: linkstat, chanset, the display relay, xtal, the clock.
     Returns the final radio core path."""
-    if fine_setpoint is not None:
-        if plan.get("tier") != "fine":
-            sys.exit("--fine-setpoint needs the fine servo in the dongle selection (--dongle-features=+fine)")
-        rad = build_fine_variant(rad, fine_setpoint, fine_adaptive, skip_tests)
-    if plan.get("ruler"):
-        if plan.get("tier") != "fine":
-            sys.exit("the ruler needs the fine servo in the dongle selection (--dongle-features=+fine,+ruler)")
-        rad = build_ruler_variant(rad, skip_tests)
-        print(f"  dongle radio core with the fine servo's ruler on TIMER021 (arrival captured in hardware): {rad}")
-    if plan.get("relink"):
-        rad = build_relink_variant(rad, skip_tests)
-        print(f"  dongle radio core with the abs baseline forgotten at link-up (relink): {rad}")
-    if plan.get("coalesce"):
-        rad = build_coalesce_variant(rad, skip_tests)
-        print(f"  dongle radio core with motion reports merged into the newest queued report (coalesce): {rad}")
     if plan.get("linkstat"):
         rad = build_linkstat_variant(rad, skip_tests)
         print(f"  dongle radio core with the link counters (group 6 cmd 0x75; `ko1 link live`): {rad}")
@@ -845,12 +654,6 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
         what = ("auto: the quietest channel by a scan at every dongle start, held" if channels == "auto" else ", ".join(str(2400 + c) for c in channels) + " MHz"
                 if channels else "stock unless `ko1 link channels set` overrides it")
         print(f"  dongle radio core with the link channels by setting ({what}; group 6 cmd 0x78): {rad}")
-    if plan.get("chainstat"):
-        rad = build_chainstat_variant(rad, clock if clock in (64, 128, 256) else 128, skip_tests)
-        print(f"  dongle radio core with the report chain statistics (group 6 cmd 0x76; `ko1 chain start`, `ko1 chain live`): {rad}")
-    if plan.get("rxprobe"):
-        rad = build_probe_variant(rad, skip_tests)
-        print(f"  dongle radio core with the register probe (group 6 cmd 0x6D; diagnostic): {rad}")
     if plan.get("display"):
         rad = build_display_relay(rad, skip_tests)
         print(f"  dongle radio core with the dock display relay (group 6 cmds 0x70 / 0x71, protocol thread only): {rad}")
@@ -860,9 +663,6 @@ def build_dongle_variants(plan, rad, skip_tests=False, clock=DEFAULT_CLOCK, fine
     if clock != 64:
         rad = build_clock_variant(rad, clock)
         print(f"  dongle radio core with the global clock at {clock} MHz: {rad}")
-    if plan.get("rxspaceprobe"):                            # last: its markers end the image, nothing may be appended behind them
-        rad = build_spaceprobe_variant(rad, skip_tests)
-        print(f"  dongle radio core with the space probe (markers to 0x0E0DE020, group 6 cmd 0x74; diagnostic): {rad}")
     return rad
 
 
@@ -919,19 +719,13 @@ def build_scene_variant(app, scene_path):
 
 
 def build_app_variants(plan, app, screen_timeout=None, skip_tests=False, scene=None):
-    """The post-passes of a dongle plan on its application core, in their fixed order: the screen timeout (it needs the stock image length), then the face."""
+    """The post-passes of a dongle plan on its application core, in their fixed order: the screen timeout (it needs the stock image length), the display engine, the scene."""
     if screen_timeout is not None:
         app = build_screen_variant(app, screen_timeout)
         print(f"  dock screen timeout {screen_timeout}: {app}")
-    if plan.get("face"):
-        app = build_face_variant(app, skip_tests)
-        print(f"  dock display engine (face): {app}")
     if plan.get("display"):
         app = build_face_variant(app, skip_tests, "display")
         print(f"  dock display engine with the host API (display; `ko1 screen`): {app}")
-    if plan.get("dprobe"):
-        app = build_face_variant(app, skip_tests, "probe")
-        print(f"  dock display probe (dprobe; read A / M / P on the dock screen): {app}")
     if scene:
         app, n = build_scene_variant(app, scene)
         print(f"  dock scene {scene} ({n} bytes) in the engine's store: the dongle boots into it: {app}")
@@ -943,9 +737,9 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     import ko1_flash
     app_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_APP.base)
     rad_stock = next(x for x in stocks if ko1_flash.load_hex(x)[0] == ko1_flash.RX_RAD.base)
-    if plan["profile"] is None:                          # (xtal / coalesce alone: a variant of the stock radio core, nothing else to build)
+    if plan["profile"] is None:                          # (xtal alone: a variant of the stock radio core, nothing else to build)
         rc = 0
-    elif plan["tier"] in ("servo", "fine", "timelog", "abslite") and not plan["layout"]:
+    elif plan["tier"] == "servo" and not plan["layout"]:
         rc = cmd_patch_rx(plan["profile"], stocks, skip_tests, True, False)
     else:
         rc = cmd_patch([plan["profile"]] + stocks + (["--skip-tests"] if skip_tests else []))
@@ -955,14 +749,14 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
 
 
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
-                   fine_setpoint=None, fine_adaptive=False, scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False):
+                   scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False):
     ask = ask or input
     import time
     import ko1_flash
     mouse = name == "mouse"
     dev = [] if mouse else ["--device", "receiver"]
     stock_only = build == "stock"
-    profile = "official firmware" if stock_only else "source" if mouse else MAIN_DONGLE if servo == "on" else "RXSERVOOFF"
+    profile = "official firmware" if stock_only else "source" if mouse else MAIN_DONGLE if servo == "on" else "RXSOFSERVOOFF"
     if selection and not mouse:
         profile = selection["plan"]["profile"]
     print(f"\n=== {name}: {profile}{'  (your patch selection)' if selection else ''}{'  (linked from source: ' + ('the whole image' if mouse else 'the radio core') + ')' if source else ''} ===")
@@ -990,7 +784,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
-            outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, fine_setpoint, fine_adaptive, channels)
+            outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, channels)
         if not rc and source:                              # (the patched radio core just built: the reference the source build is checked against)
             opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout,
                     "scene": os.path.basename(scene) if scene else None}
@@ -1010,21 +804,17 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         print(f"{name}: the build or its checks failed; nothing was sent to the device.", file=sys.stderr)
         return False
     if not stock_only:
-        on = set((selection or {}).get("on") or ())
-        if on & {"spaceprobe", "rxspaceprobe"}:
-            print("  no build manifest: the space probe's markers end the image (a diagnostic build)")
+        opts = {"clock": clock, "irq_level": irq_level if mouse else None}
+        if not mouse:
+            opts.update(servo=servo if servo != "on" else None, channels=(channels if channels == "auto" else [2400 + c for c in channels]) if channels else None,
+                        scene=os.path.basename(scene) if scene else None,
+                        screen_timeout=screen_timeout)
+        k = 0 if mouse else 1
+        if source:
+            print(f"  {name} with its build manifest in the source build (`ko1 features installed` reads it back): {outs[k]}")
         else:
-            opts = {"clock": clock, "irq_level": irq_level if mouse else None}
-            if not mouse:
-                opts.update(servo=servo if servo != "on" else None, channels=(channels if channels == "auto" else [2400 + c for c in channels]) if channels else None,
-                            fine_setpoint=fine_setpoint, fine_adaptive=fine_adaptive or None, scene=os.path.basename(scene) if scene else None,
-                            screen_timeout=screen_timeout)
-            k = 0 if mouse else 1
-            if source:
-                print(f"  {name} with its build manifest in the source build (`ko1 features installed` reads it back): {outs[k]}")
-            else:
-              outs[k] = attach_manifest("mouse" if mouse else "dongle", outs[k], manifest_info(name, profile, selection, opts), skip_tests)
-              print(f"  {name} with its build manifest (`ko1 features installed` reads it back): {outs[k]}")
+          outs[k] = attach_manifest("mouse" if mouse else "dongle", outs[k], manifest_info(name, profile, selection, opts), skip_tests)
+          print(f"  {name} with its build manifest (`ko1 features installed` reads it back): {outs[k]}")
     for o in outs:
         print(f"  {o}  sha256 {_sha(o)[:8]}")
     print("[3/5] device check (read only)")
@@ -1125,9 +915,8 @@ def cmd_features(argv):
     if rc:
         print("the build or its checks failed; nothing was written for flashing.", file=sys.stderr)
         return 1
-    if not set(on) & {"rxspaceprobe"}:
-        info = manifest_info("dongle", plan.get("profile"), {"on": on, "plan": plan}, {"clock": a.clock})
-        outs[1] = attach_manifest("dongle", outs[1], info, a.no_check)
+    info = manifest_info("dongle", plan.get("profile"), {"on": on, "plan": plan}, {"clock": a.clock})
+    outs[1] = attach_manifest("dongle", outs[1], info, a.no_check)
     print("\nBuilt (NOT flashed): " + " ".join(outs) + f"\nFlash with: ko1 fw --device receiver flash {' '.join(outs)} --dry-run")
     return 0
 
@@ -1160,10 +949,6 @@ def cmd_install(argv):
                          f"(default {DEFAULT_CLOCK}). One byte per image, checked; to change it, install again. Experimental: plan/11-power-and-clocks.md")
     ap.add_argument("--servo", choices=("on", "off"), default="on",
                     help="dongle: the host-SOF servo at 4 kHz from power-up (default on); `ko1 cfg rxservo` still switches it until the next power-up")
-    ap.add_argument("--fine-setpoint", type=int, default=None, metavar="D",
-                    help="dongle with +fine: the fine servo's power-up default becomes a STATIC set point D (15..50, d units) instead of adaptive; the measurement hooks stay idle. "
-                         "Two bytes of the built image, checked. `ko1 cfg rxservo fine on|off` still switches it until the next power-up (README_rxfine.md)")
-    ap.add_argument("--fine-adaptive", action="store_true", help="with --fine-setpoint: adaptive from D instead of static")
     ap.add_argument("--channels", metavar="F1,..,F5", default=None,
                     help="dongle with +chanset: the 5 link channels built in (MHz, in hop order, e.g. 2404,2428,2452,2476,2440) instead of the pairing-address set, or ONE channel (e.g. 2478): the link then never switches, or `auto`: the dongle scans the band once at power-up (~25 ms, before the mouse connects) and holds the quietest channel. "
                          "The dongle refuses a set within 2 MHz of its search channels and keeps stock then; `ko1 link channels` reads, tests and overrides it without a reflash (plan/20 §6c)")
@@ -1217,7 +1002,7 @@ def cmd_install(argv):
     ap.add_argument("--usb-direct", action="store_true",
                     help="with --from-source, dongle: plan/30, the mouse's HID IN endpoint armed by the dongle itself on the USB clock (TIMER021 at SOF + 118 us) from "
                          "an accumulator the radio interrupt fills: no thread hops on the report path; Zephyr keeps enumeration, EP0 and the other interfaces. "
-                         "Drops chainstat (TIMER021). EXPERIMENTAL: `ko1 cfg usbdirect` shows whether it took over")
+                         "EXPERIMENTAL: `ko1 cfg usbdirect` shows whether it took over")
     ap.add_argument("--grid125", action="store_true",
                     help="with --from-source, mouse and dongle: every rate below 4 kHz (2 k, 1 k, 500, 250, 125 Hz) on 4 kHz's radio set-up (the 125 us grid; reads and the reported rate stay the chosen one; "
                          "plan/29). Flash both (install all): a mouse with it and a dongle without (or the reverse) lose the link below 4 kHz")
@@ -1258,21 +1043,18 @@ def cmd_install(argv):
         if a.grid125 and a.target != "all":
             print("NOTE --grid125: the mouse and the dongle must both have it (or both not): with only one, the link is lost below 4 kHz "
                   "(4 and 8 kHz are unchanged). Flash the other one the same way, or use `install all`.")
-        bad = [n for n, v in (("--fine-setpoint", a.fine_setpoint), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
+        bad = [n for n, v in (("--servo", a.servo if a.servo != "on" else None),) if v is not None]
         if bad:
             ap.error(f"--from-source builds a fixed selection; it cannot be combined with {', '.join(bad)}")
         if a.dongle_features is not None and a.dongle_features != ",".join(SOURCE_DONGLE):
             ap.error("--from-source: the dongle selection is fixed (" + ",".join(SOURCE_DONGLE) + ")")
         if a.target in ("dongle", "all", None):
-            a.dongle_features = ",".join(x for x in SOURCE_DONGLE if not (a.usb_direct and x == "chainstat"))   # (usbdirect: no chainstat, the reference neither)
+            a.dongle_features = ",".join(SOURCE_DONGLE)
     if a.scene and a.target == "mouse":
         print("--scene is for the dongle (its dock screen)", file=sys.stderr)
         return 2
     if a.scene and not a.dongle_features:
         print("--scene needs the dock display engine: add --dongle-features=+display", file=sys.stderr)
-        return 2
-    if a.fine_setpoint is not None and not 15 <= a.fine_setpoint <= 50:
-        print("--fine-setpoint is limited to 15..50 (d units)", file=sys.stderr)
         return 2
     channels = None
     if a.channels is not None:
@@ -1316,7 +1098,7 @@ def cmd_install(argv):
     for name in ("mouse", "dongle") if target == "all" else (target,):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build,
                               screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
-                              selection=sel.get(name), fine_setpoint=a.fine_setpoint if name == "dongle" else None, fine_adaptive=a.fine_adaptive,
+                              selection=sel.get(name),
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, no_verify=getattr(a, "no_verify", False), source=a.from_source, source_selection=a.source_selection,
                               motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, usb_direct=a.usb_direct, pll=a.pll, usbdbg=a.usb_isr_debug, status_yield=a.status_yield, slot16=a.slot16, without=tuple(m for m in a.without.split(",") if m), motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
@@ -1446,9 +1228,6 @@ def main(argv=None):
     if cmd == "link":
         import ko1_linkview
         return ko1_linkview.main(rest) or 0
-    if cmd == "chain":
-        import ko1_chainview
-        return ko1_chainview.main(rest) or 0
     if cmd == "screen":
         import ko1_screen
         return ko1_screen.main(rest) or 0

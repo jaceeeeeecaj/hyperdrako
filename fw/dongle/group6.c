@@ -46,9 +46,6 @@ void group6(u32 a, u32 b, u32 c, u32 d)
 #ifdef MOD_DISPLAY
     if (relay()) return;
 #endif
-#ifdef MOD_CHAINSTAT
-    if (cs_cmd()) return;
-#endif
 #ifdef MOD_CHANSET
     if (chanset_cmd()) return;
 #endif

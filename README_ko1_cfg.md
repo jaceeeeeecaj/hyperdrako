@@ -58,8 +58,7 @@ ko1 cfg get dpi-now       # e.g. "800 DPI (stage 2)"
 | `fps-list` | All frame-rate presets with their frame times (`ko1 install mouse --fps PRESET`); `fps-status`: the rate the flashed build has. |
 | `peek REG` | Read one page-0 sensor register (source builds). |
 | `watch [REG ...] [--interval S] [--count N]` | Live view of sensor registers; press 1–9 to tag steps. SQUAL alone also works on stock firmware. |
-| `rxlog probe\|start\|stop\|status\|show [--slow N] [--with-sof] [--raw FILE]` | Receiver build `RXTIMELOG` only: the dongle timing log, frame arrival to host collect, against the USB SOF. See [README_rxlog.md](README_rxlog.md). Measurement build; run `probe` first. |
-| `rxservo on\|off\|status [--shift US]` | Receiver builds `RXSERVO` (on from power-up, the main build) and `RXSERVOOFF`: switches the host-SOF servo at 4 kHz until the next power-up. See [README_rxservo.md](README_rxservo.md). |
+| `rxservo on\|off\|status [--shift US]` | Receiver builds `RXSOFSERVO` (on from power-up, the main build) and `RXSOFSERVOOFF`: switches the host-SOF servo at 4 kHz until the next power-up. See [README_rxservo.md](README_rxservo.md). |
 | `setdown [--seconds S]` | Windows: per landing, the time from the sensor's "landed" flag to the first cursor movement (source builds). |
 | `gaps [--seconds S]` | Windows: cursor-stall statistics during lift-and-land. Works with any mouse, so you can compare mice. |
 

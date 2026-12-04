@@ -41,10 +41,10 @@ def test_relative_exact_stock_and_errors():
     m = kf.main_set("dongle")
     assert kf.resolve("dongle")[0] == m and kf.resolve("dongle", "main")[0] == m
     assert kf.resolve("dongle", "-layout")[0] == m - {"layout"}
-    assert kf.resolve("dongle", "layout,abs")[0] == frozenset({"layout", "abs"}) == kf.resolve("dongle", ["layout", "abs"])[0]
+    assert kf.resolve("dongle", "layout,sof")[0] == frozenset({"layout", "sof"}) == kf.resolve("dongle", ["layout", "sof"])[0]
     assert kf.resolve("dongle", "STOCK")[0] == frozenset()
     assert "unknown patch 'layot'" in raises(kf.resolve, "dongle", "-layot") and "did you mean 'layout'" in raises(kf.resolve, "dongle", "-layot")
-    assert "mix of relative" in raises(kf.resolve, "dongle", "+abs,layout")
+    assert "mix of relative" in raises(kf.resolve, "dongle", "+xtal,layout")
     assert "cannot be combined" in raises(kf.resolve, "dongle", "main,layout")
 
 
@@ -53,28 +53,26 @@ def test_dependencies_are_errors_naming_the_fix_and_resolve_repairs_them():
     assert "'servo' needs 'sof'" in msg and "+sof" in msg and "-servo" in msg
     on, notes = kf.resolve("dongle", "servo", auto=True)
     assert "sof" in on and any("added 'sof'" in n for n in notes)
-    assert "cannot both be on" in raises(kf.resolve, "dongle", "+abslite")
 
 
 def test_dongle_plans():
     d = lambda sel, servo="on": kf.dongle_plan(kf.resolve("dongle", sel)[0], servo)
-    assert d(None)["profile"] == "RXSERVO" and d(None)["layout"] is True
-    assert d("-servo")["profile"] == "RXLAYOUTABSSOF" and d("-servo,-sof")["profile"] == "RXLAYOUTABS"
-    assert d("layout,abs,sof")["profile"] == "RXLAYOUTABSSOF"
-    p = d("-layout,-servo")
-    assert p["profile"] == "RXABSSOF" and p["layout"] is False and p["rad"] == "RXABSSOF"
+    assert d(None)["profile"] == "RXSOFSERVO" and d(None)["layout"] is True and d(None, "off")["profile"] == "RXSOFSERVOOFF"
+    assert d("-servo")["profile"] == "RXLAYOUTSOF" and d("-servo,-layout")["profile"] == "RXSOF" and d("-servo,-layout")["rad"] == "RXSOF"
     p = d("-layout")
-    assert p["profile"] == "RXSERVO" and p["layout"] is False and p["tier"] == "servo"
+    assert p["profile"] == "RXSOFSERVO" and p["layout"] is False and p["tier"] == "servo"
     assert d("layout")["profile"] == "RXLAYOUT" and d("layout")["rad"] is None
-    assert d("abs")["profile"] == "RXABS"
+    p = d("sof,servo,layout,linkstat,chanset,display,xtal")
+    assert p["rad"] == "RXSOFSERVO" and all(p[k] for k in ("linkstat", "chanset", "display", "xtal"))
+    assert d("xtal")["profile"] is None and d("xtal")["xtal"]
     assert "nothing to build" in raises(kf.dongle_plan, kf.resolve("dongle", "stock")[0])
 
 
 def test_features_command_lists_resolves_and_refuses():
     rc, out, err = run_cli([])
-    assert rc == 0 and "dongle:" in out and "build: profile RXSERVO" in out, out
+    assert rc == 0 and "dongle:" in out and "build: profile RXSOFSERVO" in out, out
     rc, out, err = run_cli(["--dongle-features=-servo"])
-    assert rc == 0 and "RXLAYOUTABSSOF" in out, out
+    assert rc == 0 and "RXLAYOUTSOF" in out, out
     rc, out, err = run_cli(["--dongle-features=-sof"])
     assert rc == 2 and "needs 'sof'" in err
     rc, out, err = run_cli(["--dongle-features=-sof", "--resolve"])
@@ -95,7 +93,7 @@ def test_dongle_servo_without_the_screen_layout_builds_and_leaves_the_app_core_s
     try:
         plan = kf.dongle_plan(kf.resolve("dongle", "-layout")[0], "on")
         rc, outs = ko1.build_dongle_selection(plan, [RX_APP, RX_RAD], skip_tests=True)
-        assert rc == 0 and outs[0] == RX_APP and os.path.basename(outs[1]) == "patched_RXSERVO_RAD.hex" and os.path.exists(outs[1])
+        assert rc == 0 and outs[0] == RX_APP and os.path.basename(outs[1]) == "patched_RXSOFSERVO_RAD.hex" and os.path.exists(outs[1])
         assert not os.path.exists("patched_RXLAYOUT_APP.hex")
     finally:
         os.chdir(cwd)

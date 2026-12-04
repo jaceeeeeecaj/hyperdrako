@@ -26,9 +26,6 @@ void pl_cap(u32 v);
 #ifdef MOD_CHANSET
 extern int chanset_single(void);
 #endif
-#ifdef MOD_CHAINSTAT
-extern void cs_rx(void), cs_sub(void);
-#endif
 
 /* off the hot path: stock's memcpy (in flash), as stock */
 #define copy_cold(d, s, n) EXT(0x0E0C3076, void (*)(volatile void *, const volatile void *, u32))((d), (s), (n))
@@ -323,9 +320,6 @@ __attribute__((used)) u32 report_submit(const u8 *r, u32 n)
     if (a_load(BUSY) == 1)
         return 0xFE;
     a_set(BUSY, 1);
-#ifdef MOD_CHAINSTAT
-    cs_sub();                                              /* module chainstat: the report to USB */
-#endif
     u32 e = EXT(0x0E0BFF3C, u32 (*)(u32, u32, const u8 *))(R32(0x2300296C), (u16)n, r);
     if (e)
         a_set(BUSY, 0);
@@ -730,9 +724,6 @@ static void rx_frame(volatile u8 *h, u32 again)
             if (done) { pl_due = 0x100 | plarg; pldis = 1; }    /* (before the EGU: its interrupt runs pl_frame after the dispatch) */
 #endif
             R32(0x53025000) = 1;
-#ifdef MOD_CHAINSTAT                                       /* module chainstat: the frame's stamp, after the EGU write */
-            cs_rx();
-#endif
 #if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
 dispatched: __attribute__((unused));
 #endif

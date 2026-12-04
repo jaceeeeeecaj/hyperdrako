@@ -39,7 +39,7 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
 1. [x] The mouse source build's needs out of modbuild into src/ (native modules, stock image, fps values, clock edit); hashes identical.
 2. [x] Delete the mouse patch pipeline: modbuild's patched composition, the mouse *_patch.py, their ko1 / ko1_cfg commands, tests,
        work/ tools, FEATURES / catalog entries. (a: the pipeline; b: ko1_cfg's commands for the patched builds.)
-3. [ ] Receiver: drop the diagnostics above; keep the application core's patches.
+3. [x] Receiver: drop the diagnostics above; keep the application core's patches.
 4. [ ] Panel: source builds (left uncommitted, as the panel's other edits).
 
 ## Progress
@@ -75,3 +75,11 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
   reboot detection (their counters) gone; fake_hid's patched-build commands gone. Known failures, not from this: test_scene 64k scene,
   test_usb_phase rxservo shift limit (both fail at b7e693a), test_relink dongle_modules_from_source (the receiver reference hex in the
   repo root is overwritten by every dongle install: step 3 freezes it like the mouse's).
+* Step 3: the receiver features dprobe, fine, rxspaceprobe, timelog, coalesce, ruler, rxprobe, relink, face, abs, abslite, chainstat are out of
+  the registry, the planner, `ko1 patch` (RX_PROFILES: RXCANARY, RXSCREEN, RXLAYOUT, RXSOF, RXLAYOUTSOF, RXSOFSERVO(OFF)), the variant passes,
+  `ko1 cfg` (rxlog, rxservo fine, rxprobe, rxspaceprobe, rxcoalesce, rxruler, rxchainprobe), `ko1 chain`; their leaf modules
+  (rx_fine, rx_ruler, rx_coalesce, rx_probe, rx_space_probe, rx_chainstat, abs_lite), ko1_probe, ko1_chainview, specs and tests are deleted.
+  rx_abs_patch (the SOF fix's builder), rx_timelog_patch (helpers of the servo) and rx_relink_patch (the post-passes' shared library) stay as
+  libraries. chainstat also left the source radio core (src/dongle.py YOURS; MOD_CHAINSTAT code in fw/): v5 built without it anyway
+  (usbdirect), so its hash is unchanged; the frozen receiver reference was rebuilt without it (patched_RXSOFSERVO_RAD_K_C_D_X, fad5bf28).
+  The main dongle profile is RXSOFSERVO (was RXSERVO, abs-based).
