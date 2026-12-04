@@ -40,7 +40,7 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
 2. [x] Delete the mouse patch pipeline: modbuild's patched composition, the mouse *_patch.py, their ko1 / ko1_cfg commands, tests,
        work/ tools, FEATURES / catalog entries. (a: the pipeline; b: ko1_cfg's commands for the patched builds.)
 3. [x] Receiver: drop the diagnostics above; keep the application core's patches.
-4. [ ] Panel: source builds (left uncommitted, as the panel's other edits).
+4. [x] Panel: source builds (left uncommitted, as the panel's other edits).
 
 ## Progress
 
@@ -83,3 +83,12 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
   libraries. chainstat also left the source radio core (src/dongle.py YOURS; MOD_CHAINSTAT code in fw/): v5 built without it anyway
   (usbdirect), so its hash is unchanged; the frozen receiver reference was rebuilt without it (patched_RXSOFSERVO_RAD_K_C_D_X, fad5bf28).
   The main dongle profile is RXSOFSERVO (was RXSERVO, abs-based).
+* Step 4 (hyperdrako-panel, uncommitted): server/build_service.py serves a "source" catalog for a hyperdrako without FEATURES.json: the source
+  build's switches as features (`base` = the build; phase-lock with its lead, grid125, pll, slot16, status-yield, onset-read, trace,
+  usb-isr-debug; dongle usb-direct, pll, grid125, trace), fps and queue-depth as options, mapped to `ko1 install` flags; an older hyperdrako
+  source still gets its FEATURES.json catalog. The page: the dongle's `base` carries the display and channel controls (`ui`), the terminal
+  command uses the source flags, crossNotes flags grid125 / pll on one device only, a preset with nothing this hyperdrako offers is hidden;
+  tune.json's "hyperdrako tune" names both generations' ids (each catalog keeps its own). tools/build_site.py writes only schema.json and
+  the presets (builds.json, specs/, catalog.json and flash.js's in-browser patchers were the old in-browser patching, unused). Checked:
+  test_build_service (real source builds of both devices through the service), test_site, node --check of the edited modules; the
+  browser check (tests/check_webhid.py, updated) could not run on this machine (Chromium needs system libraries it lacks).
