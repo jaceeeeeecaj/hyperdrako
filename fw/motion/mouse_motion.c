@@ -1505,9 +1505,10 @@ static void ack_linked(void)
 
 __attribute__((used)) void radio_irq(void)
 {
-    TR(TR_RADIO, 0);
     volatile u8 *g = (volatile u8 *)0x2300B20E;
     volatile u32 *r = (volatile u32 *)0x5302C000;
+    TRX(TR_RADIO, (r[0x21C / 4] & 1) | (r[0x208 / 4] & 1) << 1 | (r[0x20C / 4] & 1) << 2 | (u32)g[0x186] << 8);   /* (the events pending: bit 0 21C,
+                                                              1 208, 2 20C; the link state; 2026-12-04, which of the five interrupts per exchange is which) */
     BASE(r);
     if (r[0x21C / 4] == 1) {
         r[0x21C / 4] = 0;

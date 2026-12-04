@@ -169,3 +169,27 @@ the timed arm (SOF + 118). Not to be turned on again without a USB-core model or
   is at 0x60, higher. A read preempts a click's handler; a click cannot delay a read. Nothing to change. Click-core's per-read work runs
   inside the read interrupt, overlapped with the SPI transfer since bf17dca. On the radio, buttons, wheel and motion share one frame per
   slot; on the receiver, a button change splits a report only while motion is still waiting for a poll (rare at target 100).
+
+## 8 kHz against 4 kHz: what the hot path does differently (2026-12-04, hardware, stream mode, 2 x 12 captures each)
+
+| Per read | 4 kHz median / p99 | 8 kHz median / p99 |
+|---|---|---|
+| read interrupt -> SPI burst start | 10.9 / 11.0 us | **16.3 / 16.6** |
+| SPI burst -> its end interrupt | 8.8 / 10.2 | 8.7 / **22.3** |
+| read -> queue put | 29.3 / 34.7 | 34.6 / **61.3** |
+| queue puts refused (0x2: the read missed its frame build) | 0 / 1199 | **24 / 1220** |
+| frames resent (TR_TX kind 2) | 3 | 3 |
+
+* **The radio interrupt preempts the read at 8 kHz** (V): 1198 of 1200 reads at 4 kHz ran read -> SPI start with no radio event; at 8 kHz
+  only 45 of 1220 did, the rest had one or two radio interrupts in it (~2.7 us each at 128 MHz). Radio 44 is at level 1, the read chain at
+  level 3 (--irq-level 4): the radio always wins. At 8 kHz the exchange fills the slot and the next read (phase lock 40) lands on its end.
+* The five radio interrupts of one exchange (TR_RADIO's argument since this date: the pending events and the link state), us after TX:
+  +15 event 20C in state 4 (the handler does nothing in that state), +35 21C (sent; state -> 6), +50 208 (only DPPI_CLR 0x10), **+75 20C in
+  state 6 (mode 1: DPPI and slot-timer switching) and +85 21C (ack_linked)**: the read at ~+75 meets the last two.
+* **Most of the 8 kHz tail is reads pushed past the frame build, not radio loss** (V): 24 refused puts against 3 resends. Some of those reads
+  also show 10..21 us gaps with no traced event inside one interrupt chain (decode -> motion_cb, median 3 us): an untraced preemption, H the
+  mouse's own USB interrupt (on its cable for the trace; --usb-isr-debug puts the debug channel in it). Next: a trace point there (USB
+  interrupt = start-up path: the emulated boot first), and the same run with the debug channel quiet.
+* Levers, not built: the clock at 256 MHz (every handler and the read path ~half: the 2.7 us interrupts, the 5.4 us before the burst);
+  the radio's +75 / +85 work deferred below the read chain (it has until the next frame build, ~+115, to finish: H, needs the chain
+  simulator's interrupt model to show the link keeps); the read placed between +50 and +75 (costs ~20 us of lead: worse).
