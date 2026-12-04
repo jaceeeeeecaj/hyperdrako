@@ -19,8 +19,9 @@ PHASES = {
 }
 
 
-def reader(via="auto"):
-    """-> (link, target): the cable if the mouse is on it, else the receiver (the log reads either way; over the radio each read is slower)"""
+def reader(via="wired"):
+    """-> (link, target): the cable by default. Over the receiver each read takes a radio round trip (about 1 a second, 3 entries each): the
+    log's 64 entries overflow within seconds of clicking, so the receiver is only for a quick look (--via receiver)."""
     import ko1_cfg as kc
     for v in (("wired", "receiver") if via == "auto" else (via,)):
         try:
@@ -30,7 +31,8 @@ def reader(via="auto"):
         t = 0 if v == "wired" else 2
         print(f"reading the contact log over the {'cable' if t == 0 else 'receiver'}")
         return kc.Link(dev, t, False), t
-    raise SystemExit("no KO-ONE found: plug in the receiver, or the mouse by its cable")
+    raise SystemExit("the mouse is not on its cable: plug the cable in (the log is read over it; over the receiver it is too slow to keep up)"
+                     if via == "wired" else "no KO-ONE found")
 
 
 def read(link, target, r):
@@ -51,7 +53,7 @@ def drain(link, target, r, until):
     out, ovf = [], False
     while time.time() < until:
         w, e = read(link, target, r)
-        if ((w - r) & 0xFF) > 64: ovf = True; r = (w - 64) & 0xFF; continue
+        if ((w - r) & 0xFF) > 64: ovf = True; r = (w - 60) & 0xFF; w, e = read(link, target, r)   # (behind: skip to the newest; keep reading)
         out += e; r = (r + len(e)) & 0xFF
         if not e: time.sleep(0.002)
     return out, r, ovf
@@ -70,7 +72,7 @@ def unwrap(entries):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("-o"); ap.add_argument("--seconds", type=float, default=8)
-    ap.add_argument("--phases", default="click,taps,rest,lift,hold"); ap.add_argument("--via", default="auto", choices=("auto", "wired", "receiver"))
+    ap.add_argument("--phases", default="click,taps,rest,lift,hold"); ap.add_argument("--via", default="wired", choices=("wired", "receiver", "auto"))
     a = ap.parse_args()
     out = a.o or os.path.join(HERE, time.strftime("rec-%Y%m%d-%H%M%S.json"))
     link, target = reader(a.via)
