@@ -1,0 +1,36 @@
+# 42 -- fast clicks without misclicks (2026-12-04)
+
+The user: fast clicks, no press delay ("pre"), no misclicks, no taps.
+
+## The data (clicks.json, clicks2.json, clicks3.json: the patch era's contact logs, microsecond stamps, phases with a known truth)
+
+* A real press, top contact (NC) open -> bottom contact (NO) closed: median 1.1..1.35 ms, p5 0.58..0.81 ms, min ~0.4 ms.
+* The top contact opening without a press (fingers resting / rolling, taps on the shell and buttons, lifts): up to 650 us.
+* The firmware's fast filter was ~375 us (3 read ticks): shorter than those openings, hence fast mode's misclicks.
+* Slams press the switch fully (NO closed) as often as they only open NC: misclicks for safe mode as much as for fast; only the motion-based
+  landing window (anti-slam) can tell them from clicks. Presses held 70..270 ms that never reach NO are real clicks the latch (safe) loses.
+
+## The build
+
+* `ko1 install mouse --click-left fast --click-right fast [--click-fast-us 625]`: the press needs NC open >= 625 us (the C: ((ticks/ms x us)
+  >> 10) + 2 read ticks), or NO closed (CK_FAST_NO, new: a press faster than the filter is never later than the latch). Release: NC closed
+  3 ticks. Anti-slam's landing window and pair veto apply to fast presses as to safe ones.
+* work/clicks/replay_c.py: the recordings through the REAL click core of a build, in the emulator at every read tick; equal to the model
+  (fastsim's rules as the C has them), press for press, release for release. work/clicks/fastsim.py, contacts.py: the analysis.
+
+## Result (the real C, the recordings, pair veto on)
+
+| phase | fast 625 | safe |
+|---|---|---|
+| clicks | 310 presses, **0.5 ms earlier (median), p90 0.875, never later** | 312 |
+| touch / taps | 19 (no extra) | 19 |
+| hold | 13 (no extra) | 13 |
+| lift / slam | 31 (8 extra: slams that open NC long without NO) | 23 |
+
+The lift extras fall in anti-slam's landing window on the device (the replay has no sensor). Flashed 2026-12-04 (19d122c0).
+
+## Next
+
+* A contact logger in the source build (the patch era's clicklog went with it) and a fresh recording with deliberate taps, to confirm on
+  the user's hands and tune 625; then whether a shorter filter outside a motion shock window is worth it.
+* Click latency switch -> host, measured.

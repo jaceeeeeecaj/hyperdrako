@@ -100,8 +100,8 @@ ENTRIES = [("button edge", 0x23000E10, lambda r: [r.randrange(7), r.randrange(2)
            ("engine timer start", 0x23000C60, lambda r: [r.choice([0, 1, 2, 3, 4, 0x82, 0x83]), r.choice([1, 8, 28])], 1), ("read tick", 0x0E07CC84, lambda r: [], 0), ("decode", 0x0E07CA04, lambda r: [sd.OUTB, 6], 0)]
 
 
-def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None, opts_extra={}):   # opts_extra: options of both builds (ko1 --motion-queue)       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
-    on, opts = selections.SELECTIONS["a"]; opts = dict(opts, **opts_extra); o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
+def check(trials=400, quiet=False, mut=None, ref=None, build_kw={}, N=None, opts_extra={}, sel=None):   # sel: (on, opts) of the build (default selection a; ko1's toggles change it)   # opts_extra: options of both builds (ko1 --motion-queue)       # N: a source build made already (what ko1 install flashes)                # mut: a selection whose source build is wrong on purpose
+    on, opts = sel or selections.SELECTIONS["a"]; opts = dict(opts, **opts_extra); o2 = dict(opts, **{f"{m}.impl": "c" for m in sb.modules.IMPL_C if m in on})
     b0, at = patched_ref.image(on, o2, build_kw.get("irq_level") if ref else None)    # (ref: with the passes after the modules, the interrupt level, as ko1 install ran them)
     at = {k: int(v, 16) if isinstance(v, str) else v for k, v in at.items()}
     img = mp.Img.__new__(mp.Img); img.base, img.buf, img.fl, img.ram, img.n = stock.IMAGE_BASE, bytearray(b0), *sd.IMG["mouse"]

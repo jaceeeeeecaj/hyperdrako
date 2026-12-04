@@ -21,19 +21,32 @@ TSTART, EDGE, DISPATCH = 0x23000C60, 0x23000E10, 0x230016AC
 def collect(on, opts):
     """The C of the selected native modules with their defines -> [(sources, defines, {entry: section}, {symbol: stock address | ("orig", a) |
     ("entry", name)})]. plan/41: the patch-era generator (out/modbuild.py's module classes) is gone; its output for v5's configuration (the
-    four modules, anti-slam.window 40), and for that with click-core.mark on (--onset-read) or click-core.left fast (a test's wrong build),
-    is kept as data in src/native_v5.json. Another configuration is refused."""
+    four modules, anti-slam.window 40) with every click-mode pair (click-core.left / .right: stock, fast, safe; a stock side changes more than
+    its mode define), each with and without click-core.mark (--onset-read), is kept as data in src/native_v5.json. Another configuration is
+    refused."""
     import json
     f = json.load(open(FROZEN))
     sel = sorted(m for m in on if m in NATIVE)
-    want = {k: str(v) for k, v in opts.items() if k.split(".")[0] in NATIVE}
     if not sel:
         return []
+    want = {k: str(v) for k, v in opts.items() if k.split(".")[0] in NATIVE and not (k in ("click-core.left", "click-core.right") and str(v) == "safe")}
+    fus = want.pop("click-core.fast-us", None)
     c = next((c for c in f["configs"] if sel == c["on"] and want == c["opts"]), None)
     if c is None:
-        raise SystemExit(f"native modules {sel} with {want}: not a frozen configuration (src/native_v5.json: " + "; ".join(str(c["opts"]) for c in f["configs"]) + "; plan/41)")
+        raise SystemExit(f"native modules {sel} with {want}: not a frozen configuration (src/native_v5.json: v5's, with the click modes "
+                         "click-core.left / .right stock | fast | safe, not both stock, and click-core.mark; plan/41)")
     unt = lambda v: tuple(v) if isinstance(v, list) else v
-    return [(m["src"] if isinstance(m["src"], str) else list(m["src"]), m["defines"], m["names"], {k: unt(v) for k, v in m["symbols"].items()}) for m in c["modules"]]
+    mods = [(m["src"] if isinstance(m["src"], str) else list(m["src"]), m["defines"], m["names"], {k: unt(v) for k, v in m["symbols"].items()}) for m in c["modules"]]
+    if fus is not None:                                   # (the fast press filter: the top contact open this many us, then the press; plan/42)
+        fast = [i for i, side in enumerate(("left", "right")) if want.get(f"click-core.{side}") == "fast"]
+        if not fast:
+            raise SystemExit("click-core.fast-us: no button is in fast mode")
+        if not (fus.isdigit() and int(fus) <= 3000):
+            raise SystemExit(f"click-core.fast-us: 0..3000 us (got {fus})")
+        sub = {**{f"CK_FUS{i}": fus for i in fast}, "CK_FUS_ANY": "1"}
+        fix = lambda ds: [f"{d.split('=', 1)[0]}={sub[d.split('=', 1)[0]]}" if d.split("=", 1)[0] in sub else d for d in ds] + ["CK_FAST_NO=1"]
+        mods = [(s_, fix(d) if any(x.startswith("CK_FUS") for x in d) else d, n, y) for s_, d, n, y in mods]
+    return mods
 
 
 def compile_movable(srcs, defines):

@@ -1,6 +1,1101 @@
 {
-"from": "out/modbuild.py's module classes at e17f58a^ (plan/41): v5's configuration, with click-core.mark on (--onset-read), with click-core.left fast (a test's wrong build)",
+"from": "out/modbuild.py's module classes at e17f58a^ (plan/41): v5's configuration with every click-mode pair (click-core.left / .right: stock, fast, safe; not both stock), each with and without click-core.mark (--onset-read)",
 "configs": [
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "stock",
+"click-core.right": "fast"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=0",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=0",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "stock"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=0",
+"CK_MR=2",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=0",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast",
+"click-core.right": "stock"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
+"CK_MR=0",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=0",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast",
+"click-core.right": "fast"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=5",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094,0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
+"CK_MR=2",
+"ASLAM=1",
+"AS_PAIR=5",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094,0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.right": "stock"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=2",
+"CK_MR=0",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=0",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.right": "fast"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=2",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=5",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094,0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
 {
 "on": [
 "anti-slam",
@@ -169,6 +1264,8 @@
 "xtal.impl": "c",
 "click-core.impl": "c",
 "anti-slam.impl": "c",
+"click-core.left": "stock",
+"click-core.right": "fast",
 "click-core.mark": "on"
 },
 "modules": [
@@ -215,7 +1312,637 @@
 "defines": [
 "CKB=0x2300b808",
 "CK_TPMS=0x2300aacb",
-"CK_ML=2",
+"CK_ML=0",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=0",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "stock",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=0",
+"CK_MR=2",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=0",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast",
+"click-core.right": "stock",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
+"CK_MR=0",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=0",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast",
+"click-core.right": "fast",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=5",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094,0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.left": "fast",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=1",
 "CK_MR=2",
 "ASLAM=1",
 "AS_PAIR=5",
@@ -325,7 +2052,8 @@
 "xtal.impl": "c",
 "click-core.impl": "c",
 "anti-slam.impl": "c",
-"click-core.left": "fast"
+"click-core.right": "stock",
+"click-core.mark": "on"
 },
 "modules": [
 {
@@ -371,7 +2099,320 @@
 "defines": [
 "CKB=0x2300b808",
 "CK_TPMS=0x2300aacb",
-"CK_ML=1",
+"CK_ML=2",
+"CK_MR=0",
+"ASLAM=1",
+"AS_PAIR=0",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=0",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.right": "fast",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=2",
+"CK_MR=1",
+"ASLAM=1",
+"AS_PAIR=5",
+"AS_LIFTED_ON=0",
+"AS_LIFTED=0x230083c0",
+"CK_CTIMER=0",
+"CK_RELFB=0",
+"CK_RELFBF=0",
+"CK_FGUARD=0",
+"CK_FUS0=-1",
+"CK_FUS1=-1",
+"CK_FUS_ANY=0",
+"CK_PORT0=0x5f938000",
+"CK_NC0=8",
+"CK_NO0=5",
+"CK_PORT1=0x5f938400",
+"CK_NC1=0xa",
+"CK_NO1=9",
+"CK_PROFILE=0x2300ae77",
+"CK_PROFTAB=0x2300aa21",
+"CK_OWN_PINS=1",
+"CK_PIN_IDX=0x2300b80f",
+"CK_MSGQ=0x230083e4",
+"CK_QFULL=0x2300b807",
+"CK_STATS=0",
+"CK_SPY=0",
+"CK_RETRY=1",
+"CK_REFRESH=0x64",
+"CK_RCNT=0x2300b7f9",
+"CK_TRANSPORT=0x2300ae83",
+"CK_MASK_A=0x23009d40",
+"CK_MASK_B=0x23009c70",
+"CK_SENT=0x2300b20a",
+"CK_WRAP=0",
+"CK_MARK=0x2300b803",
+"CK_RSY=0",
+"CK_CLG=0",
+"CK_BREC=0x2300452d",
+"CK_GPIOTE=0x5f934000",
+"CK_G_CFG=0x510",
+"CK_G_INTENSET5=0x354",
+"CK_REC0=5",
+"CK_REC1=6",
+"CK_ABS0=8",
+"CK_ABS1=0x4a",
+"CK_OWN0=1",
+"CK_OWN1=1",
+"CK_EDGE_OFF=5",
+"CK_INJ_OFF=0",
+"CK_BSTATE=0x2300a977",
+"CK_PINCNF_LIST=0x5f9380a0,0x5f938094,0x5f9384a8,0x5f9384a4"
+],
+"names": {
+"WCKR": ".text.ck_core",
+"WPIN": ".text.ck_pin",
+"WCKH": ".text.unlikely.ck_change",
+"WCLK": ".text.ck_poll",
+"WEDG": ".text.ck_edge",
+"WDSP": ".text.ck_dispatch",
+"WTSK": ".text.ck_tstart"
+},
+"symbols": {
+"stock_click_report": 587208365,
+"stock_burst": 235323197,
+"stock_edge_t": 235454465,
+"stock_dispatch_t": 235454465,
+"stock_tstart_t": 235454465,
+"ck_rsy": 235454465,
+"ck_clg": 235454465,
+"stock_send": 235425441,
+"stock_send_ram": 587212989
+}
+},
+{
+"src": "features/anti_slam.c",
+"defines": [
+"AS_REAL=0x2300b811",
+"AS_HOLD=0x2300b810",
+"AS_SEM=0x23005bd4",
+"AS_TICKS=0x4e2",
+"AS_MTICKS=0x9d",
+"AS_MINLIFT=5"
+],
+"names": {
+"WLND": ".text.as_wlnd",
+"WLFT": ".text.as_wlft"
+},
+"symbols": {
+"stock_sem_take": 235385817,
+"stock_sem_give2": 235385713,
+"stock_loader": 235317357,
+"stock_setter": 235317417
+}
+}
+]
+},
+{
+"on": [
+"anti-slam",
+"click-core",
+"path",
+"xtal"
+],
+"opts": {
+"anti-slam.window": "40",
+"path.impl": "c",
+"xtal.impl": "c",
+"click-core.impl": "c",
+"anti-slam.impl": "c",
+"click-core.mark": "on"
+},
+"modules": [
+{
+"src": "features/path.c",
+"defines": [
+"PATH_CBPTR=0x2300a868",
+"PATH_SAMPLE=0x2300a966",
+"PATH_HOOK=0"
+],
+"names": {
+"WPTH": ".text.path_wpth"
+},
+"symbols": {
+"stock_sem_give": 235385713,
+"stock_transport": 235332681
+}
+},
+{
+"src": "features/xtal.c",
+"defines": [
+"XT_STATS=0x2300b7a8",
+"XT_DEV=0xe085108",
+"XT_ACC=0x1e",
+"XT_API_REQ=0x1c",
+"XT_API_REL=0x24"
+],
+"names": {
+"WXCO": ".text.xt_wxco",
+"WXON": ".text.xt_wxon",
+"WXOF": ".text.xt_wxof"
+},
+"symbols": {
+"stock_rt_start": 235326425,
+"stock_rt_stop": 235326501
+}
+},
+{
+"src": [
+"features/click_core.c",
+"features/click_change.c",
+"features/click_glue.c"
+],
+"defines": [
+"CKB=0x2300b808",
+"CK_TPMS=0x2300aacb",
+"CK_ML=2",
 "CK_MR=2",
 "ASLAM=1",
 "AS_PAIR=5",
@@ -406,7 +2447,7 @@
 "CK_MASK_B=0x23009c70",
 "CK_SENT=0x2300b20a",
 "CK_WRAP=0",
-"CK_MARK=0",
+"CK_MARK=0x2300b803",
 "CK_RSY=0",
 "CK_CLG=0",
 "CK_BREC=0x2300452d",

@@ -57,3 +57,36 @@ def test_source_build_default_is_all_ours_from_ram():
     """plan/27: our motion_cb works from RAM (it broke wireless from flash): the default is all of fw/motion's C, the hot path in RAM."""
     import ko1
     assert ko1.SOURCE_MOTION is True
+
+
+TOGGLED = (["fix-a", "lod", "ce-static", "debounce-fixed", "fps-fixed", "xtal", "path", "click-core", "anti-slam", "motion-queue"],
+           {"click-core.left": "fast", "click-core.right": "stock"})
+
+
+def test_toggles_build_and_check_against_their_own_reference():
+    """`ko1 install --no-fix-b --no-sds --click-left fast --click-right stock`: a build-time switch each (values in our C, click-core's two
+    defines); the source build equals the composer's build of the same configuration (frozen, src/patched_refs.json.gz) on every entry."""
+    import mouse_build as sb, native_check as nc, selections
+    on, extra = TOGGLED
+    base = selections.SELECTIONS["a"][1]
+    opts = dict({k: v for k, v in base.items() if k.split(".")[0] in on}, **extra, **{"motion-queue": "1"})
+    N = sb.moved(on, opts)
+    assert nc.check(60, True, N=N, sel=(on, opts)) == []
+    A = sb.moved(*selections.SELECTIONS["a"])
+    assert bytes(A.buf) != bytes(N.buf)                                  # (the switches change the image)
+
+
+def test_a_toggle_the_build_does_not_have_is_seen():
+    import mouse_build as sb, native_check as nc, selections
+    on, extra = TOGGLED
+    base = selections.SELECTIONS["a"][1]
+    opts = dict({k: v for k, v in base.items() if k.split(".")[0] in on}, **extra, **{"motion-queue": "1"})
+    N = sb.moved(on, dict(opts, **{"click-core.left": "safe"}))          # (built safe, checked as fast)
+    assert nc.check(60, True, N=N, sel=(on, opts)) != []
+
+
+def test_toggle_flags():
+    import ko1
+    for argv in (["dongle", "--no-sds"], ["mouse", "--click-left", "slow"], ["mouse", "--click-left", "stock", "--click-right", "stock"]):
+        with pytest.raises(SystemExit), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            ko1.cmd_install(argv + ["--dry-run", "--yes", "--skip-tests"])

@@ -230,6 +230,14 @@ seen: __attribute__((unused));
     }
 filter: __attribute__((unused));
 #endif
+#if CK_FAST_NO
+    if (s == 0 && no == 0 && nc == 1) {                 /* plan/42: the bottom contact closed is a press, whatever the top contact's filter
+                                                           has counted (a press faster than the filter is not later than the latch) */
+        CK(CK_C + b) = 0;
+        v = 1;
+        goto chg;
+    }
+#endif
     if (nc == s) {
         CK(CK_C + b) = 0;
         v = s;
