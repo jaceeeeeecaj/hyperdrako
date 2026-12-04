@@ -621,7 +621,7 @@ FNS = {"mouse": [Fn("q_put", 0x23003458, 0x70, m_qput, 1), Fn("q_get", 0x230034C
                  Fn("set_channel", 0x23001CA8, 0x18, m_chan), Fn("radio_stop", 0x23001CC4, 0x70, m_rstop), Fn("radio_off_ch3", 0x23001D3C, 0x12, m_none),
                  Fn("link_set_up", 0x23001D54, 0xC, m_lflags), Fn("link_lost", 0x23001D64, 0x3A, m_lost, 1), Fn("connect_msg", 0x23001DB4, 0x40, m_conn),
                  Fn("search_tick", 0x23001DFC, 0x2A, m_search), Fn("search_reset", 0x23001E38, 0x12, m_search), Fn("long_pick", 0x23002930, 0x20, m_long),
-                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("btn_timer", 0x23000F3C, 0x10C, m_btimer, True, stubs={0x23003738: (["r0"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x230036C0: ([], [0, 5, 30]), 0x23003730: ([], [0, 8]), 0x23000C60: (["r0", "r1"], None)}),
+                 Fn("ka_frame", 0x23002D04, 0xC, m_ka, 1), Fn("btn_timer", 0x23000F3C, 0x10C, m_btimer, True, stubs={0x23003738: (["r0", "r1"], None), 0x230016AC: (["r0", "r1", "r2", "r3"], None), 0x230036C0: ([], [0, 5, 30]), 0x23003730: ([], [0, 8]), 0x23000C60: (["r0", "r1"], None)}),
                  Fn("pin_level", 0x0E068664, 0x1A, m_pin, True),
                  Fn("btn_tstart", 0x23000C60, 0x168, m_tstart, False, stubs={0x230036D8: (["r0"], [0, 1, 1], KEEP), 0x23003730: (["r0"], [0, 2]),
                     0x23003718: (["r0", "r1", "r2", "r3"], [0, 7, 0x12345]), 0x230037E0: (["r0", "r1", "r2", "r3"], [0, 1])}),

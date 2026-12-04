@@ -1586,7 +1586,7 @@ static inline __attribute__((always_inline)) void bt_edge(volatile u32 *ctx, con
 }
 /* ---- 0x23000F3C: a button's debounce timer (r0: the button, bit 7 a flag kept for the timer start; r1: the pin level, 0 pressed). State at
    0x2300A977 + 12 * button: [0] armed, [1] reported down, [0xA] lockout running. A lockout running: ended, the pending item cancelled
-   (0x23003738 on 0x230083E0), answered 3 (still down) / 4. Else a press (level 0) not yet reported and armed: reported through the dispatch
+   (0x23003738: 0x230083E0 atomically set to 0), answered 3 (still down) / 4. Else a press (level 0) not yet reported and armed: reported through the dispatch
    (0x230016AC: the click module's when on) with the binding's byte (0x2300AA21 + 7 * set + 16 * button), the press lockout started (0x23000C60
    with 0x230036C0's time), 1; a release while down: the same with 0, the release lockout (0x23003730), 2; else 0 / 5 / 6. */
 __attribute__((used)) u32 btn_timer(u32 a, u32 level)
@@ -1597,7 +1597,7 @@ __attribute__((used)) u32 btn_timer(u32 a, u32 level)
     volatile u8 *s = st + 12 * b;
     if (s[0xA]) {
         s[0xA] = 0;
-        EXT(0x23003738, void (*)(u32))(0x230083E0);
+        EXT(0x23003738, void (*)(u32, u32))(0x230083E0, 0);   /* (atomic set: the middle hand-off flag cleared; r1 = 0 as stock, 2026-12-04: without it r1 was left over, the flag stayed set and middle locked out) */
         if (s[1])
             return 3;
         if (!s[1])
