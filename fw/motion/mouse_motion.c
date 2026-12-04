@@ -3445,13 +3445,16 @@ __attribute__((used)) void gpio_dispatch(u32 key)
 }
 
 #if SLOT_TPU > 1
-static void rd_period(u32 us)                              /* stock 0x0E06C240 in the read timer's ticks (--slot16: 16 MHz, prescaler 0, src/mouse_build.py): CC0 the period
-                                                              (125 us: stock's 115, the phase lock rounds it to whole slots), 0x2300AACB the reads per ms */
+static void rd_period(u32 us)                              /* stock 0x0E06C240 in the read timer's ticks (--slot16: 16 MHz, prescaler 0, src/mouse_build.py): CC0 the period,
+                                                              0x2300AACB the reads per ms. 125 us at 8 kHz, not stock's 115 (2026-12-04): on the radio the phase lock
+                                                              sets every read's period anyway; on the cable nothing does, and 115 us reads (8696/s) against 8000
+                                                              polls/s put two reads in one report 696 times a second (4.6 % of the wired 8 kHz reports, the wired
+                                                              jank; plan/25's unexplained 696 Hz) */
 {
     if (!us) return;
     volatile u32 *t = (volatile u32 *)0x5F9A2000;
     t[0xC / 4] = 1;
-    t[0x540 / 4] = us == 0x7D ? SU(0x73) : SU(us);
+    t[0x540 / 4] = SU(us);
     R8(0x2300AACB) = (u8)(us == 0x7D ? 8 : 1000 / us);
 }
 #define RD_PERIOD(us) rd_period(us)
