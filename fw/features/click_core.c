@@ -262,6 +262,31 @@ chg: __attribute__((unused));
         ck_change(b, v, s, CHG_X(b, w0, w1, r8));
 }
 
+#if CK_CLOG
+/* plan/42: the contact log (click-core.log=on, measurement builds). At every read tick the core already reads both buttons' contacts; a
+   change of them, or of the core's decision, is one entry: GRTC us (24 bits) << 8 | pressed (left bit 4, right bit 5) | the contacts (bit 0
+   left NC, 1 left NO, 2 right NC, 3 right NO; 1 = open). Read over the cable by GET 0x96 'C' (fw/mouse/settings_cmd.c, work/clicks/record.py). */
+#define CL_N 64u
+volatile uint32_t ck_log_ring[CL_N];
+volatile uint8_t ck_log_w;
+static uint8_t ck_log_last;                               /* the last entry's low bits + 1 (0: none yet). Zero-initialised on purpose: an initialised
+                                                              variable in our C goes to .cdata, which the relinker places on top of stock's RAM (plan/42) */
+#define GRTC_L 0x5F99C770u
+
+static void clog(void)
+{
+    uint32_t a = R32(CK_PORT0 + 0xC), c = R32(CK_PORT1 + 0xC);
+    uint32_t e = ((a >> CK_NC0) & 1) | (((a >> CK_NO0) & 1) << 1) | (((c >> CK_NC1) & 1) << 2) | (((c >> CK_NO1) & 1) << 3)
+               | ((uint32_t)(CK(CK_S) == 1) << 4) | ((uint32_t)(CK(CK_S + 1) == 1) << 5);
+    if (e + 1 == ck_log_last)
+        return;
+    ck_log_last = (uint8_t)(e + 1);
+    uint8_t w = ck_log_w;
+    ck_log_ring[w % CL_N] = (R32(GRTC_L) << 8) | e;
+    ck_log_w = (uint8_t)(w + 1);
+}
+#endif
+
 static void core(void)
 {
     volatile uint8_t *busy = &CK(CK_BUSY);
@@ -285,6 +310,9 @@ static void core(void)
     fast((w1 >> CK_NC1) & 1, (w1 >> CK_NO1) & 1, 1, w0, w1, filt(CK_FUS1));
 #elif CK_MR == 2
     safe((w1 >> CK_NC1) & 1, (w1 >> CK_NO1) & 1, 1, w0, w1, filt(CK_FUS1));
+#endif
+#if CK_CLOG
+    clog();
 #endif
     *busy = 0;
 }

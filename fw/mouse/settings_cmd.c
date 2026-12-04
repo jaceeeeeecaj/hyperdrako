@@ -351,6 +351,23 @@ __attribute__((used)) void settings_command(void)
             fl_cmd(PKT);
             return reply(16);
         }
+#ifdef MOD_CLOG
+        if (PKT[3] == 13 && PKT[7] == 0x43) {                /* the contact log (plan/42, fw/features/click_core.c, click-core.log=on): [8] the host's
+                                                              read index -> [6] 'C', [7] the write index, [8..19] up to 3 entries from the read index,
+                                                              [20] how many, [21] 0 (a build without it: the stock reply) */
+            extern volatile u32 ck_log_ring[64];
+            extern volatile u8 ck_log_w;
+            PKT[6] = 0x43;
+            u32 w = ck_log_w, r = PKT[8], n = (u8)(w - r);
+            if (n > 3) n = 3;
+            for (u32 k = 0; k < n; k++) {
+                u32 v = ck_log_ring[(u8)(r + k) % 64u];
+                PKT[8 + 4 * k] = (u8)v; PKT[9 + 4 * k] = (u8)(v >> 8); PKT[10 + 4 * k] = (u8)(v >> 16); PKT[11 + 4 * k] = (u8)(v >> 24);
+            }
+            PKT[7] = (u8)w; PKT[20] = (u8)n; PKT[21] = 0;
+            return reply(16);
+        }
+#endif
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);

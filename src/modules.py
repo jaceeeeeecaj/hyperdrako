@@ -31,6 +31,9 @@ def collect(on, opts):
         return []
     want = {k: str(v) for k, v in opts.items() if k.split(".")[0] in NATIVE and not (k in ("click-core.left", "click-core.right") and str(v) == "safe")}
     fus = want.pop("click-core.fast-us", None)
+    clog = want.pop("click-core.log", "off")
+    if clog not in ("on", "off"):
+        raise SystemExit("click-core.log: on | off")
     c = next((c for c in f["configs"] if sel == c["on"] and want == c["opts"]), None)
     if c is None:
         raise SystemExit(f"native modules {sel} with {want}: not a frozen configuration (src/native_v5.json: v5's, with the click modes "
@@ -46,6 +49,8 @@ def collect(on, opts):
         sub = {**{f"CK_FUS{i}": fus for i in fast}, "CK_FUS_ANY": "1"}
         fix = lambda ds: [f"{d.split('=', 1)[0]}={sub[d.split('=', 1)[0]]}" if d.split("=", 1)[0] in sub else d for d in ds] + ["CK_FAST_NO=1"]
         mods = [(s_, fix(d) if any(x.startswith("CK_FUS") for x in d) else d, n, y) for s_, d, n, y in mods]
+    if clog == "on":                                      # (the contact log, plan/42: a measurement build)
+        mods = [(s_, d + ["CK_CLOG=1"] if any(x.startswith("CK_FUS") for x in d) else d, n, y) for s_, d, n, y in mods]
     return mods
 
 
@@ -101,6 +106,6 @@ def build(on, opts, extra_defines=()):
     if "click-core" in on:
         M["values"].update({0x0E08762A: b"\xc8\xe7", 0x0E06A6CA: b"\xe8\xe7",      # the button queue full: the new event is dropped (stock purged every pending one)
                             **{a: b"\1" for a in (0x0E0858A2, 0x0E0858A3, 0x0E085978, 0x0E085979, 0x0E085A4E, 0x0E085A4F)}})      # factory settings: Speed Click on
-    M["defines"] = (["MOD_PATH=1"] if "path" in on else []) + (["MOD_CLICK=1"] if "click-core" in on else []) + (["MOD_ANTISLAM=1"] if "anti-slam" in on else [])
+    M["defines"] = (["MOD_CLOG=1"] if any("CK_CLOG=1" in d for _, d, _, _ in got) else []) + (["MOD_PATH=1"] if "path" in on else []) + (["MOD_CLICK=1"] if "click-core" in on else []) + (["MOD_ANTISLAM=1"] if "anti-slam" in on else [])
     if not M["values"]: del M["values"]
     return M

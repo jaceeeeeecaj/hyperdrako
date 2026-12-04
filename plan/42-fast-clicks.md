@@ -29,6 +29,17 @@ The user: fast clicks, no press delay ("pre"), no misclicks, no taps.
 
 The lift extras fall in anti-slam's landing window on the device (the replay has no sensor). Flashed 2026-12-04 (19d122c0).
 
+## The contact log (2026-12-04)
+
+`ko1 install mouse ... --click-log` (click-core.log=on, a measurement build): the click core, at every read tick, logs each change of the
+buttons' contacts and of its own decision (GRTC us stamps) in a 64-entry ring; GET 0x96 'C' reads it (fw/mouse/settings_cmd.c, compiled only
+with MOD_CLOG); work/clicks/record.py records guided phases (click, taps, rest, lift, hold) in the clicks*.json format, plus the decisions.
+
+Found on the way (open): **an initialised variable in our C goes to .cdata, which the relinker places on top of stock's RAM** (the first
+logger build had one: stock code faulted on it 0.15 s after boot, three boots, then fault.c's boot-loop guard sent the mouse to the
+bootloader; recovered by flashing the previous build). The start-up check (relink_boot.image_check) did not see it. Until the relinker is
+fixed: zero-initialised state only.
+
 ## Next
 
 * A contact logger in the source build (the patch era's clicklog went with it) and a fresh recording with deliberate taps, to confirm on
