@@ -1,7 +1,7 @@
 {
   "ko1_preset": 1,
   "schema_version": 1,
-  "schema": "d2e1939ce0745368",
+  "schema": "a117b21098429191",
   "settings": {
     "polling": 4000,
     "dpi": [
@@ -24,23 +24,6 @@
     "speed-click": [
       true,
       true
-    ],
-    "debounce": {
-      "pre": "default",
-      "post": "default",
-      "plock": "default",
-      "relock": "default"
-    },
-    "fps": "13.3k-b",
-    "lock": false,
-    "lock-lead": 102,
-    "lock-track": false,
-    "click-mode": {
-      "left": "safe",
-      "right": "safe"
-    },
-    "abs": false,
-    "set-down-smoothing": "reduced",
-    "path": "direct"
+    ]
   }
 }
