@@ -1,11 +1,9 @@
-"""dongle_native_check.py -- the dongle from source (src/dongle.py) against the patched build of the same modules (patched_RXSOFSERVO_RAD_K_C_T_D_X.hex): every entry the
+"""dongle_native_check.py -- the dongle from source (src/dongle.py) against the patched build of the same modules (frozen: src/patched_ref.py dongle_image): every entry the
 modules touch, on random states (stockdiff's dongle states and our own), the same final RAM, peripheral accesses and calls.   dongle_native_check.py [trials]"""
 import random, struct, sys
 sys.path[:0] = ["src", "out", "work", "."]
 import dongle as sb, motion_patch as mp, relink, relink_boot, stockdiff as sd
-import os
-REF = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "patched_RXSOFSERVO_RAD_K_C_T_D_X.hex")
-REF_SHA256 = "b00724dbdfa2a994beba7d1c2a16a0aebfec581378bc5723743cf4b820206012"     # (built by: ko1 install dongle --dry-run --yes --dongle-features=sof,servo,layout,linkstat,chanset,chainstat,display,xtal --channels 2478; any other dongle install in this folder overwrites it)
+REF = None                                                 # (the default reference: src/patched_ref.py dongle_hex(), the frozen patched radio core)
 STUBS = {0x0E0B29B0: "group6 stock", 0x0E0B1F74: "hfxo", 0x0E0C0CF4: "xfer next", 0x0E0BFF3C: "hid write", 0x0E0B87DC: "clean", 0x0E0B87EC: "inval",
          0x0E0BCFE8: "alloc", 0x0E0C29CE: "append", 0x230007EC: "long msg", 0x0E0B1DCC: "b1dcc", 0x23001700: "rate", 0x0E0C2692: "wait", 0x23001098: "lost", 0x23001570: "lost2"}
 ARGS = {"group6 stock": 2, "xfer next": 4, "hid write": 3, "clean": 2, "inval": 2, "alloc": 1, "append": 2, "c22fc": 2, "long msg": 2, "rate": 1, "wait": 1}
@@ -72,10 +70,9 @@ def g6(r, put):
 
 def check(trials=200, quiet=False, wrong=None, ref=REF, N=None):      # ref: the patched radio core; N: the source build (what ko1 install flashes)
     from xtal_patch import bl_target as blt
-    if ref == REF:
-        import hashlib
-        if hashlib.sha256(open(REF, "rb").read()).hexdigest() != REF_SHA256:
-            raise SystemExit(f"{REF} is not the reference this check was made for (another dongle install overwrote it); rebuild it: see REF_SHA256 in {__file__}")
+    if ref is None:
+        import patched_ref
+        ref = patched_ref.dongle_hex()
     P = mp.Img("dongle", ref); N = N or sb.moved(); y = relink_boot.sym(N)
     if wrong:
         import relink as rl

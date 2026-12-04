@@ -102,10 +102,6 @@ def test_our_c_outside_the_motion_path():
     assert not own_check.check(25) and own_check.check(5, wrong={"fps-fixed": "12k"})
 
 
-DREF = os.path.join(ROOT, "patched_RXSOFSERVO_RAD_K_C_T_D_X.hex")
-
-
-@pytest.mark.skipif(not os.path.exists(DREF), reason="the patched dongle build is not here")
 def test_dongle_modules_from_source():
     """sof, servo, linkstat, chanset, chainstat, display, xtal as C (src/dongle.py): every entry they touch equals the patched build; planted errors show."""
     import dongle_native_check as dc
@@ -113,7 +109,6 @@ def test_dongle_modules_from_source():
     assert all(seen for _, seen in dc.mutants(60))
 
 
-@pytest.mark.skipif(not os.path.exists(DREF), reason="the patched dongle build is not here")
 def test_dongle_source_build_in_the_chain():
     import dongle_native_chain as dn
     for pad, order, (conserved, reports, stray), ref, frames, host in dn.main(): assert conserved and reports == ref and not stray and frames and host

@@ -36,3 +36,32 @@ def image(on, opts, irq_level=None):
     for off, h in r["runs"]:
         d = bytes.fromhex(h); b[off:off + len(d)] = d
     return bytes(b), dict(r["at"])
+
+
+def dongle_image():
+    """The receiver radio core the dongle checks compare against (work/dongle_native_check.py, dongle_native_chain.py): the patched build of
+    sof, servo, layout, linkstat, chanset, chainstat, display, xtal at channel 2478 (patched_RXSOFSERVO_RAD_K_C_T_D_X.hex), frozen ->
+    (base, bytes). It used to be read from the repo root, where every dongle install overwrote it."""
+    import ko1_flash
+    r = _data()["dongle"]
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    base, st = ko1_flash.load_hex(os.path.join(root, "official-firmware", "54H_dongle_Cpurad_App_v01.09.02.05.hex"))
+    assert base == r["base"]
+    b = bytearray(st); b.extend(bytes(max(0, r["len"] - len(b)))); del b[r["len"]:]
+    for off, h in r["runs"]:
+        d = bytes.fromhex(h); b[off:off + len(d)] = d
+    return base, bytes(b)
+
+
+def dongle_hex():
+    """dongle_image() as a hex file (in the temporary folder, written once) -> its path."""
+    import hashlib
+    import tempfile
+    import ko1_flash
+    base, b = dongle_image()
+    p = os.path.join(tempfile.gettempdir(), f"hyperdrako_dongle_ref_{hashlib.sha256(b).hexdigest()[:12]}.hex")
+    if not os.path.exists(p):
+        t = p + f".{os.getpid()}"
+        ko1_flash.write_hex(t, base, b)
+        os.replace(t, p)
+    return p
