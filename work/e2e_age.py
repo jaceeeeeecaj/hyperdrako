@@ -17,7 +17,7 @@ the arm + the measured poll offset, --poll-us). Printed: read -> frame received 
 Needs: the mouse with `ko1 install mouse --from-source --trace --usb-isr-debug` (its SOFs), the receiver with `ko1 install dongle --from-source
 --trace` from 2026-12-01 on (SOF numbers in its trace), the mouse in link mode (`ko1_dbg.py --via wired link wireless`).
 """
-import argparse, json, math, os, struct, sys, time
+import argparse, json, math, os, struct, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
 M_READ, M_DECODE, M_USOF, M_PULSE = 1, 4, 22, 23            # (fw/motion/trace.h)
@@ -153,6 +153,14 @@ def dring_full(link, dcmd, head):
     return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5] | raw[8 * k + 6] << 8 | raw[8 * k + 7] << 16) for k in range(head)]
 
 
+def wrapped_order(ring):
+    """a wrapped ring (stopped: the receiver then reports no head) in time order: the seam is where the stamp goes back (the newest event, then
+    the oldest; 32 MHz, the ring spans milliseconds)"""
+    back = [k for k in range(1, len(ring)) if ((ring[k][0] - ring[k - 1][0]) & 0xFFFFFFFF) >= 0x80000000]
+    k = back[0] if back else 0
+    return ring[k:] + ring[:k]
+
+
 def synth(link, target, amp, seconds, period):
     """the debug channel's 'Y': amplitude, reads / 64 (8 kHz worth of reads per second, an upper bound), the pulse period in reads (0: octagon)"""
     import ko1_cfg as kc
@@ -172,6 +180,8 @@ def main(argv=None):
     ap.add_argument("--period", type=int, default=16, help="synthetic pulses every N reads (each an isolated frame: the mouse sends it at once, not on the slot grid); "
                     "0: stream mode, motion in every read (slot-timed frames, as in use), each read joined to its own frame (plan/39)")
     ap.add_argument("--poll-us", type=float, default=10.2, help="the host's poll after its SOF (usbdirect's probe measured 7.4..25.9, mean 10.2 at 4 kHz)")
+    ap.add_argument("--rx-stop-ms", type=float, default=1.0, help="the receiver's ring stopped this long after the mouse's (both wrap; each holds "
+                    "its last 1024 events)")
     ap.add_argument("--json"); ap.add_argument("--from-json")
     a = ap.parse_args(argv)
     if a.from_json:
@@ -190,14 +200,18 @@ def main(argv=None):
     caps, rows, infos = [], [], []
     try:
         for c in range(a.captures):
-            dt.status(dlink, 1); mt.cmd(mlink, mtarget, 1, 0, 8)              # (both armed: the receiver first, its ring spans longer; the mouse without the radio's slot events)
-            t_end = time.monotonic() + 3
-            while time.monotonic() < t_end:
-                sm, sd = mt.status(mlink, mtarget), dt.status(dlink)
-                if sm["state"] == 2 and sd["state"] == 2: break
-                time.sleep(0.02)
-            mt.status(mlink, mtarget, 3); dt.status(dlink, 3)
-            mev = ring_full(mlink, mtarget, mt.cmd, sm["head"]); dev_ = dring_full(dlink, dt.cmd, sd["head"] if sd["state"] else 1024)
+            # both rings wrap (the receiver: op 4, the slip trigger's arm; the mouse: arm mode 1, the onset wait, which synthetic motion never
+            # triggers: no MOTION edges) and both are stopped at once, each from its own thread, the receiver a little after the mouse (its
+            # frames come ~100 us after the reads): the two windows (6..40 ms each) end together whatever the cable's latency. (2026-12-04:
+            # one-shot rings armed one after the other missed each other at 8 kHz, where both fill in 6..10 ms, and a mouse command's reply
+            # takes ~20 ms.) Stopped, neither reports its head: each ring is put in order by its stamps.
+            dt.status(dlink, 4); mt.cmd(mlink, mtarget, 1, 1, 8)              # (the mouse: no slot events)
+            time.sleep(0.15)                                                   # (both wrapped at least once)
+            ms = threading.Thread(target=lambda: mt.status(mlink, mtarget, 3))
+            ds = threading.Timer(a.rx_stop_ms / 1000, lambda: dt.status(dlink, 3))
+            ms.start(); ds.start(); ms.join(); ds.join()
+            mev = wrapped_order(ring_full(mlink, mtarget, mt.cmd, 1024))
+            dev_ = wrapped_order(dring_full(dlink, dt.cmd, 1024))
             r, i = join(mev, dev_, mhz_m, mhz_d, a.poll_us); rows += r; infos.append(i); caps.append([mev, dev_])
             print(f"capture {c + 1}: mouse {len(mev)} events, receiver {len(dev_)}, pulses joined {len(r)}")
     finally:
