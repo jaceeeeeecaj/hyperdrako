@@ -329,11 +329,9 @@ def test_cfg_values_from_a_preset():
     g = lambda n: v[sc.VARS[f"cfg_{n}"]]
     assert g("polling") == 4000 and g("dpi1") == 2500 and g("dpi_active") == 1 and g("lod_raw") == 138 and g("lod") == 15
     assert g("hyper") == 1 and g("angle_snap") == 0 and g("angle_tune") == -1 and g("sleep") == 1 and g("speed_click") == 3
-    assert (g("debounce_pre"), g("debounce_post"), g("debounce_plock")) == (-1, 2000, 5000)
-    import ko1_cfg
-    assert g("fps") == (["stock"] + [x[0] for x in ko1_cfg.FPS_PRESETS]).index("13.3k")
-    assert g("lock") == 1 and g("lock_lead") == 92 and g("click_left") == 1 and g("click_right") == 2 and g("abs") == 1
-    assert g("set_down_smoothing") == 1 and g("path") == 1 and g("battery") == 64 and g("charging") == 1 and g("profile") == 2
+    assert g("battery") == 64 and g("charging") == 1 and g("profile") == 2
+    # the patched builds' live settings (debounce, fps, lock, click modes, abs, set-down, path) left the presets with them (plan/41): no values
+    assert not {sc.VARS[f"cfg_{n}"] for n in ("debounce_pre", "fps", "lock", "lock_lead", "click_left", "abs", "set_down_smoothing", "path")} & set(v)
     assert all(64 <= k < sc.NVARS for k in v)
 
 
