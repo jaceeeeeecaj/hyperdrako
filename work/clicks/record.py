@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""record.py -- record the buttons' contacts from a mouse with the contact log (`ko1 install mouse ... --click-log`; on the cable), in guided
+"""record.py -- record the buttons' contacts from a mouse with the contact log (`ko1 install mouse ... --click-log`; cable or receiver), in guided
 phases with a known truth, as clicks*.json (the format contacts.py, fastsim.py and replay_c.py read), plus the firmware's own decisions.
 
     sudo python3 work/clicks/record.py [-o work/clicks/rec-DATE.json] [--seconds 8] [--phases click,taps,rest,lift,hold]
@@ -19,11 +19,18 @@ PHASES = {
 }
 
 
-def reader(via="wired"):
+def reader(via="auto"):
+    """-> (link, target): the cable if the mouse is on it, else the receiver (the log reads either way; over the radio each read is slower)"""
     import ko1_cfg as kc
-    dev, _ = kc.open_device(via)
-    link = kc.Link(dev, 0 if via == "wired" else 2, False)
-    return link, (0 if via == "wired" else 2)
+    for v in (("wired", "receiver") if via == "auto" else (via,)):
+        try:
+            dev, _ = kc.open_device(v)
+        except kc.CfgError:
+            continue
+        t = 0 if v == "wired" else 2
+        print(f"reading the contact log over the {'cable' if t == 0 else 'receiver'}")
+        return kc.Link(dev, t, False), t
+    raise SystemExit("no KO-ONE found: plug in the receiver, or the mouse by its cable")
 
 
 def read(link, target, r):
@@ -63,7 +70,7 @@ def unwrap(entries):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("-o"); ap.add_argument("--seconds", type=float, default=8)
-    ap.add_argument("--phases", default="click,taps,rest,lift,hold"); ap.add_argument("--via", default="wired")
+    ap.add_argument("--phases", default="click,taps,rest,lift,hold"); ap.add_argument("--via", default="auto", choices=("auto", "wired", "receiver"))
     a = ap.parse_args()
     out = a.o or os.path.join(HERE, time.strftime("rec-%Y%m%d-%H%M%S.json"))
     link, target = reader(a.via)
