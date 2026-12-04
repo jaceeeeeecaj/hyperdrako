@@ -31,6 +31,7 @@ def collect(on, opts):
         return []
     want = {k: str(v) for k, v in opts.items() if k.split(".")[0] in NATIVE and not (k in ("click-core.left", "click-core.right") and str(v) == "safe")}
     fus = want.pop("click-core.fast-us", None)
+    fus_side = [want.pop(f"click-core.fast-us.{s_}", fus) for s_ in ("left", "right")]      # (per button; plan/42)
     clog = want.pop("click-core.log", "off")
     if clog not in ("on", "off"):
         raise SystemExit("click-core.log: on | off")
@@ -40,13 +41,14 @@ def collect(on, opts):
                          "click-core.left / .right stock | fast | safe, not both stock, and click-core.mark; plan/41)")
     unt = lambda v: tuple(v) if isinstance(v, list) else v
     mods = [(m["src"] if isinstance(m["src"], str) else list(m["src"]), m["defines"], m["names"], {k: unt(v) for k, v in m["symbols"].items()}) for m in c["modules"]]
-    if fus is not None:                                   # (the fast press filter: the top contact open this many us, then the press; plan/42)
-        fast = [i for i, side in enumerate(("left", "right")) if want.get(f"click-core.{side}") == "fast"]
+    if any(x is not None for x in fus_side):              # (the fast press filter: the top contact open this many us, then the press; plan/42)
+        fast = [i for i, side in enumerate(("left", "right")) if want.get(f"click-core.{side}") == "fast" and fus_side[i] is not None]
         if not fast:
-            raise SystemExit("click-core.fast-us: no button is in fast mode")
-        if not (fus.isdigit() and int(fus) <= 3000):
-            raise SystemExit(f"click-core.fast-us: 0..3000 us (got {fus})")
-        sub = {**{f"CK_FUS{i}": fus for i in fast}, "CK_FUS_ANY": "1"}
+            raise SystemExit("click-core.fast-us: no button with a filter is in fast mode")
+        for i in fast:
+            if not (str(fus_side[i]).isdigit() and int(fus_side[i]) <= 3000):
+                raise SystemExit(f"click-core.fast-us: 0..3000 us (got {fus_side[i]})")
+        sub = {**{f"CK_FUS{i}": str(fus_side[i]) for i in fast}, "CK_FUS_ANY": "1"}
         fix = lambda ds: [f"{d.split('=', 1)[0]}={sub[d.split('=', 1)[0]]}" if d.split("=", 1)[0] in sub else d for d in ds] + ["CK_FAST_NO=1"]
         mods = [(s_, fix(d) if any(x.startswith("CK_FUS") for x in d) else d, n, y) for s_, d, n, y in mods]
     if clog == "on":                                      # (the contact log, plan/42: a measurement build)

@@ -563,7 +563,7 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
-    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}{f'_F{fps}' if fps else ''}{'_UD' if usb_direct else ''}{'_PLL' if pll else ''}{'_UDBG' if usbdbg else ''}{'_SY' if status_yield else ''}{'_S16' if slot16 else ''}{'_WO' + '-'.join(sorted(without)) if without else ''}{'_CK' + ''.join((click or {}).get(k, 'safe')[:2].upper() for k in ('left', 'right')) + (click.get('fast-us', '') if click else '') + ('L' if (click or {}).get('log') == 'on' else '') if click and any(v != 'safe' for v in click.values()) else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}{f'_F{fps}' if fps else ''}{'_UD' if usb_direct else ''}{'_PLL' if pll else ''}{'_UDBG' if usbdbg else ''}{'_SY' if status_yield else ''}{'_S16' if slot16 else ''}{'_WO' + '-'.join(sorted(without)) if without else ''}{'_CK' + ''.join((click or {}).get(k, 'safe')[:2].upper() for k in ('left', 'right')) + (click.get('fast-us.left', click.get('fast-us', '')) + ('-' + click['fast-us.right'] if 'fast-us.right' in click else '') if click else '') + ('L' if (click or {}).get('log') == 'on' else '') if click and any(v != 'safe' for v in click.values()) else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
     print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}  (before the manifest: sha256 {info['pre_sha256'][:16]})")
     if skip_tests:
@@ -942,7 +942,13 @@ def _click_opts(a):
         c["log"] = "on"
     if "fast" in c.values():
         c["fast-us"] = str(625 if a.click_fast_us is None else a.click_fast_us)
-    elif a.click_fast_us is not None:
+        for side in ("left", "right"):
+            v = getattr(a, f"click_fast_us_{side}")
+            if v is not None:
+                if c.get(side) != "fast":
+                    sys.exit(f"--click-fast-us-{side}: the {side} button is not in fast mode (--click-{side} fast)")
+                c[f"fast-us.{side}"] = str(v)
+    elif a.click_fast_us is not None or a.click_fast_us_left is not None or a.click_fast_us_right is not None:
         sys.exit("--click-fast-us: no button is in fast mode (--click-left fast / --click-right fast)")
     return c or None
 
@@ -1020,6 +1026,8 @@ def cmd_install(argv):
     ap.add_argument("--click-fast-us", type=int, default=None, metavar="US",
                     help="mouse, a button in fast mode: the press needs the top contact open this long, 0..3000 us (default 625: the longest "
                          "opening without a press in the recorded touches and taps was 650 us; plan/42). No press delay beyond it")
+    for side_ in ("left", "right"):
+        ap.add_argument(f"--click-fast-us-{side_}", type=int, default=None, metavar="US", help=f"as --click-fast-us, for the {side_} button only")
     ap.add_argument("--click-log", action="store_true",
                     help="mouse: the contact log (a measurement build, plan/42): every change of the buttons' contacts and of the click core's "
                          "decision at the read ticks, with us stamps; record it with work/clicks/record.py (on the cable)")
