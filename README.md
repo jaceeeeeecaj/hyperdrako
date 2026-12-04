@@ -103,9 +103,8 @@ interrupt level, stock 7), `--screen-timeout off|90|10m|2h` (dongle: when the do
 ./ko1 cfg options               # every setting this firmware has, with its values
 ```
 
-Which settings exist depends on the features in the firmware: the flash-time modules (`debounce-fixed`, `fps-fixed`, ...) have
-no setting on the mouse, while the legacy bundle's debounce, frame rate and phase lock are live (`set debounce`, `set fps`,
-`set lock-lead`) and saved on the mouse. Every command and the protocol: [README_ko1_cfg.md](README_ko1_cfg.md). Measuring:
+These are the panel's own settings; what the source build adds is fixed when it is built (`ko1 cfg fps-status` shows the frame
+rate it has). Every command and the protocol: [README_ko1_cfg.md](README_ko1_cfg.md). Measuring:
 `./ko1 cfg link` (report timing at the host), `./ko1 e2e` ([README_e2e.md](README_e2e.md)), `./ko1 soak`.
 
 ## The dock screen

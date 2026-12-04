@@ -492,9 +492,9 @@ def test_cfg_roundtrip():
 def test_cfg_options_and_show_names():
     sim, *_ = fresh_sim()
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "options"])
-    assert code == 0 and "polling" in out and "set-down-smoothing" in out and "stock 20k" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "options", "click-left"])
-    assert code == 0 and "stock fast safe" in out and "ko1 cfg set click-left VALUE" in out, out
+    assert code == 0 and "polling" in out and "speed-click" in out and "set-down-smoothing" not in out and "debounce-post" not in out, out
+    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "options", "angle-snap"])
+    assert code == 0 and "on off" in out and "ko1 cfg set angle-snap VALUE" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling"])           # no value: shows the options
     assert code == 0 and "125 250 500" in out and "polling" in out, out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "options", "nope"])
@@ -532,344 +532,7 @@ def test_cfg_lod_raw_and_sweep():
     assert sim.regs[(1, 0x88)] == 0x8B, "quit must restore the previous code"
     sim.stock_lod_gate = True                # unpatched mouse: clear error, not "asleep"
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lod-raw", "0x9F"])
-    assert code != 0 and "rejected" in out and "ABLOD" in out and "asleep" not in out, out
-
-
-def test_cfg_stats():
-    import struct
-    sim, *_ = fresh_sim()
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats", "--once"])
-    assert code != 0 and "ABLODSTATS" in out, out          # stock-like firmware: clean error
-    sim.stats = bytearray(192)
-    vals = {n: i * 3 + 1 for i, n in enumerate(ko1_cfg.STATS_FIELDS)}
-    for i, n in enumerate(ko1_cfg.STATS_FIELDS):
-        struct.pack_into("<I", sim.stats, 4 * i, vals[n])
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats", "--once"])
-    assert code == 0 and "health_skip      7" in out and "script_copy2     52" in out and "enabled          on" in out \
-        and "\nmiss_run" not in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats-reset"])
-    assert code == 0 and sim.stats[:124] == bytearray(124) and sim.stats[124] == vals["enabled"] & 0xFF \
-        and sim.stats[128:176] == bytearray(48), out
-    sim.stats[176:180] = bytes(4)                                         # power-up state: lock on, lead 0
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-status"])
-    assert code == 0 and "phase lock on, lead 80 us" in out, out            # power-up default
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "40"])
-    assert code == 0 and "lead 40 us" in out and sim.stats[178] == 40, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats", "--once"])
-    assert code == 0 and "lock             on, lead 40 us" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-off"])
-    assert code == 0 and "phase lock off" in out and sim.stats[176] == 1, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-on"])
-    assert code == 0 and "phase lock on" in out and sim.stats[176] == 0, out
-    # idle tracking (ABLODLOCKDBTRACK): absent on this simulated build, then present
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
-    assert code != 0 and "ABLODLOCKDBTRACK" in out, out
-    sim.track = True
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
-    assert code == 0 and "idle tracking off" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
-    assert code == 0 and "idle tracking on" in out and sim.stats[177] == 1, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-track", "off"])
-    assert code == 0 and "lock-track: off  OK" in out and sim.stats[177] == 0, out
-    # click build (ABLODLOCKDBTRACKCLICK): absent on this simulated build, then present with its own settings block
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])
-    assert code != 0 and "ABLODLOCKDBTRACKCLICK" in out, out
-    sim.track = False
-    sim.click = True
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode"])
-    assert code == 0 and "left stock, right stock" in out and sim.hd_flags == 0 and sim.hd_lead == 0, out    # a fresh block: stock clicks, tracking on
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track"])
-    assert code == 0 and "idle tracking on" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "fast"])               # a mode alone sets both buttons
-    assert code == 0 and "left fast, right fast" in out and sim.hd_flags == 0x0A, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])
-    assert code == 0 and "left safe, right fast" in out and sim.hd_flags == 0x0C, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "click-right", "stock"])
-    assert code == 0 and "left safe, right stock  OK" in out and "saved on the mouse" in out and sim.hd_flags == 0x04, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "off"])
-    assert code == 0 and "idle tracking off" in out and sim.hd_flags == 0x05, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-left"])
-    assert code == 0 and "safe" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "click-mode"])
-    assert code == 0 and "left safe, right stock" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "84"])                  # 0..252 us; every us up to 127, above that steps of 4
-    assert code == 0 and "lead 84 us" in out and sim.hd_lead == 84 and sim.hd_flags == 0x05, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "83"])
-    assert code == 0 and "lead 83 us" in out and sim.hd_lead == 83 and sim.hd_flags == 0x05, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "127"])
-    assert code == 0 and "lead 127 us" in out and sim.hd_lead == 127, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "129"])
-    assert code == 0 and "lead 128 us" in out and sim.hd_lead == 128, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-lead", "252"])
-    assert code == 0 and "lead 252 us" in out and sim.hd_lead == 252, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "both", "stock"])
-    assert code == 0 and "left stock, right stock" in out and sim.hd_flags == 0x01 and sim.hd_lead == 252, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "lock-track", "on"])
-    assert code == 0 and "idle tracking on" in out and sim.hd_flags == 0 and sim.hd_lead == 252, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "right", "fast"])
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "abs"])
-    assert code == 0 and "off" in out and sim.hd_flags & 0x40 == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "abs", "on"])
-    assert code == 0 and "absolute positions on" in out and sim.hd_flags & 0x40, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "off"])
-    assert code == 0 and "abs: off  OK" in out and sim.hd_flags & 0x40 == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "on"])
-    assert code == 0 and "abs: on  OK" in out and "RXABS" in out and sim.hd_flags & 0x40, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down-smoothing"])
-    assert code == 0 and "stock" in out and sim.hd_flags & 0x80 == 0, out
-    # the latency log (diagnostic build): read, summarise, switch the path
-    sim.lat = [0] * 48
-    sim.lat[0:12] = [0, 5, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]                       # A: 25 samples, 5 in 10..19 us and 20 in 20..29 us
-    sim.lat[36:48] = [0, 0, 0, 0, 0, 0, 0, 0, 10, 80, 9, 1]                     # T: 100 samples, mostly 90..99 us
-    sim.lat_path = 0
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latstat", "--seconds", "0.01"])
-    assert code == 0 and "path thread" in out and "n     25" in out and "n    100" in out and "p50  90" in out and "no samples" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latstat", "--seconds", "0.01", "--path", "direct"])
-    assert code == 0 and sim.lat_path == 1 and sim.lat == [0] * 48 and "path direct" in out, (out, sim.lat_path)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "latpath", "thread"])
-    assert code == 0 and "path: thread" in out and sim.lat_path == 0, out
-    assert ko1_cfg.lat_summary([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]) == (4, 115.0, 110, 110, 110, 110)
-    assert ko1_cfg.lat_summary([0] * 12)[0] == 0
-    # the saved motion path setting (flags bit 5)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "path"])
-    assert code == 0 and "thread" in out and sim.hd_flags & 0x20 == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "direct"])
-    assert code == 0 and "path: direct  OK" in out and sim.hd_flags & 0x20, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "path"])
-    assert code == 0 and "direct" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "abs", "on"])                 # another flag bit must keep it
-    assert code == 0 and sim.hd_flags & 0x20 and sim.hd_flags & 0x40, (out, hex(sim.hd_flags))
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "sideways"])
-    assert code != 0 and "thread or direct" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "path", "thread"])
-    assert code == 0 and "path: thread  OK" in out and sim.hd_flags & 0x20 == 0, out
-    sim.sync = [7, 3, 2, 1, 1, 0x28]
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "syncstat", "--seconds", "0.01"])
-    assert code == 0 and "0 correction frames" in out and "last value 40" in out and "counters since reset: total 7" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "syncstat", "--seconds", "0.01", "--reset"])
-    assert code == 0 and sim.sync == [0] * 6 and "0 correction frames" in out, (out, sim.sync)
-    lines = []
-
-    class _FakeSync:                                            # two readings, the counter wraps between them
-        reads = iter(({"total": 65534, "c40": 0, "c50": 0, "big": 0, "other": 0, "last": 0}, {"total": 3, "c40": 1, "c50": 0, "big": 1, "other": 0, "last": 125}))
-
-        def sync_counters(self, reset=False):
-            return next(self.reads)
-    ko1_cfg.do_syncstat(_FakeSync(), 5, out=lines.append, sleep=lambda s: None)
-    assert "5 correction frames (1.00 per second)" in lines[0] and "40 us 1, 50 us 0, 100..125 us 1, other 0" in lines[1], lines
-    sim.sync = [0] * 6
-    sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000"])
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])        # 1 kHz: the script already writes 0x02, no poke
-    assert code == 0 and "set-down-smoothing: reduced  OK" in out and sim.hd_flags & 0x80 and sim.hd_flags & 0x40 and sim.pokes == [], (out, sim.pokes)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "2000"])
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])        # 2 kHz: also written to the running sensor
-    assert code == 0 and sim.pokes == [(0x0C, 0x4D, 0x02)], (out, sim.pokes)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down-smoothing"])
-    assert code == 0 and "reduced" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "stock"])
-    assert code == 0 and "set-down-smoothing: stock  OK" in out and sim.hd_flags & 0x80 == 0 and sim.hd_flags & 0x40, out
-    assert sim.pokes[-1] == (0x0C, 0x4D, 0x90), sim.pokes
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down", "stock"])                  # short name
-    assert code == 0 and "set-down-smoothing: stock  OK" in out and sim.hd_flags & 0x80 == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "set-down"])
-    assert code == 0 and "stock" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down", "reduced"])
-    assert code == 0 and "set-down-smoothing: reduced  OK" in out and sim.hd_flags & 0x80, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "maybe"])
-    assert code != 0 and "stock or reduced" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "set-down-smoothing", "reduced"])
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-mode", "left", "safe"])          # the modes and the tracking switch keep working beside it
-    assert code == 0 and "left safe, right" in out and sim.hd_flags & 0x40, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
-    assert code == 0 and "abs                : on" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "click-reset"])
-    assert code == 0 and "reset" in out and sim.hd_flags == 0xE0 and sim.hd_lead == 0, out       # (the defaults: path direct, abs on, reduced set-down)
-    sim.click = False
-    # button-pin logger (ABLODLOCKDBPINLOG, diagnostic)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
-    assert code != 0 and "ABLODLOCKDBPINLOG" in out, out
-    sim.pinlog = True
-    sim.pl = bytearray(168)
-    sim.pincnf = [0x00000002] * 12
-    sim.pincnf[2] = 0x000C0008 | 0x00030004                       # P0.08: pull-up, sense low (as an example)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "start"])
-    assert code == 0 and "logging" in out and sim.pl[0] == 1, out
-    bit = ko1_cfg.PL_BIT
-    idle = (1 << bit["P0.08"]) | (1 << bit["P2.10"])                  # both main pins high (released)
-    # a left click: P0.08 goes low, P2.10 stays high; later P0.08 goes high again
-    for k, (st, ts) in enumerate(((idle, 1), (idle & ~(1 << bit["P0.08"]), 40), (idle, 70))):
-        sim.pl[12 + 8 * k:20 + 8 * k] = st.to_bytes(4, "little") + ts.to_bytes(4, "little")
-    sim.pl[8:12] = (100).to_bytes(4, "little")
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "show", "--rate", "2000"])
-    assert code == 0 and "3 state changes in 100 ticks (one tick = 500 us)" in out, out
-    assert "P0.08 1->0" in out and "P0.08 0->1" in out and "P2.10 1->0" not in out, out
-    assert " 19500 " in out and "34500 " in out, out                   # (40 - 1) and (70 - 1) ticks of 500 us
-    assert sim.pl[0] == 0
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "pinlog", "cfg"])
-    assert code == 0 and "P0.08  0x000f000c" in out and "up" in out and "low" in out, out
-    sim.pinlog = False
-    # radio-slot logger (ABLODLOCKDBRADIOLOG, diagnostic)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "start"])
-    assert code != 0 and "ABLODLOCKDBRADIOLOG" in out, out
-    sim.radiolog = True
-    sim.rl = bytearray(168)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "start"])
-    assert code == 0 and "logging" in out and sim.rl[0] == 1, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "show"])
-    assert code == 0 and "no slot ends logged" in out and sim.rl[0] == 0, out
-    sim.rl[4:8] = (1234).to_bytes(4, "little")
-    for cls, bins in ((1, {8: 900, 7: 40, 9: 35, 12: 3}), (2, {8: 10, 4: 1}), (0, {8: 200})):          # e2 bins (index = e2 + 8)
-        for i, c in bins.items():
-            o = 32 + 34 * cls + 2 * i
-            sim.rl[o:o + 2] = c.to_bytes(2, "little")
-    sim.rl[1] = 1                                                      # ring head 1: entry 1 is the oldest
-    sim.rl[136 + 4:136 + 8] = (77 | (0xF4 << 16) | (1 << 24)).to_bytes(4, "little")      # e2 = -12 after an ack, slot 77
-    sim.rl[136:136 + 4] = (400 | (9 << 16) | (2 << 24)).to_bytes(4, "little")             # e2 = +9 after a miss, slot 400 (newer)
-    sim.rl[20 + 4:20 + 8] = (-1180).to_bytes(4, "little", signed=True)                   # ack sum of e1: 978 samples -> -1.207 us/slot
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "radiolog", "show", "--rate", "2000"])
-    assert code == 0 and "1234 slot ends counted" in out, out
-    assert "ack" in out and "miss" in out and "idle" in out and "  900 " in out, out
-    assert "e2 -12 us  after a slot with outcome ack" in out and "e2 +9 us  after a slot with outcome miss" in out, out
-    assert out.index("slot    77") < out.index("slot   400"), out                             # oldest first
-    assert "ack: -1.207 us per slot  (-4826 ppm), over 978 slots" in out, out                 # (half a read period at 2 kHz = 250 us)
-    sim.radiolog = False
-    # inline forms: set/get lock, lock-lead
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock-lead", "96"])
-    assert code == 0 and "lock-lead: 40 us -> 96 us  OK" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock", "off"])
-    assert code == 0 and "lock: on -> off  OK" in out and sim.stats[176] == 1, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "lock", "on"])
-    assert code == 0 and "lock: off -> on  OK" in out and sim.stats[176] == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "lock"])
-    assert code == 0 and "on, lead 96 us" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "stats", "off"])
-    assert code == 0 and "counting off" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats-off"])
-    assert code == 0 and "off" in out and sim.stats[124] == 0, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "stats-on"])
-    assert code == 0 and "counting on" in out and sim.stats[124] == 1, out
-    # live loop with a fake clock: one interval, deltas and CSV
-    import tempfile, os
-    m = ko1_cfg.Mouse(None, 2, 1)
-    snaps = [dict.fromkeys(ko1_cfg.STATS_FIELDS, 0), dict(vals)]
-    m.stats = lambda: snaps.pop(0) if len(snaps) > 1 else snaps[0]
-    ticks = iter([0.0, 1.0, 2.0, 2.0])
-    lines = []
-    log = os.path.join(tempfile.mkdtemp(), "s.csv")
-    tot = ko1_cfg.do_stats(m, 1.5, 1.0, log, out=lines.append, clock=lambda: next(ticks), sleep=lambda s: None)
-    assert tot["health_skip"] == 7 and any("skipped 7 " in l for l in lines), lines
-    rows = open(log).read().splitlines()
-    assert rows[0].startswith("time,dt,ticks") and len(rows) == 2, rows
-    assert ko1_cfg.stats_delta({"ticks": 0xFFFFFFFF, "last_bad_status": 1}, {"ticks": 1, "last_bad_status": 5}) \
-        == {"ticks": 2, "last_bad_status": 5}
-
-
-def test_cfg_debounce():
-    sim, *_ = fresh_sim()
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-status"])
-    assert code != 0 and "debounce build" in out, out                     # stock-like firmware: clean error
-    sim.db, sim.db_stock, sim.db_panel = [0, 0, 0, 0], [6, 0, 10, 10], 6  # power-up: build defaults
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-status"])
-    assert code == 0 and "pre       0 ms  default    6 ms" in out \
-        and "post      6 ms  default    0 ms" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--post", "8", "--relock", "stock"])
-    assert code == 0 and sim.db == [0, 9, 0, 255] and "post      8 ms  set" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-stock"])
-    assert code == 0 and sim.db == [255] * 4 and "pre       6 ms  stock" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-default"])
-    assert code == 0 and sim.db == [0] * 4, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "debounce-set", "--pre", "300"])
-    assert code != 0 and "0..100" in out, out
-    assert ko1_cfg.db_code("stock") == 255 and ko1_cfg.db_code("default") == 0 and ko1_cfg.db_code("5") == 6
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
-    assert code == 0 and "ms (panel setting)" in out and "hyperdrako" in out \
-        and "debounce           : pre 0 ms (default), post 6 ms (default)" in out and "{" not in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-status"])
-    assert code == 0 and "hyper-fps: off" in out, out
-    sim.regs[(1, 0x93)] = 0; sim.regs[(1, 0x8B)] = 1                     # CE off, Hyper on
-    sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-on"])
-    assert code == 0 and sim.db_hf == 1 and "applied now" in out \
-        and sim.pokes == [(6, 0x53, 0x02), (6, 0x6D, 0x98), (6, 0x6E, 0x80)], (out, sim.pokes)
-    sim.regs[(1, 0x93)] = 1; sim.pokes = []                               # CE on: nothing poked
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-off"])
-    assert code == 0 and sim.db_hf == 0 and "CE is on" in out and sim.pokes == [], (out, sim.pokes)
-    # frame-rate presets (ABLODDB / ABLODLOCKDB): 14-byte reply, value 0 = stock, else index + 1
-    sim.fps_presets = len(ko1_cfg.FPS_PRESETS); sim.regs[(1, 0x93)] = 0; sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
-    i16 = [p[0] for p in ko1_cfg.FPS_PRESETS].index("16k")
-    assert code == 0 and sim.db_hf == i16 + 1 and "16k: fixed 16.0k fps" in out and "applied now" in out \
-        and sorted(sim.pokes) == sorted([(7, 0x42, 25), (6, 0x53, 2), (6, 0x62, 2), (6, 0x6D, 0x8F), (6, 0x6E, 0x70)]), \
-        (out, sim.pokes)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
-    assert code == 0 and "fps                : 16k: fixed 16.0k fps" in out, out
-    sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "hyperfps-on"])
-    assert code == 0 and sim.db_hf == 1 and "20k: fixed 20.0k fps" in out \
-        and (6, 0x6D, 0x98) in sim.pokes and (7, 0x42, 0x14) in sim.pokes, (out, sim.pokes)
-    sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "stock"])
-    assert code == 0 and sim.db_hf == 0 and "stock" in out and (6, 0x62, 2) in sim.pokes, (out, sim.pokes)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "10-20k", "--no-apply"])
-    assert code == 0 and "10.0k-20.0k fps, variable" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "33k"])
-    assert code != 0 and "fps-list" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-list"])
-    assert code == 0 and "4k" in out and "fixed 4.0k fps" in out, out
-    # inline forms: set/get fps and debounce
-    sim.pokes = []
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "fps", "8-16k"])
-    i816 = [p[0] for p in ko1_cfg.FPS_PRESETS].index("8-16k")
-    assert code == 0 and sim.db_hf == i816 + 1 and "fps: 10-20k -> 8-16k  OK" in out \
-        and (7, 0x42, 25) in sim.pokes and (6, 0x53, 4) in sim.pokes, (out, sim.pokes)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "fps"])
-    assert code == 0 and "8-16k: 8.0k-16.0k fps" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "0", "2", "0", "10"])
-    assert code == 0 and sim.db == [1, 3, 1, 11] and "relock   10 ms  set" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "4"])
-    assert code == 0 and sim.db == [1, 5, 1, 11], out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "debounce-post"])
-    assert code == 0 and "4 ms (set" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "default"])
-    assert code == 0 and sim.db == [0, 0, 0, 0], out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "1", "2"])
-    assert code != 0 and "PRE POST PLOCK RELOCK" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "panel-debounce"])
-    assert code == 0 and out.strip().isdigit(), out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "ce", "on"])
-    assert code == 0 and "competition:" in out and "-> on  OK" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "ce"])
-    assert code == 0 and out.strip() == "on", out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "ce", "off"])
-    assert code == 0 and "-> off  OK" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "polling", "1000", "2000"])
-    assert code != 0 and "takes one value" in out, out
-    # fine debounce (0.1 ms steps, frame-rate builds)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce", "0", "2.3", "0", "9.9"])
-    assert code == 0 and sim.db == [1, 122, 1, 191] and "post    2.3 ms  set" in out \
-        and "relock  9.9 ms  set" in out, (out, sim.db)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "1700us"])
-    assert code == 0 and sim.db[1] == 117 and "1.7 ms" in out, (out, sim.db)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "show"])
-    assert code == 0 and "debounce           : pre 0 ms, post 1.7 ms, plock 0 ms, relock 9.9 ms" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "get", "debounce-relock"])
-    assert code == 0 and "9.9 ms (set" in out, out
-    assert ko1_cfg.db_code("17.4") == 18 and ko1_cfg.db_code("1.1") == 111 and ko1_cfg.db_code("16.9") == 254
-    assert ko1_cfg.db_code("0.1") == 2 and ko1_cfg.db_code("500us") == 2 and ko1_cfg.code_us(102) == 1000
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-pre", "0.1"])
-    assert code == 0 and sim.db[0] == 2 and "raised to 1 ms" in out, (out, sim.db)
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-pre", "0"])
-    assert code == 0 and sim.db[0] == 1, out
-    sim.db_fine = False                                                   # whole-ms build: 0.1 ms refused
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "2.5"])
-    assert code != 0 and "whole ms only" in out, out
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "set", "debounce-post", "3"])
-    assert code == 0 and sim.db[1] == 4, out
-    sim.db_fine = True
-    sim.fps_presets = None                                                # on/off-only build: presets refused
-    code, out = run(ko1_cfg.main, ["--backend", "hidapi", "fps-set", "16k"])
-    assert code != 0 and "only has hyper-fps on/off" in out, out
+    assert code != 0 and "rejected" in out and "source build" in out and "asleep" not in out, out
 
 
 def test_cfg_speed_click():
@@ -895,36 +558,25 @@ def test_cfg_schema_and_presets(tmp_path, monkeypatch):
     assert len(names) == len(set(names)) and sc["schema_version"] == 1 and sc == ko1_cfg.schema()
     code, out = run(ko1_cfg.main, ["schema", "--json"])
     assert code == 0 and json.loads(out) == sc, out
-    # debounce text -> code -> text is the identity for every saved byte
-    for raw in range(256):
-        txt = ko1_cfg._db_text({"raw": raw})
-        back = ko1_cfg.db_code(txt)                    # the same time (1.0 ms has two codes: whole and fine)
-        assert back == raw or ko1_cfg.code_us(back) == ko1_cfg.code_us(raw), raw
     sim, *_ = fresh_sim()
-    sim.stats = bytearray(192); sim.track = False; sim.click = True
-    sim.db, sim.db_stock, sim.db_panel = [0, 0, 0, 0], [6, 0, 10, 10], 6
-    sim.fps_presets = len(ko1_cfg.FPS_PRESETS)
-    for a in (["set", "polling", "1000"], ["set", "speed-click", "on"], ["set", "click-left", "fast"],
-              ["set", "debounce-post", "2.3"], ["set", "path", "direct"], ["set", "lock-lead", "40"], ["set", "angle-snap", "on"]):
+    for a in (["set", "polling", "1000"], ["set", "speed-click", "on"], ["set", "angle-snap", "on"]):
         assert run(ko1_cfg.main, ["--backend", "hidapi"] + a)[0] == 0, a
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "preset", "save", "mine"])
     assert code == 0 and (tmp_path / "mine.json").exists(), out
     d = json.loads((tmp_path / "mine.json").read_text())
     s = d["settings"]
     assert d["ko1_preset"] == 1 and d["name"] == "mine" and d["schema"] == sc["hash"], d
-    assert s["polling"] == 1000 and s["speed-click"] == [True, True] and s["click-mode"]["left"] == "fast" \
-        and s["debounce"]["post"] == "2.3" and s["path"] == "direct" and s["lock-lead"] == 40 and s["angle-snap"] is True, s
+    assert s["polling"] == 1000 and s["speed-click"] == [True, True] and s["angle-snap"] is True, s
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "preset", "list"])
     assert code == 0 and "mine" in out, out
     # change things, then load the preset back: only the differing settings are written
-    for a in (["set", "polling", "2000"], ["set", "click-mode", "stock"], ["set", "speed-click", "off"], ["set", "path", "thread"], ["set", "angle-snap", "off"]):
+    for a in (["set", "polling", "2000"], ["set", "speed-click", "off"], ["set", "angle-snap", "off"]):
         assert run(ko1_cfg.main, ["--backend", "hidapi"] + a)[0] == 0, a
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "preset", "load", "mine", "--dry-run"])
     assert code == 0 and "polling" in out and "would change 2000 -> 1000" in out and "nothing was written" in out \
         and sim.speed_click == (0, 0), out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "preset", "load", "mine"])
-    assert code == 0 and "FAILED" not in out and "polling" in out and "2000 -> 1000  OK" in out \
-        and "lock-lead" in out and "unchanged (40)" in out, out
+    assert code == 0 and "FAILED" not in out and "polling" in out and "2000 -> 1000  OK" in out, out
     assert sim.speed_click == (1, 1) and sim.regs[(1, 0x80)] == ko1_cfg.POLL_CODE[1000], out
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "dump"])
     assert code == 0 and json.loads(out)["settings"] == s, out
@@ -1203,38 +855,6 @@ def test_e2e_live_feedback():
     assert met["intervals"] > 1000 and any("summary" in l for l in out) and any("[ ok ]" in l for l in out), out
 
 
-def test_cfg_couples_speed_click_and_click_mode():
-    sim, *_ = fresh_sim()
-    sim.stats = bytearray(192); sim.track = False; sim.click = True
-    base = ["--backend", "hidapi"]
-    assert run(ko1_cfg.main, base + ["set", "speed-click", "on"])[0] == 0
-    code, out = run(ko1_cfg.main, base + ["set", "click-mode", "safe"])
-    assert code == 0 and "speed-click:" not in out and sim.speed_click == (1, 1), out
-    # Speed Click off puts the click modes back to stock
-    code, out = run(ko1_cfg.main, base + ["set", "speed-click", "off"])
-    assert code == 0 and "click-mode: left safe, right safe -> stock" in out and sim.hd_flags & 0x1E == 0 and sim.speed_click == (0, 0), out
-    code, out = run(ko1_cfg.main, base + ["set", "speed-click", "off"])           # already stock: nothing more to do
-    assert code == 0 and "click-mode:" not in out, out
-    # a fast or safe mode turns Speed Click on (also one button only, and a half-on pair)
-    code, out = run(ko1_cfg.main, base + ["set", "click-left", "fast"])
-    assert code == 0 and "speed-click: off off -> on" in out and sim.speed_click == (1, 1), out
-    assert run(ko1_cfg.main, base + ["set", "speed-click", "on", "off"])[0] == 0
-    code, out = run(ko1_cfg.main, base + ["set", "click-mode", "stock"])
-    assert code == 0 and "speed-click:" not in out and sim.speed_click == (1, 0), out      # stock needs nothing
-    code, out = run(ko1_cfg.main, base + ["set", "click-right", "safe"])
-    assert code == 0 and "speed-click: on off -> on" in out and sim.speed_click == (1, 1), out
-    # a saved old combination still gets a warning in show
-    sim.speed_click = (0, 0)
-    code, out = run(ko1_cfg.main, base + ["show"])
-    assert "WARNING" in out, out
-    # a preset that asks for the broken combination is refused before anything is written
-    import json
-    pre = {"ko1_preset": 1, "settings": {"speed-click": [False, False], "click-mode": {"left": "safe", "right": "stock"}}}
-    f = os.path.join(tempfile.mkdtemp(), "bad.json"); open(f, "w").write(json.dumps(pre))
-    code, out = run(ko1_cfg.main, base + ["apply", f])
-    assert code != 0 and "does not work" in out and sim.speed_click == (0, 0), out
-
-
 def test_clock_patch_builds_reproducible_and_checked(tmp_path):
     import hashlib, subprocess, shutil, ko1
     out = os.path.join(ROOT, "out")
@@ -1267,28 +887,6 @@ def test_clock_patch_builds_reproducible_and_checked(tmp_path):
         assert r.returncode == 0 and "(320 MHz) instead of 3 (64 MHz)" in r.stdout, r.stdout + r.stderr
 
 
-def test_cfg_channels_report():
-    class Fake:
-        reads = iter((
-            {"ack": [65530, 100, 0, 7, 0], "miss": [2, 0, 0, 3, 0], "table": [51, 18, 67, 37, 9], "freq": 51},
-            {"ack": [14, 300, 0, 207, 0], "miss": [4, 50, 0, 3, 0], "table": [51, 18, 67, 37, 9], "freq": 18}))
-
-        def chan_counters(self, reset=False):
-            return next(self.reads)
-    lines = []
-    r = ko1_cfg.do_channels(Fake(), 10, out=lines.append, sleep=lambda s: None)
-    assert r == {"acked": 20 + 200 + 200, "missed": 2 + 50}, (r, lines)                      # (the first counter wrapped: 65530 -> 14 is 20)
-    text = "\n".join(lines)
-    assert "2451 MHz (entry 0)" in text and "slots      22  acked      20  missed      2  ( 9.09 % missed)" in text, text
-    assert "2418 MHz (entry 1)" in text and "(20.00 % missed)" in text and "no slots" in text and "radio FREQUENCY now 18" in text, text
-    class Idle:
-        def chan_counters(self, reset=False):
-            return {"ack": [0] * 5, "miss": [0] * 5, "table": [0] * 5, "freq": 0}
-    lines.clear()
-    ko1_cfg.do_channels(Idle(), 1, out=lines.append, sleep=lambda s: None)
-    assert "no slots with a frame in the window" in lines[-1], lines
-
-
 def test_install_refusals_and_build_stock(tmp_path, monkeypatch):
     import ko1
     monkeypatch.chdir(tmp_path)
@@ -1313,25 +911,6 @@ def test_install_refusals_and_build_stock(tmp_path, monkeypatch):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         ok = ko1.install_target("mouse", True, True, False, source=True)
     assert not ok and calls == ["deps"], calls                                             # a checked install without the checkers: stops before building
-
-
-def test_cfg_channels_watch():
-    seq = [{"ack": [0] * 5, "miss": [0] * 5, "table": [14, 64, 76, 9, 49], "freq": 14}]
-    for k, (a, mi) in enumerate(([[100, 100, 100, 100, 100], [1, 0, 0, 0, 0]], [[200, 200, 200, 200, 200], [1, 0, 0, 0, 0]],
-                                 [[290, 290, 290, 290, 290], [40, 40, 40, 40, 40]])):
-        seq.append({"ack": a, "miss": mi, "table": [14, 64, 76, 9, 49], "freq": 64})
-    it = iter(seq)
-
-    class Fake:
-        def chan_counters(self, reset=False):
-            return next(it)
-    ticks = iter(i * 0.5 for i in range(100))
-    lines = []
-    ko1_cfg.do_channel_watch(Fake(), 3, 1, out=lines.append, sleep=lambda s: None, clock=lambda: next(ticks))
-    text = "\n".join(lines)
-    assert "hop table [14, 64, 76, 9, 49]" in lines[0], text
-    assert "501 slots" in lines[1] and "1 missed ( 0.20 %)" in lines[1] and "burst" not in lines[1], text
-    assert "burst" in lines[3] and "per entry [39, 40, 40, 40, 40]" in lines[3], text
 
 
 def test_screen_timeout_variants(tmp_path):
@@ -1376,122 +955,6 @@ def test_screen_timeout_variants(tmp_path):
         assert r.returncode != 0 and "screen-patched" in r.stdout + r.stderr, r.stdout + r.stderr
     finally:
         os.chdir(cwd)
-
-
-def test_cfg_sensor_report():
-    import struct
-    raw = bytearray(104)
-    put = lambda fmt, off, *v: struct.pack_into(fmt, raw, off - 16, *v)
-    put("<IIIII", 16, 120000, 90000, 30000, 2400, 51000)                   # frames, motion, lifted, leaked frames, leaked counts
-    put("<HHHHH", 36, 12, 12, 40, 7, 1); put("<H", 48, 3)                   # lift-offs, landings, spikes, bad checks
-    put("<7H", 52, 0, 0, 3, 5, 4, 0, 0); put("<7H", 66, 1, 2, 4, 3, 2, 0, 0)  # landing delay / lift durations
-    raw[85 - 16] = 2                                                        # ring head: entries 2.. are the oldest
-    ring = [0] * 8
-    ring[2] = (119000 & 0xFFFF) | 1 << 16; ring[3] = (119500 & 0xFFFF) | 3 << 16 | 40 << 24; ring[4] = (119900 & 0xFFFF) | 2 << 16
-    for i, v in enumerate(ring):
-        struct.pack_into("<I", raw, 88 - 16 + 4 * i, v)
-    lines = []
-    ko1_cfg.sens_report(bytes(raw), 4000, out=lines.append)
-    text = "\n".join(lines)
-    assert "120000 frames = 30.0 s at 4000 Hz" in text and "lift-offs 12, landings 12" in text, text
-    assert "2400 frames" in text and "8.0 % of the lifted frames; 51000 counts leaked through (21.2 per frame)" in text, text
-    assert "spikes (largest delta in one frame): >= 32 counts 40, >= 128 7, >= 512 1" in text and "failures 3" in text, text
-    assert "landing to first motion: < 32 ms 3, < 128 ms 5, < 512 ms 4" in text and "lift durations: < 2 ms 1, < 8 ms 2, < 32 ms 4, < 128 ms 3, < 512 ms 2" in text, text
-    assert "lift-off" in text and "landed" in text and "largest delta 160..163 counts" in text, text
-    order = [l for l in lines if " s ago" in l]
-    assert "lift-off" in order[0] and "spike" in order[1] and "landed" in order[2], order            # oldest first
-    # an empty trace is words, not zeros everywhere
-    lines.clear()
-    ko1_cfg.sens_report(bytes(104), 2000, out=lines.append)
-    assert "none yet" in "\n".join(lines) and " s ago" not in "\n".join(lines)
-    # the command talks to the mouse: reset then read 52 words
-    class M:
-        def __init__(self):
-            self.calls = []
-
-        def sens_counters(self, reset=False):
-            self.calls.append(reset)
-            return bytes(104)
-
-        def polling(self):
-            return 4000
-    class Torn(M):
-        sens_torn = True
-    out = []
-    ko1_cfg.do_sensor(Torn(), False, out=out.append)
-    assert out[0].startswith("WARNING: the mouse was lifted or landed while the counters were being read") and "sensor trace:" in out[1], out
-    m = M(); out = []
-    ko1_cfg.do_sensor(m, True, out=out.append); ko1_cfg.do_sensor(m, False, out=out.append)
-    assert m.calls == [True, False] and "sensor trace reset" in out[0] and "sensor trace: 0 frames" in out[1], (m.calls, out)
-
-
-def test_cfg_sensor_counters_detect_a_torn_read():
-    import struct
-    reads = {"n": 0}
-
-    class Link:
-        def xfer(self, req):
-            k = req[7]
-            reads["n"] += 1
-            v = 21 if k in (10, 11) else k
-            if reads["n"] > 52 and k in (10, 11):                       # the second reading of the event counters: the mouse landed meanwhile
-                v = 22
-            n = bytearray(64); n[3] = 3; n[6] = v & 0xFF; n[7] = v >> 8; n[8] = k
-            return bytes(n)
-    m = ko1_cfg.Mouse(Link(), 0, 1)
-    raw = m.sens_counters()
-    assert len(raw) == 104 and m.sens_torn is True and struct.unpack_from("<H", raw, 20)[0] == 21 and struct.unpack_from("<H", raw, 22)[0] == 21
-    reads["n"] = 0
-    class Calm(Link):
-        def xfer(self, req):
-            reads["n"] = 0
-            return Link.xfer(self, req)
-    m = ko1_cfg.Mouse(Calm(), 0, 1)
-    m.sens_counters()
-    assert m.sens_torn is False
-
-
-def test_cfg_lod_trace():
-    import struct
-
-    class M:
-        torn = False
-        def __init__(self):
-            self.lod, self.sets, self.reads = 0x99, [], 0
-            self.false_lifts = {0x85: 12, 0x8F: 6, 0x99: 4, 0xA3: 1}
-
-        def lod_raw(self):
-            return self.lod
-
-        def set_lod_raw(self, v):
-            self.sets.append(v); self.lod = v
-
-        def sens_counters(self, reset=False):
-            raw = bytearray(104)
-            if not reset:
-                struct.pack_into("<III", raw, 0, 100000, 50000, 200)
-                struct.pack_into("<H", raw, 36 - 16, self.false_lifts[self.lod])
-            return bytes(raw)
-    asked, lines, m = [], [], M()
-    rows = ko1_cfg.do_lod_trace(m, [0x85, 0x8F, 0xA3], seconds=10, rounds=2, ask=lambda p: asked.append(p), out=lines.append, sleep=lambda s: None)
-    assert m.sets == [0x85, 0x8F, 0xA3, 0xA3, 0x8F, 0x85, 0x99] and m.lod == 0x99, m.sets          # rounds alternate, the original value comes back
-    assert len(asked) == 6 and [r[1] for r in rows] == [12, 6, 1, 1, 6, 12], rows
-    text = "\n".join(lines)
-    assert "lod-raw 0x85: 24 in 20 s  = 1.20 per s" in text and "lod-raw 0xa3: 2 in 20 s  = 0.10 per s" in text and "restored to 0x99" in text, text
-    # no prompt by default: a countdown, the slide, a stop, all by timer (the sleeps are the only waiting)
-    m2, naps, lines2 = M(), [], []
-    ko1_cfg.do_lod_trace(m2, [0x8F], seconds=10, rounds=1, out=lines2.append, sleep=naps.append)
-    assert naps == [3.0, 10, 1.0] and any("SLIDE for 10 s" in l for l in lines2) and any("STOP" in l for l in lines2), (naps, lines2)
-    # a failure still restores the setting
-    class Bad(M):
-        def sens_counters(self, reset=False):
-            raise ko1_cfg.CfgError("asleep")
-    b = Bad()
-    try:
-        ko1_cfg.do_lod_trace(b, [0x85], seconds=1, rounds=1, ask=lambda p: None, out=lambda s: None, sleep=lambda s: None)
-    except ko1_cfg.CfgError:
-        pass
-    assert b.lod == 0x99
 
 
 def test_cfg_resets():
@@ -1571,7 +1034,7 @@ def test_cfg_poke_peek_watch():
     assert "---- step 2 ----" in lines and "Shutter= 1800" in lines[-1] and "[2]" in lines[-1], lines
     sim.stock_lod_gate = True
     code, out = run(ko1_cfg.main, ["--backend", "hidapi", "poke", "0x0C", "0x4E", "0x08"])
-    assert code != 0 and "research build" in out, out
+    assert code != 0 and "sensor register access" in out, out
 
 
 def test_setdown_math():
@@ -1622,26 +1085,6 @@ def test_lod_mm_mapping():
     assert "1.5 mm" in out, out
 
 
-def test_soak_detect_reboot():
-    import ko1_soak
-    base = dict.fromkeys(ko1_cfg.STATS_FIELDS, 0)
-    row = lambda **kw: {"stats": dict(base, **kw), "lock_on": 1, "lock_lead": 80}
-    assert ko1_soak.detect_reboot(None, row(ticks=5)) is None
-    assert ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=2100, enabled=1)) is None, \
-        "counters that keep climbing must not be flagged"
-    r = ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=50, enabled=0))
-    assert r and "ticks" in r, r
-    r = ko1_soak.detect_reboot(row(ticks=2000, enabled=1), row(ticks=2050, enabled=0))
-    assert r and "off" in r, r                                 # enabled flips off with no counter drop
-    a, b = row(ticks=10), row(ticks=11)
-    a["lock_on"], b["lock_on"], b["lock_lead"] = 0, 1, 80
-    r = ko1_soak.detect_reboot(a, b)
-    assert r and "lock" in r, r
-    a2, b2 = row(ticks=10), row(ticks=11)
-    a2["lock_on"], b2["lock_on"] = 1, 1                         # already on: no reboot signal
-    assert ko1_soak.detect_reboot(a2, b2) is None
-
-
 def test_soak_node_and_link_trackers():
     import ko1_soak
     nt = ko1_soak.NodeTracker(True, t0=0.0)
@@ -1662,20 +1105,9 @@ def test_soak_node_and_link_trackers():
     assert lt.close(10.0) is None
 
 
-def test_soak_run_logs_reboot_and_link_drop():
+def test_soak_run_logs_link_drop():
     import ko1_soak
     m = ko1_cfg.Mouse(None, 2, 1)
-    stats_plan = [dict(ticks=0, enabled=1),                                  # probe_capabilities
-                  dict(ticks=1000, enabled=1), dict(ticks=2000, enabled=1),  # ticks 0, 1
-                  dict(ticks=50, enabled=0), dict(ticks=60, enabled=0)]      # ticks 4, 5 (2,3 are down)
-    stats_i = [0]
-
-    def stats_fn():
-        base = dict.fromkeys(ko1_cfg.STATS_FIELDS, 0)
-        base.update(stats_plan[stats_i[0]]); stats_i[0] += 1
-        return base
-    m.stats = stats_fn
-    m.lock_status = lambda: (True, 80)
     battery_i = [0]
 
     def battery_fn():
@@ -1697,22 +1129,16 @@ def test_soak_run_logs_reboot_and_link_drop():
     stem = os.path.join(tempfile.mkdtemp(), "soaktest")
     events = ko1_soak.run_soak(m, 0x006A, stem, 0, 1.0, find_nodes=lambda: [1],
                                clock=lambda: next(clock_vals), sleep=fake_sleep, out=lambda *a: None)
-    kinds = {e["kind"] for e in events}
-    assert kinds == {"link_drop", "reboot"}, events
-    drop = next(e for e in events if e["kind"] == "link_drop")
-    assert (drop["start"], drop["end"], drop["duration_s"]) == (3.0, 5.0, 2.0), drop
-    reboot = next(e for e in events if e["kind"] == "reboot")
-    assert reboot["time"] == 5.0 and "ticks" in reboot["reason"], reboot
-    assert os.path.exists(stem + ".csv") and os.path.exists(stem + ".json")
+    assert {e["kind"] for e in events} == {"link_drop"}, events
+    drop = events[0]
+    assert (drop["start"], drop["end"], drop["duration_s"]) == (3, 5, 2), drop                # (ticks 2 and 3 got no reply)
     rows = list(csv.reader(open(stem + ".csv")))
     assert rows[0][0] == "time" and len(rows) == 7                           # header + 6 ticks
     assert rows[3][2] == "0" and rows[5][2] == "1"                           # link_ok column, 0-based ticks 2/4
-
     summary = ko1_soak.summarize(stem, out=lambda *a: None)
-    assert summary["rates"]["link_drop"]["count"] == 1 and summary["rates"]["reboot"]["count"] == 1
+    assert summary["rates"]["link_drop"]["count"] == 1
     cmp = ko1_soak.compare([stem], [stem], out=lambda *a: None)
-    assert cmp["reboot"]["a"]["count"] == cmp["reboot"]["b"]["count"] == 1
-    assert cmp["reboot"]["p"] == 1.0, "comparing a log against itself must not look significant"
+    assert cmp["link_drop"]["p"] == 1.0, "comparing a log against itself must not look significant"
 
 
 def test_soak_statistics_helpers():
@@ -1863,78 +1289,3 @@ if __name__ == "__main__":
     sys.exit(1 if failed else 0)
 
 
-def _pl_ring(changes, ts_now):
-    """A pin-logger dump: the rest state at tick 1, then [(tick, {pin: level})] applied in order."""
-    bit = ko1_cfg.PL_BIT
-    lv = {"P0.08": 0, "P0.05": 1, "P2.10": 0, "P2.09": 1}
-    raw = bytearray(ko1_cfg.PL_BYTES)
-    raw[8:12] = ts_now.to_bytes(4, "little")
-    rows = [(1, dict(lv))]
-    for ts, ch in changes:
-        lv.update(ch)
-        rows.append((ts, dict(lv)))
-    for k, (ts, l) in enumerate(rows):
-        st = sum(v << bit[n] for n, v in l.items())
-        raw[ko1_cfg.PL_RING_AT + 8 * k:ko1_cfg.PL_RING_AT + 8 * k + 8] = st.to_bytes(4, "little") + ts.to_bytes(4, "little")
-    return bytes(raw)
-
-
-def test_slam_capture_reads_presses_and_the_summary_compares_them():
-    # 8 kHz: one tick 125 us. A slam: both NC open 1 tick apart, left also closes NO for 2 ticks, all back within 1 ms.
-    slam = _pl_ring([(100, {"P0.08": 1, }), (101, {"P2.10": 1}), (102, {"P0.05": 0}), (104, {"P0.05": 1}), (106, {"P0.08": 0}), (107, {"P2.10": 0})], 400)
-    c = ko1_cfg.slam_capture(slam, 125.0)
-    assert [p["full"] for p in c["L"]] == [True] and [p["full"] for p in c["R"]] == [False]
-    assert c["L"][0]["ms"] == 0.75 and c["L"][0]["travel_ms"] == 0.25 and c["L"][0]["no_ms"] == 0.25 and c["both_ms"] == 0.125
-    assert "both buttons, 0.12 ms apart" in ko1_cfg.slam_line(c) or "both buttons, 0.13 ms apart" in ko1_cfg.slam_line(c)
-    # a real click: left only, 40 ms; one still held when the capture ends
-    click = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (14, {"P0.05": 0}), (330, {"P0.05": 1}), (334, {"P0.08": 0})], 600), 125.0)
-    assert click["L"][0]["ms"] == 40.5 and click["both_ms"] is None and not click["R"]
-    held = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (12, {"P0.05": 0})], 210), 125.0)
-    assert held["L"][0]["held"] and held["L"][0]["ms"] == 25.0
-    lines = ko1_cfg.slam_summary([("slam", c), ("slam", c), ("air", click), ("pad", click)])
-    text = "\n".join(lines)
-    assert "Slam, no finger on the buttons (2 captures)" in text and "both buttons within 2 ms: 2" in text
-    assert "1. full throws: 2 of 4 slam presses" in text and "Safe mode alone is not enough" in text
-    assert "2. length separates them: the longest slam press is 0.75 ms, the shortest real click 40.50 ms" in text and "N = 20.6 ms" in text
-    assert "3. both buttons at once: 2 of 2 slams, 0 of 2 clicks. A usable sign" in text
-    # overlap: a slam as long as a click
-    long_slam = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (11, {"P0.05": 0}), (400, {"P0.05": 1}), (401, {"P0.08": 0})], 500), 125.0)
-    assert "length does not separate them" in "\n".join(ko1_cfg.slam_summary([("slam", long_slam), ("pad", click)]))
-    # NC only slams: safe mode already rejects them
-    nc_only = ko1_cfg.slam_capture(_pl_ring([(10, {"P0.08": 1}), (12, {"P0.08": 0})], 100), 125.0)
-    assert "Safe mode already rejects every slam" in "\n".join(ko1_cfg.slam_summary([("slam", nc_only), ("pad", click)]))
-    assert "no slam closed a contact" in "\n".join(ko1_cfg.slam_summary([("slam", ko1_cfg.slam_capture(_pl_ring([], 100), 125.0)), ("pad", click)]))
-
-
-def test_slamtest_session_runs_the_groups_in_turn_and_saves(tmp_path):
-    class M:
-        def __init__(self, dumps):
-            self.dumps, self.log = list(dumps), []
-        def pinlog_start(self):
-            self.log.append("start")
-        def pinlog_stop(self):
-            self.log.append("stop")
-        def pinlog_read(self):
-            return self.dumps.pop(0)
-    slam = _pl_ring([(100, {"P0.08": 1}), (101, {"P2.10": 1}), (102, {"P0.05": 0}), (104, {"P0.05": 1}), (106, {"P0.08": 0}), (107, {"P2.10": 0})], 400)
-    click = _pl_ring([(10, {"P0.08": 1}), (14, {"P0.05": 0}), (330, {"P0.05": 1}), (334, {"P0.08": 0})], 600)
-    m = M([slam, slam, slam, click, click])                         # the second slam capture is redone
-    answers = iter(["", "", "", "r", "", "", "", "", "s", "", "", "s"])    # slam 1; slam 2 redone, then taken; air 1; air 2 skipped; pad 1; pad 2 skipped
-    out, save = [], str(tmp_path / "s.json")
-    caps = ko1_cfg.slamtest(m, ["slam", "air", "pad"], 2, 8000, ask=lambda p: next(answers), say=out.append, save=save)
-    assert [g for g, _ in caps] == ["slam", "slam", "air", "pad"] and m.log.count("start") == 5
-    text = "\n".join(out)
-    assert "Click in the air" in text and "2. length separates them" in text and "saved to" in text
-    out2 = []
-    again = ko1_cfg.slamtest_from(save, say=out2.append)
-    assert [g for g, _ in again] == ["slam", "slam", "air", "pad"] and out2 == out[-len(out2):]
-    code, o = run(ko1_cfg.main, ["slamtest", "--from", save])
-    assert code == 0 and "3. both buttons at once: 2 of 2 slams" in o, o
-    out4 = []
-    ko1_cfg.slamtest(M([click]), ["pad"], 1, 8000, ask=lambda p: "", say=out4.append, save=save)      # an existing file is never overwritten
-    assert len(ko1_cfg.slamtest_from(save, say=lambda l: None)) == 4                                   # the first session is still there
-    newer = [f for f in os.listdir(tmp_path) if f.startswith("s-") and f.endswith(".json")]
-    assert len(newer) == 1 and len(ko1_cfg.slamtest_from([save, str(tmp_path / newer[0])], say=lambda l: None)) == 5
-    out3 = []
-    ko1_cfg.slamtest(M([]), ["slam"], 3, 4000, ask=lambda p: "q", say=out3.append)
-    assert "stopped early" in "\n".join(out3) and "set 8 kHz first" in "\n".join(out3)

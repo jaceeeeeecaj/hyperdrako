@@ -27,14 +27,8 @@ ko1_e2e.py - fast host-only end-to-end check of the mouse + dongle + PC chain.
         one USB microframe (125 us) off its usual place for a while, then back (work/e2e_blocks.py). Steady circles, no pauses. At 4 kHz or below
         (at 8 kHz the period is one microframe and a block looks like a missed report).
 
-  ko1 e2e sweep [--vary lock,lock-track,abs,path,set-down-smoothing] [--values lock-lead=92,80,72] [--factorial] [--seconds 4] [--repeat 3] [--label PREFIX]
-        (`--vary lock-lead` tries the current lead and five lower ones and says which was the lowest that held: the read-to-frame wait is the biggest software term, system map R1)
-        a quick glance at the distribution for each setting variant: the current state, then each listed setting flipped on its own (or every combination with --factorial), one short
-        capture each (about 4 s of fast circles; keep circling the whole time), then a one-line-per-variant table with a distribution strip and what got worse than the first row. The settings are
-        run-time switches (no reflash) and are put back afterwards, also on Ctrl+C. Dumb and fast, not a proper test: one sample per variant is noisy, repeat what looks different.
-
   ko1 e2e table A.json B.json ...
-        the same table from saved runs (smoke / sweep results), first file = the baseline. For permutations that need a reflash (ko1 install --mouse-features=...): flash, then
+        the same table from saved runs (smoke results), first file = the baseline. For builds to compare: flash, then
         `ko1 e2e smoke --windows 1 --window 4 --label NAME`, repeat, then `ko1 e2e table e2e_results/*NAME*`.
 
   ko1 e2e compare A.json [A2.json ...] --vs B.json [B2.json ...]
@@ -392,10 +386,9 @@ def device_state(m, wired, out=print):
             st["receiver_fw"] = m.fw(0)
         except ko1_cfg.CfgError:
             st["receiver_fw"] = None
-    st["features"] = [name for name, probe in (("debounce", lambda: m.click_debounce(tries=1)), ("lock", m.lock_status),
-                                               ("click", m.click_mode)) if _ok(probe, ko1_cfg.CfgError)]
-    out(f"  firmware {st['mouse_fw']}, features: {', '.join(st['features']) or 'none'}; reading the saved settings...")
-    st["settings"] = ko1_cfg.dump_settings(m, set(st["features"]))
+    st["features"] = []                                    # (the patched builds' live features; a source build has none: plan/41)
+    out(f"  firmware {st['mouse_fw']}; reading the saved settings...")
+    st["settings"] = ko1_cfg.dump_settings(m)
     out(f"  {len(st['settings'])} settings read")
     return st
 
@@ -596,14 +589,9 @@ def print_result(r, out=print):
     out(f"{r['verdict']}" + (": " + "; ".join(r["reasons"]) if r["reasons"] else ""))
 
 
-# ------------------------------------------------------------------ the glance table and the sweep
+# ------------------------------------------------------------------ the glance table
 SPARK = " ▁▂▃▄▅▆▇█"
 GLANCE_FLAGS = (("late_pct", "late"), ("early_pct", "bunch"), ("missed_pct", "miss"), ("p99_us", "p99"), ("p999_us", "p99.9"), ("max_us", "max"), ("stalls", "stall"), ("rate_hz", "rate"))
-SWEEP_DEFAULT = ("lock", "lock-track", "abs", "path", "set-down-smoothing")
-SWEEP_VALUES = {"lock": [True, False], "lock-track": [True, False], "abs": [True, False], "path": ["direct", "thread"], "set-down-smoothing": ["reduced", "stock"],
-                "click-mode": [{"left": c, "right": c} for c in ("stock", "fast", "safe")]}
-
-
 def spark(h):
     """The distribution strip: one character per bin, log scale from 0.01 % (blank) to 100 % (full block), so a 1 % tail is visible next to a 97 % middle."""
     if not h:
@@ -637,160 +625,6 @@ def glance(rows, out=print):
         out(f"{r['label'][:30]:<30} {r.get('verdict', '?'):<5} {m['rate_hz']:>5.0f} {m['late_pct']:>6.2f} {m['early_pct']:>6.2f} {m['p99_us']:>6.0f} {m['p999_us']:>6.0f} {m['max_us']:>7.0f} {m['stalls']:>5.1f}  "
             f"{spark(m.get('hist')):<8}  {note}")
     out("distribution bins, interval / polling period: " + " | ".join(HIST_NAMES) + "   (log scale: blank 0.01 %, full 100 %)")
-
-
-def _vlabel(v):
-    if isinstance(v, bool):
-        return "on" if v else "off"
-    if isinstance(v, dict):
-        return v["left"] if v.get("left") == v.get("right") else f"{v.get('left')}/{v.get('right')}"
-    return str(v)
-
-
-def parse_values(items):
-    """['lock-lead=92,80,72'] -> {'lock-lead': [92, 80, 72]}; on/off become booleans, numbers ints, click-mode words a both-buttons value."""
-    out = {}
-    for item in items or []:
-        name, _, vals = item.partition("=")
-        if not vals:
-            raise ValueError(f"--values {item!r}: expected name=value,value")
-        parsed = []
-        for t in vals.split(","):
-            t = t.strip()
-            v = True if t in ("on", "true") else False if t in ("off", "false") else int(t) if t.lstrip("-").isdigit() else t
-            parsed.append({"left": v, "right": v} if name == "click-mode" else v)
-        out[name.strip()] = parsed
-    return out
-
-
-def sweep_variants(base, names, values, factorial=False):
-    """[(changes, label)]: the baseline first, then each name flipped on its own (or every combination of the alternatives with `factorial`)."""
-    import itertools
-    alts = {n: [v for v in values.get(n, SWEEP_VALUES.get(n, [])) if v != base[n]] for n in names}
-    out = [({}, "base")]
-    if factorial:
-        for combo in itertools.product(*[[base[n]] + alts[n] for n in names]):
-            chg = {n: v for n, v in zip(names, combo) if v != base[n]}
-            if chg:
-                out.append((chg, " ".join(f"{n}={_vlabel(v)}" for n, v in chg.items())))
-    else:
-        for n in names:
-            out += [({n: v}, f"{n}={_vlabel(v)}") for v in alts[n]]
-    return out
-
-
-def auto_lead_values(base_lead, lo=24, step=8, n=5):
-    """Lock-lead values to try below the current one: base - 8, -16, ... in whole 4 us steps (the setting's granularity), never under `lo`."""
-    out = []
-    for k in range(1, n + 1):
-        v = max(lo, ((base_lead - step * k) // 4) * 4)
-        if v < base_lead and v not in out:
-            out.append(v)
-    return out
-
-
-def lead_advice(results, margin=8, floor=0.15):
-    """From a sweep over lock-lead (baseline first): where the knee is, and a suggestion with a safety margin.
-    A lead 'held' when its late + missed share is not above the baseline's by more than max(`floor`, 3 x the spread of the baseline's own repeats) percentage points.
-    That is far tighter than the compare allowance (1 point, tuned for stutter) because a lead that is too short shows up as a few more late reports, not as a failure. A verdict of FAIL
-    from a one-off stall does not decide it. The knee is the first lead, walking down, that did not hold with the next lower one not holding either; one failure between passes is reported as
-    noise. If the lowest lead tried held, there is no knee in the range: it says so and asks for lower values. One short sample per value is a hint, not a result."""
-    base = results[0]
-    bw = [w for w in base.get("windows", []) if w.get("intervals")]
-    spread = (max(w["late_pct"] + w["missed_pct"] for w in bw) - min(w["late_pct"] + w["missed_pct"] for w in bw)) if len(bw) > 1 else 0.0
-    tol = max(floor, 3 * spread)
-    bl = base["metrics"].get("late_pct", 0) + base["metrics"].get("missed_pct", 0)
-    pts = []
-    for r in results:
-        lead = r.get("device", {}).get("settings", {}).get("lock-lead")
-        if lead is None or not r["metrics"].get("intervals"):
-            continue
-        excess = r["metrics"]["late_pct"] + r["metrics"]["missed_pct"] - bl if r is not base else 0.0
-        pts.append((lead, excess <= tol, excess))
-    pts.sort(reverse=True)
-    if len(pts) < 2:
-        return "lead: not enough usable variants to say anything"
-    top = pts[0][0]
-    knee = None
-    for i, (lead, ok, _) in enumerate(pts):
-        if not ok and (i + 1 >= len(pts) or not pts[i + 1][1]):
-            knee = lead
-            break
-    lone = [lead for i, (lead, ok, _) in enumerate(pts) if not ok and lead != knee and not (knee and lead < knee)]
-    note = (f" (isolated worse value at {', '.join(map(str, lone))} us with lower leads fine: noise, repeat those)" if lone else "")
-    held = [lead for lead, ok, _ in pts if ok and (knee is None or lead > knee)]
-    best = min(held) if held else top
-    band = f"noise band +-{tol:.2f} points of late+missed (baseline {bl:.2f} %)"
-    if knee is None:
-        low = pts[-1][0]
-        sug = min(top, low + margin)
-        return (f"lead: no knee down to {low} us ({band}){note}: the lowest value tried still held, so the optimum is below it. Try lower: "
-                f"`ko1 e2e sweep --vary lock-lead --values lock-lead={low - 4},{low - 8},{low - 12},{low - 16},{low - 20} --repeat 3`. Until then {sug} us is safe on this evidence "
-                f"(about {top - sug} us less read-to-frame wait than {top}); confirm over minutes of real use")
-    sug = min(top, best + margin)
-    return (f"lead: the knee is at {knee} us ({band}){note}; {best} us was the lowest that held. With a {margin} us margin: `ko1 cfg set lock-lead {sug}` "
-            f"(about {top - sug} us less read-to-frame wait). One sample per value is noisy: repeat, then confirm over several minutes of real use")
-
-
-def run_sweep(m, wired, cap, names=SWEEP_DEFAULT, values=None, factorial=False, seconds=4, label="", out=print, settle=0.5, sleep=time.sleep, repeat=1):
-    """One short capture per setting variant, settings restored afterwards (also when interrupted). Returns the result dicts, baseline first."""
-    import contextlib
-    import io
-    import ko1_cfg
-
-    def put(n, v):
-        with contextlib.redirect_stdout(io.StringIO()):                     # apply_typed reports each write; the sweep prints its own lines
-            ko1_cfg.apply_typed(m, n, v)
-    state = device_state(m, wired, out)
-    polling, dpi = state["polling"] or 1000, state["dpi_now"] or 800
-    base, skipped = {}, []
-    for n in names:
-        try:
-            base[n] = ko1_cfg.read_typed(m, n)
-        except Exception:                                   # noqa: BLE001 - this firmware does not have that setting
-            skipped.append(n)
-    names = [n for n in names if n in base]
-    if skipped:
-        out(f"skipped (not on this firmware): {', '.join(skipped)}")
-    if not names:
-        raise RuntimeError("none of the settings exist on this firmware (a stock-like build has nothing to sweep: see `ko1 cfg options`)")
-    values = dict(values or {})
-    if "lock-lead" in names and "lock-lead" not in values and isinstance(base["lock-lead"], int):
-        values["lock-lead"] = auto_lead_values(base["lock-lead"] or 80)                      # 0 = the default, 80 us
-    variants = sweep_variants(base, names, values, factorial)
-    out("current: " + ", ".join(f"{n}={_vlabel(base[n])}" for n in names) + "   (put back afterwards; if this is interrupted hard, set them yourself with ko1 cfg set)")
-    out(f"{len(variants)} variants x {repeat} x about {seconds} s: move the mouse in fast circles now and keep going until it says done")
-    results, dirty = [], set()
-    try:
-        for chg, name in variants:
-            for n, v in chg.items():
-                put(n, v)
-                dirty.add(n)
-            sleep(settle)
-            del cap.events[:]
-            mets, verds, seen = capture_windows(cap, polling, dpi, seconds, repeat, repeat, max(20, 4 * seconds * repeat), True, out=lambda *a: None)
-            agg = aggregate(mets)
-            if not mets:
-                v, why = "FAIL", [f"no {seconds} s of fast steady motion: keep circling the whole time"]
-            if mets and len(mets) < repeat:
-                v, why = "FAIL", [f"only {len(mets)} of {repeat} samples of fast steady motion: keep circling the whole time"]
-            else:
-                v, why = overall(verds, agg, polling, seconds)
-            results.append({"schema": SCHEMA, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": f"{label}{name}", "host": {"platform": sys.platform},
-                            "device": dict(state, settings={**state.get("settings", {}), **{n: base[n] for n in names}, **chg}), "variant": {n: v_ for n, v_ in chg.items()},
-                            "capture": {"window_s": seconds, "windows": len(mets), "steady_seconds_seen": seen, "min_speed_cm_s": MIN_SPEED_CM_S},
-                            "windows": mets, "window_verdicts": [x[0] for x in verds], "metrics": agg, "verdict": v, "reasons": why})
-            out(f"  {name:<30} {v}" + (f"  {agg['rate_hz']:.0f} Hz late {agg['late_pct']:.2f}% p99 {agg['p99_us']:.0f} us" if agg.get("intervals") else "")
-                + (f"   <- {why[0][:90]}" if v != "PASS" and why else ""))
-            for n in chg:                                   # back to the baseline between variants: each one is judged against the same state
-                put(n, base[n])
-    finally:
-        for n in sorted(dirty):
-            try:
-                put(n, base[n])
-            except Exception as e:                          # noqa: BLE001 - say which one, the user can set it by hand
-                out(f"!! could not put {n} back to {_vlabel(base[n])}: {e}; set it with `ko1 cfg set {n} ...`")
-    return results
 
 
 # ------------------------------------------------------------------ compare
@@ -873,14 +707,6 @@ def main(argv=None, cap=None):
     sl.add_argument("--seconds", type=int, default=30, help="length of the capture (default 30)")
     sl.add_argument("--label", default="", help="a name for this run (the build, what changed)")
     sl.add_argument("--out", default="e2e_results", help="folder for the result file")
-    sw = sub.add_parser("sweep", help="a quick glance at the distribution for each setting variant (run-time switches, no reflash)")
-    sw.add_argument("--vary", default=",".join(SWEEP_DEFAULT), help="settings to flip, comma separated (default %(default)s; also click-mode, lock-lead, ...)")
-    sw.add_argument("--values", action="append", metavar="NAME=V,V", help="values to try for a setting instead of its flip, e.g. lock-lead=92,80,72")
-    sw.add_argument("--factorial", action="store_true", help="every combination of the listed settings, not each one on its own")
-    sw.add_argument("--seconds", type=int, default=4, help="seconds of fast steady motion per sample (default 4)")
-    sw.add_argument("--repeat", type=int, default=1, help="samples per variant, pooled (medians; worst case for the tail): 3 is much steadier than 1")
-    sw.add_argument("--label", default="", help="a prefix for the saved runs' labels")
-    sw.add_argument("--out", default="e2e_results", help="folder for the result files")
     rw = sub.add_parser("raw", help="the report timeline itself (kernel timestamps) for the latency-block analysis: steady circles, no pauses")
     rw.add_argument("--seconds", type=int, default=30, help="length of the capture (default 30)")
     rw.add_argument("--label", default="", help="a name for this run (the build, what changed)")
@@ -917,8 +743,6 @@ def main(argv=None, cap=None):
         if a.cmd == "live":
             run_live(m, wired, cap, a.seconds)
             return 0
-        if a.cmd == "sweep":
-            return _main_sweep(a, m, wired, cap)
         if a.cmd == "slow":
             r = run_slow(m, wired, cap, a.seconds, a.label)
         elif a.cmd == "raw":
@@ -939,26 +763,6 @@ def main(argv=None, cap=None):
         json.dump(r, f, indent=2)
     print(f"saved {path}")
     return 1 if r["verdict"] == "FAIL" else 0
-
-
-def _main_sweep(a, m, wired, cap):
-    names = [n.strip() for n in a.vary.split(",") if n.strip()]
-    try:
-        results = run_sweep(m, wired, cap, names, parse_values(a.values), a.factorial, a.seconds, f"{a.label}-" if a.label else "", repeat=max(1, a.repeat))
-    except (ValueError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
-    os.makedirs(a.out, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    for r in results:
-        path = os.path.join(a.out, f"{stamp}_{re.sub(r'[^A-Za-z0-9=._-]+', '_', r['label'])}.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(r, f, indent=2)
-    print(f"\nsaved {len(results)} runs to {a.out}/{stamp}_*  (ko1 e2e table / compare read them)\n")
-    glance([{"label": r["label"], "metrics": r["metrics"], "verdict": r["verdict"]} for r in results])
-    if "lock-lead" in names:
-        print("\n" + lead_advice(results))
-    return 1 if all(r["verdict"] == "FAIL" for r in results) else 0
 
 
 if __name__ == "__main__":

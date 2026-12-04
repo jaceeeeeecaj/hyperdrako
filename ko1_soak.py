@@ -10,8 +10,7 @@ compare EVENT RATES, with a confidence interval -- not single runs.
   ko1 soak run SECONDS --label NAME [--build NAME] [--interval 5] [--via auto|receiver|wired]
         poll the mouse every --interval seconds for SECONDS (0 = until Ctrl+C); write
         work/logs/<date>_<build>_<label>.csv (one row per tick) and the matching .json
-        (the event list below). Reads only: battery, profile, telemetry counters and phase-lock
-        status if the build has them (ABLODSTATS / ABLODLOCK). Never opens the bootloader.
+        (the event list below). Reads only: battery and profile. Never opens the bootloader.
 
   ko1 soak summary STEM...
         events per hour by kind, per battery-% band, and a gap-duration histogram, for one or
@@ -23,9 +22,6 @@ compare EVENT RATES, with a confidence interval -- not single runs.
         same rate" (a conditional binomial / E-test on the pooled counts -- no scipy needed).
 
 Detected, each becomes one event in the .json (`kind`, `start`/`time`, `end`, `duration_s`):
-  reboot          counters (ABLODSTATS) or a live-only setting (phase-lock on/off, lead) went
-                  back to the power-up default without `ko1 soak` asking for it (H: a 32-bit
-                  counter wrapping could in principle look the same; see detect_reboot()).
   link_drop       a poll got no reply at all. The mouse being asleep or out of range is normal;
                   only the RATE across builds says whether this is a bug (AGENT_TASKS_NEXT.md).
   receiver_reset  the receiver's HID node disappeared from the bus and came back: the
@@ -43,62 +39,13 @@ import time
 import ko1_cfg
 import ko1_hid
 
-STATS_FIELDS = ko1_cfg.STATS_FIELDS
-# counters that only ever go up between two successful polls (ABLODSTATS, "Counters are 32-bit,
-# start at 0 at power-up" -- README_stats.md). A reboot is a LARGE drop back near zero; a wrap
-# needs the counter to pass ~4.3e9, which at a few kHz is days of continuous ticks and would not
-# hit every one of these counters at once, so "cur much smaller than prev" is reboot, not wrap.
-REBOOT_MONOTONIC = ["ticks", "slot_ends", "samples", "reads_started", "tx_attempts"]
 BATTERY_BAND_WIDTH = 5
-LOCK_LEAD_DEFAULT = ko1_cfg.LOCK_LEAD_DEFAULT
-
-
 # --------------------------------------------------------------------------------- one poll
-def poll_once(m, has_stats=True, has_lock=True, clock=time.monotonic):
+def poll_once(m, clock=time.monotonic):
     """One read of everything soak cares about. Raises ko1_cfg.CfgError if the mouse (or the
     radio link to it) does not answer at all -- the caller counts that as a possible link drop."""
     charging, pct = m.battery()
-    row = {"t": clock(), "battery_pct": pct, "charging": int(bool(charging)),
-           "profile": m.active_profile(), "stats": None, "lock_on": None, "lock_lead": None}
-    if has_stats:
-        row["stats"] = m.stats()
-    if has_lock:
-        on, lead = m.lock_status()
-        row["lock_on"], row["lock_lead"] = int(on), lead
-    return row
-
-
-def probe_capabilities(m):
-    """Which optional queries this build answers, so the loop does not retry a losing query
-    every single tick. Returns (has_stats, has_lock)."""
-    has_stats = True
-    try:
-        m.stats()
-    except ko1_cfg.CfgError:
-        has_stats = False
-    has_lock = True
-    try:
-        m.lock_status()
-    except ko1_cfg.CfgError:
-        has_lock = False
-    return has_stats, has_lock
-
-
-# ------------------------------------------------------------------------- event detection
-def detect_reboot(prev, cur):
-    """prev/cur: two consecutive successful poll_once() rows. Returns a reason string, or None."""
-    if prev is None or cur is None:
-        return None
-    ps, cs = prev.get("stats"), cur.get("stats")
-    if ps and cs:
-        for k in REBOOT_MONOTONIC:
-            if ps[k] > 1000 and cs[k] < ps[k] // 2:
-                return f"counter '{k}' went from {ps[k]} to {cs[k]} (ABLODSTATS)"
-        if ps.get("enabled") == 1 and cs.get("enabled") == 0:
-            return "telemetry counting reset to off (power-up default)"
-    if prev.get("lock_on") == 0 and cur.get("lock_on") == 1 and cur.get("lock_lead") == LOCK_LEAD_DEFAULT:
-        return f"phase lock reset to on / {LOCK_LEAD_DEFAULT} us lead (power-up default)"
-    return None
+    return {"t": clock(), "battery_pct": pct, "charging": int(bool(charging)), "profile": m.active_profile()}
 
 
 class NodeTracker:
@@ -149,18 +96,13 @@ class LinkTracker:
         return None
 
 
-CSV_FIELDS = ["time", "t", "link_ok", "battery_pct", "charging", "profile",
-              "stats_enabled", "lock_on", "lock_lead_us"] + STATS_FIELDS
+CSV_FIELDS = ["time", "t", "link_ok", "battery_pct", "charging", "profile"]
 
 
 def row_to_csv(t, t0, row):
     if row is None:
         return [time.strftime("%H:%M:%S"), f"{t - t0:.1f}", 0] + [""] * (len(CSV_FIELDS) - 3)
-    s = row.get("stats") or {}
-    return ([time.strftime("%H:%M:%S"), f"{t - t0:.1f}", 1, row["battery_pct"], row["charging"], row["profile"],
-             s.get("enabled", ""), row["lock_on"] if row["lock_on"] is not None else "",
-             row["lock_lead"] if row["lock_lead"] is not None else ""]
-            + [s.get(k, "") for k in STATS_FIELDS])
+    return [time.strftime("%H:%M:%S"), f"{t - t0:.1f}", 1, row["battery_pct"], row["charging"], row["profile"]]
 
 
 # ------------------------------------------------------------------------------- the loop
@@ -170,13 +112,10 @@ def run_soak(m, pid, stem, seconds, interval, find_nodes=None, clock=time.monoto
     Writes `<stem>.csv` (one row/tick) and `<stem>.json` (the event list). Returns the events."""
     find_nodes = find_nodes or (lambda: ko1_hid.find_nodes(ko1_cfg.VID, pid))
     os.makedirs(os.path.dirname(stem) or ".", exist_ok=True)
-    has_stats, has_lock = probe_capabilities(m)
-    out(f"soak: stats telemetry {'available' if has_stats else 'not in this build'}, "
-        f"phase lock {'available' if has_lock else 'not in this build'}")
     t0 = clock()
     node_tracker = NodeTracker(bool(find_nodes()), t0)
     link_tracker = LinkTracker()
-    events, prev_row = [], None
+    events = []
     end = t0 + seconds if seconds else None
     with open(stem + ".csv", "w", newline="") as f:
         w = csv.writer(f)
@@ -194,19 +133,13 @@ def run_soak(m, pid, stem, seconds, interval, find_nodes=None, clock=time.monoto
                 row = None
                 if present:
                     try:
-                        row = poll_once(m, has_stats, has_lock, clock=lambda: t)
+                        row = poll_once(m, clock=lambda: t)
                     except ko1_cfg.CfgError:
                         row = None
                 ev = link_tracker.tick(row is not None, t)
                 if ev:
                     events.append(ev)
                     out(f"[{t - t0:7.1f}s] link back after {ev['duration_s']:.1f}s with no reply")
-                if row is not None:
-                    reason = detect_reboot(prev_row, row)
-                    if reason:
-                        events.append({"kind": "reboot", "time": t, "reason": reason})
-                        out(f"[{t - t0:7.1f}s] REBOOT suspected: {reason}")
-                    prev_row = row
                 w.writerow(row_to_csv(t, t0, row))
                 f.flush()
                 sleep(interval)

@@ -68,3 +68,10 @@ Kept: layout, display, servo, sof, chanset, linkstat, xtal (the application core
   or 4; own_check's two cases), reconstructed byte for byte; another configuration is refused before flashing unless --skip-tests.
   src/native_v5.json holds three module configurations (v5's; with click-core.mark on for --onset-read; with click-core.left fast for
   a test's wrong build). Hashes identical (437e8344 / d09fcbf8 / 29ef3159).
+* Step 2b: `ko1 cfg`'s commands and settings for the patched builds removed (stats, lock-*, click-*, debounce-*, fps-set / hyperfps-*,
+  radiolog, pinlog, pinscan, slamtest, abs, latstat / latpath, syncstat, plock*, rlockstat, motionphase, queuestat, hangstat, eagerstat,
+  probe, spaceprobe, edgeprobe, chainprobe, lod-trace, sensor, channels; the "hyperdrako" settings group), then whatever that left
+  unreferenced (ko1_cfg 4.8k -> 2.2k lines); `fps-status` reads the build manifest; `ko1 e2e sweep` (flipped those switches) and soak's
+  reboot detection (their counters) gone; fake_hid's patched-build commands gone. Known failures, not from this: test_scene 64k scene,
+  test_usb_phase rxservo shift limit (both fail at b7e693a), test_relink dongle_modules_from_source (the receiver reference hex in the
+  repo root is overwritten by every dongle install: step 3 freezes it like the mouse's).
