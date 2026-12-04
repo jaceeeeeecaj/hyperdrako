@@ -91,7 +91,7 @@ static int ok(void) { return P->magic == PL_MAGIC; }
    microframes each went (0, 1, 2 or more). Per 2 us bin of arm phase the counts of each; the take delay steps up by a microframe where the
    arm passes the host's poll less the core's need. The best arm phase is the last clean bin (its probes all agree) before a step: the one
    minimizing 125 * delay - phase. The target: that edge - safety - R1 (the frame's CRCOK -> its arm, a high quantile) - a penalty, which a
-   sustained miss rate in use raises and nothing lowers by itself; changed only past 2 us; `ko1 cfg pll --target` overrides it. A host that
+   sustained miss rate in use raises and a sustained clean run lowers again; changed only past 2 us; `ko1 cfg pll --target` overrides it. A host that
    polls late in the microframe gets the edge in the poll's own microframe: a lower age than any constant. */
 #define PQ_BASE (PL_BASE + 0x100u)                          /* (0x23028800: free up to the trace's ring at 0x23029000) */
 #define PQ_MAGIC 0x50513033u                               /* "PQ03" */
@@ -140,7 +140,7 @@ struct pq {
     s32 tgt;                                               /* ticks: the derived target in use (0: none yet, PL_TARGET) */
     s32 rk_sum, rk_n, rh_sum, rh_n;                        /* plan/40 A: the clock measures over long baselines (not reset by a status read): the mouse's slots, the host's microframes */
     s32 rate_v;                                            /* the slot clock's trim sent to the mouse (0xAD), 1/4 ppm of the slot */
-    u8 rate_want, rate_n, rpad[2];                         /* a trim to send; trims sent */
+    u8 rate_want, rate_n, pen_ok, rpad1;                   /* a trim to send; trims sent; clean windows in a row (the penalty's way down) */
 };
 #define Q ((volatile struct pq *)(uintptr_t)PQ_BASE)
 _Static_assert(sizeof(struct pq) <= 0x200, "pq's state past its block");
@@ -334,9 +334,27 @@ __attribute__((used)) void pq_sof(u32 en, u32 armed, u32 now)
         Q->n_judged++; Q->w_n++;
         if (en) { Q->n_miss++; Q->w_miss++; }              /* (still there: the whole microframe's poll missed it, or the host did not poll) */
         if (Q->w_n >= 2048) {
-            if (Q->w_miss * 64 > Q->w_n && Q->pen < 16 * 16) {   /* (above 1/64: well above the hosts' microframes without a poll, ~0.3 %) */
-                Q->pen = (u16)(Q->pen + 16);
-                pq_derive(1);
+            if (Q->w_miss * 256 > Q->w_n) {                /* (above 1/256: a miss is +125 us, so the band sits below the p99; 1/64 before held ~1.2 %
+                                                              of reports a poll late on the hardware, every one in the p99, 2026-12-04) */
+                Q->pen_ok = 0;
+                if (Q->pen < 16 * 16) {
+                    Q->pen = (u16)(Q->pen + 16);
+                    pq_derive(1);
+                }
+            } else if (Q->w_miss * 1024 <= Q->w_n) {       /* the way down (2026-12-04): at most 1/1024, four windows in a row (~2 s of motion at
+                                                              4 kHz) -> 1 us back. Before, nothing lowered it: one transient (a re-link, a re-lock,
+                                                              a target set by hand) held the target up to 16 us early for good (the hardware: the
+                                                              penalty at its cap, the target 82..96 us; the sweep: 96 no miss in 480 reports, 100
+                                                              0.4 %, 104 1.7 %). Between the two rates it holds. */
+                if (++Q->pen_ok >= 4) {
+                    Q->pen_ok = 0;
+                    if (Q->pen >= 16) {
+                        Q->pen = (u16)(Q->pen - 16);
+                        pq_derive(1);
+                    }
+                }
+            } else {
+                Q->pen_ok = 0;
             }
             Q->w_n = Q->w_miss = 0;
         }

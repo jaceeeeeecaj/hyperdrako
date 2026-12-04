@@ -63,6 +63,18 @@ sample: **~30..45 us younger on average at 16 kHz, ~45..60 at 32 kHz**, plus the
    the frame already carries summed motion. Measure the age.
 4. Only then a protocol change: A (per-sample stamps in the frame), or B if 32 k on the radio itself is wanted.
 
+## The sensor's SPI (PAW3950DM-T5QU datasheet v1.1, from the user, 2026-12-04)
+
+* SPI mode 3, **fSCLK max 16 MHz** (p. 9, p. 27). tSRAD (address -> first data bit) **1 us**, tBEXIT (NCS high after a burst) **300 ns**,
+  tNCS-SCLK 120 ns, tSRR / tSRW 2.5 us between ordinary commands (not inside a burst). Motion_Burst (0x16): up to 12 bytes, order Motion,
+  Observation, dX L/H, dY L/H, SQUAL, RawData sum / max / min, Shutter H/L (p. 51); bytes after the first need no gaps (p. 30).
+* Read methods: polling, or the MOTION pin's interrupt (Fig. 25), the vendor's own path for a read on new motion (plan/29's onset read).
+* **On this mouse (V, read live 2026-12-04):** the sensor's SPIM is 0x5F9A5000 (a global-domain instance), PRESCALER 2, CONFIG 6:
+  8 MHz SCK (H: the global domain's 16 MHz peripheral clock / 2; the instances that run faster have their own pins, and the sensor's chip
+  select is P2.07). The burst is 7 bytes back to back (address + 6), 7 us on the wire, no tSRAD gap (the vendor's code; the deltas are
+  good). Measured SPI start -> end interrupt 11.8 us: ~5 us is the global domain's start and end. **This endpoint stays at ~12 us**; 16 MHz
+  would need another SPIM on the sensor's pins (U whether the global instances allow prescaler 1).
+
 ## Unknowns to settle on our own hardware (no datasheet needed)
 
 * The radio's real ramp and turnaround on the 54H20: the trace already has the radio events; add READY / TXEN stamps (U).

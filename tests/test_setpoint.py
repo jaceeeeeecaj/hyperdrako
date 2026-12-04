@@ -94,3 +94,40 @@ def test_keepalives_keep_isolated_frames_in_phase():
     a2t = [x[3] - x[1] for x in s.stage if x[0] > 151000.0]
     print("arm -> take of the pulses", a2t)
     assert len(a2t) >= 8 and max(a2t) < 40
+
+
+def test_penalty_comes_back_down_after_a_transient():
+    """2026-12-04: the penalty (the target moved earlier after misses in use) only ever went up: one transient (a re-link, a re-lock, a target
+    set by hand) held the target up to 16 us early until the receiver restarted. Now four clean windows in a row (misses at most 1/1024) take
+    1 us back (and a miss rate above 1/256 adds 1 us; 1/64 before). Here: after the idle calibration the penalty is set to 2 us by hand, the mouse moves at 4 kHz with no misses (judged: a report
+    in the endpoint at a SOF with nothing armed since, so 4 kHz judges every other microframe; 8 kHz, an arm in each, hardly any); four
+    windows later it is 1 us, and no report waited a microframe."""
+    import mouse_build as sb, selections, chain2, dongle
+    on, opts = selections.SELECTIONS["a"]
+    M = sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=4, clock=128, motion=True, to_ram=sb.HOT_RAM, ramdelta=0x100000, phase_lock=40, grid125=True, pll=True, slot16=True)
+    D = dongle.moved([m for m in dongle.YOURS if m != "chainstat"] + ["usbdirect", "pll"], channels=(78,), grid125=True)
+    def mot(t):
+        if t < IDLE: return (0.0, 0.0)
+        tm = t - IDLE; a = tm / 1e6 * 5.5 * 2 * math.pi
+        return (40 * math.cos(a) + tm * 0.02, 40 * math.sin(a))
+    def tw(s):
+        raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+        raw.mem_write(PL, struct.pack("<I", 0x504C4C31) + bytes([2, 2]) + bytes(0x7A))
+    s = chain2.Sim2(M, D, period=250, radio=125, seed=3, hops=[78] * 5, drift=-18.0, tweak=tw, slot16=True, motion=mot,
+                    **dict(chain2.HW_2026_12, poll=lambda r: 4.0 + abs(r.gauss(0, 1.0))))
+    raw = s.d.uc._uc if hasattr(s.d.uc, "_uc") else s.d.uc
+    w = lambda o: struct.unpack_from("<i", bytes(raw.mem_read(PQ + o, 4)))[0]
+    seen = {}
+    def force():
+        seen["tgt0"] = w(272)
+        raw.mem_write(PQ + 268, struct.pack("<H", 32))     # (pen: 2 us)
+        raw.mem_write(PQ + 260, struct.pack("<II", 0, 0))  # (a fresh window)
+    s.at(IDLE + 20000, force)
+    us = IDLE + 2600000
+    s.run(us)
+    pen = struct.unpack_from("<H", bytes(raw.mem_read(PQ + 268, 2)))[0]
+    tail = [x[3] - x[1] for x in s.stage if x[0] > IDLE + 20000]
+    print("judged", w(252), "missed", w(256), "window", w(260), w(264), "pen_ok", bytes(raw.mem_read(PQ + 294, 1))[0])
+    print("pen", pen / 16, "target", seen["tgt0"] / 16, "->", w(272) / 16, "arm->take max", max(tail))
+    assert pen == 16, pen
+    assert max(tail) < 40
