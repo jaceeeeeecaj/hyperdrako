@@ -1,0 +1,107 @@
+# Sensor read path vs the PAW3950 datasheet: audit and levers (2026-12-05)
+
+The full datasheet (v1.1, 79 pages incl. the figure-only content: Motion Sync sample code p. 57, SPI timing figs 13-20, burst fig 17) set
+against the live mouse (source build as flashed, read with `ko1 cfg peek` and `work/mouse_trace.py`). Labels: V verified (register read or
+trace on the device), D the datasheet, H inferred, U unknown. Device left as found (link mode back to `auto`).
+
+## 1. Sensor configuration: already at the datasheet's latency floor (V, live peeks)
+
+| Reg | Live | Datasheet meaning | Verdict |
+|---|---|---|---|
+| 0x0D:0x48 | 0xFC | Motion Sync off (p. 56) | right: Sync needs a fixed poll +-2 % and two reads per MOTION (p. 57) |
+| 0x0D:0x4F | 0x80 | Ripple off | right |
+| 0x00:0x56 | 0x00 | Angle snap off | right |
+| 0x00:0x40 | 0x83 | AWAKE=1 (rest off), corded bits | right: no 2 ms Rest1 wake (Table 11) |
+| 0x00:0x02 | 0x24 | Reset_Flag 1, gaming, Run | healthy |
+| 0x00:0x15 | 0xBF | Observation OK (0xB7/0xBF, p. 73) | healthy |
+| 0x0C:0x4D | 0x02 | set-down smoothing reduced (sds) | right |
+| 0x05:0x44 / 0x4E-0x52 | 0x45 / 0x0257 x2 | both DPI downshifts off | right |
+| 06:53/62, 07:42 | 3/3, 0x14 | 75 us frame (13.3k) | see 4 |
+| **0x05:0x78** | **0x80** | **Angle Tune EN=1** (at 0x05:0x77 = 0 deg) | see 5 |
+| 0x18:0x7A | 0x8F | lift setting C | not latency |
+
+* **Correction to plan/38's open question:** the read-tied MOTION timing is **not** datasheet Motion Sync: 0x0D:0x48 reads 0xFC (V).
+* `paw_decode` already uses the datasheet's health bits: Reset_Flag (Motion bit 5) and Observation (0xB7/0xBF) gate the re-init.
+* The sensor thread's register commands run with basepri raised and make `paw_tick` skip its read (0x2300A8F4), but nothing posts them
+  periodically: READ7 is host-triggered only (`ko1 cfg watch`). No periodic read loss (V, fw/sensor/paw_main.c, settings_cmd.c).
+
+## 2. The read path, measured (V, trace v3, mouse still, 250 us reads)
+
+| Stage (median / p99 / max, us) | cable (stock thread path) | link mode (radio, `path` direct) |
+|---|---|---|
+| read IRQ -> burst start | 6.41 / 6.44 / 6.44 | **9.91 / 10.56 / 16.91** |
+| burst -> SPI end (7 B at 8 MHz) | 7.53 / 10.16 / 11.38 | 7.97 / 15.97 / 17.13 |
+| SPI end -> decode | 2.31 / 2.34 / 2.34 | 2.31 / 2.34 / 2.34 |
+| decode -> motion callback | 7.56 / **56.97 / 76.75** | 3.81 / 3.88 / 3.94 |
+
+Raw: scratchpad `base_trace.json` (cable), `link_trace.json` (link mode). Wire time is at its floor: 7 bytes at 8 MHz = 7 us (D: 16 MHz
+max, but the global-domain SPIM's top is 8 MHz, plan/44).
+
+## 3. Findings and levers, best first
+
+### 3.1 The slot timer's CC5 lands in the read interrupt before the SPI start (V): +3.5 us on 96 % of reads
+
+In link mode 134 of 139 reads have a `SLOT` event (slot timer, level 0) between `TR_READ` and `TR_BURST`, at +5.7 us; without it
+read -> burst is 7.09 us (as on the cable), with it 10.6. The read sits at ~72.5 us in the slot (lock lead ~42 before the frame build at
+115); CC5 = p - 47 = 78 us fires ~5.5 us later, inside the window before the burst starts. Every such read samples the sensor 3.5 us later
+than the lock intends, and the lock's lead pays for it.
+
+* **A. Hardware-started burst (best, removes the whole 7..17 us and its jitter):** TIMER130 COMPARE[0] -> DPPI -> SPIM TASKS_START; the
+  motion burst's TX buffer and pointers already repeat (MOD_SPIFAST), so a start is the only per-read action. Chip select: the SPIM's own
+  CSN (PSEL.CSN / CSNPOL, if this instance has it, U: read the SPIM's registers) or a GPIOTE task on P2.07 from the same channel (D: tNCS-SCLK
+  >= 120 ns must hold; release from END -> GPIOTE SET; tBEXIT 300 ns). The read interrupt keeps the lock, the wheel and click-core, off the
+  critical path; the sample instant (D p. 30: data latched after the last address bit) becomes the timer compare + ~1 us, exactly.
+  Needs: unsubscribe before every other SPIM user (the wraps that clear `spi_fast` already mark the spots) and wait for a hardware-started
+  transfer in flight; the four-bad-bursts restart gate moved to the SPI end. Hot path: removes work. Start-up path: the arm must be after
+  the driver is up (first motion-path use), else emulated boot first.
+* **B. Cheap interim (H, +0 code):** move the read off CC5: either the slot code's CC5 work later / earlier, or a lock lead that puts the read
+  just after CC5 (read at ~82: lead ~33, leaves ~9 us after a ~24 us read -> callback; tighter than today's 11.4 us minimum: measure first).
+
+### 3.2 The decode reads the DMA buffer byte by byte from global RAM (V code, H size): ~2..4 us
+
+`spi_end_isr` posts three global writes (END clear, TASKS_STOP, CS high) and then `paw_decode` reads the global-RAM RX buffer six times
+(`b[1]`, `b[0]` twice (volatile), `b+2` as an unaligned halfword across a word boundary (two accesses), `b+4`), each read waiting for the
+posted writes to drain; trace builds add `TR_DECODE`'s and `TR_CNT`'s reads (three more). The TX side got this diet in plan/39 (TX buffer
+as word/halfword/byte, skipped when unchanged); the RX side did not. Fix: copy the 8 RX bytes with two aligned word reads first, decode from
+the copy, then issue the END clear / STOP / CS-high writes after the motion callback (D: NCS held low a few us longer is harmless; the next
+read is >= 125 us away). Measured target: SPI end -> callback, today 2.31 + 3.81 = 6.1 us (link mode).
+
+### 3.3 `--trace` in the daily build costs ~7..9 us per read (V count, H size)
+
+Every read carries READ, BURST, SPIEND, DECODE, CNT, MCB_IN, MCB_OUT (+ QPUT with motion) before the queue put: 7..8 points x 0.72 us, plus
+TR_CNT's extra global-RAM reads. The trace tool subtracts the point cost, so the table above hides it; the user's mouse pays it. Daily
+build without `--trace` (trace builds for measurement sessions only), or the CNT point dropped: the user's call (they measure with it).
+
+### 3.4 Wired: decode -> callback p99 57 us, max 77 (V)
+
+The stock semaphore + thread hop. `path` direct is wireless-only, by the brief's rule "wired stays stock". Recorded, not proposed.
+
+### 3.5 tSRAD is not met (D vs V code), and it works
+
+D: >= 1 us from the address byte to the first data clock (p. 13, fig 15/17). The burst is one 7-byte DMA: byte 0 (Motion: MOT,
+Lift_Stat, Reset_Flag) is clocked right after the address. Deltas and health bits read clean (no restarts in the traces), so the chip
+tolerates it (H: the burst buffer is latched at the address end, p. 30). Margin over temperature / voltage is U. Not worth a split
+transfer (+1 us and a second DMA) unless a counter of Observation / Reset_Flag faults ever shows hits.
+
+## 4. Sensor-side age: the largest term nothing measures (H)
+
+Plan/38: MOTION's first edge comes ~43 us after each read at every read period and fps preset, i.e. the sensor's frame is anchored to
+the read (not Motion Sync, 1 above). If the frames then run at the preset period T from that anchor, the newest frame at the next read
+(period R) is (R - 43) mod T old: 4 kHz / 13.3k (75 us): 57 us; 4 kHz / 20k (50 us): 7 us; 8 kHz / 13.3k: 7 us. That would make the fps
+preset a ~50 us age lever at 4 kHz with no consistency cost. Not shown: the 43/68/112/138 clusters do not fit one period (H: a 25 us
+internal step). Test that separates it: a frame-period probe (onset read on each MOTION edge, re-armed: edge -> edge = T after the anchor),
+then an fps sweep at 4 and 8 kHz; or a logic analyser on the sensor's NCS / MOTION (the Teensy, pulseview-teensy) for ground truth.
+
+## 5. Angle Tune enabled at 0 deg (V live, U effect)
+
+The REG77 command always writes 0x05:0x78 = 0x80 (enable) before the angle, also for 0 deg. D: EN=0 bypasses the rotation. Whether the
+rotation stage adds latency or fractional-carry jitter at 0 deg is U. Zero-cost test: `ko1 cfg poke 0x05 0x78 0x00` (not stored) and
+compare `mouse_trace` count evenness while moving (needs hands). If it matters: REG77 writes EN only for a non-zero angle (sensor thread,
+also run at start-up: emulated boot first).
+
+## 6. Datasheet rules the firmware must keep (for any change)
+
+* No single reads of 0x02..0x06 between bursts (p. 51, p. 65: a Motion read freezes the deltas; a second Motion read before the deltas
+  loses them; a write to 0x02 clears them). `ko1 cfg peek 0x00:0x02` does exactly that: harmless while still, it drops counts while moving.
+* tSWW 3 us / tSWR 2.5 us / tSRR 2.5 us for register commands; tBEXIT 300 ns after a burst; NCS framing every transaction (p. 27).
+* Rest stays disabled (0x40 bit 7) on every mode script; shutdown (0x3B = 0xB6) needs a full re-init (60 ms) and must not be on a wake path.
