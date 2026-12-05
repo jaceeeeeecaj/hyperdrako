@@ -12,6 +12,16 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.4 (2026-12-05) - alpha
+
+Wired 8 kHz fixed. Hardware-run by the agent on the user's devices.
+- Wired 8 kHz: the reads every 125 us, not stock's 115 (`rd_period`). On the cable nothing set the read period (the radio's phase lock does
+  it on the radio): 8696 reads/s against 8000 polls/s put two reads in one report 696 times a second, the wired jank (plan/25's unexplained
+  696 Hz). Synthetic motion, the host's reports: wired 8 kHz 4.6 % doubled -> 0 in 240,000; wired / radio 4 kHz unchanged (0).
+- `work/report_counts.py --wired`: the mouse's own reports over its cable.
+- Parked, plan/46: the sleep states in use (the sensor never rests, every script ends with rest disabled; Competition writes long rest timers
+  and disables rest again; the CPU idles in a bare WFI only), and the middle grounds for power without latency.
+
 ## 0.5.2-alpha.3 (2026-12-04) - alpha
 
 The receiver PLL's penalty fixed; 8 kHz measured. Hardware-run by the agent on the user's devices. Wireless, sensor read -> host take:
