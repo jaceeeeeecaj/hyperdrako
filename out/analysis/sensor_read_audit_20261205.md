@@ -99,6 +99,20 @@ rotation stage adds latency or fractional-carry jitter at 0 deg is U. Zero-cost 
 compare `mouse_trace` count evenness while moving (needs hands). If it matters: REG77 writes EN only for a non-zero angle (sensor thread,
 also run at start-up: emulated boot first).
 
+## 5b. Fixed vs variable frame rate (V live, D, H)
+
+* Set only in the sensor: frame time between `06:62` (shortest) and `06:53` (longest), in units of `07:42` x 1.25 us (formula from a
+  firmware developer, not the datasheet). Fixed = the two equal. The fps presets patch these values inside the stock mode scripts
+  (src/sensor_values.json); the MCU has no frame timer in either mode.
+* Live now: 06:53 = 3, 06:62 = 3, 07:42 = 20: fixed 75 us (13.3k). Stock Hyper (script B): 53 = 3, 62 = 2: 50..75 us variable.
+* Both run off the sensor's internal oscillator (D p. 1 "no clock input needed"; its rest timers are given +-10 %). One estimate: ~13.7k
+  measured against 13.3k nominal (~3 % fast, CHANGELOG, motion_rec). The reads run off the crystal (TIMER130, locked to the radio grid).
+  So "fixed" drifts against the reads exactly like "variable": a fixed preset gives a steady beat (250 / 73 us = 3.4 frames per read:
+  3, 3, 4, ...), variable gives a beat that changes with speed. What drives the variable choice is not documented (D: "self-adjusting").
+* Open conflict: plan/38's read-anchored MOTION edges say the frame restarts at each read (no drift at all); the 3/4 frames-per-read ripple
+  says it free-runs. One guided test separates them: steady movement, per-read counts, fixed (as is) then `poke 0x06 0x62 0x02`
+  (variable, not stored), `mouse_trace --via wired` each.
+
 ## 6. Datasheet rules the firmware must keep (for any change)
 
 * No single reads of 0x02..0x06 between bursts (p. 51, p. 65: a Motion read freezes the deltas; a second Motion read before the deltas

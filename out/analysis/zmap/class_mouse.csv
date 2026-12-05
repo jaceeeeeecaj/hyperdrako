@@ -34,7 +34,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e0685c8,76,unread,,,,f0e06cddc,
 0x0e068628,18,unread,,,,f0e06b884,
 0x0e068644,28,named,nrf_gpio_pin_port_decode,,,f0e068764 f0e069518 f0e069874 f0e07d6e8,
-0x0e068664,26,noted,,isr:irq434,,f0e068bc4 f0e068ca8 f0e068e24 f0e068f04,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e068664,26,in_c,pin_level,isr:irq434,,f0e068bc4 f0e068ca8 f0e068e24 f0e068f04,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
 0x0e068684,52,noted,,,,,out/analysis/anti_slam.md:151: start `0x23000C60` hands left / right to the alternate star
 0x0e0686bc,52,noted,,,,,out/analysis/anti_slam.md:151: start `0x23000C60` hands left / right to the alternate star
 0x0e0686f4,52,unread,,,,,
@@ -60,13 +60,13 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e068b9c,32,noted,,thread:paw_poll_done,,motion_cb,"out/analysis/anti_slam.md:32: | 3 | the callback, every path ends at `0x0E070662` | `[samp"
 0x0e068bc4,204,noted,,,,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
 0x0e068ca8,204,noted,,,,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
-0x0e068d8c,58,noted,,,,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
-0x0e068dd8,58,noted,,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e068d8c,58,in_c,btn_wk_d8c,,,,out/analysis/anti_slam.md:152: the work items `0x23006960` / `0x23006990` with their own h
+0x0e068dd8,58,in_c,btn_wk_dd8,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
 0x0e068e24,202,unread,,,,,
 0x0e068f04,202,unread,,,,,
-0x0e068fe4,76,noted,,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
-0x0e06903c,76,noted,,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
-0x0e069094,76,noted,,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e068fe4,76,in_c,btn_wk_fe4,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e06903c,76,in_c,btn_wk_903c,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e069094,76,in_c,btn_wk_9094,,,,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
 0x0e0690ec,54,noted,,,,f0e0697ec f0e06996c f0e0699cc,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
 0x0e06912c,156,noted,,,,f0e06996c f0e0699cc,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
 0x0e0691e8,56,noted,,,,f0e0695d4 f0e0697ec f0e0699cc f0e069aac,"plan/01-click-path.md:48: **Update (user test, 2026-10-29): with Speed Click off, `click-m"
@@ -106,7 +106,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e06a8cc,6,noted,,,,click_edge f23000f3c,out/analysis/button_path.md:29: | release lockout | `AA96[4]` | `0x0E06A8CC` | `+0xA` | th
 0x0e06a8d8,74,unread,,,,f0e06a93c,
 0x0e06a93c,106,unread,,,,f0e069b04,
-0x0e06a9c4,450,noted,,isr:rdtimer_isr,P5f938000,rdtimer_isr,"out/analysis/sensor_phase.md:15: | P1 `IN`, P6 `IN` | `0x0E06A9C4`, `0x0E068144` | Single "
+0x0e06a9c4,450,in_c,wheel,isr:rdtimer_isr,P5f938000,rdtimer_isr,"out/analysis/sensor_phase.md:15: | P1 `IN`, P6 `IN` | `0x0E06A9C4`, `0x0E068144` | Single "
 0x0e06abbc,56,unread,,,,,
 0x0e06ac04,62,unread,,,,f0e06cddc,
 0x0e06ac54,36,unread,,,,f0e06b884,
@@ -152,7 +152,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e06b828,42,unread,,,,f0e06cddc,
 0x0e06b85c,26,unread,,,,f0e06b884 f0e06e2c4 f0e06ff64,
 0x0e06b884,192,noted,,,,,out/analysis/lean_lock.md:240: at 30 ppm); the power-down path's one call of the HFXO rele
-0x0e06b964,74,noted,,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a078 f0e06a07c f0e06a288,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e06b964,74,in_c,boot_mode,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a078 f0e06a07c f0e06a288,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
 0x0e06b9c0,30,unread,,,,f0e06834c,
 0x0e06b9e4,42,unread,,,,f0e070d90,
 0x0e06ba20,16,unread,,,,f0e070d90,
@@ -166,15 +166,15 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e06bdb8,94,noted,,thread:paw_main,,f0e07c6fc f0e07c718 f0e07cb1c f0e07cd7c,"out/analysis/selection_logic.md:10: | `sensor_write_reg` | `0x0E06BDB8` | `(r0 = reg, r1 ="
 0x0e06be28,118,noted,,thread:paw_main,,f0e07c718 f0e07cb1c f0e07cd7c f0e07d948,"out/analysis/selection_logic.md:11: | `sensor_read_reg` | `0x0E06BE28` | `(r0 = reg, r1 = "
 0x0e06beb0,122,unread,,,,f0e083330,
-0x0e06bf3c,162,read,spi_burst,isr:rdtimer_isr,,paw_tick_op,"README_e2e_polling.md:23: motion burst (`0x0E06BF3C(0x16, 6)`) over SPI; otherwise counts "
+0x0e06bf3c,162,in_c,spi_burst,isr:rdtimer_isr,,paw_tick_op,"README_e2e_polling.md:23: motion burst (`0x0E06BF3C(0x16, 6)`) over SPI; otherwise counts "
 0x0e06bffc,148,noted,,,,,out/analysis/battery_path.md:22: the dirty flag (the next 500-tick poll of `0x0E06BFFC` th
-0x0e06c0a8,122,read,rdtimer_isr,isr:rdtimer_isr,RDTIMER,,"README_e2e_polling.md:20: 2. **Report timer** `0x5F9A2000` (1 µs ticks: prescaler 4, compa"
+0x0e06c0a8,122,in_c,read_isr,isr:rdtimer_isr,RDTIMER,,"README_e2e_polling.md:20: 2. **Report timer** `0x5F9A2000` (1 µs ticks: prescaler 4, compa"
 0x0e06c138,144,noted,,,RDTIMER,f0e06cddc,"out/analysis/lean_lock.md:46: * Only four functions reference the timer (literal scan, no "
 0x0e06c1e0,78,noted,,,RDTIMER,f0e06b884,"out/analysis/chain_sync_static.md:167: (`0x0E06C1E0` -> WRSP), GET 0x96. Code 1084 bytes i"
 0x0e06c240,40,noted,,,RDTIMER,f0e06e920,"README_e2e_polling.md:14: * report timer period `0x0E06C240(period_us)`: 1000 (≤1 kHz), 50"
 0x0e06c270,66,unread,,,,f0e06cddc,
 0x0e06c2c4,44,unread,,isr:rdtimer_isr,,f0e06b884,
-0x0e06c2f8,70,noted,,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a0a6 f0e06a604 f0e06db14,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e06c2f8,70,in_c,evt_post,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a0a6 f0e06a604 f0e06db14,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
 0x0e06c348,646,unread,,,,f0e06c760,
 0x0e06c5f4,164,unread,,,,f0e07da10,
 0x0e06c6a0,46,unread,,,,f0e06c760,
@@ -236,7 +236,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e06e3dc,42,unread,,,,f0e06e598,
 0x0e06e410,20,unread,,,,f0e069de4 f0e06ca70 f0e06ea9c f0e06ee3c,
 0x0e06e428,26,unread,,,,f0e06ca70 f0e06ea9c f0e06ee3c f0e071220,
-0x0e06e448,6,noted,,isr:irq434 isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069de4 f0e069fec f0e06a288 f0e06a464,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
+0x0e06e448,6,in_c,flag_ae83,isr:irq434 isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069de4 f0e069fec f0e06a288 f0e06a464,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
 0x0e06e454,86,unread,,,,f0e070d90,
 0x0e06e4c0,72,unread,,,,f0e070d90,
 0x0e06e518,70,unread,,,,f0e06e56c f0e070d90,
@@ -271,7 +271,7 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e070808,280,noted,,,,f0e06cddc,"README_lod.md:27: | Re-applied | boot `0x0E0708C2`, profile apply `0x0E06EB24`, sensor re-"
 0x0e070944,58,noted,,,,f0e06cddc,out/analysis/mouse_flow.md:28: | motion callback | `0x0E0705F8` | pointers at `0x0E07080A`
 0x0e0709a0,16,unread,,,,f0e06cddc,
-0x0e0709b4,434,read,rdtimer_tick,isr:rdtimer_isr,,rdtimer_isr,README_e2e_polling.md:21: `0x0E0709B4` → sensor op `+0x40` = `0x0E07CC84` on every tick.
+0x0e0709b4,434,in_c,read_disp,isr:rdtimer_isr,,rdtimer_isr,README_e2e_polling.md:21: `0x0E0709B4` → sensor op `+0x40` = `0x0E07CC84` on every tick.
 0x0e070b90,44,unread,,,,f0e07d9ae f0e07d9cc f0e07d9de f0e07d9ee,
 0x0e070bc0,44,unread,,,,,
 0x0e070bf0,40,unread,,,,,
@@ -324,22 +324,22 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e071e0c,48,unread,,,P5300e000 P5302e000,f0e072150,
 0x0e071e44,88,noted,,,TIMER020,f0e0723c4,"out/analysis/chain_sync_static.md:60: TIMER020: PRESCALER 5 (1 us ticks), BITMODE 0 (16 bi"
 0x0e071ea4,454,noted,,,RADIO,f0e0723c4,out/analysis/mouse_flow.md:12: | 44 | RADIO `0x5302C000` | ? | connected at `0x0E071F58` (
-0x0e0720a8,34,noted,,isr:slot_end isr:slot_timer_isr,P53022000,f0e0720d0 f23001cc4,out/analysis/radio_window.md:19: All five channels are cleared by `0x0E0720A8` / `0x0E071E
+0x0e0720a8,34,in_c,dppi_off04,isr:slot_end isr:slot_timer_isr,P53022000,f0e0720d0 f23001cc4,out/analysis/radio_window.md:19: All five channels are cleared by `0x0E0720A8` / `0x0E071E
 0x0e0720d0,106,noted,,,P53022000 RADIO TIMER020,f0e0723c4,README_latency.md:23: | 5 | Air | Timer020 → DPPI → radio. Slot boundary (CC3) → RADIO STA
 0x0e072150,248,noted,,,P53022000 RADIO TIMER020,f0e06b884 f0e06e2c4 f0e06fb98,"out/analysis/chain_sync_static.md:66: | `0x23001CC4` | slot-end interrupt, and `0x0E072150"
 0x0e07226c,84,unread,,,,f0e0722d4,
 0x0e0722d4,94,unread,,,,f0e071c9c,
 0x0e072360,56,noted,,isr:slot_end isr:slot_timer_isr,,f0e0723c4 f0e0724dc,README_click.md:186: re-init `0x0E072360` clears them. So:
 0x0e0723c4,230,noted,,,,f0e06e2c4,plan/04-channel-health.md:10: * Stock: the hop list is **4 channels chosen from a 39-entry
-0x0e0724dc,58,unread,,isr:slot_end isr:slot_timer_isr,,f0e069de4 f23001dfc,
+0x0e0724dc,58,in_c,link_mode,isr:slot_end isr:slot_timer_isr,,f0e069de4 f23001dfc,
 0x0e072530,24,noted,,isr:irq44,,,out/analysis/mouse_flow.md:12: | 44 | RADIO `0x5302C000` | ? | connected at `0x0E071F58` (
 0x0e07254c,26,noted,,,,f0e06e920,README_e2e_polling.md:18: * radio: `0x0E07254C(code)` stores the code for the radio core s
 0x0e072574,28,read,slot_timer_isr,isr:slot_timer_isr,,,"README_stats.md:91: * the radio timer ISR pointer (`0x0E072590`, used by the flash ISR stu"
 0x0e072594,10,unread,,,,f0e071c9c,
 0x0e0725a4,20,unread,,,,f0e071bac,
 0x0e0725c0,68,noted,,,,f0e07da7c,"README_e2e_polling.md:30: 6. **TX queue 2** (RAM `0x23003458` push, `0x230034CC` pop; init"
-0x0e072608,122,unread,,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f2300284c,
-0x0e072688,32,unread,,,,f0e07da7c,
+0x0e072608,122,in_c,bring_put,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f2300284c,
+0x0e072688,32,in_c,q_reset,,,f0e07da7c,
 0x0e0726ac,8,unread,,,,f0e0720d0,
 0x0e0726b8,6,unread,,,,,
 0x0e0726c4,6,unread,,,,rtt_console_init uart_console_init,
@@ -723,8 +723,8 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e07ca74,124,noted,,,,paw_register_cbs,out/analysis/mouse_flow.md:61: | **`PAW3950 Poll done Thread`** | `0x0E07C9D8` | **6** (re
 0x0e07cb1c,214,noted,,thread:paw_main,,f0e07ce1c paw_register_cbs,"out/analysis/selection_logic.md:142: probe (`0x0E07CB1C`, which calls `startup`), set `sen"
 0x0e07cbf8,66,read,paw_register_cbs,,,f0e070808,
-0x0e07cc54,42,noted,,isr:rdtimer_isr,,paw_tick_op,"out/analysis/eager_wake.md:359: low, posts message 10 to the sensor thread's queue `0x2300"
-0x0e07cc84,158,read,paw_tick_op,isr:rdtimer_isr,,rdtimer_tick,"README_click.md:38: 1. **Reading:** the report tick (`0x0E07CCF2`, which starts the sensor"
+0x0e07cc54,42,in_c,paw_kick,isr:rdtimer_isr,,paw_tick_op,"out/analysis/eager_wake.md:359: low, posts message 10 to the sensor thread's queue `0x2300"
+0x0e07cc84,158,in_c,paw_tick,isr:rdtimer_isr,,rdtimer_tick,"README_click.md:38: 1. **Reading:** the report tick (`0x0E07CCF2`, which starts the sensor"
 0x0e07cd4c,42,unread,,,,f0e06ee3c,
 0x0e07cd7c,58,unread,,,,paw_register_cbs2,
 0x0e07cdc8,62,read,paw_register_cbs2,,,f0e070944,
@@ -1241,53 +1241,53 @@ addr,code_bytes,class,name,contexts,peripherals,callers,first_note
 0x0e084e98,0,data,,,,,"out/analysis/abs_position.md:45: * If the link-state getter `0x0E084E98` returns 7, both a"
 0x0e084ea0,0,data,send,,,,README_e2e_polling.md:27: 5. **Motion callback** adds dx/dy to an accumulator and calls th
 0x0e084ea8,1850,noted,,isr:irq454_isr isr:rdtimer_isr thread:paw_main thread:thread_unnamed,,,README_e2e_polling.md:5: (RAM `0x23000C58..0x23003820` is loaded from flash `0x0E086AB4`).
-0x0e086abc,360,noted,,thread:button_liftoff,,button_liftoff click_edge f23000f3c,README_debounce.md:180: * **Timer conversion:** all nine button-timer conversions (five in
-0x0e086c6c,278,read,click_edge,,,f0e068bc4 f0e068ca8 f0e068d8c f0e068dd8,README_click.md:132: * **Edge hook.** The first 8 bytes of the stock button edge handler (
-0x0e086d98,268,noted,,,,f0e068bc4 f0e068ca8 f0e068d8c f0e068dd8,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
-0x0e086eb4,210,noted,,,,f23001348,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
-0x0e086f8c,210,noted,,,,f23001348,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
+0x0e086abc,360,in_c,btn_tstart,thread:button_liftoff,,button_liftoff click_edge f23000f3c,README_debounce.md:180: * **Timer conversion:** all nine button-timer conversions (five in
+0x0e086c6c,278,in_c,btn_edge,,,f0e068bc4 f0e068ca8 f0e068d8c f0e068dd8,README_click.md:132: * **Edge hook.** The first 8 bytes of the stock button edge handler (
+0x0e086d98,268,in_c,btn_timer,,,f0e068bc4 f0e068ca8 f0e068d8c f0e068dd8,"out/analysis/button_path.md:16: | Work handlers | `0x0E068D8C`, `0x0E068DD8`, `0x0E068FE4`"
+0x0e086eb4,210,in_c,btn_fall,,,f23001348,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
+0x0e086f8c,210,in_c,btn_rise,,,f23001348,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
 0x0e087064,252,noted,,,,f23001348,out/analysis/button_path.md:11: | Edge source | GPIOTE edge interrupts. Handlers `0x230010
 0x0e0871a4,256,unread,,,,,
 0x0e0872dc,64,noted,,,,f230017e8,out/analysis/dongle_flow.md:13: Calls between flash code and the RAM block go through `ldr
 0x0e087324,422,noted,,isr:irq434,P5f9b2000,irq434,"out/analysis/button_path.md:52: * `0x230012B6`, `0x23001582`, `0x23001604` also read the p"
-0x0e087508,298,noted,,isr:rdtimer_isr,,click_edge f0e06a9c4 f23000f3c,README_click.md:40: reports through the firmware's own click report function `0x230016AC` 
+0x0e087508,298,in_c,btn_dispatch,isr:rdtimer_isr,,click_edge f0e06a9c4 f23000f3c,README_click.md:40: reports through the firmware's own click report function `0x230016AC` 
 0x0e087644,50,unread,,,,,
 0x0e087690,76,noted,,,,,plan/08-code-space-and-safety.md:24: An automatic scan of the mouse image (854 functions) 
-0x0e0876e8,68,unread,,,,f23001918,
-0x0e087734,50,noted,,,,f0e070bc0 f23001918,README_e2e_polling.md:72: 1000-tick cycle (RAM `0x230018F0`). The mouse's radio follows th
-0x0e087774,404,noted,,,,,"out/analysis/eager_wake.md:72: Radio interrupt `0x230019D8` (flash `0x0E0C56F4`), state `["
-0x0e087ab8,14,unread,,,,,
-0x0e087acc,14,unread,,,,,
-0x0e087ae0,26,unread,,,,,
-0x0e087b04,24,noted,,isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr,RADIO,radio_ack slot_start_tx,out/analysis/abs_position.md:107: | 2 | **Hop counter** (`0x23009E90` against limit `0x230
-0x0e087b20,112,noted,,isr:slot_end isr:slot_timer_isr,RADIO TIMER020,f0e072150 f23001d64,out/analysis/abs_position.md:144: Every write to `+0x540..+0x558` in the RAM-code block wa
-0x0e087b98,18,noted,,isr:irq44 isr:radio_ack,P53022000 RADIO,radio_ack,out/analysis/abs_position.md:146: the setup after a link loss / channel change (`0x0E087B2
-0x0e087bb0,12,unread,,isr:irq44 isr:radio_ack,,f2300212c f230021e4 f2300229c radio_ack,
-0x0e087bc0,58,noted,,isr:slot_end isr:slot_timer_isr,,f0e072360 f0e0723c4 f0e0724dc f23002954,README_click.md:185: its result. Every frame repeats the last button byte popped from queu
-0x0e087c10,64,noted,,thread:rf_rx_recv,,f23002508,"out/analysis/phase_alignment_sim.md:36: | ""The sawtooth ... RX about 34 us after the arriv"
-0x0e087c58,42,noted,,isr:slot_end isr:slot_timer_isr,,f23002954,out/analysis/sof_servo.md:70: | crc bad | never evaluates | `0x23001E08` |
-0x0e087c94,18,noted,,isr:irq44 isr:radio_ack,,f2300212c f230021e4 f23002234 f2300229c,out/analysis/sof_servo.md:69: | special frame | never evaluates | `0x23001E48` |
+0x0e0876e8,68,in_c,msg_post,,,f23001918,
+0x0e087734,50,in_c,long_done,,,f0e070bc0 f23001918,README_e2e_polling.md:72: 1000-tick cycle (RAM `0x230018F0`). The mouse's radio follows th
+0x0e087774,404,in_c,long_thread,,,,"out/analysis/eager_wake.md:72: Radio interrupt `0x230019D8` (flash `0x0E0C56F4`), state `["
+0x0e087ab8,14,in_c,link_hook38,,,,
+0x0e087acc,14,in_c,link_hook3c,,,,
+0x0e087ae0,26,in_c,link_hook40,,,,
+0x0e087b04,24,in_c,set_channel,isr:irq44 isr:radio_ack isr:slot_end isr:slot_timer_isr,RADIO,radio_ack slot_start_tx,out/analysis/abs_position.md:107: | 2 | **Hop counter** (`0x23009E90` against limit `0x230
+0x0e087b20,112,in_c,radio_stop,isr:slot_end isr:slot_timer_isr,RADIO TIMER020,f0e072150 f23001d64,out/analysis/abs_position.md:144: Every write to `+0x540..+0x558` in the RAM-code block wa
+0x0e087b98,18,in_c,radio_off_ch3,isr:irq44 isr:radio_ack,P53022000 RADIO,radio_ack,out/analysis/abs_position.md:146: the setup after a link loss / channel change (`0x0E087B2
+0x0e087bb0,12,in_c,link_set_up,isr:irq44 isr:radio_ack,,f2300212c f230021e4 f2300229c radio_ack,
+0x0e087bc0,58,in_c,link_lost,isr:slot_end isr:slot_timer_isr,,f0e072360 f0e0723c4 f0e0724dc f23002954,README_click.md:185: its result. Every frame repeats the last button byte popped from queu
+0x0e087c10,64,in_c,connect_msg,thread:rf_rx_recv,,f23002508,"out/analysis/phase_alignment_sim.md:36: | ""The sawtooth ... RX about 34 us after the arriv"
+0x0e087c58,42,in_c,search_tick,isr:slot_end isr:slot_timer_isr,,f23002954,out/analysis/sof_servo.md:70: | crc bad | never evaluates | `0x23001E08` |
+0x0e087c94,18,in_c,search_reset,isr:irq44 isr:radio_ack,,f2300212c f230021e4 f23002234 f2300229c,out/analysis/sof_servo.md:69: | special frame | never evaluates | `0x23001E48` |
 0x0e087cb4,1148,in_c,radio_irq,isr:irq44 isr:radio_ack,P53022000 RADIO TIMER020,irq44,out/analysis/abs_position.md:140: > **Correction (2026-10-27):** this holds for ordinary A
-0x0e0881f8,48,unread,,,,f23001918,
-0x0e08822c,260,noted,,thread:rf_rx_recv,,f23002508,README_e2e_polling.md:33: entry per frame. Radio timer `0x53028000` period from RAM `0x230
-0x0e088364,426,noted,,thread:rf_rx_recv,P53022000 RADIO TIMER020,rf_rx_recv,README_e2e_polling.md:63: `0x230007A0..0x230026C0` loaded from `0x0E0C44AC`.
-0x0e088570,234,read,rf_rx_recv,thread:rf_rx_recv,,,out/analysis/mouse_flow.md:64: | `RF_RX_RECV_Thread` | `0x0E088570` | 8 |
+0x0e0881f8,48,in_c,msg_take,,,f23001918,
+0x0e08822c,260,in_c,rate_set,thread:rf_rx_recv,,f23002508,README_e2e_polling.md:33: entry per frame. Radio timer `0x53028000` period from RAM `0x230
+0x0e088364,426,in_c,link_start,thread:rf_rx_recv,P53022000 RADIO TIMER020,rf_rx_recv,README_e2e_polling.md:63: `0x230007A0..0x230026C0` loaded from `0x0E0C44AC`.
+0x0e088570,234,in_c,link_thread,thread:rf_rx_recv,,,out/analysis/mouse_flow.md:64: | `RF_RX_RECV_Thread` | `0x0E088570` | 8 |
 0x0e088690,18,in_c,radio_state,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a288 f0e06a464 f0e06a4f4,out/analysis/mouse_flow.md:75: Calling the motion callback directly from step 5 (instead o
-0x0e0886a8,112,noted,,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,send,out/analysis/abs_position.md:70: fragmenter `0x0E0886A8` (5 data bytes per frame; status m
+0x0e0886a8,112,in_c,send_chunks,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,send,out/analysis/abs_position.md:70: fragmenter `0x0E0886A8` (5 data bytes per frame; status m
 0x0e088718,106,in_c,radio_send,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,f0e069fec f0e06a078 f0e06a604 f0e06db14,"README_e2e_polling.md:28: RAM `0x230028BC`, type 9). That pushes a 4-byte motion entry int"
-0x0e08878c,32,noted,,isr:slot_end isr:slot_timer_isr,,f23002954,"README_e2e_polling.md:32: 7. **Radio slot** (RAM `0x23002950` state machine, frame build R"
+0x0e08878c,32,in_c,long_pick,isr:slot_end isr:slot_timer_isr,,f23002954,"README_e2e_polling.md:32: 7. **Radio slot** (RAM `0x23002950` state machine, frame build R"
 0x0e0887b0,524,in_c,slot_boundary,isr:slot_end isr:slot_timer_isr,TIMER020,slot_end,README_lod.md:75: | Wireless | RAM `0x230028BC` / `0x23002954` | Motion is kept and retrie
 0x0e088a20,284,in_c,frame_build,isr:slot_end isr:slot_timer_isr,,slot_start_tx,"README_e2e_polling.md:32: 7. **Radio slot** (RAM `0x23002950` state machine, frame build R"
-0x0e088b60,12,noted,,isr:slot_end isr:slot_timer_isr,,f23003000 f23003004 f2300300e slot_start_tx,"out/analysis/hop_static.md:107: * a **keep-alive** `0xA8` (`0x23002D04`, sent from `0x2300"
+0x0e088b60,12,in_c,ka_frame,isr:slot_end isr:slot_timer_isr,,f23003000 f23003004 f2300300e slot_start_tx,"out/analysis/hop_static.md:107: * a **keep-alive** `0xA8` (`0x23002D04`, sent from `0x2300"
 0x0e088b6c,1258,in_c,slot_start,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,slot_end,README_latency.md:22: | 4 | **Wait for the radio** | Frames are built only at the slot-end
 0x0e08908c,226,in_c,slot_timer,isr:slot_end isr:slot_timer_isr,P53022000 RADIO TIMER020,slot_timer_isr,"out/analysis/abs_position.md:125: * The radio timer ISR (`0x23003231`, flash `0x0E08908C`)"
-0x0e0891a0,218,noted,,isr:irq434,P53022000 RADIO TIMER020,f23001208 f230014c8,out/analysis/abs_position.md:130: * **H:** the correction happens where a received frame i
+0x0e0891a0,218,in_c,send_now,isr:irq434,P53022000 RADIO TIMER020,f23001208 f230014c8,out/analysis/abs_position.md:130: * **H:** the correction happens where a received frame i
 0x0e0892b4,112,in_c,q_put,isr:rdtimer_isr thread:macro_main thread:paw_poll_done,,send,"README_e2e_polling.md:30: 6. **TX queue 2** (RAM `0x23003458` push, `0x230034CC` pop; init"
 0x0e089328,80,in_c,q_get,isr:slot_end isr:slot_timer_isr,,frame_builder,"README_e2e_polling.md:30: 6. **TX queue 2** (RAM `0x23003458` push, `0x230034CC` pop; init"
 0x0e08937c,104,in_c,q_get_len,isr:slot_end isr:slot_timer_isr,,frame_builder,
 0x0e0893e8,48,in_c,q_count,isr:slot_end isr:slot_timer_isr,,f23002930 slot_start_tx,"out/analysis/eager_wake.md:30: `count(q)` (`0x0E0893E8`, queue `0x2300B4E9 + q * 0x12A`, q"
-0x0e08941c,100,unread,,,,f23001c84,
-0x0e089484,110,unread,,,,f2300239c,
+0x0e08941c,100,in_c,rring_put,,,f23001c84,
+0x0e089484,110,in_c,rring_get,,,f2300239c,
 0x0e0894f8,12,noted,,isr:irq44 isr:radio_ack,,f2300212c f2300229c radio_ack,"out/analysis/hop_static.md:54: * **anything else**: unless `0x2300369C` says busy, flip th"
 0x0e089514,0,data,,,,,
 0x0e08951c,0,data,,,,,

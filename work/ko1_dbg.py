@@ -12,6 +12,8 @@ source build from 2026-11-30). Read-only.
                           fault and the one before; clear erases it; test N plants a fault (2 UsageFault, 3 BusFault, 4 wild stack,
                           5 kernel panic): the mouse resets (two in a row, each within 5 s of boot: it goes to
                           the bootloader; `ko1_flash.py --yes exit-bl` brings it back)
+  dump START END FILE     memory START..END -> FILE (.bin; unreadable words 0, listed in FILE.bad), resumable (FILE.part), then read
+                          a second time and compared; e.g. the factory parts: dump 0x0E030000 0x0E067000 factory.bin
   diff FILE...            what differs between snapshots (e.g. after several boots): one line per register that is not the same
 
 In diff, '-' = not in that snapshot (a DPPI link that is not set), 'err' = the read failed.\nAddresses are the running image's (the RAM of a source build is moved: a stock RAM address is not the same here; registers are).
@@ -150,6 +152,41 @@ def crash(link, target, args):
     crash_show(w[:32], "last crash"); crash_show(w[32:], "the one before")
 
 
+def dump(link, target, lo, hi, path):
+    import hashlib
+    lo &= ~3; hi = (hi + 3) & ~3; part = path + ".part"
+    got = {}
+    if os.path.exists(part):
+        got = {int(k): v for k, v in json.load(open(part)).items()}
+    t0, n0, a = time.time(), len(got), lo
+    while a < hi:
+        if a in got: a += 4; continue
+        n = min(3, (hi - a) // 4)
+        for k, v in enumerate(peek(link, target, a, n)): got[a + 4 * k] = v
+        a += 4 * n
+        if len(got) % 3000 < 3:
+            json.dump({str(k): v for k, v in got.items()}, open(part, "w"))
+            done = (len(got) - n0) * 4; rate = done / max(1e-3, time.time() - t0)
+            print(f"  {a:#010x}  {100 * len(got) * 4 / (hi - lo):5.1f} %  {rate:.0f} B/s  eta {(hi - lo - len(got) * 4) / max(rate, 1):.0f} s", flush=True)
+    json.dump({str(k): v for k, v in got.items()}, open(part, "w"))
+    print("second pass (compare)...", flush=True)
+    diff = []
+    for a in range(lo, hi, 12):
+        n = min(3, (hi - a) // 4)
+        for k, v in enumerate(peek(link, target, a, n)):
+            if v != got[a + 4 * k]: diff.append(a + 4 * k)
+    bad = [a for a in range(lo, hi, 4) if got[a] is None]
+    blob = b"".join(struct.pack("<I", got[a] or 0) for a in range(lo, hi, 4))
+    open(path, "wb").write(blob)
+    with open(path + ".bad", "w") as f:
+        f.write(f"# {path}: {lo:#010x}..{hi:#010x}, sha256 {hashlib.sha256(blob).hexdigest()}\n")
+        f.write(f"# unreadable words (0 in the .bin): {len(bad)}; differing between the two passes: {len(diff)}\n")
+        for a in bad: f.write(f"unreadable {a:#010x}\n")
+        for a in diff: f.write(f"differs {a:#010x}\n")
+    os.remove(part)
+    print(f"wrote {path}: {len(blob)} bytes, {len(bad)} unreadable words, {len(diff)} differing between passes, sha256 {hashlib.sha256(blob).hexdigest()[:16]}")
+
+
 def fmt(v, missing=False): return "-" if missing else "err" if v is None else (f"{v:#010x}" if isinstance(v, int) and v > 9 else str(v))
 
 
@@ -169,12 +206,14 @@ def diff(paths):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ko1_dbg.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link", "crash"))
+    ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link", "crash", "dump"))
     ap.add_argument("args", nargs="*")
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
     a = ap.parse_args(argv)
     if a.what == "diff": diff(a.args); return 0
     link, target = link_for(a.via)
+    if a.what == "dump":
+        dump(link, target, int(a.args[0], 16), int(a.args[1], 16), a.args[2]); return 0
     if a.what == "crash":
         crash(link, target, a.args); return 0
     if a.what == "link":
