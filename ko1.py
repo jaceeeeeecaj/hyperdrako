@@ -698,16 +698,16 @@ def build_screen_variant(src, text):
     return out
 
 
-def build_face_variant(src, skip_tests=False, variant="face"):
+def build_face_variant(src, skip_tests=False, variant="face", act_ticks=0):
     """A Cpuapp image -> <src>_FACE.hex with the dock display engine and its baked watch face, the dongle feature `face` (out/display_patch.py: four calls in lcd_app
     redirected, the engine in the page tail, checked on the real lcd_app loop, blit and flush in Unicorn); returns the new path."""
     dp = _import_out("display_patch")
     out = os.path.basename(src)[:-4] + dp.VARIANTS[variant]["suffix"] + ".hex"   # in the working directory, as the other variants (never next to a stock file)
-    if dp.build(src, out, variant):
+    if dp.build(src, out, variant, act_ticks):
         sys.exit(f"the face variant of {src} could not be applied; nothing was sent to the device")
     if skip_tests:
         print(f"  WARNING: --skip-tests: the {variant} engine was not emulated")
-    elif dp.check(src, out, variant=variant):
+    elif dp.check(src, out, variant=variant, act_ticks=act_ticks):
         sys.exit(f"the {variant} variant of {src} failed its check; nothing was sent to the device")
     return out
 
@@ -732,14 +732,14 @@ def build_scene_variant(app, scene_path):
     return out, len(code)
 
 
-def build_app_variants(plan, app, screen_timeout=None, skip_tests=False, scene=None):
+def build_app_variants(plan, app, screen_timeout=None, skip_tests=False, scene=None, act_seconds=None):
     """The post-passes of a dongle plan on its application core, in their fixed order: the screen timeout (it needs the stock image length), the display engine, the scene."""
     if screen_timeout is not None:
         app = build_screen_variant(app, screen_timeout)
         print(f"  dock screen timeout {screen_timeout}: {app}")
     if plan.get("display"):
-        app = build_face_variant(app, skip_tests, "display")
-        print(f"  dock display engine with the host API (display; `ko1 screen`): {app}")
+        app = build_face_variant(app, skip_tests, "display", act_ticks=act_seconds * 31250 if act_seconds else 0)
+        print(f"  dock display engine with the host API (display; `ko1 screen`): {app}" + (f"; the screen times out {act_seconds} s after the mouse's last input" if act_seconds else ""))
     if scene:
         app, n = build_scene_variant(app, scene)
         print(f"  dock scene {scene} ({n} bytes) in the engine's store: the dongle boots into it: {app}")
@@ -762,7 +762,7 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     return rc, [app, rad]
 
 
-def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None,
+def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None, screen_mode=None,
                    scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False, click=None, abs_=False):
     ask = ask or input
     import time
@@ -796,16 +796,24 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if scene and not plan.get("display"):
             print(f"{name}: --scene needs the dock display engine: add +display to --dongle-features.", file=sys.stderr)
             return False
+        if screen_mode == "inactivity" and not (plan.get("display") and source):
+            print(f"{name}: --screen-timeout-mode inactivity needs the dock display engine (+display) and the source-built radio core (--from-source).", file=sys.stderr)
+            return False
         rc, outs = build_dongle_selection(plan, stocks, skip_tests)
         if not rc:
             outs[1] = build_dongle_variants(plan, outs[1], skip_tests, clock, channels)
         if not rc and source:                              # (the patched radio core just built: the reference the source build is checked against)
             opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout,
+                    "screen_timeout_mode": screen_mode,
                     "scene": os.path.basename(scene) if scene else None}
             outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1], trace=trace, grid125=grid125, usb_direct=usb_direct, pll=pll, abs_=abs_)
         if not rc:
-            outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene)
+            outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene, act_seconds=_import_out("screen_patch").parse_seconds(screen_timeout)
+                                         if screen_mode == "inactivity" else None)
     else:
+        if screen_mode == "inactivity":
+            print(f"{name}: --screen-timeout-mode inactivity needs the dock display engine and the source-built radio core (--from-source).", file=sys.stderr)
+            return False
         outs = ["patched_RXLAYOUT_APP.hex", f"patched_{profile}_RAD.hex"]
         rc = cmd_patch([profile] + stocks + extra)
         if not rc and clock != 64:
@@ -822,7 +830,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
         if not mouse:
             opts.update(servo=servo if servo != "on" else None, channels=(channels if channels == "auto" else [2400 + c for c in channels]) if channels else None,
                         scene=os.path.basename(scene) if scene else None,
-                        screen_timeout=screen_timeout)
+                        screen_timeout=screen_timeout, screen_timeout_mode=screen_mode)
         k = 0 if mouse else 1
         if source:
             print(f"  {name} with its build manifest in the source build (`ko1 features installed` reads it back): {outs[k]}")
@@ -971,6 +979,11 @@ def cmd_install(argv):
     ap.add_argument("--screen-timeout", metavar="TIME",
                     help="dongle: how long the dock screen stays on after the last dock button press: off (never sleeps on its own; the CE button still puts it to sleep) or a time "
                          "such as 90, 90s, 10m, 2h. Stock and default: 5 minutes. Built into the dongle's application image (the dongle has no settings store): to change it, install again")
+    ap.add_argument("--screen-timeout-mode", choices=("fixed", "inactivity"), default=None,
+                    help="dongle: what the --screen-timeout counts from. fixed (default, stock): the last dock button press, boot or the mouse leaving. inactivity: also the "
+                         "mouse's last input (buttons, wheel, motion): the screen stays on while the mouse is used, goes dark --screen-timeout (default 5 minutes) after the "
+                         "last input and comes back on the next one; one put to sleep with the CE button stays dark until a dock button. Needs the dock display engine "
+                         "(the display feature, in the default selection) on the application core and a source-built radio core")
     ap.add_argument("--no-backup", action="store_true", help="skip the backup of the current firmware (not recommended)")
     ap.add_argument("--no-verify", action="store_true", help="flash reading back only the last 4 KB (ko1_flash.py --no-verify; the full verify is the default and recommended); "
                     "faster, a bad write shows only as a bad boot (mouse: wheel + both side buttons at power-up recovers)")
@@ -1131,6 +1144,13 @@ def cmd_install(argv):
                                ("--screen-timeout", a.screen_timeout), ("--clock", a.clock if a.clock != DEFAULT_CLOCK else None), ("--servo", a.servo if a.servo != "on" else None)) if v is not None]
         if opts:
             ap.error(f"--build stock flashes the official firmware unchanged; it cannot be combined with {', '.join(opts)}")
+    if a.screen_timeout_mode == "inactivity":
+        if _import_out("screen_patch").parse_seconds(a.screen_timeout or "300") is None:
+            ap.error("--screen-timeout-mode inactivity needs a time (--screen-timeout off never sleeps: nothing to count)")
+        if a.target == "mouse":
+            ap.error("--screen-timeout-mode is for the dongle (the dock screen); use install dongle or install all")
+        if not a.from_source:
+            ap.error("--screen-timeout-mode inactivity needs the source-built radio core (--from-source): it counts the mouse's input for the screen")
     if a.screen_timeout is not None:
         _import_out("screen_patch").parse_seconds(a.screen_timeout)           # a bad value stops here, before anything is fetched or built
         if a.target == "mouse":
@@ -1151,7 +1171,8 @@ def cmd_install(argv):
             return rc
     for name in ("mouse", "dongle") if target == "all" else (target,):
         if not install_target(name, a.dry_run, a.yes, not a.no_backup, clock=a.clock, skip_tests=a.skip_tests, build=a.build,
-                              screen_timeout=a.screen_timeout if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
+                              screen_timeout=(a.screen_timeout or ("300" if a.screen_timeout_mode == "inactivity" else None)) if name == "dongle" else None,
+                              screen_mode=a.screen_timeout_mode if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name),
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, no_verify=getattr(a, "no_verify", False), source=a.from_source, source_selection=a.source_selection,
                               motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, usb_direct=a.usb_direct, pll=a.pll, usbdbg=a.usb_isr_debug, status_yield=a.status_yield, slot16=a.slot16, abs_=a.abs, without=tuple(dict.fromkeys([m for m in a.without.split(",") if m] + (a.toggles_off or []))), click=_click_opts(a), motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):

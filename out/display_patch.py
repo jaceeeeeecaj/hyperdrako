@@ -42,6 +42,7 @@ TAIL, TAIL_END = 0x0E045C48, 0x0E046000
 HOST_AT, HOST_END = 0x0E046000, 0x0E048000                # the `display` engine: past the page (gate A1, met on the dongle 2026-11-14), up to the scene store
 STORE_A, BODY_MAX = 0x0E048000, 0x10000                   # host.c: the two slot headers, the two 64 KiB scene bodies, then the MRAM test unit
 STORE_END = STORE_A + 64 + 2 * BODY_MAX + 16
+K_TIMER_START, DISPLAY_ON, SLEEP_TIMER = 0x0E041040, 0x0E041680, 0x2F000F48   # (out/rx_screen_patch.py: the stock sleep timer, its start, display_on)
 UPTIME = 0x0E040F30                                        # sys_clock_tick_get (64-bit kernel ticks, 31250 Hz): stubbed in the emulator (it reads the timer)
 ENGINE_RAM = [(0x2F010000, 0x2F010400 + 0x80, "host framebuffer + engine state"), (0x2F010480, 0x2F010480 + 448, "variables"),
               (0x2F020000, 0x2F020000 + 0x10000, "staging scene"), (0x2F030000, 0x2F030000 + 0x10000, "active scene")]
@@ -199,8 +200,23 @@ def load(path):
     return img
 
 
-def make_edits(img, variant="face"):
+ACT_WORD = 12                                              # host.c engine_entries[3]: the screen's inactivity timeout in kernel ticks (0: off)
+
+
+def with_act(blob, variant, act_ticks):
+    """The display engine's blob with its inactivity timeout (ticks, 31250 Hz) in the entry table's fourth word; 0 leaves the shipped blob as it is."""
+    if not act_ticks:
+        return blob
+    if variant != "display":
+        raise SystemExit("the inactivity screen timeout needs the display engine (feature display)")
+    if struct.unpack_from("<I", blob, ACT_WORD)[0] != 0:
+        raise SystemExit("display engine: its entry table's fourth word is not the timeout slot (0): an engine this tool does not know")
+    return blob[:ACT_WORD] + struct.pack("<I", act_ticks) + blob[ACT_WORD + 4:]
+
+
+def make_edits(img, variant="face", act_ticks=0):
     blob, syms = load_blob(variant)
+    blob = with_act(blob, variant, act_ticks)
     v = VARIANTS[variant]
     if v["at"] + len(blob) > v["end"]:
         raise SystemExit(f"engine is {len(blob)} bytes, its area holds {v['end'] - v['at']}")
@@ -221,9 +237,9 @@ def probe_fill():
     return bytes(((a * 0x9E3779B1) >> 13) & 0x7F for a in range(PROBE_FILL, PROBE_FILL + PROBE_FILL_LEN))
 
 
-def make_spec(path, variant="face"):
+def make_spec(path, variant="face", act_ticks=0):
     img = load(path)
-    edits, blob, syms = make_edits(img, variant)
+    edits, blob, syms = make_edits(img, variant, act_ticks)
     at = VARIANTS[variant]["at"]
     appended = [{"address": f"0x{at:08X}", "bytes": blob.hex(), "length": len(blob)}]
     if variant == "probe":
@@ -247,8 +263,8 @@ def expected_image(img_in, spec):
     return bytes(out)
 
 
-def build(src, out, variant="face"):
-    spec = make_spec(src, variant)
+def build(src, out, variant="face", act_ticks=0):
+    spec = make_spec(src, variant, act_ticks)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(spec, f, indent=1)
     try:
@@ -275,6 +291,7 @@ class Emu:
         self.txbuf = 0x2F00A000
         u.mem_write(TXBUF_PTR, struct.pack("<I", self.txbuf))
         self.sleeps, self.spi, self.inval, self.writes, self.stray = [], [], [], 0, []
+        self.timer_starts, self.display_ons = [], 0
         self.ticks = 0
         self.stop_after_sleeps = None
         self.guard_on = True
@@ -310,6 +327,13 @@ class Emu:
             u.reg_write(C.UC_ARM_REG_R1, self.ticks >> 32 & 0xFFFFFFFF)
             self._ret(self.ticks & 0xFFFFFFFF)
         elif addr in GPIO:
+            self._ret()
+        elif addr == K_TIMER_START:
+            sp = r(C.UC_ARM_REG_SP)
+            self.timer_starts.append((r(C.UC_ARM_REG_R0), r(C.UC_ARM_REG_R2) | r(C.UC_ARM_REG_R3) << 32, struct.unpack("<Q", bytes(u.mem_read(sp, 8)))[0]))
+            self._ret()
+        elif addr == DISPLAY_ON:
+            self.display_ons += 1
             self._ret()
         elif addr == SPI_TX:
             n = r(C.UC_ARM_REG_R0)
@@ -711,13 +735,67 @@ def behaviour_display(img, out=print):
     return fails
 
 
-def check(src, outp, out=print, variant="face"):
+def behaviour_act(img, act_ticks, out=print):
+    """The inactivity screen timeout (host.c act_check), on the built engine: the mailbox's activity count, the sleep timer, the screen flag."""
+    fails = []
+
+    def expect(cond, what):
+        if not cond:
+            fails.append(what)
+        out(("  ok   " if cond else "  FAIL ") + what)
+
+    e = Emu(img)
+    e.allowed += ENGINE_RAM + [(SCREEN_OFF, SCREEN_OFF + 1, "screen-off flag")]
+    e.set_status(64, 800)
+    e.poke(MBOX, bytes(64))
+    idle = load_blob("display")[1]["engine_idle"]
+    T = act_ticks
+
+    def frame(ticks=None):
+        if ticks is not None:
+            e.ticks = ticks
+        n0, d0 = len(e.timer_starts), e.display_ons
+        ok = all(e.call(idle, (0x20, 0))[0] for _ in range(FRAME_CALLS))
+        return ok, e.timer_starts[n0:], e.display_ons - d0
+
+    def act(count):
+        e.poke(MBOX + 20, struct.pack("<II", 0x31544341, count))
+
+    ok, ts, on = frame(1000)
+    expect(ok and not ts and not on, "no activity word in the mailbox (a radio core without the counter): the timer is never touched")
+    act(5)
+    ok, ts, on = frame(2000)
+    expect(ok and ts == [(SLEEP_TIMER, T, 0)] and not on, f"the count moves: the sleep timer restarted once with {T} ticks, no period; the screen untouched")
+    ok, ts, on = frame(3000)
+    expect(ok and not ts and not on, "the count unchanged: nothing")
+    e.poke(SCREEN_OFF, b"\x01")                        # the timer ran out: no input for T
+    ok, ts, on = frame(2000 + T + 10)
+    expect(ok and not ts and not on and e.uc.mem_read(SCREEN_OFF, 1)[0] == 1, "dark after T without input: stays dark while nothing moves")
+    act(6)
+    ok, ts, on = frame(2000 + T + 5000)
+    expect(ok and on == 1 and ts == [(SLEEP_TIMER, T, 0)] and e.uc.mem_read(SCREEN_OFF, 1)[0] == 0,
+           "input after the timeout's sleep: display_on once, the flag cleared, the timer restarted")
+    e.poke(SCREEN_OFF, b"\x01")                        # the CE button, 1 s after input
+    t_ce = 2000 + T + 5000 + 31250
+    ok, ts, on = frame(t_ce)
+    act(7)
+    ok2, ts2, on2 = frame(t_ce + 31250)
+    expect(ok and ok2 and not ts2 and not on2 and e.uc.mem_read(SCREEN_OFF, 1)[0] == 1, "dark by the CE button while in use: input does not wake it, the timer is not started")
+    e.poke(SCREEN_OFF, b"\x00")                        # a dock button woke it (stock path)
+    act(8)
+    ok, ts, on = frame(t_ce + 3 * 31250)
+    expect(ok and ts == [(SLEEP_TIMER, T, 0)] and not on, "woken by a dock button: input restarts the timer again")
+    expect(not e.stray, f"no stray writes (the engine's RAM and the screen flag only){': ' + str([hex(a) for a in e.stray[:4]]) if e.stray else ''}")
+    return fails
+
+
+def check(src, outp, out=print, variant="face", act_ticks=0):
     sys.path.insert(0, os.path.dirname(HERE))
     import ko1_flash
     fails = []
     img_in = load(src)
     base, img = ko1_flash.load_hex(outp)
-    spec = make_spec(src, variant)
+    spec = make_spec(src, variant, act_ticks)
     blob = bytes.fromhex(spec["appended"][0]["bytes"])
     out("bytes:")
     exp = expected_image(img_in, spec)
@@ -730,7 +808,7 @@ def check(src, outp, out=print, variant="face"):
             fails.append(what)
     try:
         rebuilt, _ = compile_blob(variant)
-        cond = rebuilt == blob
+        cond = with_act(rebuilt, variant, act_ticks) == blob
         out(("  ok   " if cond else "  FAIL ") + f"{VARIANTS[variant]['bin']} is reproducible from {VARIANTS[variant]['src']} (ziglang)")
         if not cond:
             fails.append("engine.bin reproducible")
@@ -742,7 +820,7 @@ def check(src, outp, out=print, variant="face"):
     except ValueError as e:
         ins, gaps = {}, [str(e)]
     calls = sorted({i.operands[0].imm for i in ins.values() if i.mnemonic.split(".")[0] in ("bl", "b") and i.operands and i.operands[0].type == 2} - set(range(at, end)))
-    allowed_calls = {K_SLEEP, BLIT} | ({DCACHE_INV} if variant == "probe" else {DCACHE_INV, DCACHE_FLUSH, UPTIME} if variant == "display" else set())
+    allowed_calls = {K_SLEEP, BLIT} | ({DCACHE_INV} if variant == "probe" else {DCACHE_INV, DCACHE_FLUSH, UPTIME, K_TIMER_START, DISPLAY_ON} if variant == "display" else set())
     cond = set(calls) <= allowed_calls and not any(i.mnemonic.split(".")[0] in ("cpsid", "cpsie", "msr", "svc", "blx", "bkpt") for i in ins.values())
     out(("  ok   " if cond else "  FAIL ") + f"engine calls only {', '.join(hex(c) for c in sorted(allowed_calls))} ({', '.join(hex(c) for c in calls)}); no cpsid/msr/svc/blx")
     if not cond:
@@ -754,6 +832,8 @@ def check(src, outp, out=print, variant="face"):
     out("behaviour (Unicorn):")
     try:
         fails += {"probe": behaviour_probe, "display": behaviour_display}.get(variant, behaviour)(img, out)
+        if act_ticks:
+            fails += behaviour_act(img, act_ticks, out)
     except Exception as e:                      # a broken image can fault in the emulator: that is a failed check, not a crash of the tool
         out(f"  FAIL emulation stopped: {type(e).__name__}: {e}")
         fails.append("emulation")

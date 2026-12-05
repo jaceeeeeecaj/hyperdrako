@@ -7,6 +7,8 @@ PROVIDE(stock_blit = 0x0E03B645);
 PROVIDE(stock_dcache_invalidate = 0x0E03DBD1);
 PROVIDE(stock_dcache_clean = 0x0E03DBC1);
 PROVIDE(stock_uptime_ticks = 0x0E040F31);
+PROVIDE(stock_k_timer_start = 0x0E041041);   /* k_timer_start (out/rx_screen_patch.py K_TIMER_START) */
+PROVIDE(stock_display_on = 0x0E041681);      /* display_on: 0xAF (out/rx_screen_patch.py DISPLAY_ON) */
 PROVIDE(memset = 0x0E043469);
 PROVIDE(memcpy = 0x0E04344F);
 

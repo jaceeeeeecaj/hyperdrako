@@ -1,10 +1,10 @@
 {
- "sha256": "c059eaaed3ece8ffec6a91ee5f92f29b4b96284a01d7cd6a3f2a094edf5b47dc",
- "length": 6712,
+ "sha256": "c4ccc85f03c37c79045021dac27ed1ff741aa3c79aca08563144c39a72053322",
+ "length": 6976,
  "address": "0x0E046000",
  "symbols": {
-  "engine_idle": "0x0E04600C",
-  "engine_redraw": "0x0E046602",
-  "engine_boot": "0x0E046F50"
+  "engine_idle": "0x0E046010",
+  "engine_redraw": "0x0E0466D2",
+  "engine_boot": "0x0E0466D4"
  }
 }

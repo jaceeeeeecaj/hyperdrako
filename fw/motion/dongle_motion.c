@@ -227,6 +227,26 @@ static inline __attribute__((always_inline)) void ab_delta(u8 *e)
 #else
 #define AB_RESET() ((void)0)
 #endif
+#ifdef MOD_DISPLAY                                         /* the dock screen's inactivity timeout (out/display/host.c act_check): the mouse's input reports with content
+                                                              (buttons held, wheel or motion) counted in rx_dispatch, published to the screen core's mailbox line 0 from hid_sof */
+volatile u32 act_n, act_k, act_last;                     /* (not static: work/dongle_native_check.py masks them by name) */
+#define ACT_MAGIC 0x31544341u                              /* "ACT1": mailbox line 0 word 5; word 6 the count */
+#define ACT_EVERY 1024u                                    /* SOFs between two looks (~128 ms at high speed) */
+static void act_pub(void)                                  /* (the usbd thread, not an interrupt: three global-RAM accesses ~8 times a second, only while the count moves) */
+{
+    if (++act_k < ACT_EVERY)
+        return;
+    act_k = 0;
+    u32 n = act_n;
+    if (n == act_last)
+        return;
+    act_last = n;
+    volatile u32 *l0 = (volatile u32 *)0x2F0BFE00u;
+    l0[6] = n;
+    l0[5] = ACT_MAGIC;
+    EXT(0x0E0B87DC, void (*)(volatile void *, u32))(l0, 32);   /* (the cache clean the relay and the stock status write use) */
+}
+#endif
 /* 0x23000CD4: one received frame, in the EGU interrupt */
 #ifdef MOD_PLL
 extern volatile u32 pl_due;
@@ -257,6 +277,10 @@ __attribute__((used)) u32 rx_dispatch(void)
 #ifdef MOD_ABS
         if (h & 8)
             ab_delta(e.b);                                 /* (totals -> the delta since the last frame) */
+#endif
+#ifdef MOD_DISPLAY
+        if (e.w[0] | e.w[1])
+            act_n++;                                       /* (the dock screen's inactivity timeout: act_pub; after ab_delta: a delta, not the totals) */
 #endif
         if (!LINKED)
             return 2;
@@ -376,6 +400,9 @@ __attribute__((used)) u32 hid_in_complete(void)
 __attribute__((used)) void hid_sof(void)
 {
     TR(8, (R32(0x2F700808u) >> 8) & 0x3FFFu);              /* (the SOF's microframe number, DSTS.SOFFN: the mouse traces the same numbers, plan/37) */
+#ifdef MOD_DISPLAY
+    act_pub();
+#endif
     volatile u32 *t = (volatile u32 *)0x5F9A3000;
     if (!R8(0x230083C5))
         return;

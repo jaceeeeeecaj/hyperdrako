@@ -62,7 +62,8 @@
 #define ACTIVE      ((uint8_t *)0x2F030000)            /* active scene buffer (64 KiB) */
 #define SCENE_MAX   65535u                             /* the scene format's 16-bit offsets and lengths */
 enum { HS_MAGIC_W, HS_CALLS, HS_MODE, HS_KEEP, HS_IDLE, HS_MSGS, HS_UNKNOWN, HS_FRAMES, HS_ERR, HS_LEN, HS_CRC, HS_STORE, HS_TEST,
-       HS_SAVE_POS, HS_SAVE_SLOT, HS_SAVE_SEQ, HS_SEC_BASE, HS_CLOCK_SET, HS_TICK_BASE, HS_TICK_BASE_HI, HS_SEQ };
+       HS_SAVE_POS, HS_SAVE_SLOT, HS_SAVE_SEQ, HS_SEC_BASE, HS_CLOCK_SET, HS_TICK_BASE, HS_TICK_BASE_HI, HS_SEQ,
+       HS_ACT_SEEN, HS_ACT_LO, HS_ACT_HI, HS_ACT_WAKE, HS_ACT_OFFP };
 #define HS_MAGIC    0x32534F48u                        /* "HOS2" */
 #define VERSION     3u                             /* 3: 64 KiB scenes, the store with its headers first */
 
@@ -86,6 +87,18 @@ extern void stock_blit(uint32_t x, uint32_t y, const uint8_t *bm, uint32_t w, ui
 extern void stock_dcache_invalidate(volatile void *p, uint32_t n);
 extern void stock_dcache_clean(volatile void *p, uint32_t n);
 extern uint64_t stock_uptime_ticks(void);
+extern void stock_k_timer_start(volatile void *timer, uint64_t duration, uint64_t period);
+extern void stock_display_on(void);
+
+/* the dock screen's inactivity timeout (`ko1 install dongle --screen-timeout T --screen-timeout-mode inactivity`): the entry table's fourth word, the timeout in
+   kernel ticks (0: off, the stock timer alone: T after boot, the last dock button press or the mouse leaving). On: the radio core counts the mouse's input reports
+   with content (buttons held, wheel, motion: fw/motion/dongle_motion.c act_pub) into mailbox line 0 (word 5 ACT_MAGIC, word 6 the count, ~8 looks a second);
+   each change restarts the stock sleep timer with T, and wakes the screen when the timer had put it to sleep (no input for the whole T). A screen put to sleep
+   with the CE button stays dark until a dock button wakes it, as before. */
+#define SLEEP_TIMER ((volatile void *)0x2F000F48)
+#define ACT_MAGIC   0x31544341u
+extern const uint32_t engine_entries[];
+#define ACT_TICKS   (((const volatile uint32_t *)engine_entries)[3])
 
 /* ---------------------------------------------------------------------------------------------- drawing */
 static void dot(int x, int y, int on)
@@ -629,6 +642,33 @@ static void poll(void)
     publish(tail);
 }
 
+static void act_check(void)
+{
+    uint32_t t = ACT_TICKS;
+    if (!t)
+        return;
+    uint64_t now = stock_uptime_ticks(), last = (uint64_t)HS[HS_ACT_HI] << 32 | HS[HS_ACT_LO];
+    uint32_t off = SCREEN_OFF;
+    if (off && !HS[HS_ACT_OFFP])                       /* it just went dark: the timer (no input for T; 2 s slack: the count is looked at ~8 times a second), or the CE button */
+        HS[HS_ACT_WAKE] = now - last + 2u * TICKS_PER_S >= t;
+    HS[HS_ACT_OFFP] = off;
+    stock_dcache_invalidate(L0, 32);
+    if (L0[5] != ACT_MAGIC || L0[6] == HS[HS_ACT_SEEN])
+        return;
+    HS[HS_ACT_SEEN] = L0[6];
+    HS[HS_ACT_LO] = (uint32_t)now;
+    HS[HS_ACT_HI] = (uint32_t)(now >> 32);
+    if (off) {
+        if (!HS[HS_ACT_WAKE])
+            return;
+        stock_display_on();
+        SCREEN_OFF = 0;
+        HS[HS_ACT_WAKE] = 0;
+        HS[HS_ACT_OFFP] = 0;
+    }
+    stock_k_timer_start(SLEEP_TIMER, t, 0);
+}
+
 static void start(void)
 {
     for (int i = 1; i < 32; i++)
@@ -668,6 +708,7 @@ int32_t engine_idle(uint32_t lo, uint32_t hi)
     if (n % FRAME_CALLS == 0) {
         uint32_t frame = n / FRAME_CALLS;
         clock_seconds();                               /* keep the clock's tick base fresh even while the screen is off */
+        act_check();
         if (L1[0] == APP_MAGIC)
             publish(L1[1]);
         HS[HS_IDLE]++;
@@ -693,4 +734,5 @@ void engine_boot(uint32_t mode, uint32_t a, uint32_t b, uint32_t c)
     draw(0);
 }
 
-__attribute__((section(".entries"), used)) void *const engine_entries[3] = {(void *)engine_idle, (void *)engine_redraw, (void *)engine_boot};
+__attribute__((section(".entries"), used)) const uint32_t engine_entries[4] = {(uint32_t)engine_idle, (uint32_t)engine_redraw, (uint32_t)engine_boot,
+                                                                              0};   /* [3]: ACT_TICKS, written by out/display_patch.py */
