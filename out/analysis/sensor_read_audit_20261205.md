@@ -160,3 +160,14 @@ also run at start-up: emulated boot first).
   loses them; a write to 0x02 clears them). `ko1 cfg peek 0x00:0x02` does exactly that: harmless while still, it drops counts while moving.
 * tSWW 3 us / tSWR 2.5 us / tSRR 2.5 us for register commands; tBEXIT 300 ns after a burst; NCS framing every transaction (p. 27).
 * Rest stays disabled (0x40 bit 7) on every mode script; shutdown (0x3B = 0xB6) needs a full re-init (60 ms) and must not be on a wake path.
+
+## 3.8 Receiver PLL target (2026-12-05, V; 4 kHz wireless, e2e_age stream mode, 4 captures a run)
+
+* Runtime A/B on the old receiver (12-04 10:05, before 81af67b), order 99 113 113 99: target 99 -> age 109.2 / 111.3 and 109.2 / 110.8 us,
+  0 polls missed; 113 -> 220.6 / 221.7 and 219.8 / 220.6, 141 / 144 and 138 / 144 reports a poll late.
+* Why the derived target sat at 113: after a restart the penalty is 0, so edge (9) - safety (5) - R1 (16 before measured) wraps to 113:
+  the arm right at the host's poll edge, while R1 spans 14..49 us. The old build raised the penalty only above 1/64 misses (16 after ~450k
+  missed polls), never lowered it.
+* Receiver reflashed with 81af67b (built 10:52:56, all dongle checks pass, app + radio verify OK). From restart: 113 (penalty 0) -> 96.1
+  (penalty 13) within the first ~1 min run, then 95.75 (penalty 15), 0.17 % misses after converging. Age 113.3 / 115.3 and 113.3 / 115.9
+  (one 224.6). A target set by hand (`ko1 cfg --via receiver pll --target 99`) is ~4 us lower in age and is lost at a receiver restart.
