@@ -83,6 +83,26 @@ Lift_Stat, Reset_Flag) is clocked right after the address. Deltas and health bit
 tolerates it (H: the burst buffer is latched at the address end, p. 30). Margin over temperature / voltage is U. Not worth a split
 transfer (+1 us and a second DMA) unless a counter of Observation / Reset_Flag faults ever shows hits.
 
+## 3.6 Done and measured on the device (2026-12-05, V)
+
+Flashed with verify, link mode with the cable in, trace v3, 4 kHz reads; link mode back to auto after each run, no crash records.
+
+| Stage (median / p99, us) | before (PL40) | MOD_RXFAST, PL40 | MOD_RXFAST, PL32 (idle) | MOD_RXFAST, PL32 (synthetic motion) |
+|---|---|---|---|---|
+| read -> burst start | 9.91 / 10.56 | 9.88 / 16.88 | **6.41 / 6.44** | 6.41 / 6.44 |
+| burst -> SPI end | 7.97 / 15.97 | 8.13 / 17.13 | 8.00 / 8.37 | 8.06 / 8.28 |
+| SPI end -> decode | 2.31 / 2.34 | **1.19 / 1.22** | 1.19 / 1.22 | 1.19 / 1.22 |
+| decode -> callback | 3.81 / 3.88 | **1.19 / 1.34** | 1.19 / 1.31 | 1.50 / 1.59 |
+| read -> queue put | -- | -- | 20.50 (n 4) | **20.78 / 21.00, max 21.00** |
+| queue put -> frame build takes it | -- | -- | 16.0 | 14.66, min 10.37 |
+| read phase in slot | 72.5 | 72.2 | 81.7 | 81.7 (lock error -1..+4) |
+
+* 3.2 (MOD_RXFAST, 39fce5d): SPI end -> callback 6.1 -> 2.4 us. 3.1 (lead 32): the read lands after CC5, read -> burst back to
+  the cable's 6.4 us on every read; the burst stage's 16 us p99 (preemption) gone too. Sample (burst start) to frame build ~32.6 -> ~26.9 us.
+  No refused puts; the margin before the frame build is >= 10.4 us.
+* Images: mouse_rxfast_pl32.hex (flashed), mouse_rxfast_pl40.hex, rollback mouse_flashed_20261205_0838_pre_rxfast.hex (the 08:38 image).
+  The daily install command takes `--phase-lock 32` from now on.
+
 ## 4. Sensor-side age: the largest term nothing measures (H)
 
 Plan/38: MOTION's first edge comes ~43 us after each read at every read period and fps preset, i.e. the sensor's frame is anchored to
