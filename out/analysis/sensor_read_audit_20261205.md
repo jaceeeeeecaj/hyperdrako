@@ -103,6 +103,27 @@ Flashed with verify, link mode with the cable in, trace v3, 4 kHz reads; link mo
 * Images: mouse_rxfast_pl32.hex (flashed), mouse_rxfast_pl40.hex, rollback mouse_flashed_20261205_0838_pre_rxfast.hex (the 08:38 image).
   The daily install command takes `--phase-lock 32` from now on.
 
+## 3.7 End to end, A/B (2026-12-05, V; scratchpad ab/, order B0 A C B1)
+
+e2e_age stream mode (synthetic motion every read, 12 captures, sensor read -> the host's take on the SOF clock), the sampler
+(`--no-poll`: 512 windows x 64 reads, no USB requests while it records), the receiver PLL before / after. Receiver unchanged (PLL target 99).
+
+| Leg | age med / p90 / p99 (us) | slot slips (frames) | read -> queue (sampler) | queue wait max, quiet cable | PLL re-locks / far-off |
+|---|---|---|---|---|---|
+| A original, PL40 | 121.4 / 122.1 / 123.5 | 1 / 480 | 29.0 | 19.0 | 0 / 0 |
+| C RXFAST, PL40 | 121.5 / 122.1 / 123.5 | 1 / 575 | 25.25 | 23.5 | 0 / 0 |
+| B0 RXFAST, PL32 | **109.4 / 110.6 / 113.0** | 2 / 576 | 21.75 | 17.25 | 0 / 0 |
+| B1 RXFAST, PL32 | **112.8 / 113.5** / 234.1 | 6 / 576 | 21.75 | 18.25 | 0 / 0 |
+
+* Age comes from the lead alone (C = A): the frame build is fixed in the slot, RXFAST buys margin, the lead spends it.
+* Every slip: no refused put, 2 with a resend (air), the rest a read whose read -> put took 38..61 us instead of ~21, the extra 10..20 us
+  with **no traced event** inside (PLOCK -> SPI end, MCB_IN -> QPUT). H: the mouse's USB interrupt (level 3, above the reads, with
+  `--usb-isr-debug`) answering e2e_age's ring reads over the cable. The sampler, recording with no USB requests, saw no slip in any leg
+  (queue wait max <= 23.5 us over 32768 reads each). PL32 has ~18 us between put and send (PL40: 19.5 original, 23.2 RXFAST), so it absorbs
+  a little less of such a preemption.
+* Read regularity: windows with a read interval off by > 15 us: PL32 2 / 512, PL40 90..102 / 512.
+* Kept: PL32 (+ RXFAST). Open: a slip count with the cable out (the receiver's trace alone), to turn the H above into V.
+
 ## 4. Sensor-side age: the largest term nothing measures (H)
 
 Plan/38: MOTION's first edge comes ~43 us after each read at every read period and fps preset, i.e. the sensor's frame is anchored to
