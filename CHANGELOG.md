@@ -12,6 +12,26 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.5 (2026-12-05) - alpha
+
+Absolute positions as a feature (off), the sensor read audited, the dock screen's inactivity timeout.
+- `--abs` (mouse and receiver, both with `--pll`; **off by default**): motion as 16-bit running totals (header 0x0A), the receiver reports
+  total - baseline; a totals frame without its ACK is resent with its totals refreshed (merge on resend); wheel and buttons keep the ACK and
+  the resend. Handshake: the connect's capability byte | 0x08, the receiver's downlink item 0xAE once per connect; until then relative, so
+  an --abs mouse with another receiver stays relative. Chain simulator, 5 % frame and 5 % ACK loss: all counts delivered; 8 kHz age p99
+  362.9 -> 238.7 us, p50 and 4 kHz unchanged. Hardware (4 kHz): every frame a totals frame, the counts as relative. Not yet: one way
+  without ACKs and gated listening (the sequence bit, the duplicate rule and the radio set-up on both ends).
+- `work/abs_status.py`: is --abs live (the mouse's and the receiver's build manifests, the motion frames' headers on the link). The receiver's
+  manifest records abs.
+- Sensor read audit against the PAW3950 datasheet (live registers, the read path traced): Motion Sync, rest, ripple, snap and downshift off.
+  `MOD_RXFAST`: the SPI end reads the burst's RX bytes as two words and decodes from the copy (radio link up only; wired stays stock):
+  read -> queue put 20.8 us (p99 21.0), no refused puts; with lead 32 the age median 109.4..112.8 us against 121.4 at lead 40. Receiver
+  PLL target 99 vs 113 and the derived target's cold start measured.
+- Dock screen: `--screen-timeout-mode inactivity`: the timeout counts from the mouse's last input (buttons held, wheel, motion), a screen the
+  timer darkened wakes on input; `fixed` (the default) unchanged. Not flashed by its author.
+- Open: radio 8 kHz delivered no motion on this tree in one hardware run (with and without --abs; frames mostly not received), not yet
+  looked into.
+
 ## 0.5.2-alpha.4 (2026-12-05) - alpha
 
 Wired 8 kHz fixed. Hardware-run by the agent on the user's devices.
