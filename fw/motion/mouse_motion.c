@@ -94,6 +94,31 @@ __attribute__((used)) void spi_end_isr(void)
 {
     TR(TR_SPIEND, 0);
     u32 spim = R32(0x23003B4C);
+#ifdef MOD_RXFAST                                          /* plan/39's diet on the RX side (out/analysis/sensor_read_audit_20261205.md 3.2): the burst's RX buffer is in
+                                                              the global domain's RAM, ~1 us an access from this core, and a read waits for the posted writes before it.
+                                                              Stock: END clear, STOP, CS high (posted), then the decode's ~6 byte reads. Here: the 7 bytes as two aligned
+                                                              words first, the decode (and the motion callback in it) from the copy, the three writes after. NCS low a few
+                                                              us longer is within the datasheet (tBEXIT is a minimum); the next read is >= 125 us away */
+    if (R8(0x2300AAC7) && R8(0x2300B20E) && R8(0x2300B20F) && R32(spim + 0x108)) {   /* (only with the radio link up: never on the start-up path
+                                                              (brick rule), and the cable's path stays stock's) */
+        u32 rx = R32(0x230084C4), w[2];
+        if (!(rx & 3) && R8(0x2300AAC6) <= 7) {
+            w[0] = R32(rx);
+            w[1] = R32(rx + 4);
+            u32 op = R32(R32(0x23009D28) + 0x44);
+            if (op)
+                ((void (*)(u8 *, u32))(uintptr_t)op)((u8 *)w + 1, R8(0x2300AAC6));
+            R32(spim + 0x108) = 0;
+            R32(spim + 4) = 1;
+            R32(0x5F938404) = 0x80;
+            R8(0x2300AAC7) = 0;
+            a_set(0x230084CC, 1);
+            EXT(0x0E073844, void (*)(void))();
+            EXT(0x0E073384, void (*)(void))();
+            return;
+        }
+    }
+#endif
     if (R32(spim + 0x108)) {
         R32(spim + 0x108) = 0;
         if (R8(0x2300AAC7)) {                              /* a burst read of ours: stop, release the chip select (P2.07), decode */
@@ -3985,7 +4010,7 @@ TRB(int, spi_burst)(u32 reg, u32 n)
     if (spi_fast == ((reg & 0x7F) | n << 8 | 1u << 16)) {  /* the same burst again, the set-up untouched: only the end event cleared and the start */
         volatile u32 *s = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
         TR(TR_STEP, 6);
-        s[0x108 / 4] = 0;
+        s[0x108 / 4] = 0;                                  /* (kept with MOD_RXFAST too: after spi_abort a stale END would fire at the start and decode old bytes) */
         s[0] = 1;
         irq_unlock(k);
         TR(TR_STEP, 4);

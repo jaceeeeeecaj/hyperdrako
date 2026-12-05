@@ -95,7 +95,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         if motion is not True: raise SystemExit("--grid125: in fw/motion's rate_set: not with --stock-motion / --motion-c")
         tdefs += ["MOD_GRID125=1"]
     if motion is True and spi_fast:                        # (plan/39: the motion burst skips its unchanged set-up writes to the global domain; every other SPIM user clears it: fw/motion/mouse_motion.c spi_burst)
-        tdefs += ["MOD_SPIFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
+        tdefs += ["MOD_SPIFAST=1", "MOD_RXFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
     if status_yield:                                       # (plan/38: frame_build sends queued motion before a status message's chunk, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--status-yield: in fw/motion's frame_build: not with --stock-motion / --motion-c")
         tdefs += ["MOD_YIELD=1"]
