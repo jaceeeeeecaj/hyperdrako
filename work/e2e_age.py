@@ -164,6 +164,11 @@ def wrapped_order(ring):
 def synth(link, target, amp, seconds, period):
     """the debug channel's 'Y': amplitude, reads / 64 (8 kHz worth of reads per second, an upper bound), the pulse period in reads (0: octagon)"""
     import ko1_cfg as kc
+    try:                                                   # (2026-12-05: the KO-ONE's pointer events kept from the desktop while synthetic motion runs: work/input_quiet.py)
+        import input_quiet as iq
+        iq.start() if amp else iq.stop()
+    except Exception:  # noqa: BLE001  (not root, no evdev: the measurement goes on, the desktop sees the motion)
+        pass
     units = max(0, min(0xFFFF, int(seconds * 8000 / 64)))
     for _ in range(8):
         r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x59, amp, units & 0xFF, units >> 8, period), rounds=4, poll=30)
