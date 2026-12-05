@@ -7,7 +7,8 @@ import ko1_flash, relink  # noqa: E402
 
 YOURS = ["sof", "servo", "linkstat", "chanset", "display", "xtal"]
 FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"],
-         "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"]}
+         "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"],
+         "abs": []}                                        # (--abs, 2026-12-05: its code is in fw/motion/dongle_motion.c and fw/dongle/pll.c, MOD_ABS)
 G6 = {"display", "chanset", "linkstat", "servo", "usbdirect", "pll"}
 SWISR41 = 0x0E0C6C9C + 8 * 41 + 4                         # the software-ISR table's IRQ 41 handler word (TIMER021; stock: z_irq_spurious)
 
@@ -27,6 +28,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     import cbuild
     on = set(on)
     if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
+    if "abs" in on and "pll" not in on: raise SystemExit("abs: its handshake is the PLL's coded downlink (0xAE): with pll only")
     defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
     # if "usbdirect" in on: defs.append("MOD_ARMRX=1")       # (plan/39: a motion frame armed in the radio interrupt, not through the EGU's dispatch: fw/motion/dongle_motion.c rx_frame)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)

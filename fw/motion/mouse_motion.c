@@ -212,6 +212,25 @@ __attribute__((used)) u32 radio_state(void)
     return (u8)(r[1] + 7);
 }
 
+#ifdef MOD_ABS
+/* --abs (2026-12-05, with --pll; the receiver built with --abs too): motion as running totals, sent one way.
+   * Handshake: the connect message's capability byte carries 0x08 (0xC7 -> 0xCF); a receiver that decodes totals answers once with the
+     downlink item 0xAE (the PLL's coded items and their sequence-bit handshake). Until then, and after every (re)connect, frames are stock's
+     relative ones: an abs mouse with a stock receiver stays relative.
+   * frame_build: each frame's deltas added to the totals (16-bit, wrapping), the totals in the frame, header 0x0A (bit 3: totals). Button
+     and wheel frames carry the totals too. The receiver reports total - its baseline: a lost frame is covered by the next one.
+   * slot_start: a totals frame without its ACK is resent as stock resends (the same sequence bit and radio set-up), its totals refreshed with
+     the motion since (merge on resend): a lost frame's resend carries everything up to now, the next read is not a slot late behind it; a
+     lost ACK makes the receiver drop the resend as a duplicate, and the next frame's totals cover it. (Not resending at all, one way, needs
+     the sequence bit and the duplicate rule changed on both ends and the radio's after-a-miss set-up: with gated listening, next. Skipping
+     the resend alone left the mouse's sequence bit and radio as after a miss: no ACK was taken again, the simulator lost the link.)
+   The mouse still listens every slot (retimes, link state, downlink as before). */
+static volatile u8 ab_on;
+static volatile u16 ab_x, ab_y;
+#define AB_CAP 0x08
+#else
+#define AB_CAP 0
+#endif
 /* 0x230028BC: hand a message to the radio: 7 buttons, 8 wheel, 9 motion, else a long message in chunks */
 __attribute__((used)) u32 radio_send(u32 type, const u8 *m)
 {
@@ -423,6 +442,15 @@ TRB(int, frame_build)(u8 *out)
     out[2] = 2;
     *(s16 *)(out + 4) = d[0];
     *(s16 *)(out + 6) = d[1];
+#ifdef MOD_ABS
+    if (ab_on) {                                           /* the totals, header 0x0A */
+        ab_x = (u16)(ab_x + (u16)d[0]);
+        ab_y = (u16)(ab_y + (u16)d[1]);
+        out[2] = 0x0A;
+        *(u16 *)(out + 4) = ab_x;
+        *(u16 *)(out + 6) = ab_y;
+    }
+#endif
     R8(0x2300B1F9) = 1;
     return 1;
 }
@@ -628,6 +656,9 @@ __attribute__((used)) int link_lost(void)               /* 0x23001D64: linked ->
 
 __attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4: the connect request (0xDA), with the address and the dongle's id when full */
 {
+#ifdef MOD_ABS
+    ab_on = 0;                                             /* (relative until the receiver's 0xAE for this connect) */
+#endif
     m[0] = 1;
     m[1] = 0xDA;
     m[2] = R8(0x2300B39B);
@@ -637,14 +668,14 @@ __attribute__((used)) void connect_msg(u32 full, volatile u8 *m)   /* 0x23001DB4
         m[8] = (u8)R16(LINK_OPS + 0x10);
         m[9] = 0xFF;
 #ifdef MOD_PLL
-        m[10] = SLOT_TPU > 1 ? 0xC7 : 0xC5;               /* (0xC6: --slot16, the fine step 0xAC in ticks) */                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
+        m[10] = (SLOT_TPU > 1 ? 0xC7 : 0xC5) | AB_CAP;    /* (0xC6: --slot16, the fine step 0xAC in ticks; | 0x08: --abs) */                                      /* plan/31: we take the dongle's fine step (0xAB): the spare byte, 0xFF in stock */
 #else
         m[10] = 0xFF;
 #endif
         m[0] = 0xA;
     } else {
 #ifdef MOD_PLL
-        m[3] = SLOT_TPU > 1 ? 0xC7 : 0xC5;                                       /* (plan/31: the short connect's third byte; stock leaves it as it was) */
+        m[3] = (SLOT_TPU > 1 ? 0xC7 : 0xC5) | AB_CAP;                            /* (plan/31: the short connect's third byte; stock leaves it as it was) */
 #endif
         m[7] = 0xFF;
         m[0] = 3;
@@ -1089,6 +1120,19 @@ __attribute__((used)) void slot_start(void)
             hop_step();
             R8(0x2300B39F) = 1;
         }
+#ifdef MOD_ABS
+        {
+            volatile u8 *b = (volatile u8 *)TXB;
+            if (ab_on && b[0] == 7 && b[2] == 0x0A) {      /* a totals frame resent: the motion since into its totals (merge on resend) */
+                s16 d[2];
+                if (q_get(2, (u8 *)d, 4)) {
+                    ab_x = (u16)(ab_x + (u16)d[0]);
+                    ab_y = (u16)(ab_y + (u16)d[1]);
+                }
+                b[4] = (u8)ab_x; b[5] = (u8)(ab_x >> 8); b[6] = (u8)ab_y; b[7] = (u8)(ab_y >> 8);
+            }
+        }
+#endif
         TXT(2);
         tx_frame(HOPCNT);
         g[0x186] = 4;
@@ -1474,6 +1518,14 @@ static void ack_linked(void)
             R8(0x2300B203) = (u8)(t ^ 1);
             rate_v = (s8)R8(0x2300B357);
             TR(TR_GRID, 0x400 | (u8)rate_v);
+            R8(0x2300B173) = 1;
+#endif
+#ifdef MOD_ABS
+        } else if (g[0x148] == 0xAE) {                     /* --abs: the receiver decodes totals: from the next frame on, from 0 */
+            R8(0x2300B203) = (u8)(t ^ 1);
+            ab_x = ab_y = 0;
+            ab_on = 1;
+            TR(TR_GRID, 0x800);
             R8(0x2300B173) = 1;
 #endif
 #endif

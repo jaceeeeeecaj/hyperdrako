@@ -57,7 +57,7 @@ void dtr_trigger(u32 why);
 
 struct pl {
     u32 magic;
-    u8 cap, on, valid, code, tgt, locked, pad[2];
+    u8 cap, on, valid, code, tgt, locked, ab_cap, ab_want;  /* (ab_*: --abs, the mouse decodes totals (its capability's 0x08); 0xAE to send) */
     u32 g, p;                                              /* the SOF grid: the last grid point (ticks), the period (ticks, Q8) */
     s32 ef;                                                /* the filtered error (ticks): a quarter of each frame's error a frame */
     u32 n_sof, n_rej, n_frame, n_step, n_off, n_far;
@@ -399,6 +399,13 @@ __attribute__((used)) void pl_cap(u32 v)                     /* the connect mess
     if (!ok())
         pl_boot();
     hand_back();
+    P->ab_cap = (v & 0xF8) == 0xC8;                        /* (--abs mice: the capability | 0x08; stripped for the PLL's own, in every build) */
+    if ((v & 0xF0) == 0xC0) v &= ~0x08u;
+#ifdef MOD_ABS
+    P->ab_want = P->ab_cap;                                /* (each connect: the mouse is relative again until it takes 0xAE) */
+#else
+    P->ab_want = 0;
+#endif
     P->cap = v == PL_CAP ? 1 : v == PL_CAP16 ? 2 : v == PL_CAP16R ? 3 : 0;
     if (P->cap == 3 && Q->magic == PQ_MAGIC && Q->rate_v) Q->rate_want = 1;   /* (a mouse that may have rebooted: the trim again) */
     P->on = P->cap;
@@ -598,8 +605,20 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
 {
     if (!ok())
         return;
+    u32 ab_pend = P->code == 0xAE && R8(0x2300841C);       /* (--abs: 0xAE not taken yet: nothing overwrites it) */
     if (!P->want_have) {                                   /* plan/40 A: no step parked: a trim to send goes out the same way (code 0xAD) */
-        if (Q->magic == PQ_MAGIC && Q->rate_want && P->on && P->cap == 3) {
+#ifdef MOD_ABS
+        if (P->ab_want && !R8(0x2300841C)) {               /* --abs: "totals decoded here", once per connect */
+            P->ab_want = 0;
+            P->code = 0xAE;
+            R8(0x2300841B) = 1;
+            R8(0x2300841C) = 1;
+            R8(0x2300841A) = 0;
+            TR(17, 0x200u);
+            return;
+        }
+#endif
+        if (!ab_pend && Q->magic == PQ_MAGIC && Q->rate_want && P->on && P->cap == 3) {
             Q->rate_want = 0;
             P->code = 0xAD;
             R8(0x2300841B) = (u8)(s8)Q->rate_v;
@@ -609,6 +628,8 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
         }
         return;
     }
+    if (ab_pend)                                           /* (the step waits for 0xAE to be taken: want_have stays) */
+        return;
     P->want_have = 0;
     if (!P->on)
         return;
@@ -623,6 +644,7 @@ __attribute__((used)) void pl_apply(void)                  /* rx_frame, before a
 __attribute__((used)) u32 pl_code(void)                    /* ack_payload: the correction's code */
 {
     if (ok() && (P->code == 0xAB || P->code == 0xAC || P->code == 0xAD) && P->on) return P->code;
+    if (ok() && P->code == 0xAE) return 0xAE;
     return 0xAA;
 }
 

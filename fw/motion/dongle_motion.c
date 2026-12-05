@@ -207,6 +207,26 @@ static inline __attribute__((always_inline)) void motion_report(const u8 *b, u32
     ((struct un32 *)(out + 4))->v = e.w[1];
 }
 
+#ifdef MOD_ABS
+/* --abs (2026-12-05, with --pll; the mouse built with --abs too): a motion frame with header bit 3 carries the mouse's running totals
+   (16-bit, wrapping); the report gets total - baseline and the baseline moves. The baseline is 0 at each connect (the mouse starts its
+   totals at 0 when it takes the 0xAE this receiver sends, fw/dongle/pll.c); a duplicate gives 0; a step of 16384 or more is a resync
+   (0 reported). Relative frames (bit 3 clear) pass as before. */
+static volatile u16 ab_bx, ab_by;
+#define AB_RESET() (ab_bx = ab_by = 0)
+static inline __attribute__((always_inline)) void ab_delta(u8 *e)
+{
+    u16 tx = (u16)(e[2] | e[3] << 8), ty = (u16)(e[4] | e[5] << 8);
+    s32 dx = (s16)(u16)(tx - ab_bx), dy = (s16)(u16)(ty - ab_by);
+    ab_bx = tx;
+    ab_by = ty;
+    if (dx >= 16384 || dx <= -16384 || dy >= 16384 || dy <= -16384)
+        dx = dy = 0;
+    e[2] = (u8)dx; e[3] = (u8)(dx >> 8); e[4] = (u8)dy; e[5] = (u8)(dy >> 8);
+}
+#else
+#define AB_RESET() ((void)0)
+#endif
 /* 0x23000CD4: one received frame, in the EGU interrupt */
 #ifdef MOD_PLL
 extern volatile u32 pl_due;
@@ -234,6 +254,10 @@ __attribute__((used)) u32 rx_dispatch(void)
     case 2: {                                              /* motion: buttons | wheel direction, count | dx dy */
         union { u8 b[8]; u32 w[2]; } e;
         motion_report(b, n, e.b);
+#ifdef MOD_ABS
+        if (h & 8)
+            ab_delta(e.b);                                 /* (totals -> the delta since the last frame) */
+#endif
         if (!LINKED)
             return 2;
 #ifdef MOD_USBDIRECT                                       /* plan/30: into the state, armed on the USB clock (fw/dongle/usbdirect.c) */
@@ -488,6 +512,7 @@ static void rx_search(volatile u8 *h)
         R8(0x23008420) = sub;
 #ifdef MOD_PLL
         pl_cap(h[0x53]);                                   /* (the full connect's spare byte: the mouse's plan/31 capability) */
+        AB_RESET();
 #endif
         u32 n = EXT(0x0E0BD63C, u32 (*)(u32))(0x23008410); /* CRC of the mouse's address: where in the 39-channel table to start */
         const volatile u8 *tab = (const volatile u8 *)0x23002E80;
@@ -540,6 +565,7 @@ static void rx_search(volatile u8 *h)
         R8(0x2300840D) = 1;
 #ifdef MOD_PLL
         pl_cap(h[0x4C]);                                   /* (the short connect's third byte: the mouse's plan/31 capability) */
+        AB_RESET();
 #endif
         R8(0x2300841D) = (u8)a;
         RATE_SET(a);
