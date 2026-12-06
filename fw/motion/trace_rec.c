@@ -74,8 +74,18 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
         tr_ring[2 * k] = t;
         tr_ring[2 * k + 1] = id | arg << 8;
         tr_head = h + 1;
-        if (tr_trig && id == TR_TX && (arg >> 16) == 2 && !tr_stop)   /* (arm mode 3, plan/38: the first resend stops it half a ring later) */
+        if (tr_trig == 1 && id == TR_TX && (arg >> 16) == 2 && !tr_stop)   /* (arm mode 3, plan/38: the first resend stops it half a ring later) */
             tr_stop = h + 1 + TR_N / 2;
+        if (tr_trig == 2 && id == TR_READ) {               /* (arm mode 4, 2026-12-05: a read interval over 150 us and 1.5x the last normal one stops it half a ring
+                                                              later: the read-cadence stalls jitter_ab sees at the host) */
+            u32 dt = t - tr_rlast;
+            if (tr_rlast && tr_rdt && dt > 4800u && 2u * dt > 3u * tr_rdt) {
+                if (!tr_stop) tr_stop = h + 1 + TR_N / 2;
+            } else if (tr_rlast) {
+                tr_rdt = dt;
+            }
+            tr_rlast = t;
+        }
         if (h + 1 == tr_stop)
             tr_state = TR_FULL;
     }
@@ -87,6 +97,7 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
 u32 tr_mask;
 u8 tr_after;
 u8 tr_trig;
+u32 tr_rlast, tr_rdt;                                     /* (the late-read trigger: the last read's time, the last normal interval; zero-initialised) */
 
 __attribute__((used, noinline)) u32 tr_now(void)
 {

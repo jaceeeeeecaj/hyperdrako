@@ -87,12 +87,18 @@ def capture(seconds, amp, bus, dev, wired=False, pll=None):
                 if m and int(m[3]) == dev and int(m[2]) == bus:
                     rows.append((int(m[1]), int(m[4]), bytes.fromhex(m[6].replace(" ", ""))))
 
+    hidc = {"on": False, "n": 0, "counts": 0}                 # (the same reports through hidraw: a check on usbmon's text reader, which drops lines when it falls behind)
+
     def drain():
         while not stop.is_set():
             r, _, _ = select.select([hid], [], [], 0.1)
             if r:
-                try: os.read(hid, 64)
-                except BlockingIOError: pass
+                while True:
+                    try: d = os.read(hid, 64)
+                    except BlockingIOError: break
+                    if hidc["on"] and len(d) >= 6:
+                        hidc["n"] += 1
+                        hidc["counts"] += abs(int.from_bytes(d[2:4], "little", signed=True)) + abs(int.from_bytes(d[4:6], "little", signed=True))
 
     ts = [threading.Thread(target=reader, daemon=True), threading.Thread(target=drain, daemon=True)]
     if pll is not None:
@@ -100,11 +106,12 @@ def capture(seconds, amp, bus, dev, wired=False, pll=None):
     for t in ts: t.start()
     ea.synth(link, target, amp, seconds + 3, 0)
     time.sleep(1.0)                                         # (the stream settles; the first second is dropped below)
-    t_on = len(rows)
+    t_on = len(rows); hidc["on"] = True
     if pll is not None:
         pll.append({"mark": "start", "t": time.monotonic()})
     time.sleep(seconds)
-    t_off = len(rows)
+    t_off = len(rows); hidc["on"] = False
+    capture.hid = dict(hidc)
     ea.synth(link, target, 0, 0, 0)
     stop.set(); time.sleep(0.3); os.close(hid)
     return rows[t_on:t_off]
@@ -191,7 +198,11 @@ def main(argv=None):
     bus, dev = receiver_usb("006a" if a.wired else "006b")
     pll = [] if a.pll_sample else None
     rows = capture(a.seconds, a.amp, bus, dev, a.wired, pll)
-    raw = {"label": a.label, "amp": a.amp, "seconds": a.seconds, "rows": [(t, e, b.hex()) for t, e, b in rows], "pll": pll}
+    raw = {"label": a.label, "amp": a.amp, "seconds": a.seconds, "rows": [(t, e, b.hex()) for t, e, b in rows], "pll": pll, "hidraw": getattr(capture, "hid", None)}
+    um = [b for _, e, b in rows if len(b) >= 6]
+    umc = sum(abs(int.from_bytes(b[2:4], "little", signed=True)) + abs(int.from_bytes(b[4:6], "little", signed=True)) for b in um)
+    h = raw["hidraw"] or {}
+    print(f"  check: usbmon {len(um)} reports / {umc} counts, hidraw {h.get('n')} reports / {h.get('counts')} counts (the same window, give or take the edges)")
     if a.json:
         json.dump(raw, open(a.json, "w"))                  # (the raw capture first: an analysis that fails loses nothing)
     try:
