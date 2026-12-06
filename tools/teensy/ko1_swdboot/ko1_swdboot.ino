@@ -23,6 +23,14 @@
 //   boot yes      write 0xA55AA55A to 0x2FC0FFFC and reset the radio core (as the 0xB0 command)
 //   slow / fast   10 kHz / 50 kHz SWD clock (default 10 kHz; dbg / why2 / dfu2 use 50 kHz)
 //   rel           release all pins
+//   probe2 A B S  read-only: program starts from A to B (hex) in steps of S (hex), e.g.  probe2 E030000 E200000 800
+//   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
+//   half N        SWD half clock period N us (2..200)
+//   rxbl yes      the RECEIVER: magic word + its bootloader's reset routine (0x0E09FB10): its bootloader (USB 373E:B06B), plan/48
+//
+// The receiver (plan/48; the same chip, the same pads' roles): its selector 0x0E092800, bootloader 0x0E09D000, app 0x0E0B1000. On the
+// receiver use only info / probe / probe2 / dump / pcs / v / t1 / rxbl yes: bootsel, bloader, dfu2, 'bl yes', 'boot yes', runapp, catchboot,
+// reboot and bloop use the mouse's addresses ('bl yes' and 'rxbl yes' check the reset routine's bytes first and refuse on the wrong device).
 //   v / t1        SWDIO / TP1 voltage
 //
 // Never written: MRAM (flash), UICR, CTRL-AP. Writes only: debug-port registers, the AP's CSW (secure transfers),
@@ -402,6 +410,8 @@ static void bpower(String args) {
 
 // ---------------------------------------------------------------- bootloader entry by the core itself; the app run under the debugger
 #define BL_SYSRESET 0x0E053D70u                    // the bootloader's NVIC_SystemReset (factory code, plan/33): dsb; AIRCR = 0x05FA0004 | PRIGROUP
+#define RX_BL_SYSRESET 0x0E09FB10u                 // the receiver's: the same routine in its bootloader (0x0E09D000; plan/48), byte for byte
+static const uint32_t SYSRESET_WORDS[6] = { 0x8F4FF3BF, 0x4B064905, 0xF40268CA, 0x431362E0, 0xF3BF60CB, 0xBF008F4F };
 #define APP_BASE 0x0E067000u
 
 static bool halt_now() {
@@ -410,9 +420,16 @@ static bool halt_now() {
 }
 
 // 'bl yes': magic word, then the radio core runs a reset routine itself (a software reset: the selector honours the word)
-static void bl_enter() {
+static void bl_enter(uint32_t sysreset) {
   int saved = HALF; HALF = 10; want_secure = true;
   if (!connect_q(true)) { HALF = saved; return; }
+  for (int i = 0; i < 6; i++) {                   // (the routine must be there, byte for byte: a mouse address on the receiver or the other way round stops here)
+    uint32_t w = 0;
+    if (mem_read(1, sysreset + 4 * i, &w) != 1 || w != SYSRESET_WORDS[i]) {
+      Serial.printf("no reset routine at 0x%08lX (word %d = 0x%08lX): wrong device for this command, nothing done\r\n", (unsigned long)sysreset, i, (unsigned long)w);
+      HALF = saved; return;
+    }
+  }
   if (!halt_now()) { Serial.print("could not halt the radio core\r\n"); HALF = saved; return; }
   int k = mem_write(1, 0x2FC0FFFC, 0xA55AA55A);
   uint32_t back = 0; mem_read(1, 0x2FC0FFFC, &back);
@@ -420,7 +437,7 @@ static void bl_enter() {
   if (back != 0xA55AA55A) { resume_clean(); Serial.print("magic not in place: resumed unchanged\r\n"); HALF = saved; return; }
   uint32_t xpsr = 0; reg_read(16, &xpsr);
   reg_write(16, xpsr | (1u << 24));               // (Thumb)
-  reg_write(15, BL_SYSRESET);
+  reg_write(15, sysreset);
   mem_write(1, DEMCR, 0); mem_write(1, FP_CTRL, 0x2);
   mem_write_once(1, DHCSR, 0xA05F0001);           // run: the core resets itself
   delay(20);
@@ -511,11 +528,60 @@ static void reboot_core() {
 
 static uint32_t parse_hex(String s) { s.trim(); return (uint32_t)strtoul(s.c_str(), nullptr, 16); }
 
+// 'probe2 A B S [ap]' (read only): program starts (SP in RAM, reset vector odd and inside A..B+2M) from A to B in steps of S (hex), AP 1 or 0
+static void probe2(String args) {
+  args.trim();
+  int s1 = args.indexOf(' '), s2 = args.indexOf(' ', s1 + 1), s3 = args.indexOf(' ', s2 + 1);
+  if (s1 < 0 || s2 < 0) { Serial.print("probe2 <hex from> <hex to> <hex step> [ap]\r\n"); return; }
+  uint32_t a = parse_hex(args.substring(0, s1)), b = parse_hex(args.substring(s1 + 1, s2)), st = parse_hex(s3 < 0 ? args.substring(s2 + 1) : args.substring(s2 + 1, s3));
+  int ap = s3 < 0 ? 1 : (int)parse_hex(args.substring(s3 + 1));
+  if (!st) st = 0x800;
+  want_secure = true;
+  if (!connect_q(true)) return;
+  for (; a < b; a += st) {
+    uint32_t sp = 0, rv = 0;
+    if (mem_read(ap, a, &sp) != 1 || mem_read(ap, a + 4, &rv) != 1) continue;
+    bool spok = (sp & 0xF0000000) == 0x20000000;
+    bool rvok = (rv & 1) && rv > a && rv < a + 0x200000;
+    if (spok && rvok) Serial.printf("  0x%08lX: SP 0x%08lX  reset 0x%08lX   <-- program start\r\n", (unsigned long)a, (unsigned long)sp, (unsigned long)rv);
+    if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("probe2 stopped\r\n"); return; }
+  }
+  Serial.print("probe2 done (read only)\r\n");
+}
+
+// 'pcs N [ap]' (no halt): N program-counter samples of the running core from the DWT (DEMCR.TRCENA set for the duration, restored after),
+// printed 8 per line as 'P xxxxxxxx ..'. A sample of 0xFFFFFFFF = the core asleep (WFI) or no sample.
+static void pcs(String args) {
+  args.trim();
+  int sp = args.indexOf(' ');
+  uint32_t n = (uint32_t)strtoul((sp < 0 ? args : args.substring(0, sp)).c_str(), nullptr, 10);
+  int ap = sp < 0 ? 1 : (int)parse_hex(args.substring(sp + 1));
+  if (!n) n = 1000;
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t dm = 0;
+  if (mem_read(ap, DEMCR, &dm) != 1) { Serial.print("cannot read DEMCR: no samples\r\n"); return; }
+  mem_write(ap, DEMCR, dm | (1u << 24));
+  unsigned long t0 = millis(); uint32_t bad = 0;
+  for (uint32_t k = 0; k < n; k++) {
+    uint32_t p = 0;
+    if (mem_read(ap, DWT_PCSR, &p) != 1) { bad++; p = 0; }
+    Serial.printf(k % 8 == 0 ? "P %08lX" : " %08lX", (unsigned long)p);
+    if (k % 8 == 7) Serial.print("\r\n");
+    if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("\r\npcs stopped\r\n"); break; }
+  }
+  mem_write(ap, DEMCR, dm);
+  Serial.printf("\r\npcs done: %lu samples in %lu ms, %lu failed reads; DEMCR restored to 0x%08lX\r\n", (unsigned long)n, millis() - t0, (unsigned long)bad, (unsigned long)dm);
+}
+
 static void handle(String c) {
   c.trim();
   if (!c.length()) return;
   if (c == "info") info();
   else if (c == "probe") probe();
+  else if (c.startsWith("probe2 ")) probe2(c.substring(7));
+  else if (c.startsWith("pcs")) pcs(c.substring(3));
+  else if (c.startsWith("half ")) { int h = c.substring(5).toInt(); if (h >= 2 && h <= 200) HALF = h; Serial.printf("half period %d us\r\n", HALF); }
   else if (c == "bootsel") dump(SEL_LO, (SEL_HI - SEL_LO) / 4);
   else if (c == "bloader") dump(0x0E053000, 0x5000);
   else if (c.startsWith("dump ")) {
@@ -525,7 +591,8 @@ static void handle(String c) {
   }
   else if (c.startsWith("bloop")) bloop(c.substring(5));
   else if (c.startsWith("bpower")) bpower(c.substring(6));
-  else if (c == "bl yes") bl_enter();
+  else if (c == "bl yes") bl_enter(BL_SYSRESET);
+  else if (c == "rxbl yes") bl_enter(RX_BL_SYSRESET);       // the receiver (plan/48): its bootloader's reset routine
   else if (c == "runapp") runapp();
   else if (c == "catchboot") catchboot();
   else if (c == "reboot") reboot_core();

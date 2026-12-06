@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Receiver crash log (every source build, plan/48): a fault on the receiver's radio core leaves a record in retained RAM and resets it
+  (stock: a halt until unplugged); two faults within 5 s of boot in a row start its bootloader, where `ko1` flashes it without SWD.
+  `work/rx_crash.py [clear | test N]`, `work/rx_crashlog_check.py`. Group 6 cmd 0x7E.
+- SWD to the receiver: its MRAM map, boot selector and bootloader (plan/48, `out/analysis/bootsel/receiver_mram_dump.json`); the Teensy
+  sketch's `rxbl yes` puts it in its bootloader with nothing written; `probe2`, `pcs` (PC samples without halting), `half`.
+
 ## 0.5.2-alpha.5 (2026-12-05) - alpha
 
 Absolute positions as a feature (off), the sensor read audited, the dock screen's inactivity timeout.

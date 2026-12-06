@@ -26,7 +26,10 @@
 #define FL_PREV   0x2FC0FE80u
 #define FL_MAGIC  0x314C464Bu                              /* 'KFL1' */
 #define FL_SUMK   0x5A5A5A5Au
+#ifndef FL_STACK                                          /* (a build may move it: the receiver's is in retained RAM, fw/dongle/crashlog.c) */
 #define FL_STACK  0x2302FF00u                              /* top of the private stack (0x2302FE00..0x2302FEFF; link mode's words above it) */
+#define FL_STACK_S "0x2302FF00"                            /* (the same, for the entry's assembly) */
+#endif
 #define FL_EARLY  5000000u                                 /* us of uptime: a fault this soon after boot counts towards a loop */
 #define FL_BOOTLD 2u                                       /* faults in a row -> the bootloader */
 #define GRTC_CNT  0x5F99C770u                              /* GRTC SYSCOUNTER[5]: L, H (stock's own read: 0x0E078CE0) */
@@ -111,7 +114,7 @@ __attribute__((noreturn, used)) void fl_record(u32 frame, u32 exc, const u32 *hi
     "str r12, [r2]\n\t"                /* MPU_CTRL = 0 */ \
     "dsb sy\n\t" "isb sy\n\t" \
     "mrs r12, msp\n\t" \
-    "ldr r2, =0x2302FF00\n\t" \
+    "ldr r2, =" FL_STACK_S "\n\t" \
     "mov sp, r2\n\t" \
     "push {r4-r11}\n\t" \
     "mov r2, sp\n\t"                   /* the third argument: r4..r11 */ \
