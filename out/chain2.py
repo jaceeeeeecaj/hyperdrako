@@ -400,9 +400,10 @@ class Cpu(chain.Dev):
 
 class Sim2:
     def __init__(self, mimg=None, dimg=None, period=125, speed=3.0, seed=1, loss=.0, ack_loss=.0, crc=.5, drift=0.0, hdrift=0.0, fdrift=0.0, cap=None, read_level=4, jitter=.6, miss=0.0, slow=0.0, slow_us=60.0, tail=.082, f0=None, motion=None,
-                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None, poll=None, fifo_m=0.0, clock=None, glob_us=None, spi_us=None):
+                 direct=None, hop=40, circles=5.5, noise=.3, tweak=None, outage=0.0, badch=0.0, dev_hook=None, radio=None, hops=None, ud_poll_now=False, slot16=None, poll=None, fifo_m=0.0, clock=None, glob_us=None, spi_us=None, rdrift=None):
         self.now, self.q, self.seq, self.stat, self.cost = 0.0, [], 0, collections.Counter(), collections.defaultdict(list)
         self.egu = False; self.dongle_tx = False; self.sof0 = 0.0; self.drift = 1 + drift * 1e-6
+        self.rdrift = 1 + (rdrift or 0.0) * 1e-6               # (plan/50: the mouse's read timer (TIMER130, global domain) off its slot timer by this much more)
         self.rng, self.srng, self.hrng, self.arng = (random.Random(seed * 4 + k) for k in range(4))
         self.loss, self.ack_loss, self.crc, self.period = loss, ack_loss, crc, period
         self.hdrift, self.fper, self.jitter, self.miss, self.slow, self.slow_us, self.tail = 1 + hdrift * 1e-6, T["frame"] * (1 + fdrift * 1e-6), jitter, miss, slow, slow_us, tail
@@ -452,7 +453,7 @@ class Sim2:
         if s16:                                             # (the start state's slot compares are chain.Sim's, in us: in the 16 MHz timer's ticks)
             for o in range(0x540, 0x560, 4): m.w32(TMR + o, m.r32(TMR + o) * 16)
         m.timers[TMR].inten = 0x480000; d.timers[TMR].inten = 0xE0000; m.radio.inten = 0x8C; d.radio.inten = 0x48
-        m.timers[RDT] = Timer(m, RDT, 4, self.drift); m.timers[RDT].presc = 16.0; m.w32(RDT + 0x510, 0 if s16 else 4); m.w32(RDT + 0x200, 1); m.timers[RDT].inten = 0x10000
+        m.timers[RDT] = Timer(m, RDT, 4, self.drift * self.rdrift); m.timers[RDT].presc = 16.0; m.w32(RDT + 0x510, 0 if s16 else 4); m.w32(RDT + 0x200, 1); m.timers[RDT].inten = 0x10000
         d.timers[SOFT] = Timer(d, SOFT, 4); d.w32(SOFT + 0x200, 8)
         m.w32(TMR + 0x300, 0x480000)
         # mouse: driver up, read path

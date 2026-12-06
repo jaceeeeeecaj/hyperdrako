@@ -86,6 +86,14 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
             }
             tr_rlast = t;
         }
+        if (tr_trig == 3 && id == TR_TX) {                 /* (arm mode 5, plan/50: a link stall: the receiver heard nothing for ~1.6 ms (its trace, 2026-12-06): 4 resends
+                                                              in a row (sent, never acknowledged) stops it half a ring later. Not a gap in TR_TX: at 8 kHz most frames go out
+                                                              on a path without that point (one TR_TX in 6 ms of a normal capture), so a gap is the normal case) */
+            tr_rrun = (arg >> 16) == 2 ? tr_rrun + 1 : 0;
+            if (!tr_stop && tr_rrun >= 4)
+                tr_stop = h + 1 + TR_N / 2;
+            tr_tlast = t;
+        }
         if (h + 1 == tr_stop)
             tr_state = TR_FULL;
     }
@@ -98,6 +106,7 @@ u32 tr_mask;
 u8 tr_after;
 u8 tr_trig;
 u32 tr_rlast, tr_rdt;                                     /* (the late-read trigger: the last read's time, the last normal interval; zero-initialised) */
+u32 tr_rrun, tr_tlast;                                   /* (the stall trigger, plan/50: resends in a row, the last frame's time) */
 
 __attribute__((used, noinline)) u32 tr_now(void)
 {

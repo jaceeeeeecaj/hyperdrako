@@ -45,7 +45,8 @@ void tr_rec(u32 id, u32 arg);                              /* (fw/motion/trace_r
 u32 tr_now(void);                                          /* TIMER022's count (a capture, interrupts off) */
 extern u32 tr_mask;                                        /* (the mouse: ids not recorded, bit per id; set at arm) */
 extern u8 tr_after;                                        /* (the mouse: the onset trigger's events after it, in eighths of the ring; 0 = half) */
-extern u8 tr_trig;                                         /* (the mouse: 1 = the wrap mode waits for a resend (TR_TX kind 2), not for an onset; set at arm) */
+extern u8 tr_trig;
+extern u32 tr_rrun, tr_tlast;                               /* (the stall trigger's state, fw/motion/trace_rec.c) */                                         /* (the mouse: 1 = the wrap mode waits for a resend (TR_TX kind 2), not for an onset; set at arm) */
 extern u32 tr_rlast, tr_rdt;                               /* (the mouse: the late-read trigger's last read time and normal interval, fw/motion/trace_rec.c) */
 #ifdef MOD_BOOTREC                                         /* (plan/32: while the boot recorder runs and the trace does not, the point goes to it, fw/mouse/bootrec.c) */
 #include "bootrec.h"

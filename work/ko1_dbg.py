@@ -113,7 +113,7 @@ def link_mode(link_, target, mode):
 
 
 FL_REC, FL_MAGIC, FL_SUMK = 0x2FC0FE00, 0x314C464B, 0x5A5A5A5A
-EXC = {3: "HardFault", 4: "MemManage", 5: "BusFault", 6: "UsageFault", 7: "SecureFault"}
+EXC = {2: "NMI: watchdog timeout (receiver: a hang; the PC is where it hung)", 3: "HardFault", 4: "MemManage", 5: "BusFault", 6: "UsageFault", 7: "SecureFault"}
 ZR = {0: "CPU exception", 1: "spurious IRQ", 2: "stack check", 3: "kernel oops", 4: "kernel panic"}
 CFSR_BITS = {0: "IACCVIOL", 1: "DACCVIOL", 3: "MUNSTKERR", 4: "MSTKERR", 5: "MLSPERR", 7: "MMARVALID", 8: "IBUSERR", 9: "PRECISERR",
              10: "IMPRECISERR", 11: "UNSTKERR", 12: "STKERR", 13: "LSPERR", 15: "BFARVALID", 16: "UNDEFINSTR", 17: "INVSTATE",

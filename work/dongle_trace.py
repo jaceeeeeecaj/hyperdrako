@@ -24,8 +24,8 @@ def cmd(link, op, a=0, b=0):
     raise SystemExit(f"dongle_trace: no valid reply (last {bytes(n[:18]).hex(' ')}): not a source dongle build with --trace?")
 
 
-def status(link, op=0):
-    n = cmd(link, op); return dict(state=n[8], head=n[9] | n[10] << 8 | n[17] << 16 | n[18] << 24, now=struct.unpack_from("<I", n, 11)[0], host=time.monotonic())
+def status(link, op=0, a=0):
+    n = cmd(link, op, a); return dict(state=n[8], head=n[9] | n[10] << 8 | n[17] << 16 | n[18] << 24, now=struct.unpack_from("<I", n, 11)[0], host=time.monotonic())
 
 
 def read_ring(link, head):
@@ -134,6 +134,7 @@ def main(argv=None):
     ap.add_argument("--trigger", action="store_true", help="each capture: the ring wraps until a slip (a frame off the loop's target by > 3 us, an interval "
                     "off the slot grid, or a report the host did not poll), then holds ~10 ms before and after it (--wait s per capture, default 60)")
     ap.add_argument("--wait", type=float, default=60.0)
+    ap.add_argument("--reasons", help="with --trigger: only these reasons stop the ring, e.g. 5 (link stalls) or 3,4 (default: any)")
     a = ap.parse_args(argv)
     if a.from_json:
         d = json.load(open(a.from_json)); caps, mhz = [[tuple(e) for e in c] for c in d["captures"]], a.mhz or d["mhz"]
@@ -146,7 +147,7 @@ def main(argv=None):
         print(f"timer {mhz:.3f} MHz")
         caps = []
         for c in range(a.captures):
-            status(link, 4 if a.trigger else 1); t_end = time.monotonic() + (a.wait if a.trigger else 3)
+            status(link, 4 if a.trigger else 1, sum(1 << int(x) for x in a.reasons.split(",")) if a.trigger and a.reasons else 0); t_end = time.monotonic() + (a.wait if a.trigger else 3)
             while True:
                 s = status(link)
                 if s["state"] == 2 or time.monotonic() > t_end: break
@@ -157,7 +158,7 @@ def main(argv=None):
                 ring = read_ring(link, 1024); h = s["head"]
                 ev = ring[h % 1024:] + ring[:h % 1024] if h > 1024 else ring[:h]    # (the wrapped ring in time order: the last 1024 events)
                 tg = [e for e in ev if e[1] == 19]
-                print(f"capture {c + 1}: triggered ({NAMES.get(19)} reason {tg[0][2] if tg else '?'}: 1 frame off target, 2 interval off grid, 3 report not polled, 4 dispatch late)")
+                print(f"capture {c + 1}: triggered ({NAMES.get(19)} reason {tg[0][2] if tg else '?'}: 1 frame off target, 2 interval off grid, 3 report not polled, 4 dispatch late, 5 link stall > 1 ms)")
             else:
                 ev = read_ring(link, s["head"] if s["state"] else 1024)
             caps.append(ev)

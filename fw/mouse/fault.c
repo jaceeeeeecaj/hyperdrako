@@ -97,6 +97,9 @@ __attribute__((noreturn, used)) void fl_record(u32 frame, u32 exc, const u32 *hi
     r[31] = rec_sum(r);
     if (boot)
         R32(BL_WORD) = BL_MAGIC;
+#ifdef FL_PRE_RESET
+    FL_PRE_RESET();                                        /* (a build's own step before the reset: the receiver's clears its watchdog NMI, fw/dongle/crashlog.c) */
+#endif
     __asm__ volatile("dsb sy" ::: "memory");
     R32(0xE000ED0Cu) = 0x05FA0004u | (R32(0xE000ED0Cu) & 0x700u);  /* SYSRESETREQ, as the firmware's own NVIC_SystemReset (0x0E074370) */
     __asm__ volatile("dsb sy" ::: "memory");

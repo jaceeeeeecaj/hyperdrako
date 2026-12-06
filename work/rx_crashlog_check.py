@@ -20,7 +20,7 @@ class Rig:
     def __init__(self, M, y):
         self.M, self.y = M, y
         uc = self.uc = rb.boot(M, "dongle")
-        uc.mem_map(0x2FC00000, 0x10000); uc.mem_map(0xE000E000, 0x1000); uc.mem_map(0x5F99C000, 0x1000)
+        uc.mem_map(0x2FC00000, 0x10000); uc.mem_map(0xE000E000, 0x1000); uc.mem_map(0x5F99C000, 0x1000); uc.mem_map(0x53013000, 0x1000)
         uc.mem_write(0x2FC00000, b"\xC3" * 0x10000)       # (retained RAM: anything, as after power-up)
         uc.mem_write(0xE000ED0C, struct.pack("<I", 0xFA050300))   # AIRCR: PRIGROUP 3, kept by the reset write
         self.reset_req = None
@@ -87,15 +87,17 @@ def main():
     M, y = build(); R = Rig(M, y); out = []
     for v in range(3, 8):
         assert R.vec(v) == y["fl_vec"] & ~1, f"vector {v}: {R.vec(v):#x}, not fl_vec {y['fl_vec']:#x}"
-    for v in (1, 2, 11, 14, 15):
+    assert R.vec(2) == y["fl_wdt"] & ~1, f"NMI vector {R.vec(2):#x}, not fl_wdt"
+    for v in (1, 11, 14, 15):
         assert R.vec(v) != y["fl_vec"] & ~1, f"vector {v} moved to fl_vec"
     out.append("vectors 3..7 -> fl_vec; reset / NMI / SVC / PendSV / SysTick untouched")
     # 1. a late fault (10 s after boot): a record, streak 0, no magic
-    R.w32(BL_WORD, 0); R.uptime(10_000_000); f = R.fault(exc=3)
+    R.w32(BL_WORD, 0); R.uptime(10_000_000); R.w32(0x53013328, 0); f = R.fault(exc=3)
+    assert R.words(0x53013328, 1)[0] == 1, "the crash reset did not clear the watchdog's NMI enable first (plan/50)"
     w, ok = R.rec(); assert ok and w[1] == 1 and w[2] == 0 and w[3] == 3 and w[4] == f[6] and w[5] == f[5] and w[6] == f[7], w[:8]
     assert w[7:12] == f[:5] and w[20:28] == list(range(0x40, 0x48)) and w[13] == 0xFFFFFFF9 and w[28] == 10_000_000, w
     assert R.words(BL_WORD, 1)[0] == 0, "magic after a late fault"
-    out.append("late HardFault: record #1, frame and r4..r11 right, streak 0, no bootloader magic, SYSRESETREQ")
+    out.append("late HardFault: record #1, frame and r4..r11 right, streak 0, no bootloader magic, the watchdog NMI enable cleared, SYSRESETREQ")
     # 2. an early one (1 s), from a thread (PSP frame): streak 1, still no magic; the late one moved to the second slot
     R.uptime(1_000_000); R.fault(exc=6, lr=0xFFFFFFFD, frame=0x2303D000)
     w, ok = R.rec(); p, pok = R.rec(FL_PREV); assert ok and pok and w[1] == 2 and w[2] == 1 and w[3] == 6 and w[12] == 0x2303D000 and p[3] == 3, (w[:4], p[:4])
@@ -113,15 +115,26 @@ def main():
     R.uptime(40_000_000); f = R.fatal(4)
     w, ok = R.rec(); assert ok and w[3] == 0x104 and w[4] == f[6] and w[13] == 0, w[:14]
     out.append("software fatal error (reason 4) through k_sys_fatal_error_handler: cause 0x104, frame right, reset")
+    # 5b. the watchdog's NMI (plan/50): the hang record, the NMI enable cleared, no reset of ours (the watchdog's own), the crash record untouched
+    R.uptime(50_000_000); before = R.words(FL_REC, 32)
+    R.w32(0x53013328, 0)
+    fr = [0x3000 + k for k in range(5)] + [0x0E0B7777, 0x0E0B8888, 0x61000000]
+    R.uc.mem_write(0x2303D800, struct.pack("<8I", *fr)); R.uc.reg_write(C.UC_ARM_REG_PSP, 0x2303D800); R.uc.reg_write(C.UC_ARM_REG_LR, 0xFFFFFFFD)
+    R.reset_req = None
+    R.uc.emu_start(R.vec(2) | 1, 0x0E0F0000, count=200)    # (it ends in its wait loop: the instruction count runs out)
+    wd = R.words(0x2FC0FCE0, 4)
+    assert wd[0] == 0x31445F4B and wd[1] == fr[6] and wd[2] == fr[5] and wd[3] == 50_000_000, [hex(x) for x in wd]
+    assert R.words(0x53013328, 1)[0] == 1 and R.reset_req is None and R.words(FL_REC, 32) == before, "NMIENCLR / a reset of ours / the record touched"
+    out.append("watchdog NMI: hang record (PC, LR, uptime), the watchdog's NMI enable cleared, no software reset, the crash record left alone")
     # 6. cmd 0x7E: the records page by page, an unknown page, clear
     got = b""
     for pg in range(8):
         r0, rep = R.cmd(0, pg); assert r0 == 1 and rep[6] == 0x46 and rep[7] == pg, rep[:8]; got += rep[8:40]
     assert got == R.rd(FL_REC, 256), "pages"
-    r0, rep = R.cmd(0, 9); assert rep[7] == 0xEE
+    r0, rep = R.cmd(0, 10); assert rep[7] == 0xEE
     r0, rep = R.cmd(9); assert rep[6] == 0x46 and rep[7] == 0xEE, rep[:8]
     r0, rep = R.cmd(1); assert rep[7] == 1 and not any(R.rd(FL_REC, 256)), "clear"
-    out.append("cmd 0x7E: 8 pages = both records byte for byte; page 9 and op 9 -> 0xEE; op 1 clears both")
+    out.append("cmd 0x7E: 8 pages = both records byte for byte; page 10 and op 9 -> 0xEE; op 1 clears both")
     # 7. another cmd falls through to the rest of group 6 untouched
     reply = dn.mv(0x23006D08, dn.shift_of(M)); p = bytearray(48); p[5] = 0x7D; R.uc.mem_write(reply, bytes(p))
     R.uc.reg_write(C.UC_ARM_REG_SP, 0x2303E800); R.uc.reg_write(C.UC_ARM_REG_LR, 0x0E0F0001); R.uc.emu_start(y["crash_cmd"] | 1, 0x0E0F0000, count=2000)

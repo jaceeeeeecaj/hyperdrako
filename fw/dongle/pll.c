@@ -505,6 +505,8 @@ __attribute__((used)) int pl_frame(u32 arg)
         P->n_reacq++;
     }
     u32 gap = P->have_mot ? a - P->t_mot : 0xFFFFFFFFu;     /* (plan/38: since the last motion frame) */
+    if (P->have_mot && P->locked && gap > 16u * 1000 && gap < 16u * 50000)
+        TRIG(5);                                           /* (the slip trigger, plan/50: a link stall, no measured frame for over 1 ms; the ring holds the ~5 ms before it) */
     P->t_mot = a;
     P->have_mot = 1;
     {                                                      /* the clock measure: consecutive frames' CRCOKs, k nominal 125 us slots apart; intervals with a step in them

@@ -278,6 +278,8 @@ def main(argv=None):
                     "--usb-isr-debug builds, above the reads: it moves them); waits 10 s, then reads")
     ap.add_argument("--wait-resend", type=int, metavar="SECONDS", help="each capture: the ring wraps until the mouse resends a frame (TR_TX kind 2, "
                     "a lost one), then keeps half a ring after it (trace builds with TR_TX, plan/38); gives up after SECONDS")
+    ap.add_argument("--wait-stall", type=int, metavar="SECONDS", help="each capture: the ring wraps until a link stall (4 resends in a row: arm mode 5, plan/50), "
+                    "then holds half a ring after it; up to SECONDS per capture")
     ap.add_argument("--wait-late-read", type=int, metavar="SECONDS", help="each capture: the ring wraps until a read comes over 150 us and 1.5x the last "
                     "interval late (a read-cadence stall; trace builds from 2026-12-05), then keeps half a ring after it; gives up after SECONDS")
     ap.add_argument("--onset", action="store_true", help="each capture waits for an onset (trace v3): hold the mouse still for a moment, then move; the ring keeps the "
@@ -327,12 +329,12 @@ def main(argv=None):
     if a.onset and s1["version"] < 3:
         raise SystemExit("--onset: this build's trace is v%d, the onset trigger needs v3 (a source build with --trace, after 2026-11-27)" % s1["version"])
     for c in range(a.captures):
-        wl = getattr(a, "wait_late_read", None)
-        wr = getattr(a, "wait_resend", None) or wl
-        cmd(link, target, 1, 4 if wl else 3 if wr else 1 if a.onset else 0, (a.after or 0) | (8 if a.quiet_radio else 0))
+        wl = getattr(a, "wait_late_read", None); ws = getattr(a, "wait_stall", None)
+        wr = getattr(a, "wait_resend", None) or wl or ws
+        cmd(link, target, 1, 5 if ws else 4 if wl else 3 if wr else 1 if a.onset else 0, (a.after or 0) | (8 if a.quiet_radio else 0))
         t_end = time.monotonic() + (wr if wr else 60 if a.onset else 3)
         if a.onset: print(f"capture {c + 1}: hold the mouse still, then flick it ...", flush=True)
-        if wr: print(f"capture {c + 1}: waiting for a {'late read' if wl else 'resend'} (up to {wr} s) ...", flush=True)
+        if wr: print(f"capture {c + 1}: waiting for a {'link stall' if ws else 'late read' if wl else 'resend'} (up to {wr} s) ...", flush=True)
         while True:
             s = status(link, target)
             if s["state"] == 2 or time.monotonic() > t_end:
@@ -340,7 +342,7 @@ def main(argv=None):
             time.sleep(2.0 if wr else 0.05)                # (a request moves the reads in --usb-isr-debug builds: few while waiting)
         status(link, target, 3)
         if (a.onset or wr) and s["state"] != 2:
-            print(f"capture {c + 1}: no {'late read' if wl else 'resend' if wr else 'onset'} within the wait"); continue
+            print(f"capture {c + 1}: no {'link stall' if ws else 'late read' if wl else 'resend' if wr else 'onset'} within the wait"); continue
         n = 1024 if s["wrapped"] else s["head"]
         ev = read_ring(link, target, n, s["head"] % 1024 if s["wrapped"] else 0)
         allev.append(ev)

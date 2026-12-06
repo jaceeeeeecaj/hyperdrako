@@ -54,7 +54,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
         import manifest as mf_
         p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
     M["calls"][0x0E0B2E2A] = "group6"                     # (always: the crash log's cmd 0x7E)
-    M["ptrs"].update({0x0E0B1000 + 4 * v: "fl_vec" for v in range(3, 8)})   # (plan/48: the fault vectors, copied to the RAM table at 0x23000000 at start-up as stock's are;
+    M["ptrs"].update({0x0E0B1000 + 4 * v: "fl_vec" for v in range(3, 8)}); M["ptrs"][0x0E0B1000 + 4 * 2] = "fl_wdt"   # (plan/50: the NMI, the watchdog's timeout: fl_wdt)   # (plan/48: the fault vectors, copied to the RAM table at 0x23000000 at start-up as stock's are;
     M["calls"][0x0E0C26C4] = "fl_fatal"                   #  k_sys_fatal_error_handler's call, stock: arch_system_halt, the halt for ever)
     M["wraps"].update({0x0E0B2288: "rb_reset_a", 0x0E0B36F0: "rb_reset_b", 0x0E0B63F8: "rb_reset_c", 0x0E0B4E68: "rb_reboot_locked"})   # (plan/49: the reboot log)
     if "usbdirect" in on:                                  # (plan/30: fw/dongle/usbdirect.c)

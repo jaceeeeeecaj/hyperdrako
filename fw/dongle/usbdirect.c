@@ -77,6 +77,7 @@ struct ud {
     u8 armed8[8];                                          /* the report in the endpoint (its motion goes back into the state if the endpoint drops it unsent) */
     u8 stuck, stuck_pad[3];                                /* (plan/49) a SOF saw the endpoint armed a whole microframe and an IN token still found its FIFO empty */
     u32 n_unstuck, n_fwait, n_fskip;                       /* endpoints recovered so; arms that waited for a TX FIFO flush (Zephyr's) to end; arms left for later by one */
+    u32 n_yield;                                           /* (plan/50) IRQ 41 found it had interrupted Zephyr (its lock held, its USB interrupt or the EGU running): ran after it */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -211,6 +212,8 @@ static void t021_init(void)
     EXT(0x0E0B5B88, void (*)(u32, u32, u32))(41, 2, 0);   /* arm_irq_priority_set: below the radio, above the threads */
 #endif
     EXT(0x0E0B5B44, void (*)(u32))(41);                    /* arm_irq_enable */
+    extern void crash_arm(void);
+    crash_arm();                                           /* (plan/50: the watchdog's record, fw/dongle/crashlog.c) */
 }
 
 static void ud_sof(void)                                   /* a SOF: read by our wrapper of the USB interrupt, before any of Zephyr's code runs */
@@ -453,6 +456,28 @@ static void arm(u32 e, u32 radio)                          /* the whole arm with
 __attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its software-ISR entry; with MOD_HRT its own vector, hrt_entry) */
 {
     (void)arg;
+#ifdef MOD_HRT
+    {                                                      /* (plan/50) never inside Zephyr's irq_lock: BASEPRI is not changed by an exception, so it is the interrupted code's:
+                                                              non-zero = a thread or the EGU's callback holds the lock; or the EGU (37) is part-way. Then this handler runs
+                                                              at 0x60 instead, the EGU path's own level (masked by the lock, above Zephyr's USB interrupt, which the EGU
+                                                              path always preempted, proven), right when the lock is released, and 0x40 again after. At 8 kHz with
+                                                              config traffic, without this: EP0's status stage stuck NAKing, the host gave up (2026-12-06, SWD).
+                                                              (A first version also stepped aside for Zephyr's USB interrupt, down to 0xA0: 4 kHz reports went irregular,
+                                                              interval std 15 us against 5 on the EGU path: the arm waited out the SOF handler the EGU never waited for.) */
+        u32 bp;
+        __asm__ volatile("mrs %0, basepri" : "=r"(bp));
+        u32 busy = bp || (R32(0xE000E300u + 4u * (37u / 32u)) >> (37u % 32u) & 1u);   /* (NVIC IABR: EGU020 active) */
+        if (busy && R8(0xE000E400u + HRT_IRQ) == HRT_PRIO) {
+            R8(0xE000E400u + HRT_IRQ) = 0x60u;
+            __asm__ volatile("dsb sy\n isb sy" ::: "memory");
+            U->n_yield++;
+            hrt_pend();
+            return;
+        }
+        if (R8(0xE000E400u + HRT_IRQ) != HRT_PRIO)
+            R8(0xE000E400u + HRT_IRQ) = (u8)HRT_PRIO;
+    }
+#endif
     if (U->stuck) {                                        /* (plan/49: ud_sof found the endpoint stuck: out of it, and the report armed again) */
         u32 e = ud_ep;
         if (ud_on && e)
@@ -607,8 +632,8 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     if (p[6] == 6) {                                       /* op 6 (plan/49): [7] 'H', [8] HRT installed, [9..32] frames the HRT way, arms held back by a Zephyr write, TX FIFO
                                                               flushes, stuck endpoints recovered, arms that waited for a flush, arms left for later by one */
         p[6] = 0x55; p[7] = 0x48; p[8] = U->hrt;
-        u32 h[6] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip };
-        for (u32 k = 0; k < 6; k++)
+        u32 h[7] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield };
+        for (u32 k = 0; k < 7; k++)
             for (u32 j = 0; j < 4; j++)
                 p[9 + 4 * k + j] = (u8)(h[k] >> 8 * j);
         return 1;

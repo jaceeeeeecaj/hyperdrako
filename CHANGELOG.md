@@ -12,6 +12,13 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Receiver HRT: IRQ 41 yields to Zephyr's irq_lock (BASEPRI) and the EGU, down to 0x60 for that once (plan/50): EP0 hung at 8 kHz under
+  configuration traffic without it; under that load now 0.01-0.08 % late reports (the EGU path: up to 39 %).
+- Receiver: the watchdog (stock's WDT010, 1 s) leaves a hang record through its NMI (PC, LR, uptime); every reset of ours clears that NMI
+  first. Receiver trace: a link-stall trigger (reason 5) and a reason filter (`dongle_trace.py --reasons`).
+- Mouse read lock: a frequency term (plan/50): a read timer more than 500 ppm off its slot clock (one boot in ~20) is followed instead of
+  sawing; chain2 `rdrift`, `work/readlock_drift.py`. Mouse trace: arm mode 5 (`mouse_trace.py --wait-stall`, 4 resends in a row).
+
 - Receiver report path above the kernel's lock (plan/49, with usbdirect, every source build; `KO1_DONGLE_HRT=0` for the old path): motion
   frames go from the radio interrupt to IRQ 41 (0x40), the report endpoint's one owner, no EGU, no stock queue. Measured: CRCOK -> arm
   13.1 us (was 15.7-16.2), the set point ~3.7 us later: every report ~3.7 us fresher at the same miss rate. Stuck-endpoint recovery and

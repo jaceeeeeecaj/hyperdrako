@@ -33,7 +33,7 @@ class Rig:
         import relink_boot as rb
         self.D, self.y, self.rng = D, y, rng
         uc = self.uc = rb.boot(D, "dongle")
-        for b, n in ((USB, 0x10000), (T021, 0x1000), (SCS, 0x1000), (0x5302A000, 0x1000), (0x5F99C000, 0x1000), (0x53025000, 0x1000)):
+        for b, n in ((USB, 0x10000), (T021, 0x1000), (SCS, 0x1000), (0x5302A000, 0x1000), (0x5F99C000, 0x1000), (0x53025000, 0x1000), (0x53013000, 0x1000)):
             uc.mem_map(b, n)
         uc.mem_write(RET, b"\x00\xbf" * 8)
         for stock in (0x0E0B8034, 0x0E0B5B44, 0x0E0B5B88):  # (Zephyr's USB handler, arm_irq_enable / priority_set: stubs)
@@ -70,8 +70,10 @@ class Rig:
         self.uc.emu_start(f | 1, RET, count=200000)
 
     # ---- the core's side
+    ep_writes = 0
     def _w(self, uc, acc, a, size, v, _):
         v &= 0xFFFFFFFF
+        if a in (IEP(0), IEP(8), IEP(0x10)) or FIFO <= a < FIFO + 0x1000 or a == USB + 0x010: self.ep_writes += 1
         if a == IEP(0):                                    # DIEPCTL (the write lands in memory; the model adjusts it after)
             self.after(lambda: self._ctl(v))
         elif a == IEP(8):                                  # DIEPINT: write 1 to clear
@@ -144,8 +146,14 @@ class Rig:
     def run_fw(self, f, *args):
         self._after = []; self.call(f, *args); self.flush_after()
 
-    def irq41(self):
-        self.pend41 = False; self.run_fw(self.y["hrt_entry"])
+    def irq41(self, locked=False):
+        self.pend41 = False
+        self.uc.reg_write(C.UC_ARM_REG_BASEPRI, 0x60 if locked else 0)
+        n0 = self.ep_writes
+        self.run_fw(self.y["hrt_entry"])
+        self.uc.reg_write(C.UC_ARM_REG_BASEPRI, 0)
+        if locked and self.ep_writes != n0: self.bad.append(f"t={self.t}: IRQ 41 touched the endpoint while Zephyr held its lock")
+        if locked and not self.pend41: self.bad.append(f"t={self.t}: IRQ 41 inside a lock did not pend itself again")
 
     def sof(self):
         self.w32(USB + 0x014, 1 << 3); self.run_fw(self.y["ud_usb_isr"], 0)
@@ -172,7 +180,7 @@ def one(D, y, seed, us, verbose=False):
     rng = random.Random(seed); R = Rig(D, y, rng)
     R.mid_arm = rng.choice((0.0, 0.05, 0.3))
     put = [0, 0, 0]; btns = []; btn = 0; poll_at = None; skip = rng.choice((0.0, 0.01, 0.05)); drops = rng.choice((0.0, 0.002, 0.01)); zw_p = rng.choice((0.0, 0.02, 0.1)); zf_p = rng.choice((0.0, 0.0005, 0.005))
-    R.p_lose = rng.choice((0.0, 0.0, 0.01, 0.05))
+    R.p_lose = rng.choice((0.0, 0.0, 0.01, 0.05)); lock_p = rng.choice((0.0, 0.05, 0.3))
     fr_every = rng.choice((125, 250)); fr_phase = rng.randrange(0, 125); stop = us - 20000; lost_motion = 0
     nxt_frame = fr_phase
     for t in range(0, us):
@@ -195,7 +203,8 @@ def one(D, y, seed, us, verbose=False):
                     R.wb(UD + 140, 0); R.ztx()             # (Zephyr's write ends: ud_txw pends IRQ 41 again)
                 if not btns or btns[-1] != btn: btns.append(btn)
         if R.pend41 or R.compare_due():
-            R.irq41()
+            if lock_p and rng.random() < lock_p: R.irq41(locked=True)   # (IRQ 41 lands inside Zephyr's irq_lock: it must yield)
+            if R.pend41 or R.compare_due() or True: R.irq41()
         if rng.random() < 0.0005: R.ztx()
         if zf_p and rng.random() < zf_p: R.zflush = rng.randint(1, 100); R.w32(USB + 0x010, (3 << 6) | (1 << 5))
         elif R.zflush and rng.random() < 0.5: R.zflush = 0; R.w32(USB + 0x010, 3 << 6)   # (it ends on its own too)
@@ -214,7 +223,7 @@ def one(D, y, seed, us, verbose=False):
     if en or R.fifo: errs.append(f"not drained: EPENA {en}, FIFO {len(R.fifo)} words")
     u = lambda o: R.r32(UD + o)
     stats = dict(reports=len(R.sent), arms=u(24), hrt=u(148), defer=u(152), flush=u(156), lost=u(84), skip=u(36), mid=R.mid_arm, polls_skipped=skip, every=fr_every, drops=drops, zw=zw_p, zflush=zf_p, lose=R.p_lose,
-                 lost_hw=R.n_lost_hw, unstuck=u(172), fwait=u(176), fskip=u(180))
+                 lost_hw=R.n_lost_hw, unstuck=u(172), fwait=u(176), fskip=u(180), yields=u(184), lock=lock_p)
     return errs, stats
 
 

@@ -4163,7 +4163,15 @@ __attribute__((used)) void paw_tick(void)
 #ifndef PL_STEP
 #define PL_STEP 30                                         /* (us per read: the slot grid jumps when the link re-syncs, ~40 us seen; one read period changes, right after its clear) */
 #endif
+#ifndef PL_FRUN
+#define PL_FRUN 128                                        /* (plan/50) reads in a row corrected the same way (2..8 us off) before the period trim moves a tick: longer than any
+                                                              pull-in (PL_JUMP - PL_DB at one tick a read: 96 with --slot16), so only a real clock offset moves it */
+#endif
+#ifndef PL_FMAX
+#define PL_FMAX 8                                          /* (ticks of trim, either way: 8 = 4000 ppm with --slot16's 1/16 us) */
+#endif
 static u32 pl_nom, pl_set;
+static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
 static inline __attribute__((always_inline)) void pl_step(void)
 {
     volatile u32 *rt = (volatile u32 *)0x5F9A2000, *st = (volatile u32 *)0x53028000;
@@ -4173,6 +4181,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
         if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
         pl_set = pl_nom;
+        pl_trim = pl_run = 0;
         return;
     }
     u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
@@ -4193,6 +4202,25 @@ static inline __attribute__((always_inline)) void pl_step(void)
         int a = e < 0 ? -e : e;
         if (a <= SU(PL_DB)) e = 0;
         else if (a <= SU(PL_JUMP)) e = e > 0 ? 1 : -1;     /* (one tick a read: 1 us, or 62.5 ns with --slot16) */
+        else pl_run = 0;                                   /* (a jump: a re-sync, not drift; the run starts again) */
+        /* (plan/50) the frequency term: one tick a read is the anchor's most, 500 ppm with --slot16; a read timer further off than that (seen on
+           one boot in ~20, 2026-12-05: reads ~500 ppm slow, a sawtooth of jumps) never settles. Corrections all one way for PL_FRUN reads in a
+           row (a few-ppm crystal offset never does that: one tick puts it back in the dead band) move a persistent trim a tick that way, up to
+           PL_FMAX: the period then matches the slot clock and the phase rests in the dead band, with no per-read wobble. */
+        if (a > SU(PL_JUMP)) {
+            /* (the jump itself: no run) */
+        } else if (e && (e > 0) == (pl_run > 0)) {
+            pl_run += e > 0 ? 1 : -1;
+            if ((pl_run < 0 ? -pl_run : pl_run) >= PL_FRUN) {
+                pl_trim += e > 0 ? 1 : -1;
+                if (pl_trim > PL_FMAX) pl_trim = PL_FMAX;
+                if (pl_trim < -PL_FMAX) pl_trim = -PL_FMAX;
+                pl_run = 0;
+            }
+        } else {
+            pl_run = e > 0 ? 1 : e < 0 ? -1 : 0;
+        }
+        e += pl_trim;
     }
 #endif
     u32 base = (pl_nom + p / 2) / p * p;                   /* (a whole number of slots: stock's 8 kHz period is 115 us, a read every 115 drifts against the 125 us
