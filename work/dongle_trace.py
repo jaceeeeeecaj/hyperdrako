@@ -10,7 +10,7 @@ report submitted -> collected by the host; the SOF period. Move the mouse while 
 import argparse, json, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "out"), HERE]
-NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll", 19: "TRIGGER", 20: "ep state (1 NAKSTS 2 INTKNTXFEMP 4 INTKNEPMIS 8 INEPNAKEFF 10 NAK-sent 20 XFERCOMPL 40 EPENA)", 21: "ep tx fifo free words", 22: "ep tsiz (PKTCNT<<4 | XFERSIZE)"}
+NAMES = {1: "address", 2: "end", 3: "frame", 4: "slot end check", 5: "slot", 6: "submit", 7: "IN complete", 8: "SOF", 9: "ACK payload", 10: "arm start", 11: "armed", 12: "ud arm", 13: "cal", 14: "ud collected", 15: "ud SOF", 16: "pll error", 17: "pll step", 18: "host poll", 19: "TRIGGER", 20: "ep state (1 NAKSTS 2 INTKNTXFEMP 4 INTKNEPMIS 8 INEPNAKEFF 10 NAK-sent 20 XFERCOMPL 40 EPENA)", 21: "ep tx fifo free words", 22: "ep tsiz (PKTCNT<<4 | XFERSIZE)", 23: "late: thread PC", 24: "late: thread LR", 25: "CRCOK -> dispatch (1/16 us)", 26: "late: IRQs active"}
 TYPES = {2: "motion", 3: "buttons?", 4: "wheel?", 1: "type 1", 5: "long", 6: "type 6", 7: "type 7", 0: "type 0"}
 
 
@@ -30,7 +30,7 @@ def status(link, op=0):
 
 def read_ring(link, head):
     raw = b"".join(cmd(link, 2, p & 0xFF, p >> 8)[8:40] for p in range((8 * head + 31) // 32))
-    return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5]) for k in range(head)]
+    return [(struct.unpack_from("<I", raw, 8 * k)[0], raw[8 * k + 4], raw[8 * k + 5] | raw[8 * k + 6] << 8 | raw[8 * k + 7] << 16) for k in range(head)]
 
 
 def q(xs):
@@ -157,7 +157,7 @@ def main(argv=None):
                 ring = read_ring(link, 1024); h = s["head"]
                 ev = ring[h % 1024:] + ring[:h % 1024] if h > 1024 else ring[:h]    # (the wrapped ring in time order: the last 1024 events)
                 tg = [e for e in ev if e[1] == 19]
-                print(f"capture {c + 1}: triggered ({NAMES.get(19)} reason {tg[0][2] if tg else '?'}: 1 frame off target, 2 interval off grid, 3 report not polled)")
+                print(f"capture {c + 1}: triggered ({NAMES.get(19)} reason {tg[0][2] if tg else '?'}: 1 frame off target, 2 interval off grid, 3 report not polled, 4 dispatch late)")
             else:
                 ev = read_ring(link, s["head"] if s["state"] else 1024)
             caps.append(ev)

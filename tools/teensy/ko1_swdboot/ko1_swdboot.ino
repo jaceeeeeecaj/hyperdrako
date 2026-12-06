@@ -26,6 +26,7 @@
 //   probe2 A B S  read-only: program starts from A to B (hex) in steps of S (hex), e.g.  probe2 E030000 E200000 800
 //   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
 //   half N        SWD half clock period N us (2..200)
+//   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
 //   rxbl yes      the RECEIVER: magic word + its bootloader's reset routine (0x0E09FB10): its bootloader (USB 373E:B06B), plan/48
 //
 // The receiver (plan/48; the same chip, the same pads' roles): its selector 0x0E092800, bootloader 0x0E09D000, app 0x0E0B1000. On the
@@ -581,6 +582,14 @@ static void handle(String c) {
   else if (c == "probe") probe();
   else if (c.startsWith("probe2 ")) probe2(c.substring(7));
   else if (c.startsWith("pcs")) pcs(c.substring(3));
+  else if (c.startsWith("poke ")) {                          // 'poke A V': one 32-bit write by the debugger to the radio core's address A (hex), read back
+    String a = c.substring(5); a.trim(); int sp = a.indexOf(' ');
+    if (sp < 0) { Serial.print("poke <hex addr> <hex value>\r\n"); return; }
+    uint32_t ad = parse_hex(a.substring(0, sp)), v = parse_hex(a.substring(sp + 1)), back = 0; want_secure = true;
+    if (!connect_q(true)) return;
+    int k = mem_write(1, ad, v); mem_read(1, ad, &back);
+    Serial.printf("poke 0x%08lX = 0x%08lX: %s, read back 0x%08lX done\r\n", (unsigned long)ad, (unsigned long)v, ackname(k), (unsigned long)back);
+  }
   else if (c.startsWith("half ")) { int h = c.substring(5).toInt(); if (h >= 2 && h <= 200) HALF = h; Serial.printf("half period %d us\r\n", HALF); }
   else if (c == "bootsel") dump(SEL_LO, (SEL_HI - SEL_LO) / 4);
   else if (c == "bloader") dump(0x0E053000, 0x5000);

@@ -65,3 +65,27 @@ not the receiver's RAM (the modules' and the trace's above stock's). Nothing of 
 `probe2 A B S` (program starts anywhere), `pcs N` (PC samples without halting: DEMCR.TRCENA set and restored), `half N` (SWD clock),
 `rxbl yes`. Upload: `/app/teensy_loader_cli --mcu=TEENSY41 -s -w -v tools/teensy/.pio/build/teensy41/firmware.hex` (`pio run` builds;
 its upload hung). Over the serial port send lines ending in CR only: a trailing LF reads as "stop" for dump / probe2 / pcs.
+
+## The receiver's ~13 us dispatch stalls: found (2026-12-06, V)
+
+Trace builds now time every frame's dispatch against its CRCOK (TIMER021 CAPTURE[3]) and, past 22 us, record the interrupted thread's stacked
+PC / LR and fire the slip trigger with reason 4 (fw/motion/dongle_motion.c late_probe; work/dongle_trace.py events 23..26; the reader now
+keeps the ring's full 24-bit arguments). At 8 kHz: CRCOK -> dispatch median 15.2 us, a tail to ~30 us; **all 21 late dispatches had
+interrupted the same instruction**, the one after `msr basepri, 0` in Zephyr's arch_swap (0x0E0BC1DC in that build), called from
+z_tick_sleep (k_sleep / k_usleep): a thread's sleep holds the interrupt lock (BASEPRI 0x60) through z_add_timeout's timer reprogramming.
+The sleepers: stock's USB app loops, k_sleep(63 ticks, ~2 ms) at seven sites, one of 32 ticks; a ~2 ms loop beating against the 125 us
+frame grid gives the irregular ~33 ms spacing seen at the host.
+
+NVIC (radio core, read over SWD): IRQ 37 (EGU020, the frame dispatch) 0x60 = exactly the lock's level; 40 0x00, 44 RADIO 0x20, 109 the
+system timer (GRTC) 0x80, 134 0x80, 41 usbdirect's timed arm 0xA0, 96 0xA0.
+
+**Not a fix: the dispatch above the lock.** Raised live to 0x40 (SWD `poke E000E424 60604000`) the receiver faulted within seconds: a
+BusFault at address 0 in IRQ 109, Zephyr's remove_timeout in sys_clock_announce, the timeout list corrupted (the crash log caught it, the
+receiver came back by itself). The EGU's channel-0 callback also puts a message into a stock queue under the lock (0x23001284).
+(The "0x40" captures after that ran at 0x60 again: the reset restores the NVIC.)
+
+**At 4 kHz the stalls cost nothing measurable** (60 s of motion, the PLL's own counters): 0.01..0.02 % of reports missed a poll, penalty
+0, target 99..100, host interval std 1.1..2.5 us. The margin (5 us of safety) already holds; a late dispatch still makes the same poll.
+At 8 kHz a stall can push a report a microframe late, but the host's skipped polls dominate there (plan/48 above; the receiver on the other
+xHCI is the test). A fix for 8 kHz if wanted: a wrapper on z_tick_sleep (thread context only) that starts the sleep outside the ~30 us
+around the next expected frame while the PLL is locked; not built.
