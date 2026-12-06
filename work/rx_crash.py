@@ -44,6 +44,14 @@ def main(argv):
         b += r[8:40]
     w = list(struct.unpack("<64I", b))
     crash_show(w[:32], "last crash"); crash_show(w[32:], "the one before")
+    r = cmd(link, 0, 8)                                    # (plan/49: the reboot log, page 8: stock's own software resets)
+    if r[7] == 8:
+        v = struct.unpack_from("<8I", bytes(r), 8)
+        if v[0] == 0x3142524B:
+            name = {1: "reset A 0x0E0B2288", 2: "reset B 0x0E0B36F0 (after a settings save)", 3: "reset C 0x0E0B63F8", 4: "reboot under the lock 0x0E0B4E68"}.get(v[2], v[2])
+            print(f"stock software resets: {v[1]}; the last: {name}, called from {v[3]:#010x}, {(v[5] << 32 | v[4]) / 1e6:.3f} s after boot, reset reason then {v[6]:#x}")
+        else:
+            print("stock software resets: none recorded")
     return 0
 
 

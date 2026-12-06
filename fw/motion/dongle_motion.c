@@ -762,6 +762,30 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h, u32 *arg)   /* -> 1:
 volatile u32 pl_due;                                       /* (plan/38: pl_frame's argument | 0x100 for after the frame's dispatch, rx_dispatch below) */
 #endif
 
+#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
+void ud_hrt_frame(const u8 *r, u32 plarg);
+static FAR void far_hrt_motion(volatile u8 *h, u32 n, u32 plarg)   /* (in flash: the RAM code is full; the radio interrupt, a few us) */
+{
+    u8 b[12];
+    union { u8 b[8]; u32 w[2]; } e;
+    b[0] = (u8)n;
+    copy(b + 1, h + 0x10B, n > 11 ? 11 : n);
+    u32 hd = b[1];
+    (void)hd;
+    TR(3, hd);
+    motion_report(b, (u8)(n - 1), e.b);
+#ifdef MOD_ABS
+    if (hd & 8)
+        ab_delta(e.b);                                     /* (totals -> the delta since the last frame) */
+#endif
+#ifdef MOD_DISPLAY
+    if (e.w[0] | e.w[1])
+        act_n++;                                           /* (the dock screen's inactivity count, as rx_dispatch's) */
+#endif
+    ud_hrt_frame(e.b, plarg);
+}
+#endif
+
 /* a good frame: the ACK, the sequence bits, the frame to the dispatcher (EGU), the link's first frame */
 static void rx_frame(volatile u8 *h, u32 again)
 {
@@ -802,16 +826,16 @@ static void rx_frame(volatile u8 *h, u32 again)
     if (fresh) {
         if ((u8)(h[0x10B] + 0x58) > 1 && !R8(0x23006FC4) && h[0x109] > 2) {
             u32 n = (u8)(h[0x109] - 1);
-#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
-            if ((h[0x10B] & 7) == 2 && LINKED && ud_is_on()) {   /* plan/39: a motion frame armed here, in the radio interrupt, not through the EGU's dispatch (~8 us
-                                                              later on the hardware at 128 MHz): the same decode as rx_dispatch's, the same ud_put */
-                u8 b[12];
-                union { u8 b[8]; u32 w[2]; } e;
-                b[0] = (u8)n;
-                copy(b + 1, h + 0x10B, n > 11 ? 11 : n);
-                motion_report(b, (u8)(n - 1), e.b);
-                TR(3, h[0x10B]);
-                ud_put(e.b);
+#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
+            if ((h[0x10B] & 7) == 2 && LINKED && ud_is_on()) {   /* plan/49: a motion frame straight into usbdirect's state, armed in IRQ 41 (the HRT context, above
+                                                              the kernel's lock), not through the EGU, the stock queue and rx_dispatch (behind irq_lock: k_sleep's
+                                                              timer reprogramming held it ~13 us, plan/48). The same decode as rx_dispatch's case 2 */
+#ifdef MOD_PLL
+                far_hrt_motion(h, n, done ? 0x100u | plarg : 0u);
+                pldis = done;                              /* (pl_frame: in IRQ 41 after the arm) */
+#else
+                far_hrt_motion(h, n, 0);
+#endif
                 goto dispatched;
             }
 #endif
@@ -822,7 +846,7 @@ static void rx_frame(volatile u8 *h, u32 again)
             if (done) { pl_due = 0x100 | plarg; pldis = 1; }    /* (before the EGU: its interrupt runs pl_frame after the dispatch) */
 #endif
             R32(0x53025000) = 1;
-#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
+#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
 dispatched: __attribute__((unused));
 #endif
         }

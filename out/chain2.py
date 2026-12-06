@@ -19,7 +19,7 @@ import chain, motion_patch as mp, stockdiff as sd  # noqa: E402
 
 TMR, RAD, DPPI, RDT, SOFT, SPI = 0x53028000, 0x5302C000, 0x53022000, 0x5F9A2000, 0x5F9A3000, 0x5F9A5000
 TRAP = 0x23038100
-IRQ = {"mouse": {"slot": 40, "radio": 44, "read": 418, "spi": 421, "irq41": 41, "irq42": 42, "irq105": 105}, "dongle": {"slot": 40, "radio": 44}}
+IRQ = {"mouse": {"slot": 40, "radio": 44, "read": 418, "spi": 421, "irq41": 41, "irq42": 42, "irq105": 105}, "dongle": {"slot": 40, "radio": 44, "irq41": 41}}
 REGS = [f"R{i}" for i in range(13)] + ["SP", "LR", "APSR", "BASEPRI", "PRIMASK"]
 DIS, RXRU, RXIDLE, RX, TXRU, TXIDLE, TX = 0, 1, 2, 3, 9, 10, 11
 
@@ -506,8 +506,10 @@ class Sim2:
             except Exception: pass  # noqa: BLE001  (mapped already)
             d.timers[T22] = Timer(d, T22, 8, 1 / 32)
             arg, isr = struct.unpack("<II", d.uc.mem_read(d.A(0x0E0C6C9C) + 8 * 41, 8))
-            d.lines += [("irq41", 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]),
-                        ("udusb", 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB at Zephyr's priority 1: above IRQ 41's 2, as on the hardware)
+            hrt = "hrt_entry" in self.ud                   # (plan/49: IRQ 41 the report path's owner at NVIC 0x40, its own vector, pended by the radio interrupt)
+
+            d.lines += [("irq41", None if hrt else 2, isr & ~1, (arg,), d.timers[T21].line, T["irq"]),   # (HRT: the priority its own init writes: 0x40 -> level 2)
+                        ("udusb", 4 if os.environ.get("CHAIN2_USB_HW") == "1" else 1, self.ud["ud_usb_isr"] & ~1, (0,), lambda: "udusb" in d.edge, T["usb_isr"])]   # (USB modelled above IRQ 41 and the EGU, the level the SOF path is calibrated on; the hardware's is NVIC 0x80, below both: CHAIN2_USB_HW=1, plan/49: the EGU build then misses every poll)
             raw = d.uc._uc if isinstance(d.uc, MovedRam) else d.uc
             try: raw.mem_map(0x2F700000, 0x10000)
             except Exception: pass  # noqa: BLE001  (mapped already)

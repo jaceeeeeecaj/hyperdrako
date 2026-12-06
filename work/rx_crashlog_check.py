@@ -118,10 +118,10 @@ def main():
     for pg in range(8):
         r0, rep = R.cmd(0, pg); assert r0 == 1 and rep[6] == 0x46 and rep[7] == pg, rep[:8]; got += rep[8:40]
     assert got == R.rd(FL_REC, 256), "pages"
-    r0, rep = R.cmd(0, 8); assert rep[7] == 0xEE
+    r0, rep = R.cmd(0, 9); assert rep[7] == 0xEE
     r0, rep = R.cmd(9); assert rep[6] == 0x46 and rep[7] == 0xEE, rep[:8]
     r0, rep = R.cmd(1); assert rep[7] == 1 and not any(R.rd(FL_REC, 256)), "clear"
-    out.append("cmd 0x7E: 8 pages = both records byte for byte; page 8 and op 9 -> 0xEE; op 1 clears both")
+    out.append("cmd 0x7E: 8 pages = both records byte for byte; page 9 and op 9 -> 0xEE; op 1 clears both")
     # 7. another cmd falls through to the rest of group 6 untouched
     reply = dn.mv(0x23006D08, dn.shift_of(M)); p = bytearray(48); p[5] = 0x7D; R.uc.mem_write(reply, bytes(p))
     R.uc.reg_write(C.UC_ARM_REG_SP, 0x2303E800); R.uc.reg_write(C.UC_ARM_REG_LR, 0x0E0F0001); R.uc.emu_start(y["crash_cmd"] | 1, 0x0E0F0000, count=2000)

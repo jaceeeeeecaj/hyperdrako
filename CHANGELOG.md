@@ -12,6 +12,13 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Receiver report path above the kernel's lock (plan/49, with usbdirect, every source build; `KO1_DONGLE_HRT=0` for the old path): motion
+  frames go from the radio interrupt to IRQ 41 (0x40), the report endpoint's one owner, no EGU, no stock queue. Measured: CRCOK -> arm
+  13.1 us (was 15.7-16.2), the set point ~3.7 us later: every report ~3.7 us fresher at the same miss rate. Stuck-endpoint recovery and
+  no arm during a TX FIFO flush (the wedge plan/39 saw, caught on SWD); dropped reports requeued whole. `work/ud_ep_model.py` (a dwc2 IN
+  endpoint model). The receiver also keeps a reboot log of stock's own software resets.
+- chain2: the receiver's IRQ 41 modelled as pended and prioritised on the hardware.
+
 - Receiver crash log (every source build, plan/48): a fault on the receiver's radio core leaves a record in retained RAM and resets it
   (stock: a halt until unplugged); two faults within 5 s of boot in a row start its bootloader, where `ko1` flashes it without SWD.
   `work/rx_crash.py [clear | test N]`, `work/rx_crashlog_check.py`. Group 6 cmd 0x7E.
