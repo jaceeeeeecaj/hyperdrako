@@ -2727,16 +2727,16 @@ __attribute__((used)) void btn_wk_903c(void) { wk_pin(0x2300837C); }
 __attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
 
 #if defined(MOD_BTNNET) || defined(MOD_BOOTLOG)
-#define BN_START 3000u                                     /* (ticks, ~3 s: nothing before, so nothing new runs on the start-up path; USB and the link are up by then) */
-static u32 bn_up;
+static u8 bn_up;                                           /* (the first tick seen: the boot log's start. From the first tick on: RAM is zeroed before it, so a button
+                                                              stock has not set up yet reads up and nothing is done) */
 #endif
 #ifdef MOD_BOOTLOG
 /* ---- 2026-12-08: the boot log (retained RAM 0x2FC0FF00, 28 words; free: the crash log has 0x2FC0FE00..FEFF, the boot selector 0x2FC0FFF0..FFFF).
-   Retained RAM survives every reset of the radio core, not a power cut. At the first tick after the start-up hold-off: the magic intact -> a warm
+   Retained RAM survives every reset of the radio core, not a power cut. At the first tick after boot: the magic intact -> a warm
    start: the uptime word still holds the last session's ticks (1.024 ms), pushed into an 8-entry ring with this start's number; the magic gone
    -> a cold start (power lost: off / on, an empty battery, a brown-out deep enough), the log begun again. Then the uptime word every tick.
    +0 magic "BLOG", +4 warm starts since the log began, +8 uptime of this session (ticks), +12 this session's number, +16 ring index,
-   +20 the ring: 8 x {start number, the session's uptime before it (ticks)}, +84 RESETREAS LOCAL as read at the hold-off's end,
+   +20 the ring: 8 x {start number, the session's uptime before it (ticks)}, +84 RESETREAS LOCAL as read at the first tick,
    +88 the same for the start before. work/mouse_bootlog.py reads it. */
 #define BLG 0x2FC0FF00u
 #define BLG_MAGIC 0x474F4C42u
@@ -2757,7 +2757,7 @@ static inline __attribute__((always_inline)) void blg_start(void)
     }
     R32(BLG + 12) = R32(BLG + 4);
     R32(BLG + 84) = rr;
-    R32(BLG + 8) = BN_START;
+    R32(BLG + 8) = 1;
 }
 #endif
 #ifdef MOD_BTNNET
@@ -2766,11 +2766,11 @@ static inline __attribute__((always_inline)) void blg_start(void)
    channel whose polarity alternates press / release: an edge during the lockout is acknowledged and dropped with the channel's polarity
    cleared (bt_edge), and the lockout's end (wk_pin) reports a release it finds but re-arms no channel, so a release can be lost and the
    button stays down on the host until the next click (reported: the wheel click, now and then). Here, from stock's 1.024 ms tick (vector
-   level 4, as the GPIOTE interrupt: the two never interleave): a button reported down, no lockout running, its pin read released for
-   BN_MS ticks in a row -> the release as the lockout's end reports it (0x23000E10 with level 1) and its channel re-armed for the press
+   level 4, as the GPIOTE interrupt: the two never interleave), from the first tick after boot: a button reported down, no lockout running, its
+   pin read released for BN_MS ticks in a row -> the release as the lockout's end reports it (0x23000E10 with level 1) and its channel re-armed for the press
    (falling edge, interrupt on), only if the channel still names the button's pin (click-core's own_edge rule). */
 #ifndef BN_MS
-#define BN_MS 4u
+#define BN_MS 2u                                           /* (ms the pin reads released: a lost release only; the edge reports a real one at once) */
 #endif
 #define BN_GPIOTE 0x5F934000u
 static u8 bn_cnt[3];
@@ -2805,16 +2805,14 @@ extern void orig_0e06bffc(void);
 __attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped: the button net, the boot log */
 {
     orig_0e06bffc();
-    if (bn_up < BN_START) {
-        bn_up++;
 #ifdef MOD_BOOTLOG
-        if (bn_up == BN_START)
-            blg_start();
-#endif
-        return;
-    }
-#ifdef MOD_BOOTLOG
-    R32(BLG + 8) = R32(BLG + 8) + 1;
+    if (!bn_up) {
+        bn_up = 1;
+        blg_start();
+    } else
+        R32(BLG + 8) = R32(BLG + 8) + 1;
+#else
+    bn_up = 1;
 #endif
 #ifdef MOD_BTNNET
     bn_one(0, 0x23008384u);

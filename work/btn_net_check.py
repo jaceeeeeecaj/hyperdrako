@@ -15,7 +15,7 @@ import unicorn, unicorn.arm_const as C
 import mouse_build as sb, selections, relink_boot as rb
 
 GPIOTE, REC, MARK, RET = 0x5F934000, 0x2303E800, 0x2303E900, 0x0E0F0000
-BN_MS = 4
+BN_MS = 2
 B = 2                                                      # (the wheel click's button index in stock's tables: middle)
 
 
@@ -86,7 +86,7 @@ class Rig:
         self.w32(GPIOTE + 0x354, 0)
         self.uc.mem_write(MARK, bytes(16))
         self.uc.mem_write(self.y["bn_cnt"], bytes(3))
-        self.w32(self.y["bn_up"], 3000)                    # (past the start-up hold-off)
+        self.wb(self.y["bn_up"], 1)                        # (past the first tick)
 
     def tick(self, n=1):
         for _ in range(n):
@@ -108,8 +108,8 @@ def main():
     def case(name, ok, got):
         print(f"  {'ok  ' if ok else 'FAIL'} {name}: {got}"); ok or fails.append(name)
 
-    R.setup(); R.w32(y["bn_up"], 0); R.pin_level(1); R.tick(2999); r = R.result()
-    case("start-up: nothing in the first 3000 ticks", r["dispatched"] == 0 and r["down"] == 1 and R.r32(y["bn_up"]) == 2999, r)
+    R.setup(); R.wb(y["bn_up"], 0); R.pin_level(1); R.tick(BN_MS); r = R.result()
+    case(f"from the first tick: a stuck release caught after {BN_MS} ticks", r["dispatched"] == 1 and r["down"] == 0, r)
     R.setup(); R.pin_level(1); R.tick(BN_MS - 1); r = R.result()
     case(f"stuck, {BN_MS - 1} ticks: nothing yet", r["dispatched"] == 0 and r["down"] == 1, r)
     R.tick(1); r = R.result()
@@ -130,21 +130,21 @@ def main():
     R.setup(down=0); R.pin_level(1); R.tick(20); r = R.result()
     case("up: nothing", r["dispatched"] == 0 and r["pol"] == 0, r)
 
-    R.setup(); R.pin_level(1); R.tick(2); R.pin_level(0); R.tick(1); R.pin_level(1); R.tick(BN_MS - 1); r = R.result()
+    R.setup(); R.pin_level(1); R.tick(BN_MS - 1); R.pin_level(0); R.tick(1); R.pin_level(1); R.tick(BN_MS - 1); r = R.result()
     case("released, pressed again, released: the count restarts", r["dispatched"] == 0, r)
     if True:                                               # the boot log (MOD_BOOTLOG, the same tick wrap): a cold start, then a warm one
         BLG = 0x2FC0FF00
         R.uc.mem_write(BLG, b"\xA5" * 0x60); R.w32(0x5301E4A4, 0x4)
-        R.setup(down=0); R.w32(y["bn_up"], 0); R.tick(3000)
+        R.setup(down=0); R.wb(y["bn_up"], 0); R.tick(1)
         w = struct.unpack("<23I", bytes(R.uc.mem_read(BLG, 92)))
-        case("boot log, cold start: begun, no warm start, uptime at the hold-off's end, reset reason kept",
-             w[0] == 0x474F4C42 and w[1] == 0 and w[2] == 3000 and w[3] == 0 and w[21] == 4 and not any(w[5:21]), w[:5] + (w[21],))
-        R.tick(1500); up = R.r32(BLG + 8)
+        case("boot log, cold start: begun at the first tick, no warm start, reset reason kept",
+             w[0] == 0x474F4C42 and w[1] == 0 and w[2] == 1 and w[3] == 0 and w[21] == 4 and not any(w[5:21]), w[:5] + (w[21],))
+        R.tick(4499); up = R.r32(BLG + 8)
         case("boot log: uptime counts every tick", up == 4500, up)
-        R.w32(0x5301E4A4, 0x1); R.w32(y["bn_up"], 0); R.tick(3000)
+        R.w32(0x5301E4A4, 0x1); R.wb(y["bn_up"], 0); R.tick(1)
         w = struct.unpack("<23I", bytes(R.uc.mem_read(BLG, 92)))
         case("boot log, warm start: start 1, the session before 4500 ticks, both reset reasons",
-             w[1] == 1 and w[3] == 1 and w[4] == 1 and (w[5], w[6]) == (1, 4500) and w[2] == 3000 and w[21] == 1 and w[22] == 4, w[:7] + (w[21], w[22]))
+             w[1] == 1 and w[3] == 1 and w[4] == 1 and (w[5], w[6]) == (1, 4500) and w[2] == 1 and w[21] == 1 and w[22] == 4, w[:7] + (w[21], w[22]))
     print("PASS: the stock-engine buttons' safety net and the boot log, %d cases" % 12 if not fails else f"FAIL: {fails}")
     return 1 if fails else 0
 

@@ -14,12 +14,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 - Mouse: a safety net for the buttons stock's engine keeps (the wheel click, the side buttons): a release lost to the one-channel edge scheme
   (an edge dropped in the lockout, the channel left un-armed) left the button down on the host until the next click. From stock's 1.024 ms
-  tick (wrapped, fw/motion/mouse_motion.c bn_tick): a button down, no lockout, its pin released for 4 ms -> the release, the press edge
-  re-armed. Idle for the first 3 s after boot (nothing new on the start-up path). `work/btn_net_check.py` (9 cases on the built image);
+  tick (wrapped, fw/motion/mouse_motion.c bn_tick), from the first tick after boot: a button down, no lockout, its pin released for 2 ms ->
+  the release, the press edge re-armed. `work/btn_net_check.py` (9 cases on the built image);
   `KO1_MOUSE_BTNNET=0` off.
-- Mouse: a boot log in retained RAM (0x2FC0FF00; the same tick wrap, from 3 s after boot): warm starts (a reset with power kept: fault,
+- Mouse: a boot log in retained RAM (0x2FC0FF00; the same tick wrap, from its first tick): warm starts (a reset with power kept: fault,
   watchdog, software reset, flash) counted, each with the session before it; a cold start (power lost, incl. a deep brown-out) begins it
-  again. `work/mouse_bootlog.py [--via receiver]`. The reset-reason register reads empty by then (cleared earlier at start-up).
+  again. `work/mouse_bootlog.py [--via receiver]`. The reset-reason register reads empty already at the first tick (cleared earlier at start-up).
   `KO1_MOUSE_BOOTLOG=0` off. `work/btn_net_check.py` covers it (12 cases).
 - Receiver: the USB interrupt in two passes (plan/50, every usbdirect build; `KO1_DONGLE_USBTOP=0` off): a top pass at 0x40 stamps the SOF
   (and its frame number) above Zephyr's lock, then Zephyr's own handler runs at its level through its own wrapper. SOF samples the PLL
