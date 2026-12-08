@@ -80,8 +80,35 @@ its own (`rdrift`); `work/readlock_drift.py`:
 | +600 | 7.75 | 0.06 |
 | +1000 | 7.00 | 0.06 |
 
-## The SOF timestamp (not done)
+## The SOF timestamp: the USB interrupt in two passes (V)
 
-The PLL's SOF capture is a software read in the USB interrupt, behind the lock: some SOF samples arrive late and are discarded. USBHS
-publishes only EVENTS_CORE (any core interrupt) and is in the global domain: a hardware capture would need a cross-domain DPPI bridge, the
-kind that was not available for the mouse's hardware-started SPI. Cost: PLL samples, not report latency.
+The PLL's SOF time was a TIMER021 capture in usbdirect's wrap of Zephyr's USB interrupt (0x80), behind irq_lock (BASEPRI 0x60) and every
+higher interrupt: a late capture falls outside the PLL's gate (-3..+5 us) and is not used. USBHS publishes only EVENTS_CORE and sits in the
+global domain: no hardware capture without a cross-domain DPPI bridge. Instead (MOD_USBTOP, every usbdirect build; `KO1_DONGLE_USBTOP=0`
+for A/B): IRQ 134's vector is `usb_top` (fw/dongle/usbdirect.c). Its priority is 0x40 (IRQ 41's level) between interrupts:
+* top pass (found at 0x40): a SOF pending (GINTSTS & GINTMSK bit 3) and TIMER021 running -> CAPTURE[1] and DSTS (the frame number) read
+  together; then its own priority down to Zephyr's 0x80 (read over SWD on the hardware) and return. The line is still asserted (nothing
+  cleared), so it pends again at 0x80.
+* bottom pass (found at 0x80): Zephyr's `_isr_wrapper` called as a function (it takes IRQ 134 from IPSR, runs udc_dwc2_isr_handler = our
+  ud_usb_isr, pends PendSV if a thread was woken, returns with bx lr), then 0x40 again. Zephyr's code, lock and masks are unchanged.
+* ud_sof uses the top pass's capture when it has one (n_tsof; otherwise its own late one, n_bsof: a SOF that came after the top pass).
+  With an exact stamp the arm's compare (stamp + 118 us) can be behind the counter after a long wait: then it arms at once (a compare in
+  the past fires only at the timer's wrap).
+* The first hardware run paired the top pass's stamp with a frame number read in the bottom pass: past the next SOF (a long Zephyr lock)
+  they differ by one microframe, 125 us in the host clock measure's base (its window is +-200 us): PLL steps 4927 and 36 re-locks in one
+  leg. Now the frame number is read with the stamp (ud_dsts).
+`work/ud_ep_model.py` runs both passes through the real wrapper, the bottom one after random waits up to 124 us: the priority 0x40 ->
+0x80 -> 0x40, no endpoint access in the top pass, the stamp used, the arm never behind the counter.
+
+8 kHz, synthetic motion, configuration traffic (~1500 reads per leg), 5 min a leg, receiver op 6 and the PLL counters:
+
+| build | SOF samples not used | SOFs stamped above the lock | PLL steps | re-locks | frame error |
+|---|---|---|---|---|---|
+| before (A) | 7.05 / 5.93 / 7.05 / 7.04 % | - | 86..125 | 0 | -1.6 .. +3.1 us |
+| two passes, frame number late (B) | 1.86 / 0.38 % | 99.7 % | 4927 / 133 | 36 / 0 | -3.0 .. +61.7 us (leg 1) |
+| **two passes (B2)** | **0.39 / 0.40 %** | 99.8 % | 135 / 163 | 0 | -1.6 .. +1.7 us |
+
+The ~0.4 % left are SOFs whose top pass was itself held past the gate (the radio at 0x20, IRQ 41 at the same level).
+Report timing unchanged: 4 kHz, synthetic motion, no load, 3 x 30 s per visit, B2 A B2 A: interval std B2 4.73 / 5.39 / 4.68, 3.55 / 3.05 /
+3.24 (mean 4.11 us), A 4.10 / 4.43 / 4.61, 3.31 / 5.16 / 3.00 (mean 4.10); count error p99 0.020..0.025 against 0.020. The visits differ
+more than the builds. B2 is the installed receiver (2026-12-08).

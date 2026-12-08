@@ -54,7 +54,7 @@ class Rig:
                     "(read-only under Zephyr's MPU after start-up: a MemManage fault on the hardware)"), begin=0x23000000, end=0x2300079B)
         self.cap = set()
         uc.hook_add(unicorn.UC_HOOK_MEM_READ, self._cc, begin=T021 + 0x540, end=T021 + 0x55F)
-        self.pend41 = False
+        self.pend41 = False; self.wait_p = 0.0; self.top_stamped = False; self.top_t = 0
         self.call(y["ud_boot"])
         self.wb(UD + 4, EP)                                # (the endpoint learned, as ud_txw does on Zephyr's first transfer)
 
@@ -116,8 +116,8 @@ class Rig:
         self.w32(IEP(0), c | (1 << 15))
 
     def _tw(self, uc, acc, a, size, v, _):
-        if 0x040 <= a - T021 < 0x060 and v & 1:            # TASKS_CAPTURE[n] -> CC[n] = now (16 ticks per us), there by the firmware's next read of it
-            self.cap.add((a - T021 - 0x040) // 4)
+        if 0x040 <= a - T021 < 0x060 and v & 1:            # TASKS_CAPTURE[n] -> CC[n] = now (16 ticks per us), latched at the task (the USB top pass captures, its bottom
+            self.w32(T021 + 0x540 + (a - T021 - 0x040), self.t * 16)   # pass reads later)
 
     def _scs(self, uc, acc, a, size, v, _):
         if a == SCS + 0x204 and v >> 9 & 1: self.pend41 = True      # ISPR word 1, bit 9 = IRQ 41
@@ -156,7 +156,44 @@ class Rig:
         if locked and not self.pend41: self.bad.append(f"t={self.t}: IRQ 41 inside a lock did not pend itself again")
 
     def sof(self):
-        self.w32(USB + 0x014, 1 << 3); self.run_fw(self.y["ud_usb_isr"], 0)
+        self.w32(USB + 0x014, 1 << 3)
+        if "usb_top" in self.y: self.usb_top(); self.usb_bottom()
+        else: self.run_fw(self.y["ud_usb_isr"], 0)
+
+    # (plan/50 MOD_USBTOP: IRQ 134's vector is usb_top. Top pass at 0x40: the SOF stamped, its priority down to Zephyr's 0x80, nothing else touched;
+    #  the bottom pass, after a wait (the lock, other interrupts), through Zephyr's real _isr_wrapper (IPSR 150, its table entry = ud_usb_isr), 0x40 after)
+    IPR134 = SCS + 0x400 + 134
+    def usb_top(self):
+        if self.rb(self.IPR134) not in (0x40, 0x80): self.wb(self.IPR134, 0x40)
+        if self.rb(self.IPR134) != 0x40: self.bad.append(f"t={self.t}: USB top pass entered at priority {self.rb(self.IPR134):#x}")
+        n0 = self.ep_writes; ini = self.rb(UD + 10); self.top_t = self.t
+        self.uc.reg_write(C.UC_ARM_REG_IPSR, 16 + 134)
+        self.run_fw(self.y["usb_top"])
+        self.uc.reg_write(C.UC_ARM_REG_IPSR, 0)
+        if self.ep_writes != n0: self.bad.append(f"t={self.t}: the USB top pass touched the endpoint")
+        if self.rb(self.IPR134) != 0x80: self.bad.append(f"t={self.t}: the USB top pass left IRQ 134 at {self.rb(self.IPR134):#x}, not Zephyr's 0x80")
+        self.top_stamped = bool(ini and self.rb(UD + 0xC8))
+        if ini and not self.top_stamped: self.bad.append(f"t={self.t}: a SOF pending, TIMER021 running, and the top pass did not stamp it")
+
+    def usb_bottom(self):
+        if self.wait_p and self.rng.random() < self.wait_p:   # (the bottom pass waits: a lock, the radio, IRQ 41; up to just under a microframe)
+            w = self.rng.choice((2, 5, 20, 60, 110, 117, 119, 124))
+            self.t += w; self.flush_after()
+        tab = self.r32((self.D.A(0x0E0B5CB8) & ~1) + 0x20)    # (_isr_wrapper's literal: _sw_isr_table)
+        self.w32(tab + 8 * 134, 0); self.w32(tab + 8 * 134 + 4, self.y["ud_usb_isr"] | 1)
+        n_tsof = self.r32(UD + 0xC0)
+        self.uc.reg_write(C.UC_ARM_REG_IPSR, 16 + 134)
+        self.run_fw(self.y["usb_top"])
+        self.uc.reg_write(C.UC_ARM_REG_IPSR, 0)
+        if self.rb(self.IPR134) != 0x40: self.bad.append(f"t={self.t}: the USB bottom pass left IRQ 134 at {self.rb(self.IPR134):#x}, not 0x40")
+        if self.rb(UD + 0xC8): self.bad.append(f"t={self.t}: the top pass's stamp left set after the bottom pass")
+        if self.top_stamped:
+            if self.r32(UD + 0xC0) != n_tsof + 1: self.bad.append(f"t={self.t}: ud_sof did not use the top pass's stamp")
+            elif self.r32(T021 + 0x544) != self.top_t * 16: self.bad.append(f"t={self.t}: the SOF capture {self.r32(T021 + 0x544)} is not the top pass's {self.top_t * 16}")
+            cc0 = self.r32(T021 + 0x540)
+            if (cc0 - self.t * 16) & 0x80000000: self.bad.append(f"t={self.t}: the arm compare {cc0} is behind the counter {self.t * 16} (it would fire only at the wrap)")
+        self.n_bottom_wait = getattr(self, "n_bottom_wait", 0) + (self.t != self.top_t)
+        self.t = self.top_t
 
     def frame(self, btn, wh, dx, dy):
         r = struct.pack("<BbhhBB", btn, wh, dx, dy, 0, 0); self.uc.mem_write(0x2303F000, r)
@@ -180,7 +217,7 @@ def one(D, y, seed, us, verbose=False):
     rng = random.Random(seed); R = Rig(D, y, rng)
     R.mid_arm = rng.choice((0.0, 0.05, 0.3))
     put = [0, 0, 0]; btns = []; btn = 0; poll_at = None; skip = rng.choice((0.0, 0.01, 0.05)); drops = rng.choice((0.0, 0.002, 0.01)); zw_p = rng.choice((0.0, 0.02, 0.1)); zf_p = rng.choice((0.0, 0.0005, 0.005))
-    R.p_lose = rng.choice((0.0, 0.0, 0.01, 0.05)); lock_p = rng.choice((0.0, 0.05, 0.3))
+    R.p_lose = rng.choice((0.0, 0.0, 0.01, 0.05)); lock_p = rng.choice((0.0, 0.05, 0.3)); R.wait_p = rng.choice((0.0, 0.05, 0.3))
     fr_every = rng.choice((125, 250)); fr_phase = rng.randrange(0, 125); stop = us - 20000; lost_motion = 0
     nxt_frame = fr_phase
     for t in range(0, us):
@@ -223,7 +260,8 @@ def one(D, y, seed, us, verbose=False):
     if en or R.fifo: errs.append(f"not drained: EPENA {en}, FIFO {len(R.fifo)} words")
     u = lambda o: R.r32(UD + o)
     stats = dict(reports=len(R.sent), arms=u(24), hrt=u(148), defer=u(152), flush=u(156), lost=u(84), skip=u(36), mid=R.mid_arm, polls_skipped=skip, every=fr_every, drops=drops, zw=zw_p, zflush=zf_p, lose=R.p_lose,
-                 lost_hw=R.n_lost_hw, unstuck=u(172), fwait=u(176), fskip=u(180), yields=u(184), lock=lock_p)
+                 lost_hw=R.n_lost_hw, unstuck=u(172), fwait=u(176), fskip=u(180), yields=u(184), lock=lock_p,
+                 top=u(188), tsof=u(192), bsof=u(196), usb_wait=R.wait_p)
     return errs, stats
 
 

@@ -78,6 +78,9 @@ struct ud {
     u8 stuck, stuck_pad[3];                                /* (plan/49) a SOF saw the endpoint armed a whole microframe and an IN token still found its FIFO empty */
     u32 n_unstuck, n_fwait, n_fskip;                       /* endpoints recovered so; arms that waited for a TX FIFO flush (Zephyr's) to end; arms left for later by one */
     u32 n_yield;                                           /* (plan/50) IRQ 41 found it had interrupted Zephyr (its lock held, its USB interrupt or the EGU running): ran after it */
+    u32 n_top, n_tsof, n_bsof;                             /* (plan/50, MOD_USBTOP) the USB interrupt's top passes; SOFs stamped there; SOFs stamped in Zephyr's pass (later) */
+    u8 top, top_pad[3];                                    /* the top pass stamped this interrupt's SOF (TIMER021 CC1) */
+    u32 top_dsts;                                          /* DSTS (its frame number) read with that stamp: the PLL's host clock pairs the two */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -110,6 +113,15 @@ __attribute__((used)) void ud_boot(void)                    /* start-up (fw/dong
 #ifdef MOD_PLL
     pl_boot();
 #endif
+}
+
+__attribute__((used)) u32 ud_dsts(void)                    /* (pll.c pl_sof, in ud_sof) DSTS as at the SOF's stamp: the top pass's read when it stamped, else now */
+{
+#ifdef MOD_USBTOP
+    if (U->top)
+        return U->top_dsts;
+#endif
+    return R32(USB + 0x808);
 }
 
 __attribute__((used)) int ud_is_on(void) { return U->magic == 0x55440001u && U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
@@ -241,8 +253,25 @@ static void ud_sof(void)                                   /* a SOF: read by our
     if (DAINTMSK & (1u << e))                              /* our endpoint's interrupt kept from Zephyr (it would take our completion: no buffer, an error event to the
                                                               stack); Zephyr sets it again at a new configuration, so each SOF */
         DAINTMSK = DAINTMSK & ~(1u << e);
+#ifdef MOD_USBTOP
+    if (U->top)                                            /* (the top pass captured CC1 at the interrupt's entry, above the lock: the SOF's own time) */
+        U->n_tsof++;
+    else {
+        R32(T021 + 0x044) = 1;                             /* CAPTURE[1]: now (a SOF that came after the top pass: as before, late by the wait) */
+        U->n_bsof++;
+    }
+#else
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
+#endif
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
+#ifdef MOD_USBTOP
+    if (U->top) {                                          /* (the stamp is the SOF's own time now, not this pass's: after a wait past the arm's place the compare
+                                                              would be behind the counter and fire only at its wrap; the arm then at once) */
+        R32(T021 + 0x058) = 1;                             /* CAPTURE[6]: now */
+        if ((s32)(R32(T021 + 0x540) - R32(T021 + 0x558)) < 16 * 2)
+            R32(T021 + 0x540) = R32(T021 + 0x558) + 16u * 2;
+    }
+#endif
     U->nosof = 0;
     u32 trx;                                               /* (the trace's SOF argument, plan/39: bit 0 a report in the endpoint at this SOF, bit 1 one armed since the
                                                               last SOF: a report armed before a SOF and still there at the next one missed that microframe's poll) */
@@ -568,6 +597,9 @@ __attribute__((used)) void ud_usb_isr(const void *dev)    /* Zephyr's USB interr
     if (U->magic == 0x55440001u) {
         if (R32(USB + 0x014) & R32(USB + 0x018) & (1u << 3))   /* GINTSTS & GINTMSK: SOF. Ours read first (Zephyr clears it in its own pass, it keeps its SOF handling) */
             ud_sof();
+#ifdef MOD_USBTOP
+        U->top = 0;                                        /* (the top pass's stamp is this pass's only: used or not) */
+#endif
         u32 e = ud_ep;
         if (ud_on && e && (IEP(e, 8) & 1))                 /* our endpoint's latched XFERCOMPL cleared before Zephyr's handler (its interrupt masked: another endpoint's
                                                               interrupt would make Zephyr's loop see it); the completion itself is read at the arm */
@@ -632,8 +664,8 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     if (p[6] == 6) {                                       /* op 6 (plan/49): [7] 'H', [8] HRT installed, [9..32] frames the HRT way, arms held back by a Zephyr write, TX FIFO
                                                               flushes, stuck endpoints recovered, arms that waited for a flush, arms left for later by one */
         p[6] = 0x55; p[7] = 0x48; p[8] = U->hrt;
-        u32 h[7] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield };
-        for (u32 k = 0; k < 7; k++)
+        u32 h[10] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield, U->n_top, U->n_tsof, U->n_bsof };   /* (plan/50: + the USB top pass) */
+        for (u32 k = 0; k < 10; k++)
             for (u32 j = 0; j < 4; j++)
                 p[9 + 4 * k + j] = (u8)(h[k] >> 8 * j);
         return 1;
@@ -648,6 +680,36 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
 
     return 1;
 }
+#ifdef MOD_USBTOP
+/* plan/50: the USB interrupt in two passes, so the SOF's time is taken above Zephyr's irq_lock (BASEPRI 0x60), as IRQ 41's arm is. IRQ 134's vector is
+   this function (src/dongle.py). Top pass, at USB_TOP (0x40): a SOF pending -> TIMER021 CAPTURE[1] (the time ud_sof uses), then the interrupt's own
+   priority down to Zephyr's level and return: its line is still asserted (nothing cleared), so it pends again at that level. Bottom pass (found at
+   that level): Zephyr's own interrupt wrapper, called as a function (it finds IRQ 134 from IPSR, runs the handler, pends PendSV if a thread was woken,
+   returns), then 0x40 again. Zephyr's code, its lock, its masks are unchanged; only the stamp moves. The first entry finds Zephyr's level and is a
+   bottom pass. A SOF that arrives after a top pass (while the bottom one waits) is stamped in Zephyr's pass, late, as before (n_bsof). */
+#define USB_IRQ 134u
+#define USB_TOP 0x40u                                      /* (IRQ 41's level: neither preempts the other; the top pass is a few register accesses) */
+#define USB_ZEPHYR 0x80u                                   /* (Zephyr's level for the USB interrupt, measured: plan/50) */
+__attribute__((used)) void usb_top(void)
+{
+    volatile u8 *ip = (volatile u8 *)(0xE000E400u + USB_IRQ);   /* NVIC IPR */
+    if (*ip == USB_TOP) {
+        if (U->magic == 0x55440001u) {
+            U->n_top++;
+            if (ud_init && (R32(USB + 0x014) & R32(USB + 0x018) & (1u << 3))) {   /* (TIMER021 runs once ud_init; GINTSTS & GINTMSK: SOF) */
+                R32(T021 + 0x044) = 1;                     /* CAPTURE[1] */
+                U->top_dsts = R32(USB + 0x808);            /* (the frame number with it: the bottom pass may come after the next SOF) */
+                U->top = 1;
+            }
+        }
+        *ip = (u8)USB_ZEPHYR;
+        __asm__ volatile("dsb sy\n isb sy" ::: "memory");
+        return;
+    }
+    EXT(0x0E0B5CB8, void (*)(void))();                     /* _isr_wrapper: _sw_isr_table[IPSR - 16] (udc_dwc2_isr_handler, our ud_usb_isr), then z_arm_int_exit (bx lr) */
+    *ip = (u8)USB_TOP;
+}
+#endif
 #ifdef MOD_HRT
 __attribute__((used)) void hrt_entry(void)                 /* IRQ 41's vector (an exception handler: no Zephyr wrapper, so no reschedule check: nothing here wakes a thread) */
 {

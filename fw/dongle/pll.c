@@ -444,7 +444,12 @@ __attribute__((used)) void pl_sof(u32 c)                     /* a SOF's capture 
     }
     if (r <= 16 * 256) {                                   /* the host clock measure: SOFs whose capture was not late (within 1 us of the grid) as bases, about 1 s apart;
                                                               the microframes between them counted by the controller, so a SOF not seen costs nothing */
+#ifdef MOD_USBTOP
+        extern u32 ud_dsts(void);
+        u32 fn = (ud_dsts() >> 8) & 0x3FFF;               /* (plan/50: the frame number read with the stamp, in the USB top pass: this later pass can be past the next SOF) */
+#else
         u32 fn = (R32(0x2F700808u) >> 8) & 0x3FFF;
+#endif
         if (!P->hs_have) {
             P->hs_c = c; P->hs_fn = fn; P->hs_have = 1;
         } else {
