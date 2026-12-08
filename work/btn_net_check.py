@@ -29,7 +29,8 @@ class Rig:
     def __init__(self, M, y):
         self.M, self.y = M, y
         uc = self.uc = rb.boot(M, "mouse")
-        for b, n in ((GPIOTE, 0x1000), (0xE000E000, 0x1000), (0x5F938000, 0x1000)):   # (GPIO: click-core's edge wrap reads its contacts)
+        for b, n in ((GPIOTE, 0x1000), (0xE000E000, 0x1000), (0x5F938000, 0x1000), (0x2FC0F000, 0x1000), (0x5301E000, 0x1000)):   # (GPIO: click-core's edge wrap reads its
+            # contacts; retained RAM and RESETINFO: the boot log)
             uc.mem_map(b, n)
         uc.mem_write(RET, b"\x00\xbf" * 8)
         self.stub(0x0E06BFFC, b"\x70\x47")                 # stock's tick: nothing (bx lr)
@@ -131,7 +132,20 @@ def main():
 
     R.setup(); R.pin_level(1); R.tick(2); R.pin_level(0); R.tick(1); R.pin_level(1); R.tick(BN_MS - 1); r = R.result()
     case("released, pressed again, released: the count restarts", r["dispatched"] == 0, r)
-    print("PASS: the stock-engine buttons' safety net, %d cases" % 9 if not fails else f"FAIL: {fails}")
+    if True:                                               # the boot log (MOD_BOOTLOG, the same tick wrap): a cold start, then a warm one
+        BLG = 0x2FC0FF00
+        R.uc.mem_write(BLG, b"\xA5" * 0x60); R.w32(0x5301E4A4, 0x4)
+        R.setup(down=0); R.w32(y["bn_up"], 0); R.tick(3000)
+        w = struct.unpack("<23I", bytes(R.uc.mem_read(BLG, 92)))
+        case("boot log, cold start: begun, no warm start, uptime at the hold-off's end, reset reason kept",
+             w[0] == 0x474F4C42 and w[1] == 0 and w[2] == 3000 and w[3] == 0 and w[21] == 4 and not any(w[5:21]), w[:5] + (w[21],))
+        R.tick(1500); up = R.r32(BLG + 8)
+        case("boot log: uptime counts every tick", up == 4500, up)
+        R.w32(0x5301E4A4, 0x1); R.w32(y["bn_up"], 0); R.tick(3000)
+        w = struct.unpack("<23I", bytes(R.uc.mem_read(BLG, 92)))
+        case("boot log, warm start: start 1, the session before 4500 ticks, both reset reasons",
+             w[1] == 1 and w[3] == 1 and w[4] == 1 and (w[5], w[6]) == (1, 4500) and w[2] == 3000 and w[21] == 1 and w[22] == 4, w[:7] + (w[21], w[22]))
+    print("PASS: the stock-engine buttons' safety net and the boot log, %d cases" % 12 if not fails else f"FAIL: {fails}")
     return 1 if fails else 0
 
 

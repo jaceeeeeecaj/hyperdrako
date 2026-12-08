@@ -2726,6 +2726,40 @@ __attribute__((used)) void btn_wk_fe4(void) { wk_pin(0x23008384); }
 __attribute__((used)) void btn_wk_903c(void) { wk_pin(0x2300837C); }
 __attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
 
+#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG)
+#define BN_START 3000u                                     /* (ticks, ~3 s: nothing before, so nothing new runs on the start-up path; USB and the link are up by then) */
+static u32 bn_up;
+#endif
+#ifdef MOD_BOOTLOG
+/* ---- 2026-12-08: the boot log (retained RAM 0x2FC0FF00, 28 words; free: the crash log has 0x2FC0FE00..FEFF, the boot selector 0x2FC0FFF0..FFFF).
+   Retained RAM survives every reset of the radio core, not a power cut. At the first tick after the start-up hold-off: the magic intact -> a warm
+   start: the uptime word still holds the last session's ticks (1.024 ms), pushed into an 8-entry ring with this start's number; the magic gone
+   -> a cold start (power lost: off / on, an empty battery, a brown-out deep enough), the log begun again. Then the uptime word every tick.
+   +0 magic "BLOG", +4 warm starts since the log began, +8 uptime of this session (ticks), +12 this session's number, +16 ring index,
+   +20 the ring: 8 x {start number, the session's uptime before it (ticks)}, +84 RESETREAS LOCAL as read at the hold-off's end,
+   +88 the same for the start before. work/mouse_bootlog.py reads it. */
+#define BLG 0x2FC0FF00u
+#define BLG_MAGIC 0x474F4C42u
+static inline __attribute__((always_inline)) void blg_start(void)
+{
+    u32 rr = R32(0x5301E4A4u);
+    if (R32(BLG) != BLG_MAGIC) {
+        for (u32 k = 4; k < 0x5C; k += 4)
+            R32(BLG + k) = 0;
+        R32(BLG) = BLG_MAGIC;
+    } else {
+        u32 n = R32(BLG + 4) + 1, i = R32(BLG + 16) & 7;
+        R32(BLG + 4) = n;
+        R32(BLG + 20 + 8 * i) = n;
+        R32(BLG + 24 + 8 * i) = R32(BLG + 8);
+        R32(BLG + 16) = (i + 1) & 7;
+        R32(BLG + 88) = R32(BLG + 84);
+    }
+    R32(BLG + 12) = R32(BLG + 4);
+    R32(BLG + 84) = rr;
+    R32(BLG + 8) = BN_START;
+}
+#endif
 #ifdef MOD_BTNNET
 /* ---- 2026-12-08: the safety net for the buttons stock's engine keeps (middle / the wheel click and the side buttons: the pin-read records
    0x23008384, 0x2300837C, 0x23008378; left and right are click-core's, which re-samples them every read). Stock watches each with ONE GPIOTE
@@ -2739,9 +2773,7 @@ __attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
 #define BN_MS 4u
 #endif
 #define BN_GPIOTE 0x5F934000u
-#define BN_START 3000u                                     /* (ticks, ~3 s: nothing before, so nothing new runs on the start-up path; USB and the link are up by then) */
 static u8 bn_cnt[3];
-static u32 bn_up;
 __attribute__((used)) volatile u32 bn_n;                    /* (releases restored: work/ko1_dbg.py peek) */
 static inline __attribute__((always_inline)) void bn_one(u32 k, u32 recp)
 {
@@ -2767,17 +2799,28 @@ static inline __attribute__((always_inline)) void bn_one(u32 k, u32 recp)
     *cfg = (c & ~0x30000u) | 0x20000u;                     /* (falling: the press) */
     R32(BN_GPIOTE + 0x354) = 1u << ch;                     /* (its interrupt on) */
 }
+#endif
+#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG)
 extern void orig_0e06bffc(void);
-__attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped */
+__attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped: the button net, the boot log */
 {
     orig_0e06bffc();
     if (bn_up < BN_START) {
         bn_up++;
+#ifdef MOD_BOOTLOG
+        if (bn_up == BN_START)
+            blg_start();
+#endif
         return;
     }
+#ifdef MOD_BOOTLOG
+    R32(BLG + 8) = R32(BLG + 8) + 1;
+#endif
+#ifdef MOD_BTNNET
     bn_one(0, 0x23008384u);
     bn_one(1, 0x2300837Cu);
     bn_one(2, 0x23008378u);
+#endif
 }
 #endif
 
