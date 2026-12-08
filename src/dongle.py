@@ -92,6 +92,7 @@ def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), bas
     m = mods(on, channels if "chanset" in on else None, manifest, trace, extra_defines)
     C = relink.c_replacements("dongle", defines=m["defines"] + (["MOD_GRID125=1"] if grid125 else []), more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
     M = relink.Moved("dongle", pad, order, C, ramdelta, base, m); M.grid125 = grid125
+    relink.no_cdata(M, "dongle")                           # (plan/42: initialised variables in our C break every tool's view of stock's RAM)
     return M
 
 

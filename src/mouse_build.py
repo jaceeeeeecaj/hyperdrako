@@ -126,6 +126,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if C and to_ram and set(to_ram) >= set(HOT_RAM):
         C["sections"]["ram"] += [f".text.mod.{n}" for n in HOT_MOD]
     M = relink.Moved("mouse", pad, order, C, ramdelta, f, mods)
+    relink.no_cdata(M, "mouse")                            # (plan/42: initialised variables in our C break every tool's view of stock's RAM)
     M.mods = mods
     return M
 

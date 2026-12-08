@@ -575,6 +575,25 @@ class Moved:
         return self.sym["d_rodata"] + a - self.s.rodata() if a < self.s.rfl else self.sym["d_databss"] + a - (self.s.rfl + self.s.rhi - self.s.rlo) if a < self.s.dfl + self.s.dn else self.sym["d_tail"] + a - (self.s.dfl + self.s.dn)
 
 
+def cdata_size(M):
+    """Bytes of initialised data our C put in .cdata (r_data_end - r_data - stock's .data)."""
+    import subprocess
+    r = subprocess.run([SDK + "nm", f"{M.t}/a.elf"], capture_output=True, text=True).stdout
+    g = {m[2]: int(m[1], 16) for m in re.finditer(r"^([0-9a-f]{8}) \w (\w+)$", r, re.M)}
+    lo, hi = RAMS[M.dev]["data"]
+    return g["r_data_end"] - g["r_data"] - (hi - (lo & ~1))
+
+
+def no_cdata(M, dev):
+    """Product builds: no initialised variables in our C. The relinker places them (.cdata after stock's .data, stock's .bss and noinit moved
+    further), but every harness and tool that reads stock's RAM assumes ONE shift for all of it (out/chain2.py MovedRam, the checks' rigs,
+    the debug peeks): with .cdata they read the wrong places (2026-12-08: the chain simulator lost the link at 11.9 ms; plan/42)."""
+    n = cdata_size(M)
+    if n:
+        raise SystemExit(f"{dev}: {n} bytes of initialised variables in our C (.cdata): not supported in a product build (plan/42, work/relink.py "
+                         f"no_cdata). Make them zero-initialised and set them at run time.")
+
+
 def audit(s):
     """What could still hold an absolute code / constant address without a relocation: raw words, movw / movt pairs, unaligned words in data."""
     us = units(s); out = collections.defaultdict(list); rel = RELOCATED
