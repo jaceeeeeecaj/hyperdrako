@@ -160,7 +160,8 @@ ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02
     entered by the running image: the factory **boot selector** at 0x0E048000 (in front of the app, never written by an
     update) runs at every radio-core reset and starts the bootloader (0x0E053000) when (a) 0xA55AA55A sits at 0x2FC0FFFC
     *and* the reset reason (0x5301E4A4 bit 2) says software reset, or (b) P1.07, P1.09 and P2.05 all read low after 50 ms:
-    **the wheel click and both side buttons held at power-up**. Also over SWD (plan/33). Receiver: not checked.
+    **the wheel click and both side buttons held at power-up**. Also over SWD (plan/33). Receiver (V, 2026-12-06, plan/48): no button check in its selector; SWD (`rxbl yes`) starts its
+    bootloader, and source builds enter it by themselves after two faults within 5 s of boot.
   * *A flashed image that crashes on the Cpuapp* (screen/button): **H**, probably recoverable, since the
     bootloader entry lives on the Cpurad. Unless the Cpurad waits on the Cpuapp at boot; not checked yet.
 

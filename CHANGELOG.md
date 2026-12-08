@@ -12,6 +12,15 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.6 (2026-12-08) - alpha
+
+Receiver report path above the kernel's lock (HRT), its yield, the watchdog hang record, the receiver's SWD recovery documented. Snapshot
+of the state before the SOF timestamp split; link stalls still open (plan/50).
+- Docs: both devices are recoverable over SWD with the Teensy (mouse `dfu2`, receiver `rxbl yes`); README, CLAUDE.md, the agent brief and
+  bootstrap, README_ko1_flash updated (the receiver had been listed as having no recovery).
+- plan/50: the link stalls traced on both ends at once (the mouse sends, the receiver ACKs on time, neither hears the other for ~1.6..4 ms,
+  timing intact); a 30.72 s periodic run of gaps seen once; no 30 s constant in any stock image.
+- Mouse trace: arm mode 5 also stops on 1 ms without a TR_TX point. Build: `KO1_MOUSE_NO_TRIM=1` (experiment: the slot clock trim ignored).
 - Receiver HRT: IRQ 41 yields to Zephyr's irq_lock (BASEPRI) and the EGU, down to 0x60 for that once (plan/50): EP0 hung at 8 kHz under
   configuration traffic without it; under that load now 0.01-0.08 % late reports (the EGU path: up to 39 %).
 - Receiver: the watchdog (stock's WDT010, 1 s) leaves a hang record through its NMI (PC, LR, uptime); every reset of ours clears that NMI

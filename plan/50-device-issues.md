@@ -45,11 +45,24 @@ Receiver trace with a stall trigger (reason 5: no measured frame for over 1 ms; 
 13 frames. The receiver's radio events show nothing at all in it: no address match, no CRC error; its slot timer switched to its 250 us
 search window (stock's 8 kHz window = a frame and its retry) and stayed on the one channel (single-channel build, no hop). So the
 receiver listened and nothing arrived: the mouse did not send, or nothing reached it.
-Mouse side: a trace trigger for a stall (arm mode 5, `mouse_trace.py --wait-stall`: 4 resends in a row). A first version also stopped on
-1 ms without a TR_TX point and fired on normal traffic: at 8 kHz most frames go out on a path without that point (one TR_TX in a 6 ms ring
-of steady reads and frame builds), so "the mouse did not send" cannot be read from TR_TX today.
+Mouse side: a trace trigger for a stall (arm mode 5, `mouse_trace.py --wait-stall`: 4 resends in a row, or 1 ms without a TR_TX point).
+(An earlier note here said most 8 kHz frames skip TR_TX: wrong, normal captures have one TR_TX per FRAME.)
 With the current builds stalls have become rare: none in a 60 s host capture at 8 kHz (earlier ~1..5 a minute with alpha.5), one in ~10
 minutes of receiver trace. Open: whether the mouse stopped sending or its frames did not arrive.
+
+Dual capture (mouse + receiver, both triggered on a stall, 3 times; 2026-12-06 afternoon): the mouse did send. In every stall both ends keep their
+exact timing; the receiver takes the frame and sends its ACK at its normal 55 us; the mouse's radio is ready to receive (RXREADY) but sees no
+address; its resends every 125 us (normal timing, channel 78) are not heard. No PLL step around any of them. Both directions lost together with
+the timing intact: frames lost on the air (the one channel, plan/38's finding again), or both radios off frequency.
+Host-side gap watch (synthetic motion, 8 kHz, 6 min, single 2478): 14 gaps of 3.1..4.1 ms; the first 9 exactly 30.72 s apart (30000 x 1.024 ms,
+or 240000 microframes), each with a second one 0.87 s later. After a receiver reflash (mouse not restarted), 5 min: 11 gaps, two of them 6 x
+30.72 s apart at a new phase, the rest irregular. Not settled: a periodic source in the receiver (the phase moved with its restart) or the room.
+Stock's tick handler on the mouse has only the 500 / 2000-tick jobs (no 30000).
+A/B against a 5-channel hop set failed as a test: `ko1 link channels switch` did not re-link the mouse (0 link-ups; the receiver hopped over
+the new set, the mouse stayed on 78 x 5: reports every ~2 ms), and the switch back to 2478 did not re-link either; a receiver reflash restored it.
+A working channel A/B: `ko1 link channels set F`, then `work/ko1_dbg.py --via wired link auto` and `link wireless` (the mouse soft-resets and
+re-links on the override). 8 min each, synthetic motion: 2404 MHz 3 gaps, 2478 MHz 5 (two more legs lost to a container restart): no clear
+channel dependence yet.
 
 ## The mouse's slow-read boot: the read lock's frequency term (V in the simulator)
 

@@ -23,9 +23,10 @@ plan/43; the timing chain is plan/39; the rules for the device are CLAUDE.md.
 ## 2. Rules that are not negotiable
 
 * **Brick rule (CLAUDE.md):** before every flash, one line on whether the build touches the start-up path (code that runs before USB and the
-  link are up). If it does and has not run on an emulated boot from reset, do not flash it as a normal install. The **receiver has no
-  recovery**: its radio-core changes always get their checks and the emulated start-up (`relink_boot.image_check(N, "dongle")`).
-  The mouse can be rescued (boot selector: wheel + both side buttons at power-up; SWD with the Teensy, plan/33).
+  link are up). If it does and has not run on an emulated boot from reset, do not flash it as a normal install. Both devices can be
+  recovered over SWD with the Teensy: the mouse (`dfu2`, plan/33; also its boot selector: wheel + both side buttons at power-up), the
+  receiver (`rxbl yes`, plan/48; also by itself after two early faults in source builds, but a hang needs SWD). Radio-core changes still
+  always get their checks and the emulated start-up (`relink_boot.image_check(N, "dongle")`).
 * Commits: only in `/app/hyperdrako`, `git -c user.name=zack -c user.email=zack@jaceee.com`, trailer
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no model ids. **Never push** (the container cannot reach the remote anyway).
   Never commit `work/ko1_dbg.py`, `run.json`, `out/analysis/zmap/class_mouse.csv` (local working files).

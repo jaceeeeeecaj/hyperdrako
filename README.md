@@ -17,8 +17,14 @@ warranty. You do this at your own risk.
 >   factory boot selector (0x0E048000, not part of any update file) then starts the bootloader (`373E:B06A`); flash the
 >   official image with `ko1_flash.py flash official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex`.
 > * **SWD:** `tools/teensy/ko1_swdboot` (`dfu2`) on a Teensy 4.1 at the test pads (plan/33).
-> **Receiver:** no recovery path is known yet. Any build that adds or changes code on the start-up path (before USB and the
-> link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash command.
+> **Receiver recovery (verified 2026-12-06, plan/48):**
+> * **SWD:** the same Teensy sketch at the receiver's test pads (same chip, same wiring): `rxbl yes` starts its bootloader
+>   (`373E:B06B`) whatever the app does, nothing written to MRAM; then `./ko1 fw --device receiver --yes flash ...`.
+> * **By itself (source builds since plan/48):** two faults within 5 s of boot -> crash log -> its bootloader. A hang, or a crash
+>   in stock's own start-up, still needs SWD. There is no button combo (its boot selector has no button check).
+> **Both devices can therefore be recovered over SWD.** Still: any build that adds or changes code on the start-up path (before
+> USB and the link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash
+> command: SWD recovery needs the Teensy wired up.
 > If you are not told a build is safe in this respect, ask.
 
 **Version:** `./ko1 version`. The number is in `VERSION` (SemVer), what changed is in [CHANGELOG.md](CHANGELOG.md). Put the

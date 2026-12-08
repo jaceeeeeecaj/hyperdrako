@@ -87,10 +87,10 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
             tr_rlast = t;
         }
         if (tr_trig == 3 && id == TR_TX) {                 /* (arm mode 5, plan/50: a link stall: the receiver heard nothing for ~1.6 ms (its trace, 2026-12-06): 4 resends
-                                                              in a row (sent, never acknowledged) stops it half a ring later. Not a gap in TR_TX: at 8 kHz most frames go out
-                                                              on a path without that point (one TR_TX in 6 ms of a normal capture), so a gap is the normal case) */
+                                                              in a row (sent, never acknowledged), or no TR_TX for 1 ms (32000 ticks), stops it half a ring later. Every frame passes
+                                                              a TR_TX point (one per FRAME in normal captures; an earlier note that most 8 kHz frames skip it was wrong)) */
             tr_rrun = (arg >> 16) == 2 ? tr_rrun + 1 : 0;
-            if (!tr_stop && tr_rrun >= 4)
+            if (!tr_stop && (tr_rrun >= 4 || (tr_tlast && t - tr_tlast > 32000u)))
                 tr_stop = h + 1 + TR_N / 2;
             tr_tlast = t;
         }

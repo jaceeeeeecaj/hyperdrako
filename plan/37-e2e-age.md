@@ -75,7 +75,7 @@ the PLL (feels like acceleration, plan/31) was at target 96 and unmeasured; what
 | Step | What | State |
 |---|---|---|
 | 1 | mouse: SOF numbers and pulses in the trace | done, on the mouse 2026-12-01 |
-| 2 | receiver: SOF numbers in its trace (`ko1 install dongle --from-source --trace ...`) | built, checks pass; not flashed (no SWD on the receiver; the flash was held back by the permission check) |
+| 2 | receiver: SOF numbers in its trace (`ko1 install dongle --from-source --trace ...`) | built, checks pass; not flashed (no SWD on the receiver then; it has SWD since plan/48; the flash was held back by the permission check) |
 | 2b | mouse only: reads and slots on the host's clock, per capture and per boot (`work/read_phase.py`) | done; the parity flips above |
 | 2 | (done 2026-12-01: the receiver flashed with the source build and --trace) | |
 | 3 | `work/e2e_age.py` on both: the baseline age (stock servo, the anchor phase lock) | done at 4 kHz: 213 us median (above); 8 kHz next |

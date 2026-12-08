@@ -278,7 +278,7 @@ def main(argv=None):
                     "--usb-isr-debug builds, above the reads: it moves them); waits 10 s, then reads")
     ap.add_argument("--wait-resend", type=int, metavar="SECONDS", help="each capture: the ring wraps until the mouse resends a frame (TR_TX kind 2, "
                     "a lost one), then keeps half a ring after it (trace builds with TR_TX, plan/38); gives up after SECONDS")
-    ap.add_argument("--wait-stall", type=int, metavar="SECONDS", help="each capture: the ring wraps until a link stall (4 resends in a row: arm mode 5, plan/50), "
+    ap.add_argument("--wait-stall", type=int, metavar="SECONDS", help="each capture: the ring wraps until a link stall (4 resends in a row, or no frame sent for 1 ms: arm mode 5, plan/50), "
                     "then holds half a ring after it; up to SECONDS per capture")
     ap.add_argument("--wait-late-read", type=int, metavar="SECONDS", help="each capture: the ring wraps until a read comes over 150 us and 1.5x the last "
                     "interval late (a read-cadence stall; trace builds from 2026-12-05), then keeps half a ring after it; gives up after SECONDS")
