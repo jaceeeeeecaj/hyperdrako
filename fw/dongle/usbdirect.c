@@ -81,6 +81,9 @@ struct ud {
     u32 n_top, n_tsof, n_bsof;                             /* (plan/50, MOD_USBTOP) the USB interrupt's top passes; SOFs stamped there; SOFs stamped in Zephyr's pass (later) */
     u8 top, top_pad[3];                                    /* the top pass stamped this interrupt's SOF (TIMER021 CC1) */
     u32 top_dsts;                                          /* DSTS (its frame number) read with that stamp: the PLL's host clock pairs the two */
+    u8 wr, wr_max, na, na_max;                             /* (plan/50) microframes in a row a report waited uncollected (armed at both SOFs, no arm between); in a row
+                                                              with no arm at all; the longest of each since op 5 */
+    u16 wr8, na8;                                          /* runs of each that reached 8 microframes (1 ms) */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -304,6 +307,17 @@ static void ud_sof(void)                                   /* a SOF: read by our
                 if (U->tk_run < 255) U->tk_run++;
                 if (U->tk_run > U->tk_runmax) U->tk_runmax = U->tk_run;
             }
+        }
+        {                                                  /* (plan/50: which side a gap in the host's reports is on: the host not collecting, or nothing armed) */
+            u32 same = U->tk_arm == ud_n_arm;
+            u32 w = en && U->tk_en && same ? U->wr + 1u : 0u, a = same ? U->na + 1u : 0u;
+            if (w > 255) w = 255;
+            if (a > 255) a = 255;
+            if (w == 8) U->wr8++;
+            if (a == 8) U->na8++;
+            U->wr = (u8)w; U->na = (u8)a;
+            if (w > U->wr_max) U->wr_max = (u8)w;
+            if (a > U->na_max) U->na_max = (u8)a;
         }
         trx = en | (U->tk_arm != ud_n_arm ? 2u : 0u);
         U->tk_en = (u8)en;
@@ -660,12 +674,14 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     }
     if (p[6] == 5) {                                       /* op 5: the poll count's figures cleared */
         U->tk_valid = 0; U->tk_miss = 0; U->tk_run = 0; U->tk_runmax = 0; U->tk_runs2 = 0;
+        U->wr_max = 0; U->na_max = 0; U->wr8 = 0; U->na8 = 0;
     }
     if (p[6] == 6) {                                       /* op 6 (plan/49): [7] 'H', [8] HRT installed, [9..32] frames the HRT way, arms held back by a Zephyr write, TX FIFO
                                                               flushes, stuck endpoints recovered, arms that waited for a flush, arms left for later by one */
         p[6] = 0x55; p[7] = 0x48; p[8] = U->hrt;
-        u32 h[10] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield, U->n_top, U->n_tsof, U->n_bsof };   /* (plan/50: + the USB top pass) */
-        for (u32 k = 0; k < 10; k++)
+        u32 h[12] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield, U->n_top, U->n_tsof, U->n_bsof,
+                      (u32)U->wr_max | (u32)U->na_max << 8, (u32)U->wr8 | (u32)U->na8 << 16 };   /* (plan/50: + the USB top pass; the gap side runs) */
+        for (u32 k = 0; k < 12; k++)
             for (u32 j = 0; j < 4; j++)
                 p[9 + 4 * k + j] = (u8)(h[k] >> 8 * j);
         return 1;

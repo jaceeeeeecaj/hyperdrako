@@ -63,14 +63,22 @@ the new set, the mouse stayed on 78 x 5: reports every ~2 ms), and the switch ba
 A working channel A/B: `ko1 link channels set F`, then `work/ko1_dbg.py --via wired link auto` and `link wireless` (the mouse soft-resets and
 re-links on the override). 8 min each, synthetic motion: 2404 MHz 3 gaps, 2478 MHz 5 (two more legs lost to a container restart): no clear
 channel dependence yet.
-Radio side, not the host (2026-12-08): usbdirect's poll counter (longest run of microframes without an IN token while the endpoint was idle,
-read and cleared every 2 s) stayed at 0..4 in every window that held a gap (a 4 ms gap on the host's side would be ~32): the host kept
-polling, the receiver had nothing. Gaps after the link settled, 8 kHz, synthetic motion: 2404 MHz 6 in 24 min (0.25 / min), 2478 MHz 28 in
-32 min (0.88 / min). Most last 3.5..4 ms on either channel. The receiver's hop count (linkstat) did not move in the stalls: its frequency
-register stayed on the channel (single mode's check). The mouse's view of three stalls (dual capture): one with ACKs coming and going over
-4.5 ms (interference-like), two solid blocks of 1.4 and 2.8 ms (nothing either way, at -38 dBm: no address match, no CRC error at the
-receiver), then normal at once. Next: the receiver's RSSI in the silent slots of a stall (plan/20 3b's noise floor): high = something on
-the channel; low = the mouse's frames are not reaching it.
+Two kinds of gap, 2026-12-08 (8 kHz, synthetic motion, `work/rx_gapside.py` next to gapwatch: usbdirect's runs of microframes in which a
+report waited armed and uncollected, and in which nothing was armed):
+* **3.4..4.1 ms, most of them: the host.** Every one matched a run of 27..29 microframes with a report armed and not collected (such runs
+  appeared nowhere else); linkstat saw ~9660 good frames a second through them, no empty slot. The PC's xHCI did not poll the receiver for
+  ~3.5 ms. They come and go: 5 in 9 minutes in one run, none in the next 10 (busring: bus 1 recorded around each pause), once 9 exactly
+  30.72 s apart. Bus 1 (one xHCI) also carries a second 8 kHz mouse, an 8 kHz keyboard, an SSL 2+ audio interface (isochronous, always
+  streaming), a webcam, the PC's Intel Bluetooth, a YubiKey, the Teensy and the mouse's cable; buses 3/4 (another controller) are empty.
+  Not firmware: move the receiver to a port on the other controller, or find the pause on the PC.
+  (Earlier today's "radio side, the host polls through them" was wrong for these: that poll counter judges only microframes with the
+  endpoint empty, and in these the endpoint held a report.)
+* **1.5..1.8 ms, rarer (~1 in several minutes): the radio.** No frame arrives for ~13 microframes (nothing armed, nothing waiting); the
+  dual captures: both directions lost with the timing intact, the receiver's frequency register on the channel. Not settled between
+  interference and anything else; frequency diversity (plan/20) is the fix if it is interference.
+An RSSI sample at the end of an empty slot (a diagnostic build) was the wrong place: the receiver's radio has stopped listening there by
+then (no RX state in idle slots either). Dropped; the channel's level needs a sample inside the listen window.
+The channel counts above (2404 vs 2478) mixed both kinds and are not evidence either way.
 
 ## The mouse's slow-read boot: the read lock's frequency term (V in the simulator)
 

@@ -16,6 +16,8 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   (and its frame number) above Zephyr's lock, then Zephyr's own handler runs at its level through its own wrapper. SOF samples the PLL
   could not use at 8 kHz under configuration traffic: 0.4 % (was 5.9-7.1 %). The arm is never scheduled behind the timer. usbdirect op 6
   reports the top passes and where each SOF was stamped. The endpoint model runs both passes.
+- Receiver: usbdirect counts runs of microframes with a report waiting uncollected / with nothing armed (op 6); `work/rx_gapside.py`. The
+  3.5-4 ms report gaps seen at 8 kHz are the PC not polling (plan/50), the 1.5-1.8 ms ones radio losses.
 ## 0.5.2-alpha.6 (2026-12-08) - alpha
 
 Receiver report path above the kernel's lock (HRT), its yield, the watchdog hang record, the receiver's SWD recovery documented. Snapshot
