@@ -12,6 +12,11 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse: a safety net for the buttons stock's engine keeps (the wheel click, the side buttons): a release lost to the one-channel edge scheme
+  (an edge dropped in the lockout, the channel left un-armed) left the button down on the host until the next click. From stock's 1.024 ms
+  tick (wrapped, fw/motion/mouse_motion.c bn_tick): a button down, no lockout, its pin released for 4 ms -> the release, the press edge
+  re-armed. Idle for the first 3 s after boot (nothing new on the start-up path). `work/btn_net_check.py` (9 cases on the built image);
+  `KO1_MOUSE_BTNNET=0` off.
 - Receiver: the USB interrupt in two passes (plan/50, every usbdirect build; `KO1_DONGLE_USBTOP=0` off): a top pass at 0x40 stamps the SOF
   (and its frame number) above Zephyr's lock, then Zephyr's own handler runs at its level through its own wrapper. SOF samples the PLL
   could not use at 8 kHz under configuration traffic: 0.4 % (was 5.9-7.1 %). The arm is never scheduled behind the timer. usbdirect op 6

@@ -2726,6 +2726,61 @@ __attribute__((used)) void btn_wk_fe4(void) { wk_pin(0x23008384); }
 __attribute__((used)) void btn_wk_903c(void) { wk_pin(0x2300837C); }
 __attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
 
+#ifdef MOD_BTNNET
+/* ---- 2026-12-08: the safety net for the buttons stock's engine keeps (middle / the wheel click and the side buttons: the pin-read records
+   0x23008384, 0x2300837C, 0x23008378; left and right are click-core's, which re-samples them every read). Stock watches each with ONE GPIOTE
+   channel whose polarity alternates press / release: an edge during the lockout is acknowledged and dropped with the channel's polarity
+   cleared (bt_edge), and the lockout's end (wk_pin) reports a release it finds but re-arms no channel, so a release can be lost and the
+   button stays down on the host until the next click (reported: the wheel click, now and then). Here, from stock's 1.024 ms tick (vector
+   level 4, as the GPIOTE interrupt: the two never interleave): a button reported down, no lockout running, its pin read released for
+   BN_MS ticks in a row -> the release as the lockout's end reports it (0x23000E10 with level 1) and its channel re-armed for the press
+   (falling edge, interrupt on), only if the channel still names the button's pin (click-core's own_edge rule). */
+#ifndef BN_MS
+#define BN_MS 4u
+#endif
+#define BN_GPIOTE 0x5F934000u
+#define BN_START 3000u                                     /* (ticks, ~3 s: nothing before, so nothing new runs on the start-up path; USB and the link are up by then) */
+static u8 bn_cnt[3];
+static u32 bn_up;
+__attribute__((used)) volatile u32 bn_n;                    /* (releases restored: work/ko1_dbg.py peek) */
+static inline __attribute__((always_inline)) void bn_one(u32 k, u32 recp)
+{
+    u32 rp = R32(recp);
+    if (!rp) return;
+    volatile u8 *rec = (volatile u8 *)(uintptr_t)rp;
+    u32 b = rec[6];
+    if (b >= 7) return;
+    volatile u8 *s = (volatile u8 *)(0x2300A977u + 12u * b);
+    if (!s[1] || s[0xA] || !EXT(0x0E068664, u32 (*)(u32, u32))(rec[1], rec[2])) {   /* (up, a lockout running, or the pin pressed: nothing) */
+        bn_cnt[k] = 0;
+        return;
+    }
+    if (++bn_cnt[k] < BN_MS) return;
+    bn_cnt[k] = 0;
+    EXT(0x23000E10, u32 (*)(u32, u32))(b, 1);             /* (the release, as wk_pin reports one found at the lockout's end) */
+    bn_n++;
+    u32 ch = rec[5];
+    if (ch >= 8) return;
+    volatile u32 *cfg = (volatile u32 *)(uintptr_t)(BN_GPIOTE + 0x510 + 4u * ch);
+    u32 c = *cfg;
+    if (((c >> 4) & 0x1FF) != (u32)rec[1] * 32u + rec[2]) return;
+    *cfg = (c & ~0x30000u) | 0x20000u;                     /* (falling: the press) */
+    R32(BN_GPIOTE + 0x354) = 1u << ch;                     /* (its interrupt on) */
+}
+extern void orig_0e06bffc(void);
+__attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped */
+{
+    orig_0e06bffc();
+    if (bn_up < BN_START) {
+        bn_up++;
+        return;
+    }
+    bn_one(0, 0x23008384u);
+    bn_one(1, 0x2300837Cu);
+    bn_one(2, 0x23008378u);
+}
+#endif
+
 __attribute__((used)) void btn_fall(volatile u32 *ctx, const volatile u8 *rec) { bt_edge(ctx, rec, 2); }
 __attribute__((used)) void btn_rise(volatile u32 *ctx, const volatile u8 *rec) { bt_edge(ctx, rec, 1); }
 
