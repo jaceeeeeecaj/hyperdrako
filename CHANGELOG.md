@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-alpha.7 (2026-12-08) - alpha
+
+The receiver's SOF stamped above Zephyr's lock, the report gaps explained (most are the PC's), the mouse's wheel-click release fix and boot log.
+- `ko1 link channels switch`: with the mouse on its cable, its link is cycled (a soft reset and a new connect), so it takes the new set; it
+  never followed before (the receiver hopped alone). Without a cable it says to switch the mouse off and on.
+- Removed: the `KO1_MOUSE_NO_TRIM` experiment switch (plan/50's stall tests).
 - Mouse: a safety net for the buttons stock's engine keeps (the wheel click, the side buttons): a release lost to the one-channel edge scheme
   (an edge dropped in the lockout, the channel left un-armed) left the button down on the host until the next click. From stock's 1.024 ms
   tick (wrapped, fw/motion/mouse_motion.c bn_tick), from the first tick after boot: a button down, no lockout, its pin released for 2 ms ->

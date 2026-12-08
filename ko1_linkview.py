@@ -196,6 +196,21 @@ def measure_switch(r, target, seconds=10.0, out=print):
             "max_run_before": first[1], "max_run_after": max_after, "last_freq": last_f}
 
 
+def relink_wired(wait=6.0):
+    """The mouse on its cable: its link cycled through the debug channel (auto, then radio while plugged in: a soft reset of its own), so it connects
+    again and takes the set the receiver now has. -> True if it was done; False when the mouse is not on a cable (or not a source build)."""
+    import os
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+    try:
+        import ko1_dbg as kd
+        link, target = kd.link_for("wired")
+        kd.link_mode(link, target, "auto"); time.sleep(3.0)
+        kd.link_mode(link, target, "wireless"); time.sleep(wait)
+    except BaseException:  # noqa: BLE001  (no wired mouse, an older build: the cable path is not there)
+        return False
+    return True
+
+
 def open_reader(delay=0.02, node=None):
     import ko1_cfg as kc
     dev, pid = kc.open_device("receiver", node)
@@ -281,8 +296,13 @@ def main(argv=None):
                 if a.action == "switch":
                     before = r.chanset(0)
                     d = r.chanset(3)
-                    print(f"switched the dongle's table to {', '.join(str(2400 + v) for v in vals)} MHz; its next hop (after an idle moment) moves its radio, "
-                          "the mouse follows through link loss and a new connect")
+                    print(f"switched the dongle's table to {', '.join(str(2400 + v) for v in vals)} MHz")
+                    if relink_wired():             # (2026-12-08: without a new connect the mouse kept its old set, the dongle hopped alone)
+                        print("the mouse is on its cable: its link was cycled (a soft reset, then a new connect with the new set); it stays in radio mode "
+                              "while plugged in (`work/ko1_dbg.py --via wired link auto` returns it to auto)")
+                    else:
+                        print("its next hop (after an idle moment) moves its radio; the mouse follows only through a link loss and a new connect: "
+                              "if no frame arrives below, switch the mouse off and on")
                     print("keep moving the mouse until it reports (an idle mouse makes empty runs of its own)")
                     try:
                         m = measure_switch(r, vals[0], a.seconds)

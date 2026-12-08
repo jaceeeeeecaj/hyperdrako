@@ -1516,11 +1516,7 @@ static void ack_linked(void)
             R8(0x2300B173) = 1;
         } else if (g[0x148] == 0xAD) {                     /* plan/40 A: the slot clock's trim (capability 0xC7) */
             R8(0x2300B203) = (u8)(t ^ 1);
-#ifdef NO_SLOT_TRIM
-            rate_v = 0;                                    /* (plan/50 experiment: the trim ignored, KO1_MOUSE_NO_TRIM=1) */
-#else
             rate_v = (s8)R8(0x2300B357);
-#endif
             TR(TR_GRID, 0x400 | (u8)rate_v);
             R8(0x2300B173) = 1;
 #endif
