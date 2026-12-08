@@ -63,6 +63,14 @@ the new set, the mouse stayed on 78 x 5: reports every ~2 ms), and the switch ba
 A working channel A/B: `ko1 link channels set F`, then `work/ko1_dbg.py --via wired link auto` and `link wireless` (the mouse soft-resets and
 re-links on the override). 8 min each, synthetic motion: 2404 MHz 3 gaps, 2478 MHz 5 (two more legs lost to a container restart): no clear
 channel dependence yet.
+Radio side, not the host (2026-12-08): usbdirect's poll counter (longest run of microframes without an IN token while the endpoint was idle,
+read and cleared every 2 s) stayed at 0..4 in every window that held a gap (a 4 ms gap on the host's side would be ~32): the host kept
+polling, the receiver had nothing. Gaps after the link settled, 8 kHz, synthetic motion: 2404 MHz 6 in 24 min (0.25 / min), 2478 MHz 28 in
+32 min (0.88 / min). Most last 3.5..4 ms on either channel. The receiver's hop count (linkstat) did not move in the stalls: its frequency
+register stayed on the channel (single mode's check). The mouse's view of three stalls (dual capture): one with ACKs coming and going over
+4.5 ms (interference-like), two solid blocks of 1.4 and 2.8 ms (nothing either way, at -38 dBm: no address match, no CRC error at the
+receiver), then normal at once. Next: the receiver's RSSI in the silent slots of a stall (plan/20 3b's noise floor): high = something on
+the channel; low = the mouse's frames are not reaching it.
 
 ## The mouse's slow-read boot: the read lock's frequency term (V in the simulator)
 
