@@ -12,6 +12,8 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Build guard: a source build of the mouse or receiver with initialised variables in our C stops with a message (plan/42): the relinker
+  places them correctly, but every harness and tool that reads stock's RAM assumes one shift. No current image changes.
 ## 0.5.2-alpha.7 (2026-12-08) - alpha
 
 The receiver's SOF stamped above Zephyr's lock, the report gaps explained (most are the PC's), the mouse's wheel-click release fix and boot log.

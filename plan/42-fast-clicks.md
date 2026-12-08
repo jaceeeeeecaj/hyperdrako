@@ -39,6 +39,13 @@ Found on the way (open): **an initialised variable in our C goes to .cdata, whic
 logger build had one: stock code faulted on it 0.15 s after boot, three boots, then fault.c's boot-loop guard sent the mouse to the
 bootloader; recovered by flashing the previous build). The start-up check (relink_boot.image_check) did not see it. Until the relinker is
 fixed: zero-initialised state only.
+Settled 2026-12-08: the relinker itself is right (every stock reference to .bss / noinit is symbolic and moves with .cdata: an audit of the
+stock image found no unrelocated RAM word; the 77 "unmoved" words of a first diff were instruction pairs that only look like addresses). What
+breaks is everything that reads stock's RAM with ONE shift (ramdelta): out/chain2.py's MovedRam, the checks' rigs, the debug peeks. With
+.cdata, .bss and noinit move further than that (a planted 8-byte variable: the chain simulator lost the link at 11.9 ms). Hence a build guard
+(work/relink.py no_cdata, in src/mouse_build.py and src/dongle.py): a product build with initialised variables in our C stops with a message.
+Every current build has .cdata = 0 (images unchanged by the guard: a clean-tree build differs only in its manifest). The logger's hardware
+crash is not explained by the layout; not reproduced.
 
 ## Next
 
