@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rx_timelog_patch.py -- the dongle timing log (profile RXTIMELOG): a measurement build, no behaviour change. Plan piece 3 step 1, AGENT_TASK_usb_submit_phase.md deliverable D.
+"""rx_timelog_patch.py -- the dongle timing log (profile RXTIMELOG): a measurement build, no behaviour change. Plan piece 3 step 1, plan/archive/tasks/AGENT_TASK_usb_submit_phase.md deliverable D.
 
     rx_timelog_patch.py spec  STOCK_CPURAD.hex [-o out/patch_spec_RXTIMELOG_RAD.json]
     rx_timelog_patch.py build STOCK_CPURAD.hex -o patched_RXTIMELOG_RAD.hex [--broken NAME]

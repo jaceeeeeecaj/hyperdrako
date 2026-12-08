@@ -1,4 +1,4 @@
-# SPDT / fast-safe click report (AGENT_TASK_spdt_click.md)
+# SPDT / fast-safe click report (plan/archive/tasks/AGENT_TASK_spdt_click.md)
 
 | Gate | Status |
 |---|---|

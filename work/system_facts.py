@@ -282,7 +282,7 @@ REVISIONS = [
          why="Mean age is half a frame: 37 us at 13.3k fps, 25 us at 20k. The fps setting exists.", gain="~12 us at best; may cost power or noise", tag="H",
          verify="`ko1 cfg set fps` and e2e compare; datasheet 7.2 for the mode limits"),
     dict(id="R11", title="Adaptive set point for the lead (optional, careful part of phase alignment)", nodes=["m_slot_isr", "m_rdtimer"], effort="large", risk="high",
-         status="design only (plan/14-dynamic-phase.md: phase tracking holds static set points; adapting the set point is a separate decision); do R1 first and let its result decide",
+         status="design only (plan/archive/14-dynamic-phase.md: phase tracking holds static set points; adapting the set point is a separate decision); do R1 first and let its result decide",
          why="The lead is the one phase with a mean-latency payoff and it is a hand-tuned constant. An AIMD controller in the lock block (a miss raises it by 8 us, N clean reports lower it by 4 us, bounded) would follow the real software tail across surfaces, polling rates and paths. "
              "A servo grid step costs the read lock only one report (the lock re-measures at every motion slot end), so feeding grid steps into the read timer is not worth building.",
          gain="the same as R1 where the optimum is stable; better where it moves. Unknown until R1's sweep shows whether it moves",

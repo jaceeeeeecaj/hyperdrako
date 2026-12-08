@@ -3,7 +3,7 @@
 > **Status (2026-11-13):** stage 0 recon done (section 2). **First stage A build exists, checked in emulation, not flashed:**
 > `FACE` (`out/display_patch.py`, `out/display/engine.c`, `tests/test_display.py`; dongle feature **`face`**: `--dongle-features=+face`): one baked watch face
 > (scrolling animation, big battery %, battery bar, DPI) in the Cpuapp's page tail. Gates A1..A3 (hardware) are next.
-> Builds on `AGENT_TASK_dongle_screen.md` (sections 1, 1b), `AGENT_TASK_rx_display_layout.md`,
+> Builds on `plan/archive/tasks/AGENT_TASK_dongle_screen.md` (sections 1, 1b), `plan/archive/tasks/AGENT_TASK_rx_display_layout.md`,
 > `out/analysis/status_packet.md`, `out/analysis/rxlog_build.md` (the host command path).
 
 ## The request (user, 2026-11-13)
@@ -17,7 +17,7 @@
 ## 0. Hard rules
 
 1. Inherited: never open a device; labels V / P / H / U; stock files untouched; edit specs applied by
-   `out/apply_patch.py`; receiver safety gate (`AGENT_TASKS_NEXT.md`).
+   `out/apply_patch.py`; receiver safety gate (`plan/archive/tasks/AGENT_TASKS_NEXT.md`).
 2. **No hot-path changes, direct or indirect** (user rule, non-negotiable):
    * **Mouse: no change at all.** Its status message (`status_packet.md`) is not made more frequent or larger.
    * **Dongle Cpurad:** no change in phases A and B. In phase C only one hook, in the `protocol_cmd` thread

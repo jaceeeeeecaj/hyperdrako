@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rx_relink_patch.py -- the dongle forgets the abs baseline at link-up, so a mouse reset no longer makes the cursor jump (AGENT_TASK_rx_abs_correctness.md).
+"""rx_relink_patch.py -- the dongle forgets the abs baseline at link-up, so a mouse reset no longer makes the cursor jump (plan/archive/tasks/AGENT_TASK_rx_abs_correctness.md).
 
     rx_relink_patch.py spec  IN.hex -o SPEC.json         # IN.hex: a dongle radio core with abs (RXABS, RXABSSOF, RXSERVO[OFF], RXFINE[OFF], RXTIMELOG)
     rx_relink_patch.py check IN.hex OUT.hex [--mutations]

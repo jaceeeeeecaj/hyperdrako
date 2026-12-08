@@ -1,6 +1,6 @@
 # Debounce task: gate report
 
-Task: `AGENT_TASK_click_debounce.md`. Builds: ABLODDB, ABLODLOCKDB, ABLODSTATSDB (v01.09.02.05).
+Task: `plan/archive/tasks/AGENT_TASK_click_debounce.md`. Builds: ABLODDB, ABLODLOCKDB, ABLODSTATSDB (v01.09.02.05).
 
 ## G1: map complete
 

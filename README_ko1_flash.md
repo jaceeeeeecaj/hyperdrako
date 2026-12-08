@@ -139,7 +139,7 @@ ko1 fw --device receiver flash official-firmware/54H_dongle_Cpuapp_App_v01.09.02
 * While the receiver is in its bootloader the wireless mouse does not work. Use the mouse's cable, a second
   mouse or the keyboard to run the commands.
 
-**What is known about the receiver's flashing** (labels as in `AGENT_TASKS_NEXT.md`):
+**What is known about the receiver's flashing** (labels as in `plan/archive/tasks/AGENT_TASKS_NEXT.md`):
 
 * **P** (panel source, `index-d61b9cb8.js` / `index-fc0939af.js`, `Config/env-models.json` model KO-ONE):
   bootloader `373E:B06B`, `Receiver4K8KFWFile_00` = Cpuapp, `_01` = Cpurad, `ReceiverOneMcuMultiHex 1`; the

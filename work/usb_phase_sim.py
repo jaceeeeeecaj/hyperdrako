@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""usb_phase_sim.py -- reference simulation of the wait between a frame reaching the dongle and the host's poll (deliverable C of AGENT_TASK_usb_submit_phase.md).
+"""usb_phase_sim.py -- reference simulation of the wait between a frame reaching the dongle and the host's poll (deliverable C of plan/archive/tasks/AGENT_TASK_usb_submit_phase.md).
 
     usb_phase_sim.py table [--frames N] [--seed S]     # every strategy on the same parameters
     usb_phase_sim.py curve [--hz 8000]                 # the trade-off against the target phase, and against the hold margin
@@ -7,7 +7,7 @@
     usb_phase_sim.py sawtooth                          # the measured parameters must reproduce the stock 8 kHz sawtooth before anything else is trusted
     usb_phase_sim.py measured [--seconds S] [--runs N] # free run, coarse servo, band shifts, fine servo at set points 50..75, with the measured parameters
     usb_phase_sim.py sensitivity [--seconds S] [--runs N]   # drift size and sign, jitter, a heavier processing tail, offset, stretch overhead, gaps, lost frames
-    usb_phase_sim.py converge [--seconds S] [--trace N]     # AGENT_TASK_xhci_clock_sync.md: phase-error trace of the fine servo v4 at 4 and 8 kHz, its law against a PI law
+    usb_phase_sim.py converge [--seconds S] [--trace N]     # plan/archive/tasks/AGENT_TASK_xhci_clock_sync.md: phase-error trace of the fine servo v4 at 4 and 8 kHz, its law against a PI law
     usb_phase_sim.py gates [--seconds S] [--runs N]          # the same task: late / bunched / missed / interval p99 per dongle build, against the task's benchmark gates
     usb_phase_sim.py v8 [--seconds S] [--runs N]             # v7 against the v8 estimator design under bursts, grid jumps and a slow mouse (out/analysis/sof_sync_research.md)
 
@@ -351,7 +351,7 @@ def cmd_sensitivity(a):
     return 0
 
 
-# ---- AGENT_TASK_xhci_clock_sync.md: the fine servo against the interrupt's SOF (v4), 4 and 8 kHz, its law against a PI law, and the host-side figures ko1 cfg link shows
+# ---- plan/archive/tasks/AGENT_TASK_xhci_clock_sync.md: the fine servo against the interrupt's SOF (v4), 4 and 8 kHz, its law against a PI law, and the host-side figures ko1 cfg link shows
 XTAL = dict(timer_ppm=0.0, isr_late_p=0.03)            # the dongle's `xtal` feature: TIMER131 counts the crystal (M: the fine servo first held with it). Late SOF hooks as measured at 4 kHz (H: the same at 8 kHz)
 
 

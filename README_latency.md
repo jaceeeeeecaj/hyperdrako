@@ -158,7 +158,7 @@ Expected gain, to be confirmed on the mouse with `read->frame`:
 | Motion Sync off (if on) | up to about one read period less sensor-side delay, at the cost of more jitter | `.\ko1 cfg get motion-sync` / `set motion-sync off` |
 | Higher polling rate | halves stage 4 and stage 1 hold times | 2 kHz+, but use a higher DPI (1600–3200) with lower in-game sensitivity, so each report still carries counts (see `README_e2e_polling.md`) |
 | CE's frame timing without its accuracy changes | faster sensor frames (H) | page `0x06` of `C` (`poke-script C --pages 06`) at CE off; pages `0x05`/`0x09` hold the other changes |
-| Receiver: send from the radio ISR instead of the thread | about 10 µs | needs a receiver patch pipeline (`AGENT_TASK_dongle_telemetry.md`) |
+| Receiver: send from the radio ISR instead of the thread | about 10 µs | needs a receiver patch pipeline (`plan/archive/tasks/AGENT_TASK_dongle_telemetry.md`) |
 
 ## What is still unknown
 

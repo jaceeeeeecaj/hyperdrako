@@ -46,6 +46,6 @@ Tracks the gates in `AGENT_TASK_stability.md` section 5. Updated as each stage l
   ~85%, Ctrl+C, `ko1 soak summary` the result. Repeat on stock/`AB` for a baseline, then `ko1 soak compare`.
   If a glitch is felt live, note the wall-clock time and what it looked like (freeze / dongle % gone /
   reconnect sound) so it can be cross-checked against what the logger caught.
-* This is tracked here (and in `AGENT_TASKS_NEXT.md`, "Still open for the user") as an open item, not a
+* This is tracked here (and in `plan/archive/tasks/AGENT_TASKS_NEXT.md`, "Still open for the user") as an open item, not a
   blocker: G2 (battery/transport path mapping) is pure static analysis and emulation and does not need
   hardware or these logs. G5 (naming the actual cause) does need them.

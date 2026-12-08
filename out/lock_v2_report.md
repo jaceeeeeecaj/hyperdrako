@@ -1,4 +1,4 @@
-# Lock v2 report (AGENT_TASK_lock_v2.md)
+# Lock v2 report (plan/archive/tasks/AGENT_TASK_lock_v2.md)
 
 | Gate | Status |
 |---|---|

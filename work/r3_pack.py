@@ -5,7 +5,7 @@ Everything that can come from the code comes from FWIR (out/ir/*.fwir, the dongl
 
     work/fwir_build_all.sh && python3 work/r3_pack.py
 
-The pack is for the agent working on AGENT_TASK_usb_submit_phase.md: it is the starting evidence, not a result. Claims keep their basis tags (V code, M measured, D datasheet, H inferred, U unknown).
+The pack is for the agent working on plan/archive/tasks/AGENT_TASK_usb_submit_phase.md: it is the starting evidence, not a result. Claims keep their basis tags (V code, M measured, D datasheet, H inferred, U unknown).
 """
 import contextlib
 import io
@@ -48,7 +48,7 @@ def main():
     mp = fwir_analyze.Model(ir_p)
     L = ["# R3 background pack: phasing the dongle's USB submit to the host poll",
          "", "Compiled by `work/r3_pack.py` from the system model, the FWIR images and the repository notes. Regenerate with `work/fwir_build_all.sh && python3 work/r3_pack.py`. "
-         "For the agent working on `AGENT_TASK_usb_submit_phase.md`: this is starting evidence, not a result. Basis tags: V code, M measured, D datasheet, H inferred, U unknown.", ""]
+         "For the agent working on `plan/archive/tasks/AGENT_TASK_usb_submit_phase.md`: this is starting evidence, not a result. Basis tags: V code, M measured, D datasheet, H inferred, U unknown.", ""]
 
     L += ["## 1. What R3 is and why it is first in line",
           "", fwir_system.show(model, "R3"), "",

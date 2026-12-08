@@ -1,4 +1,4 @@
-# Receiver report (AGENT_TASK_dongle_telemetry.md gates)
+# Receiver report (plan/archive/tasks/AGENT_TASK_dongle_telemetry.md gates)
 
 | Gate | Status |
 |---|---|
@@ -49,7 +49,7 @@ bootloader checks anything is settled by the canary.
 | Flashed Cpuapp image misbehaves | Bootloader entry is handled by the Cpurad, so `flash` stock should still work | H: falsified if the Cpurad waits on the Cpuapp at boot (not checked) |
 | Flashed Cpurad image crashes before USB commands work | None known from the host. Debug port (SWD) of the nRF54H20 as a last resort | **U** |
 
-So the receiver safety gate (`AGENT_TASKS_NEXT.md`) is: backup with `dump`, re-flash stock and verify, the
+So the receiver safety gate (`plan/archive/tasks/AGENT_TASKS_NEXT.md`) is: backup with `dump`, re-flash stock and verify, the
 canary, and only then functional builds; Cpurad patches add nothing before USB is up and never touch the
 bootloader-entry handler.
 
@@ -80,7 +80,7 @@ Stock SHA-256: Cpuapp `21c5f7339842d415c4b697fee59cbc7c3c17c3cc0e7dfad1fafdabe2f
   tool and accepts a modified image on each: no signature or CRC check on either core. (The `verify`
   output and the normal-use check of mouse/battery %/screen were not pasted; re-run `verify` to record it.)
 
-### Receiver safety gate (`AGENT_TASKS_NEXT.md`)
+### Receiver safety gate (`plan/archive/tasks/AGENT_TASKS_NEXT.md`)
 
 | Condition | Status |
 |---|---|

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""emu_harness.py -- shared Unicorn harness for the mouse and receiver images (AGENT_TASK_test_framework.md, stage 1).
+"""emu_harness.py -- shared Unicorn harness for the mouse and receiver images (plan/archive/tasks/AGENT_TASK_test_framework.md, stage 1).
 
     from emu_harness import Machine, profile
     m = Machine("mouse_rad")                  # or a path to a hex with profile=...

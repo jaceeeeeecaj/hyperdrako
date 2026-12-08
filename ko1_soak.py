@@ -23,7 +23,7 @@ compare EVENT RATES, with a confidence interval -- not single runs.
 
 Detected, each becomes one event in the .json (`kind`, `start`/`time`, `end`, `duration_s`):
   link_drop       a poll got no reply at all. The mouse being asleep or out of range is normal;
-                  only the RATE across builds says whether this is a bug (AGENT_TASKS_NEXT.md).
+                  only the RATE across builds says whether this is a bug (plan/archive/tasks/AGENT_TASKS_NEXT.md).
   receiver_reset  the receiver's HID node disappeared from the bus and came back: the
                   host-visible sign of a receiver crash or reset (wired runs: a cable unplug).
 """

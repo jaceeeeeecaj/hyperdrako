@@ -338,7 +338,7 @@ State at this release (it supersedes the entries below where they differ: the pa
 - Composer (plan/21 M0): modules declare their STATS RAM and the hardware they own (timers, IRQ vectors, DPPI channels); compose() derives
   conflicts from the declarations and refuses two modules editing the same bytes. Images unchanged. `modbuild.py resources` prints the map;
   `tests/test_resources.py` requires every refused pair to be explained by a declared resource or an edit overlap (all 48 are).
-- Notes: `plan/21-integration-architecture.md` (services, extension points, lifecycle harness, rlock retired, new code in C).
+- Notes: `plan/archive/21-integration-architecture.md` (services, extension points, lifecycle harness, rlock retired, new code in C).
 - Mouse (plan/21 M1): S-CMD, the GET 0x96 dispatcher, the first service in C (`fw/core/s_cmd.c`, `fw/include/stock.h`). When two or more
   readers are selected (crashlog + clicklog, rlock + crashlog) it owns the reply site and calls them as clients in priority order (rlock,
   crashlog, clicklog), the stock reply when none answers; the readers' ad-hoc chains are gone. One reader alone keeps its direct hook (images
@@ -355,7 +355,7 @@ State at this release (it supersedes the entries below where they differ: the pa
   than the same selection in assembly on any ledger row (the relative gates run on that assembly build). `tests/test_c_modules.py`.
 - Finding (plan/22 section 2.1): click-core's filters count read ticks, and eager-wake (request and retime, assembly and C alike) adds or
   shortens a read at motion starts: a filter step can be lost at a press-then-move. Not fixed yet.
-- Notes: `plan/22-c-conversion.md` (what the conversion showed, the plan for the remaining modules).
+- Notes: `plan/archive/22-c-conversion.md` (what the conversion showed, the plan for the remaining modules).
 - Mouse: eager-wake in C (`fw/features/eager_wake.c`, option `eager-wake.impl=c`; default still the assembly): retime, request on the stock,
   plock and rlock timer layouts, crashlog's counters; every mutation a `MUT_*` switch. Same checks as the assembly (5 selections: all pass,
   every mutation caught or n/a). Smaller code (edge 156 vs 180 bytes, read ISR 64 vs 72, per read 72 vs 76) and the same instruction counts on
@@ -563,12 +563,12 @@ New features and one rejected module (a MINOR release; nothing that worked stops
 - Mouse: `eager-busy` (sensor-paced reads from the idle loop) **rejected**: on the mouse it froze the report stream for 0.7..1.2 s, several times
   in 20 s, with many 2..26 ms gaps while moving and clicking; gone with `live-delta` alone. Status `rejected` in the catalog (not offered; still
   buildable for reference). A first fix in emulation (one read per MOTION low period, no tick op outside the driver's read state) did not cure it.
-  The next attempt, `pin-poll` (reads started from a timer interrupt), is designed in `plan/18-sensor-paced-handoff.md`, not built.
+  The next attempt, `pin-poll` (reads started from a timer interrupt), is designed in `plan/archive/18-sensor-paced-handoff.md`, not built.
 - Tools: `ko1 e2e trace` (every report's dx / dy and every button press / release, kernel timestamps) with `work/motion_glitch.py`: wraps,
   spikes, reversals, stalls and gaps, and how close each is to a click. `ko1 e2e raw` analysis (`work/e2e_blocks.py`) gains a rhythm line: delays
   locked to the link's report grid (an internal 2 ms cycle) told apart from a 50 / 60 Hz source. `work/read_age_model.py`: age of the newest motion
   at the frame build per read scheme.
-- Notes: `out/analysis/sensor_paced.md` (the static checks: queue, idle site, priorities), `plan/18-sensor-paced-handoff.md`; plan/17's chain table
+- Notes: `out/analysis/sensor_paced.md` (the static checks: queue, idle site, priorities), `plan/archive/18-sensor-paced-handoff.md`; plan/17's chain table
   corrected (the late reports on fine dongles are mostly a grid-locked 2 ms loss cycle, not Wi-Fi).
 - README rewritten around feature selections, the dongle and the dock screen (the per-profile quick starts and hash table are gone; the
   named profiles are still built by `ko1 patch`).

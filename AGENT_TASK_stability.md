@@ -2,7 +2,7 @@
 
 You are working on firmware for the **user's own mouse** (CRDRAKO KO-ONE, nRF54H20 radio core image
 `54H_mouse_Cpurad_App_v01.09.02.05.hex`, wired `373E:006A`, bootloader `373E:B06A`). Triage and the
-other tasks: `AGENT_TASKS_NEXT.md`.
+other tasks: `plan/archive/tasks/AGENT_TASKS_NEXT.md`.
 
 ## The report
 
@@ -26,7 +26,7 @@ You **never touch hardware**: the human flashes and runs everything.
 
 1. **Never run** any `ko1_flash.py` or `ko1_cfg.py` command that opens a device. You may read, import and
    extend them, and test them only against `tests/fake_hid.py`.
-2. **Label every claim** `V` / `P` / `H` / `U` (see `AGENT_TASKS_NEXT.md`). Never promote H to V without a
+2. **Label every claim** `V` / `P` / `H` / `U` (see `plan/archive/tasks/AGENT_TASKS_NEXT.md`). Never promote H to V without a
    test.
 3. **Do not modify the stock files.** New builds are same-size edit specs in the `patch_spec_*.json` format,
    checked by the existing checkers plus your new checks.
@@ -52,7 +52,7 @@ You **never touch hardware**: the human flashes and runs everything.
     the image base `0x0E067000`, so re-locate everything on v01.09.02.05.
   * `README_stats.md` and `out/stats_patch.py`: counters, the RAM block, the read/reset command.
   * `out/analysis/settings_store.md`: the save path (`0x0E0711A4`), factory reset, restart flag.
-* Shared emulation pieces from `AGENT_TASK_test_framework.md` (stages 1–2) when they exist; until then, copy
+* Shared emulation pieces from `plan/archive/tasks/AGENT_TASK_test_framework.md` (stages 1–2) when they exist; until then, copy
   from `out/stats_patch.py`.
 
 ## 2. Hypotheses to test (start list; add your own)

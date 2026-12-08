@@ -4,7 +4,7 @@
     rx_screen_patch.py spec  STOCK_CPUAPP.hex [--sleep-seconds 300] [-o out/patch_spec_RXSCREEN_APP.json]
     rx_screen_patch.py check STOCK_CPUAPP.hex PATCHED_CPUAPP.hex [--sleep-seconds 300]
 
-What stock v01.09.02.05 does (AGENT_TASK_dongle_screen.md, all V by disassembly):
+What stock v01.09.02.05 does (plan/archive/tasks/AGENT_TASK_dongle_screen.md, all V by disassembly):
   * buttons: app_btn samples P0.11 / P0.9 / P0.8 (gpio@938000) every K_MSEC(1); a debounced press calls
     btn_handler(0x0E03B2E4)(r0 = 0 press / 1 release, r1 = button 0..2) from its single call site 0x0E03B4E0.
     Button 0 cycles the DPI stage, 1 the polling rate, 2 toggles CE (cmd 0x13); all ignored while the mouse

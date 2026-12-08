@@ -1,6 +1,6 @@
 # Agent brief (give this to every agent first)
 
-Project root: `hyperdrako/`. Read `plan/PLAN.md`, your piece file in `plan/`, `plan/08-code-space-and-safety.md` and `plan/09-tooling-and-tests.md` before anything else.
+Project root: `hyperdrako/`. Read `plan/PLAN.md`, your piece file in `plan/`, `plan/archive/08-code-space-and-safety.md` and `plan/archive/09-tooling-and-tests.md` before anything else.
 
 * The work is about **consistency first, not raw speed**.
 * Nothing is flashed by you. The user flashes. If you are unsure whether something is safe to flash, say so; do not assume.
@@ -21,7 +21,7 @@ Project root: `hyperdrako/`. Read `plan/PLAN.md`, your piece file in `plan/`, `p
 * **03 Dongle timing log:** measurement-only log on the dongle (SOF, frame received, dispatch, submit, report-done) using the existing hook and the free tail; no behaviour change.
 * **03 USB-phase alignment (second half):** wait for the user's log results; then design a submit that learns the host poll phase from the report-done callback.
 * **04 Channel health:** read-only first: map the radio driver on both ends (channel set, hop list build, RX window, energy detect); write notes; then design the dongle-side scan.
-* **05 Phase alignment (formerly "dynamic phase"; terms in `plan/14-dynamic-phase.md`):** start with settable min/max lead and the feed-forward trim; write the model first; do not build the host-master clock design yet.
+* **05 Phase alignment (formerly "dynamic phase"; terms in `plan/archive/14-dynamic-phase.md`):** start with settable min/max lead and the feed-forward trim; write the model first; do not build the host-master clock design yet.
 * **06 Gated listening:** do not start until pieces 3 and 4 have numbers; until then only map the DPPI channels for the receive window as read-only notes.
 * **07 Software path / delta rewrite:** map what the sensor thread does besides the motion callback before any change.
 * **01 Click path:** not now; after the main work, start with the click log and the four tests in the piece file.

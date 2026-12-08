@@ -1,53 +1,39 @@
-# hyperdrako: plan for the next work
+# Plans: index (rebuilt 2026-12-08)
 
-Last updated 2026-10-23. Goal: **consistent** end-to-end latency (mouse sensor to host), steadier at 2 and 4 kHz, before raw speed. One firmware for the mouse, one pair for the dongle, tested in
-emulation before anything is flashed. Everything here is a plan; labels: **V** read in the code or measured on the user's hardware, **H** inferred, **U** unknown.
+Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task briefs and the old index (PLAN_patch_era.md) are in
+[archive/](archive/), under the same numbers: a `plan/NN` reference may point there. The patch pipeline itself was retired by plan/41
+(source only). Read [AGENT_BRIEF.md](AGENT_BRIEF.md) first; recovery and flashing rules are in the repo's CLAUDE.md.
 
-## Where things stand
-
-| Area | State |
-|---|---|
-| Mouse firmware | `ABLODLOCKDBTRACKCLICKRX`: phase lock, idle tracking, debounce/fps settings, dock status feed, safe/fast clicks, absolute positions (default off), interrupt-driven press. Built and checked; the latest build is **not flashed yet** |
-| Dongle | `RXLAYOUT_APP` (screen layout) + `RXABS_RAD` (radio-core hook), flashed and working with the stock-format mouse |
-| Space | mouse: three stock-image caves nearly full, **800 bytes usable behind the image end** (146 used); dongle: 4092 bytes behind the image end (about 112 used) |
-| Known issue | on safe mode, repeated double clicks can give a "ghost" delayed mouse down ([01-click-path.md](01-click-path.md)); investigation deferred until after the main work |
-| Known issue | abs mode feels slightly more delayed than relative on deceleration; per-sample totals were restored as a likely fix, untested ([02-absolute-positions.md](02-absolute-positions.md)) |
-
-## The pieces (each has its own file)
-
-| # | File | What | Depends on | Risk |
-|---|---|---|---|---|
-| 1 | [01-click-path.md](01-click-path.md) | ghost press, release latency, drop the defer engine for the main buttons, fast-mode edges (**after the main work**; code stays open to change) | - | low to medium |
-| 2 | [02-absolute-positions.md](02-absolute-positions.md) | make abs the main path, handshake, button edge counter, resend refresh checks | - | low |
-| 3 | [03-dongle-timing-and-usb-phase.md](03-dongle-timing-and-usb-phase.md) | timing log on the dongle, then USB submit aligned to the host poll | 2 | medium |
-| 4 | [04-channel-health.md](04-channel-health.md) | dongle-side scan, best-N channel set, rotation, power-on deep scan | 3 (for the log) | high |
-| 5 | [05-dynamic-phase-overhaul.md](05-dynamic-phase-overhaul.md) | what phase control has to mean now, min/max lead, feed-forward trim, host as master clock | 2, 3 | medium |
-| 6 | [06-gated-listening-and-redundancy.md](06-gated-listening-and-redundancy.md) | radio off in most slots, listen every N, repeat / backup channel | 2, 4, 5 | very high (protocol rewrite) |
-| 7 | [07-mouse-software-path.md](07-mouse-software-path.md) | shorten the sensor-to-queue path; replace the stock delta algorithm | 2 | high |
-| 8 | [08-code-space-and-safety.md](08-code-space-and-safety.md) | where new code goes, dead code, feature cuts, flashing rules, recovery | - | - |
-| 9 | [09-tooling-and-tests.md](09-tooling-and-tests.md) | emulation harnesses, checks every piece must pass, Windows setup | - | - |
-| 11 | [11-power-and-clocks.md](11-power-and-clocks.md) | power and clock setup: what the images do (global clock held at 64 MHz, idle is a bare WFI), the G320 experiment | - | - |
-| 16 | [16-chain-sync.md](16-chain-sync.md) | **roadmap (2026-11-11):** one clock from sensor frame to USB poll: L1 grid (fine servo), L1b dongle fast path, L2 read (plock hardening), L3 frame lock, plus the event layer (dropouts, backlog, stolen slots); milestones M0..M5 with gates | 14, 15 | medium to high (L3) |
-| 21 | [21-integration-architecture.md](21-integration-architecture.md) | **architecture (2026-11-19):** one owner per resource (services S-READ, S-EDGE, S-TIME, S-RADIO, S-CMD, S-RAM; dongle R-USB...), generated extension-point dispatchers, declared resources instead of pairwise rules, a lifecycle harness; rlock retired into S-READ; new work: USB deadline arm + merge, MOTION capture + frame-period steering, gated listening | 16, 17, 20 | M0 none, then medium |
-| 22 | [22-c-conversion.md](22-c-conversion.md) | **C conversion (2026-11-19):** six modules converted as a test (identical to the assembly under a differential test; click core 16..22 instructions cheaper per tick), the cost rule for compiled code, the lessons, and the order for the rest (crashlog, clicklog, btn-resync, plock; dongle later) | 21 | low per module |
-
-## Suggested order
-
-1. **Absolute-position checks** (piece 2): small, independent, the user feels it daily. Gate: the user's test of the current build (feel on deceleration, double clicks).
-2. **Dongle timing log** (piece 3, first half): measurement only, no behaviour change. It also feeds pieces 4 to 6.
-3. **USB-phase alignment** (piece 3, second half): the one stage nothing synchronises today.
-4. **Channel health** (piece 4): the largest measured loss (2.3 % of sends at 2 kHz, 3.5 % at 4 kHz are unacknowledged, each costs one slot). Dongle-side first.
-5. **Phase alignment / tracking overhaul** (piece 5; formerly "dynamic phase", see `plan/14-dynamic-phase.md`): after the clocks and the dongle phase are measured.
-6. **Gated listening and redundancy** (piece 6): only if misses remain after 4.
-7. **Software path / delta rewrite** (piece 7): separate experiments with their own gates; not before abs is proven.
-8. **Click path follow-up, including the ghost press** (piece 1): **scheduled after the main work above** (user's decision, 2026-10-23). The click code is not frozen: it can be modified at any point when it is
-   in the way of, or part of, another piece (the click core, hooks and tail space are shared with the abs work), and a ghost-press finding along the way is recorded in [01-click-path.md](01-click-path.md). What waits is the dedicated investigation (A/B tests, click log).
-
-## Rules that apply to every piece
-
-* Nothing is flashed on the dongle without the backup (`receiver_backup_*.hex`) and always as the pair `patched_RXLAYOUT_APP.hex` + the patched Cpurad (never the stock Cpuapp with a patched Cpurad: it reverts the screen layout).
-* Code that runs at start-up stays in the caves inside the stock image. Code behind the image end holds only code whose first run is user-triggered (a click, a motion frame), until each tail is proven by a flash that runs it.
-* Every patch ships with a checker that runs the real stock code in Unicorn, a reference model, mutation checks (a deliberately wrong build must fail) and a write guard. See [09-tooling-and-tests.md](09-tooling-and-tests.md).
-* Settings that change behaviour on the air are saved in the settings block and default to the proven behaviour until the user turns them on.
-* Building and checking must work on the Windows private Python (hidapi, unicorn, capstone only): assembled bytes live in the spec files, not produced at build time.
-- [23 -- the button path rebuilt from the reference SPDT design](23-buttons.md): one button service, latch default, state-based report, end-to-end composition test
+| # | File | What |
+|---|---|---|
+| 11 | [11-power-and-clocks.md](11-power-and-clocks.md) | Power and clock setup (research started 2026-10-29) |
+| 12 | [12-lift-off-and-surfaces.md](12-lift-off-and-surfaces.md) | Lift-off and difficult surfaces (started 2026-10-30) |
+| 19 | [19-link-telemetry.md](19-link-telemetry.md) | Link telemetry: counters, a tracer and a live reader for the radio (design, 2026-11-15) |
+| 20 | [20-hop-protocol.md](20-hop-protocol.md) | Hop protocol: low-latency, low-jitter channel use (design, 2026-11-16) |
+| 23 | [23-buttons.md](23-buttons.md) | the button path, rebuilt from the reference design (2026-11-20) |
+| 24 | [24-timing-end-to-end.md](24-timing-end-to-end.md) | the motion pipeline end to end: same age for every sample, as small as possible (2026-11-21) |
+| 26 | [26-stock-as-source.md](26-stock-as-source.md) | the stock firmware as our source (user, 2026-11-25) |
+| 27 | [27-timing-framework.md](27-timing-framework.md) | Timing as a designed, measured property of our hot path |
+| 28 | [28-real-8k-link.md](28-real-8k-link.md) | 8 kHz end to end (chain sync, the project proper) |
+| 29 | [29-instant-first-count.md](29-instant-first-count.md) | The first count at low polling rates as fast as at 8 kHz |
+| 30 | [30-usb-flow.md](30-usb-flow.md) | A deterministic report path: motion as state, the HID IN endpoint armed on the USB clock (2026-11-28) |
+| 31 | [31-radio-pll.md](31-radio-pll.md) | the radio slot phase-locked to the USB SOF (replacing stock's band servo) |
+| 32 | [32-boot-recorder.md](32-boot-recorder.md) | Boot to first motion: what decides the cursor's phase |
+| 33 | [33-swd-and-boot-selector.md](33-swd-and-boot-selector.md) | SWD access and the mouse's boot selector (recovery from a dead-before-USB image) |
+| 34 | [34-usb-debug-channel.md](34-usb-debug-channel.md) | A privileged debug channel over USB / the receiver (to outlive the SWD wires of plan/33) |
+| 35 | [35-factory-backup.md](35-factory-backup.md) | Backing up the mouse's factory MRAM (the parts no update writes) |
+| 36 | [36-usb-isr-debug.md](36-usb-isr-debug.md) | The debug channel answered in the USB interrupt (parallel access to a hung mouse, wired) |
+| 37 | [37-e2e-age.md](37-e2e-age.md) | Each sample's age, sensor to host, measured on the devices on one clock (the gauge for chain sync) |
+| 38 | [38-interference.md](38-interference.md) | what gets in the way of motion (2026-12-02) |
+| 39 | [39-timing-chain.md](39-timing-chain.md) | the chain's timing windows, end to end (2026-12-03) |
+| 40 | [40-alignment-design.md](40-alignment-design.md) | alignment, done properly: host-agnostic, lowest age, no disruption (2026-12-03, after 0.5.2-alpha.1) |
+| 41 | [41-source-only.md](41-source-only.md) | source only: the patch pipeline and the features v5 did not use, removed (2026-12-03, the user's decision) |
+| 42 | [42-fast-clicks.md](42-fast-clicks.md) | fast clicks without misclicks (2026-12-04) |
+| 43 | [43-unattended-tightening.md](43-unattended-tightening.md) | the unattended tightening loop (methodology, 2026-12-04) |
+| 44 | [44-16k-32k-readiness.md](44-16k-32k-readiness.md) | a chain ready for 16 / 32 kHz between the endpoints (research, 2026-12-04) |
+| 45 | [45-wireless-algorithm.md](45-wireless-algorithm.md) | a wireless algorithm against interference that cannot make things worse (proposal, 2026-12-04) |
+| 46 | [46-power-states.md](46-power-states.md) | sleep states, Competition (CE) mode, power without latency (parked, 2026-12-05) |
+| 47 | [47-ota-dfu.md](47-ota-dfu.md) | firmware over the air: the mouse updated through the receiver (plan, 2026-12-05) |
+| 48 | [48-receiver-swd-and-crashlog.md](48-receiver-swd-and-crashlog.md) | The receiver: SWD, its boot selector, and a way back without SWD (2026-12-06) |
+| 49 | [49-receiver-hrt-report-path.md](49-receiver-hrt-report-path.md) | The receiver's report path above the kernel's lock (HRT), the endpoint's one owner (2026-12-06) |
+| 50 | [50-device-issues.md](50-device-issues.md) | The device-side issues after plan/49 (2026-12-06) |
