@@ -90,7 +90,7 @@ Target 100 (runtime) leaves ~5 us beyond the measured edge, 5 us of age more tha
 
 1. **The host's take, per report**: the IN transfer's completion time against the SOF. Options:
    a. a trace event at XFERCOMPL in the receiver's USB interrupt (exact, every report) -- the USB interrupt runs from enumeration: the
-      receiver's start-up path, no recovery: needs the boot emulator or the user's explicit go;
+      receiver's start-up path (recovery: SWD on demand, plan/48): needs the boot emulator or the user's explicit go;
    b. the poll probe on every arm, also on arrival (busy-waits up to 120 us: a diagnostic build only);
    c. host side: usbmon completion times (kernel us) -- no microframe number, so only relative timing.
 2. **m**: ~12 us from the sim fit to the hardware's edge; a direct measurement still wants 1a.

@@ -192,8 +192,8 @@ Space for all of this: ripple control and angle snap may go; some sensor fps pre
   between two motion frames loses the baseline (-> resync, harmless).
 * **Free RAM, for reference:** the image's interrupt stack top (vector table SP) is `0x23013E80`; nothing above it was shown to be unclaimed (other
   cores/shared memory), so no static RAM is used.
-* **Code space and safety:** the Cpurad has never been functionally patched (only the canary). A crash before USB is up has no known recovery from the
-  host (SWD only). The hook sits in the dispatcher, after USB is up; it must be proven in emulation (the dispatcher against the real queue code) before
+* **Code space and safety:** the Cpurad has never been functionally patched (only the canary). A crash before USB is up has no recovery from the
+  host; SWD on demand brings it back (plan/48). The hook sits in the dispatcher, after USB is up; it must be proven in emulation (the dispatcher against the real queue code) before
   any flash, and the first flash should be a hook that does nothing (a counter-free pass-through) to prove the mechanism on the dongle.
 
 ### Correction: the ring is not a durable baseline (found while building the harness)

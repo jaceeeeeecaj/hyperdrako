@@ -22,9 +22,9 @@ warranty. You do this at your own risk.
 >   (`373E:B06B`) whatever the app does, nothing written to MRAM; then `./ko1 fw --device receiver --yes flash ...`.
 > * **By itself (source builds since plan/48):** two faults within 5 s of boot -> crash log -> its bootloader. A hang, or a crash
 >   in stock's own start-up, still needs SWD. There is no button combo (its boot selector has no button check).
-> **Both devices can therefore be recovered over SWD.** Still: any build that adds or changes code on the start-up path (before
+> **Both devices can be recovered over SWD, on demand** (the Teensy is wired up when needed). Still: any build that adds or changes code on the start-up path (before
 > USB and the link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash
-> command: SWD recovery needs the Teensy wired up.
+> command: SWD is on demand, not always wired.
 > If you are not told a build is safe in this respect, ask.
 
 **Version:** `./ko1 version`. The number is in `VERSION` (SemVer), what changed is in [CHANGELOG.md](CHANGELOG.md). Put the

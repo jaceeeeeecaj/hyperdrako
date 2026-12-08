@@ -164,7 +164,7 @@ single-increment hooks. List their added cycle counts.
 * The v1.9 receiver files are not provided: do Stage 1 on v1.07 only, mark every address "v1.07, re-check",
   and stop before Stage 2.
 * The receiver images are encrypted or signed so that any change is rejected: report the evidence and stop.
-* No recovery path from a bad image can be shown.
+* No recovery path from a bad image can be shown. (Since plan/48: SWD on demand, `rxbl yes`, and the crash log's boot-loop exit.)
 * Free code space or RAM cannot be proven unused.
 * A hook site runs inside a timing-critical radio window and cannot be made a single increment.
 

@@ -24,7 +24,7 @@ plan/43; the timing chain is plan/39; the rules for the device are CLAUDE.md.
 
 * **Brick rule (CLAUDE.md):** before every flash, one line on whether the build touches the start-up path (code that runs before USB and the
   link are up). If it does and has not run on an emulated boot from reset, do not flash it as a normal install. Both devices can be
-  recovered over SWD with the Teensy: the mouse (`dfu2`, plan/33; also its boot selector: wheel + both side buttons at power-up), the
+  recovered over SWD on demand (the Teensy is wired up when needed): the mouse (`dfu2`, plan/33; also its boot selector: wheel + both side buttons at power-up), the
   receiver (`rxbl yes`, plan/48; also by itself after two early faults in source builds, but a hang needs SWD). Radio-core changes still
   always get their checks and the emulated start-up (`relink_boot.image_check(N, "dongle")`).
 * Commits: only in `/app/hyperdrako`, `git -c user.name=zack -c user.email=zack@jaceee.com`, trailer

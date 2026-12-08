@@ -17,7 +17,7 @@ needed only for what hands are needed for. Written down so the next session (or 
   link are up). If it does and has not run on an emulated boot from reset, it is not flashed as a normal install.
 * **Recovery known before flashing:** a build that fails after USB is up is reflashed from the bootloader (`ko1 fw --yes flash FILE`, the
   previous good hex); a mouse that never reaches USB: the boot selector (wheel + both side buttons at power-up) or SWD (the Teensy, plan/33).
-  The receiver has no known recovery: its radio core changes get the emulated boot every time.
+  The receiver: SWD on demand (`rxbl yes`, plan/48) and, in source builds, its own boot-loop exit; its radio core changes still get the emulated boot.
 * **Fixed install flags**, so builds differ only in what is being tested: `--clock 128 --irq-level 4 --skip-tests --no-backup --yes`
   (receiver builds also `--channels 2478`), plus the user's own switch set (`--usb-isr-debug --grid125 --trace --pll --slot16 --phase-lock 40
   --queue-depth 1 --status-yield --click-left fast --click-right fast --click-fast-us 400`).

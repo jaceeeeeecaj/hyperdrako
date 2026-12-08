@@ -189,7 +189,8 @@ Example: `sudo python3 ko1_flash.py --yes verify out/patched_AB.hex`.
 >   factory boot selector (0x0E048000, not part of any update file) then starts the bootloader (`373E:B06A`); flash the
 >   official image with `ko1_flash.py flash official-firmware/54H_mouse_Cpurad_App_v01.09.02.05.hex`.
 > * **SWD:** `tools/teensy/ko1_swdboot` (`dfu2`) on a Teensy 4.1 at the test pads (plan/33).
-> **Receiver:** no recovery path is known yet. Any build that adds or changes code on the start-up path (before USB and the
+> **Receiver:** SWD on demand (the same Teensy at its test pads, `rxbl yes`: its bootloader, plan/48); source builds also enter the
+> bootloader by themselves after two faults within 5 s of boot. Any build that adds or changes code on the start-up path (before USB and the
 > link are up) must be proven on an emulated boot from reset before it is flashed, and must say so before the flash command.
 > If you are not told a build is safe in this respect, ask.
 

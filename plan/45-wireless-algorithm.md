@@ -26,7 +26,7 @@ the link today) and today's 8 kHz numbers (plan/39). Labels: V verified, P publi
    in the burst rows.
 4. **No tuning to one room** (plan/20 6b): constants from the 20 MHz Wi-Fi channel, the 5.484 ms PPDU, the slot length; the room only
    decides at run time.
-5. **Proven before flashing.** The dongle's radio core has no recovery: every step runs in the chain simulator against interference models
+5. **Proven before flashing.** The dongle's radio core is recovered by SWD on demand (the Teensy, wired up when needed: plan/33 mouse, plan/48 receiver); still, every step runs in the chain simulator against interference models
    first, with the emulated boot, and the matched mouse change in the same simulation.
 
 ## The design: three layers, each useful alone

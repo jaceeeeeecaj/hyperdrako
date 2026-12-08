@@ -25,6 +25,6 @@ An automatic scan of the mouse image (854 functions) finds 4 unreferenced functi
 started through pointers the scan cannot see. To prove one dead: a tripwire build (counter in the first instruction) and a long session. The dongle scan (81 candidates) was not reliable at all (RAM-resident thread entries). Do not remove anything on the scan alone.
 
 ## Recovery
-* Dongle: backup `receiver_backup_app.hex` / `receiver_backup_rad.hex` (byte-identical to the official files). A crash in tail code on a motion frame is recoverable with the mouse switched off. A crash before USB is up has no known recovery from the host (SoC debug port only).
+* Dongle: backup `receiver_backup_app.hex` / `receiver_backup_rad.hex` (byte-identical to the official files). A crash in tail code on a motion frame is recoverable with the mouse switched off. A crash before USB is up has no recovery from the host; SWD on demand brings it back (the Teensy, `rxbl yes`, plan/48).
 * Mouse: keep the previous working hex and the stock file; a fault on a click can be recovered by flashing without clicking.
 * Stock restore (Windows): `.\ko1 fw --device receiver flash <stock Cpuapp> <stock Cpurad>` and `.\ko1 fw flash official-firmware\54H_mouse_Cpurad_App_v01.09.02.05.hex`.
