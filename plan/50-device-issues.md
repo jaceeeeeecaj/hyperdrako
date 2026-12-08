@@ -79,6 +79,11 @@ report waited armed and uncollected, and in which nothing was armed):
 An RSSI sample at the end of an empty slot (a diagnostic build) was the wrong place: the receiver's radio has stopped listening there by
 then (no RX state in idle slots either). Dropped; the channel's level needs a sample inside the listen window.
 The channel counts above (2404 vs 2478) mixed both kinds and are not evidence either way.
+Radio losses by channel (2026-12-08, 8 kHz, synthetic motion refreshed every ~3 min, rx_gapside, only seconds with motion): 2478 MHz
+19.6 min: 2 losses >= 1 ms, 2 PC pauses; 2450 MHz ~8 min: 0 (the rest of that leg disturbed by wiring work at the receiver); 2404 MHz
+8.5 min: 0 losses, 9 PC pauses. About one 1.5..1.8 ms loss per 10 min on 2478: too rare to rank channels without hours of runs, and too
+small for plan/20's protocol change. **Closed as rare, accepted** (user, 2026-12-08); 2478 stays. If stutter is ever noticed:
+`--channels auto` first.
 
 ## The mouse's slow-read boot: the read lock's frequency term (V in the simulator)
 
