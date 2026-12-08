@@ -36,3 +36,4 @@ e2e_results/*
 clickwatch_logs/
 tools/.venv-pio/
 tools/teensy/.pio/
+tools/uno_servo/.pio

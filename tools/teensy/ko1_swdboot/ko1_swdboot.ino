@@ -26,6 +26,8 @@
 //   probe2 A B S  read-only: program starts from A to B (hex) in steps of S (hex), e.g.  probe2 E030000 E200000 800
 //   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
 //   half N        SWD half clock period N us (2..200)
+//   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
+//   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
 //   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
 //   rxbl yes      the RECEIVER: magic word + its bootloader's reset routine (0x0E09FB10): its bootloader (USB 373E:B06B), plan/48
 //
@@ -589,6 +591,67 @@ static void handle(String c) {
     if (!connect_q(true)) return;
     int k = mem_write(1, ad, v); mem_read(1, ad, &back);
     Serial.printf("poke 0x%08lX = 0x%08lX: %s, read back 0x%08lX done\r\n", (unsigned long)ad, (unsigned long)v, ackname(k), (unsigned long)back);
+  }
+  else if (c.startsWith("ledtest")) {                       // 'ledtest S': an LED from 3.3 V to A0 (10 k to GND): pin HIGH = LED off, input = dim on (never LOW: no series resistor)
+    int secs = c.length() > 8 ? c.substring(8).toInt() : 10; if (secs < 1 || secs > 120) secs = 10;
+    analogReadResolution(12);
+    for (int k = 0; k < secs; k++) {
+      pinMode(14, OUTPUT); digitalWrite(14, HIGH); Serial.print("LED off (pin high)\r\n");
+      delay(500); if (Serial.available()) break;
+      pinMode(14, INPUT); delay(20); int v = analogRead(14); Serial.printf("LED dim on: pin %.2f V\r\n", v * 3.3 / 4095);
+      delay(480); if (Serial.available()) break;
+    }
+    pinMode(14, INPUT); Serial.print("ledtest done\r\n");
+  }
+  else if (c.startsWith("ledraw")) {                        // 'ledraw N': N raw A0 samples back to back (<= 8000), their period: for a spectrum on the host
+    int n = c.length() > 7 ? c.substring(7).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;
+    pinMode(14, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    static uint16_t buf[8000];
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    for (int k = 0; k < 200; k++) analogRead(14);          // (settle)
+    uint32_t t0 = ARM_DWT_CYCCNT;
+    for (int k = 0; k < n; k++) buf[k] = analogRead(14);
+    uint32_t dt = ARM_DWT_CYCCNT - t0;
+    Serial.printf("LEDRAW %d samples, %.4f us each (12 bit)\r\n", n, dt / 600.0 / n);
+    for (int k = 0; k < n; k += 40) { Serial.print("R"); for (int j = k; j < k + 40 && j < n; j++) Serial.printf(" %d", buf[j]); Serial.print("\r\n"); }
+    Serial.print("LEDRAW done\r\n");
+  }
+  else if (c.startsWith("led")) {                           // 'led MS': the sensor's illumination on a phototransistor at A0 (pin 14; 3.3 V -> collector, emitter -> A0, 10 k to GND)
+    int ms = c.length() > 4 ? c.substring(4).toInt() : 200; if (ms < 10 || ms > 5000) ms = 200;
+    pinMode(14, INPUT); analogReadResolution(10); analogReadAveraging(1);
+    static uint16_t raw[400]; static uint32_t edge[20000];
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    uint32_t t0 = ARM_DWT_CYCCNT; int mn = 1023, mx = 0; uint32_t sum = 0;
+    for (int k = 0; k < 400; k++) { int v = analogRead(14); raw[k] = v; if (v < mn) mn = v; if (v > mx) mx = v; sum += v; }
+    uint32_t dt = ARM_DWT_CYCCNT - t0;
+    Serial.printf("LED survey: 400 samples, %.3f us each, min %d max %d mean %lu (of 1023)\r\n", dt / 600.0 / 400, mn, mx, (unsigned long)(sum / 400));
+    Serial.print("RAW"); for (int k = 0; k < 400; k++) Serial.printf(" %d", raw[k]); Serial.print("\r\n");
+    if (mx - mn < 12) { Serial.print("LED: no swing (move the sensor over the phototransistor, check the wiring) done\r\n"); return; }
+    int th = (mn + mx) / 2, hy = (mx - mn) / 8; int hi = analogRead(14) > th; int n = 0; uint32_t end = ARM_DWT_CYCCNT + (uint32_t)ms * 600000u, ns = 0;
+    while ((int32_t)(ARM_DWT_CYCCNT - end) < 0 && n < 20000) {
+      int v = analogRead(14); ns++;
+      if (!hi && v > th + hy) { hi = 1; edge[n++] = ARM_DWT_CYCCNT; } else if (hi && v < th - hy) hi = 0;
+    }
+    Serial.printf("LED edges: %d rising in %d ms (threshold %d +- %d, %lu samples)\r\n", n, ms, th, hy, (unsigned long)ns);
+    if (n > 2) {
+      uint32_t dmin = 0xFFFFFFFF, dmax = 0; double s1 = 0;
+      for (int k = 1; k < n; k++) { uint32_t d = edge[k] - edge[k - 1]; if (d < dmin) dmin = d; if (d > dmax) dmax = d; s1 += d; }
+      double mean = s1 / (n - 1);
+      Serial.printf("LED period: mean %.4f us (%.1f Hz), min %.3f, max %.3f us\r\n", mean / 600.0, 600e6 / mean, dmin / 600.0, dmax / 600.0);
+      Serial.print("DT"); for (int k = 1; k < n && k < 600; k++) Serial.printf(" %lu", (unsigned long)(edge[k] - edge[k - 1])); Serial.print("\r\n");
+    }
+    Serial.print("LED done\r\n");
+  }
+  else if (c.startsWith("tog ")) {                          // 'tog P S': pin P high / low once a second for S seconds (to find it with a meter / LED), then an input again; never the SWD pins
+    int sp = c.indexOf(' ', 4); int pin = c.substring(4, sp < 0 ? c.length() : sp).toInt(); int secs = sp < 0 ? 30 : c.substring(sp + 1).toInt();
+    if (pin == CLK || pin == DIO_OUT || pin == DIO_A || pin == RST || pin < 0 || pin > 41) { Serial.printf("tog: pin %d refused (SWD or out of range)\r\n", pin); return; }
+    if (secs < 1 || secs > 600) secs = 30;
+    pinMode(pin, OUTPUT);
+    for (int k = 0; k < 2 * secs; k++) {
+      digitalWrite(pin, k & 1 ? LOW : HIGH); Serial.printf("pin %d %s\r\n", pin, k & 1 ? "low" : "HIGH (3.3 V)");
+      for (int w = 0; w < 50; w++) { delay(10); if (Serial.available()) { k = 2 * secs; break; } }
+    }
+    pinMode(pin, INPUT); Serial.printf("tog done: pin %d an input again\r\n", pin);
   }
   else if (c.startsWith("half ")) { int h = c.substring(5).toInt(); if (h >= 2 && h <= 200) HALF = h; Serial.printf("half period %d us\r\n", HALF); }
   else if (c == "bootsel") dump(SEL_LO, (SEL_HI - SEL_LO) / 4);
