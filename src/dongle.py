@@ -33,7 +33,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     # if "usbdirect" in on: defs.append("MOD_ARMRX=1")       # (plan/39: a motion frame armed in the radio interrupt, not through the EGU's dispatch: fw/motion/dongle_motion.c rx_frame)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
-    files = sorted({f for m in on for f in FILES[m]}) + (["fw/dongle/group6.c"] if on & G6 or manifest or trace else []) + (["fw/dongle/dtrace.c"] if trace else [])
+    files = sorted({f for m in on for f in FILES[m]}) + ["fw/dongle/group6.c", "fw/dongle/crashlog.c"] + (["fw/dongle/dtrace.c"] if trace else [])   # (the crash log in every source build, as the mouse's: plan/48)
     t = tempfile.mkdtemp(prefix="dongle_mods_"); objs = []
     open(os.path.join(t, "dongle.h"), "w").write(relink.ram_text("dongle", open(os.path.join(ROOT, "fw", "dongle", "dongle.h")).read()).replace('#include "../motion/m33.h"', f'#include "{os.path.join(ROOT, "fw", "motion", "m33.h")}"'))
     for f in files:
@@ -53,7 +53,9 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     if manifest:
         import manifest as mf_
         p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
-    if on & G6 or manifest or trace: M["calls"][0x0E0B2E2A] = "group6"
+    M["calls"][0x0E0B2E2A] = "group6"                     # (always: the crash log's cmd 0x7E)
+    M["ptrs"].update({0x0E0B1000 + 4 * v: "fl_vec" for v in range(3, 8)})   # (plan/48: the fault vectors, copied to the RAM table at 0x23000000 at start-up as stock's are;
+    M["calls"][0x0E0C26C4] = "fl_fatal"                   #  k_sys_fatal_error_handler's call, stock: arch_system_halt, the halt for ever)
     if "usbdirect" in on:                                  # (plan/30: fw/dongle/usbdirect.c)
         M["wraps"][0x0E0B768C] = "ud_txw"; M["wraps"][0x0E0B8034] = "ud_usb_isr"; M["ptrs"][SWISR41] = "ud_arm_isr"
     elif trace: M["wraps"][0x0E0B768C] = "dtr_arm"         # (chain sync: the IN endpoint's arm, fw/dongle/dtrace.c)
