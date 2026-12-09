@@ -12,6 +12,13 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## Unreleased
+
+- `ko1 install`: `--no-hrt`, `--no-sof-split` (receiver, with `--usb-direct`) and `--no-reset-log` (mouse) leave out the parts added since
+  0.5.2-alpha.5 that change timing or run at boot: an alpha.5-like build that keeps the wheel-click release net. Recorded in the build
+  manifest (`off`) and the file name (`_NOHRT`, `_NOSOFSPLIT`, `_NORESETLOG`); the same switches as `KO1_DONGLE_HRT=0`,
+  `KO1_DONGLE_USBTOP=0`, `KO1_MOUSE_BOOTLOG=0`. hyperdrako-panel offers them as switches.
+- README: rewritten for the current state.
 ## 0.5.2-beta.1 (2026-12-09) - beta
 
 First beta of 0.5.2: the receiver's SOF timing fix, the report gaps explained, the mouse's wheel-click fix, and why-did-it-reset records.

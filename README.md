@@ -43,14 +43,16 @@ installed system-wide.
 **Install:**
 
 ```
-./ko1 install mouse  --grid125 --pll --slot16 --clock 256
+./ko1 install mouse  --grid125 --pll --slot16 --phase-lock 32 --fps 16k --status-yield --clock 256 --irq-level 4 \
+                     --click-left fast --click-right fast --click-fast-us 400
 ./ko1 install dongle --grid125 --pll --usb-direct --channels 2478 --clock 256
 ```
 
 The mouse and the receiver must agree on `--grid125`, `--pll` and `--abs`: flash both. For each device `ko1 install` fetches
 the official firmware if needed (SHA-256 checked), builds and checks it, reads the device, asks for `YES`, backs up what is
 on it into `backups/`, then flashes and verifies. Useful flags: `--dry-run` (touch no device), `--yes`, `--skip-tests`
-(skip the emulator checks; the flash is still verified), `--click-left fast --click-right fast [--click-fast-us 400]`.
+(skip the emulator checks; the flash is still verified). Leaving out what came after 0.5.2-alpha.5: `--no-hrt --no-sof-split`
+(receiver), `--no-reset-log` (mouse).
 
 **Going back:** `./ko1 restore mouse` (the newest backup) or `./ko1 install mouse --build stock` (official firmware; also
 `dongle`, `all`). Don't press **Update** in the CRDRAKO web panel: it puts stock back.
