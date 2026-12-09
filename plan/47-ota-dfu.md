@@ -89,3 +89,27 @@ transfer cut anywhere leaves the running app untouched (only the secondary is sp
 point is the last step without a cable: whether the bootloader, entered with no USB host, copies and starts the app by itself. If it
 waits for `exit-bl` like on the cable, a wireless update needs one cable step (or a way to trigger the copy that the bootloader takes
 without a host: to be found in its code, 0x0E053000..0x0E066FFF, readable through the peek).
+
+### The vendor bootloader, read (2026-12-09: `work/ko1_dbg.py dump 0x0E053000 0x0E067000`, 80 KB, two passes identical; kept local in
+out/analysis/factory/, not committed: vendor code)
+
+A Zephyr app ("usbd_dfu", "CRDRAKO KO-ONE DFU", NCS 3.1.0), DFU over USB HID. Its partition table (0x0E060A00): id 5 bootloader 0x53000
+(0x14000), **6 primary 0x67000 (0x9F000), 7 secondary 0x106000 (0x9F000)**, 8 0x1A5000 (0x800), 9 0x1A5800 (0x800), more for the
+application core's pair (0x11 / 0x12 near 0x0E1FF000) and 0x10 (0x0E1FD800). V.
+* The HID command handler (0x0E05400C): cmd 2 writes at the host's address **+0x9F000** (into the secondary) and sets the persistent flag
+  "pending" (state at RAM 0x23000780, saved to a small flash area: +4 = 0xA5A55A5A); cmd 4 (`exit-bl`) flushes the last page, and if
+  pending: marks "copying" (+8 = 0x5AA55AA5), **copies 7 -> 6 in 2 KB steps** (0x0E053E28: read secondary, write primary, the whole 0x9F000),
+  the application core's pair too when written (0x0E053E90), marks done, resets (0x0E053D70, SYSRESETREQ). No hash or CRC of the image. V.
+* The copy has one caller: the exit command. At start-up the bootloader only loads its flags and starts USB (0x0E053AA0): **no install
+  without a host's exit command**, and it stays in the bootloader with USB present (90 s seen). V (linear-sweep disassembly; one caller).
+
+### The design, revised
+
+1. Stage: the mouse writes the received image into the **secondary** (0x0E106000), never touching the running primary.
+2. Verify: a hash over the whole staged image (sent first), plus the vector table's plausibility, before anything else.
+3. Install: our RAM copier copies secondary -> primary in the bootloader's own 2 KB steps, interrupts off, then resets. It writes only
+   0x0E067000..0x0E106000 (checked in code).
+4. Rescue: also set the bootloader's "pending" flag (its flag area, id 4: to be located) before the copy. Power lost mid-copy -> a broken
+   primary, but the secondary is complete and verified: wheel + side buttons at power-up, then `ko1 fw exit-bl`, and the bootloader's own
+   copy finishes the install. No reflash needed.
+Phase 2 (the radio bulk mode) and phase 3 (`ko1 ota`, the relay) as planned; phase 4 shrinks to the copier and the flag.
