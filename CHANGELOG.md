@@ -10,10 +10,10 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased
+## 0.5.2-beta.2 (2026-12-09) - beta
 
-## Unreleased
-
+The receiver without the SOF split by default (it upset the timing target on hardware), HRT kept; switches to leave out what came after
+alpha.5; the README rewritten; plan/51 (sensor probing).
 - Receiver: **the SOF split is off by default** (plan/50, hardware A/B 2026-12-09): with it the set point's poll judging saw almost no
   reports and the derived target went anywhere (8.2 .. 109.6 us; at 8.2 every report a microframe late). HRT alone is the best build
   (CRCOK -> arm 11.9-12.5 us, target ~101 us, 0.008-0.18 % missed polls; alpha.3 / alpha.5: 14.3-14.4 us, up to 38 % in a run).
@@ -22,7 +22,7 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
   with both, an alpha.5-like build that keeps the wheel-click release net. Recorded in the build manifest (`off`, and `on` for
   `--sof-split`) and the file name (`_NOHRT`, `_NORESETLOG`, `_SOFSPLIT`); the same switches as `KO1_DONGLE_HRT=0`,
   `KO1_MOUSE_BOOTLOG=0`. hyperdrako-panel offers them as switches.
-- README: rewritten for the current state.
+- README: rewritten for the current state. plan/51: probing the sensor (its frame clock, LED_P on the 1.9 V rail, the probes ranked).
 ## 0.5.2-beta.1 (2026-12-09) - beta
 
 First beta of 0.5.2: the receiver's SOF timing fix, the report gaps explained, the mouse's wheel-click fix, and why-did-it-reset records.
