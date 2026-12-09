@@ -448,6 +448,13 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+#ifdef MOD_OTA
+        if ((PKT[3] == 13 || PKT[3] == 40) && PKT[7] == 0x4F) {   /* plan/47: the update over the air (fw/mouse/ota.c) */
+            extern void ota_cmd(volatile u8 *p);
+            ota_cmd(PKT);
+            return reply(16);
+        }
+#endif
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);

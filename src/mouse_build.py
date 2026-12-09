@@ -25,7 +25,7 @@ BOOTREC = {0x0E073F94: "brw_early", 0x0E073814: "brw_prio", 0x0E0737D0: "brw_en"
 import ko1_flash, modules, own, relink, stock as mb  # noqa: E402   (mb: plan/41, the stock image only; the patch composer is gone)
 
 
-def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False, burst_first=True, spi_fast=True, abs_=False):   # burst_first, spi_fast: plan/39's read-path timing (off: the same timing as the patched build, work/native_chain.py)   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
+def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level=None, manifest=None, motion=True, motion_defines=(), trace=False, to_ram=(), phase_lock=None, onset=False, grid125=False, pll=False, usbdbg=False, status_yield=False, slot16=False, burst_first=True, spi_fast=True, abs_=False, ota=False):   # burst_first, spi_fast: plan/39's read-path timing (off: the same timing as the patched build, work/native_chain.py)   # status_yield: plan/38, motion before the status chunks; usbdbg: plan/36, the debug channel answered in the USB interrupt (fw/mouse/usbdbg.c); grid125: 2 and 1 kHz on 4 kHz's radio (plan/29, with the dongle's); onset: the onset read (plan/29, fw/motion/onset.c); motion: True (fw/motion's C), False (stock's motion / radio code) or a set of its names
     vals = [m for m in on if m not in modules.NATIVE and not (c and m in own.VALUES)]; vo = {k: v for k, v in opts.items() if k.split(".")[0] in vals}
     if vals: raise SystemExit(f"modules {vals}: not in the source build (plan/41: v5's value modules are our C, src/own.py VALUES)")
     b = mb.load_image()
@@ -96,6 +96,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_GRID125=1"]
     if motion is True and spi_fast:                        # (plan/39: the motion burst skips its unchanged set-up writes to the global domain; every other SPIM user clears it: fw/motion/mouse_motion.c spi_burst)
         tdefs += ["MOD_SPIFAST=1", "MOD_RXFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
+    if ota or os.environ.get("KO1_MOUSE_OTA") == "1":      # (plan/47: the update over the air: staged in the bootloader's second slot, a RAM copier; fw/mouse/ota.c)
+        tdefs += ["MOD_OTA=1"]; more = more + [("fw/mouse/ota.c", {})]
     if os.environ.get("KO1_MOUSE_OTAPROBE") == "1":     # (plan/47 P1 / P3, diagnostic only: the application region's write probe, fw/mouse/settings_cmd.c ota_probe)
         tdefs += ["MOD_OTAPROBE=1"]
     if motion is True and os.environ.get("KO1_MOUSE_BTNNET", "1") != "0":   # (2026-12-08: the stock-engine buttons' lost release, fw/motion/mouse_motion.c bn_tick; KO1_MOUSE_BTNNET=0 off)

@@ -1499,29 +1499,35 @@ static void ack_linked(void)
         R8(0x2300B173) = 0;
     }
     u32 t = R8(0x2300B203);
+#ifdef MOD_OTA                                             /* plan/47: a coded item (0xAA..0xAE) is a 2-byte payload (length 3); a relayed message's 5-byte piece
+                                                              (length 6) whose header happens to be 0xAA..0xAE (type 2..6 | last | piece 10) is the message's */
+#define PL_CODE (g[0x146] == 6 ? 0u : (u32)g[0x148])
+#else
+#define PL_CODE g[0x148]
+#endif
     if (!((t ^ g[0x147] >> 1) & 1)) {                      /* a new payload from the dongle */
-        if (g[0x148] == 0xAA) {
+        if (PL_CODE == 0xAA) {
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_shift();
             R8(0x2300B173) = 1;
 #ifdef MOD_PLL
-        } else if (g[0x148] == 0xAB) {
+        } else if (PL_CODE == 0xAB) {
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_fine();
             R8(0x2300B173) = 1;
 #if SLOT_TPU > 1
-        } else if (g[0x148] == 0xAC) {
+        } else if (PL_CODE == 0xAC) {
             R8(0x2300B203) = (u8)(t ^ 1);
             grid_fine16();
             R8(0x2300B173) = 1;
-        } else if (g[0x148] == 0xAD) {                     /* plan/40 A: the slot clock's trim (capability 0xC7) */
+        } else if (PL_CODE == 0xAD) {                     /* plan/40 A: the slot clock's trim (capability 0xC7) */
             R8(0x2300B203) = (u8)(t ^ 1);
             rate_v = (s8)R8(0x2300B357);
             TR(TR_GRID, 0x400 | (u8)rate_v);
             R8(0x2300B173) = 1;
 #endif
 #ifdef MOD_ABS
-        } else if (g[0x148] == 0xAE) {                     /* --abs: the receiver decodes totals: from the next frame on, from 0 */
+        } else if (PL_CODE == 0xAE) {                     /* --abs: the receiver decodes totals: from the next frame on, from 0 */
             R8(0x2300B203) = (u8)(t ^ 1);
             ab_x = ab_y = 0;
             ab_on = 1;
@@ -1533,6 +1539,10 @@ static void ack_linked(void)
             R8(0x2300B203) = (u8)(R8(0x2300B203) ^ 1);
             copy_cold((void *)0x2300B1B5, g + 0x148, 5);
             R8(0x2300B1B4) = 5;
+#ifdef MOD_OTA
+            R8(0x2300B173) = 1;                            /* plan/47: answer in the next slot (a keep-alive carries the toggle), as for the coded items:
+                                                              a relayed request's next 5 bytes come one slot later instead of at the idle keep-alive */
+#endif
             u32 cb = R32(0x23009E64);
             if (cb)
                 ((void (*)(void))(uintptr_t)cb)();
