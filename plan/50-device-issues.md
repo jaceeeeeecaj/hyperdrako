@@ -133,3 +133,20 @@ The ~0.4 % left are SOFs whose top pass was itself held past the gate (the radio
 Report timing unchanged: 4 kHz, synthetic motion, no load, 3 x 30 s per visit, B2 A B2 A: interval std B2 4.73 / 5.39 / 4.68, 3.55 / 3.05 /
 3.24 (mean 4.11 us), A 4.10 / 4.43 / 4.61, 3.31 / 5.16 / 3.00 (mean 4.10); count error p99 0.020..0.025 against 0.020. The visits differ
 more than the builds. B2 is the installed receiver (2026-12-08).
+
+## The SOF split breaks the set point (2026-12-09, hardware A/B) — V
+
+`ko1 install dongle --no-hrt / --no-sof-split`, each leg flashed, the mouse re-linked over its cable (a receiver flash does not always
+bring it back by itself), 60 s of synthetic 4 kHz motion, the set point's own measures (`ko1 cfg pll --poll`) over the window:
+
+| build | CRCOK -> arm | set point | reports judged | missed |
+|---|---|---|---|---|
+| both off | 14.6-15.1 us | 99.1-103.1 us | 79k-235k | 0.2-4.5 % (the host) |
+| **HRT only** | **11.9-12.5 us** | **100.8-101.8 us** | 232k | 0.08-0.18 % |
+| SOF split only | 14.7 us | 109.6 us | 6k | 98.9 % |
+| both on | 12.1-13.1 us | 90.3 / **8.2** us | 55 / 209k | 93 % / 1.2 % |
+
+With the split the set point's judging (pq_sof, in usbdirect's SOF handling, now in the bottom pass) sees too few reports, mostly the
+stragglers, and the derived target goes anywhere (8.2 us: every report a whole microframe late, felt by the user as slower response).
+HRT alone is the best build. H: the bottom pass runs late, past the next arm (judged needs "nothing armed since"); the SOF judging and the
+probe have to use the top pass's view (en at the top pass) or move into it. Until then: `--no-sof-split`.
