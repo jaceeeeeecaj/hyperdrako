@@ -19,13 +19,9 @@ __attribute__((used)) u32 dtr_arm(u32 a, u32 b, u32 c, u32 d)
 
 /* the slip trigger (op 4): the ring wraps until one of these, then stops half a ring later, so a capture holds ~10 ms before and after the event.
    Called from pll.c (1: a frame off the loop's target by more than 3 us while locked; 2: a frame interval not a whole number of slots within 4 us)
-   and usbdirect.c (3: a frame came and the last report is still in the endpoint: the host did not poll it), dongle_motion.c (4: a late dispatch),
-   pll.c (5: a link stall, no measured frame for over 1 ms). The reason is in the ring (19); op 4's [7] limits which reasons stop it. */
-static u32 dtr_why;                                        /* (op 4 [7]: the reasons that may stop the ring, bit per reason; 0 any) */
+   and usbdirect.c (3: a frame came and the last report is still in the endpoint: the host did not poll it). The reason is in the ring (19). */
 __attribute__((used)) void dtr_trigger(u32 why)
 {
-    if (dtr_why && !(dtr_why >> why & 1))
-        return;
     if (tr_state == TR_WAIT && !tr_stop) {
         u32 s = tr_head + TR_N / 2;
         tr_stop = s ? s : 1;
@@ -54,7 +50,6 @@ int dtrace_cmd(void)
         tr_head = 0;
         tr_stop = 0;
         tr_mask = 0;
-        dtr_why = p[7];                                    /* (plan/50: e.g. 1 << 5 for link stalls only) */
         tr_state = TR_WAIT;
         for (u32 k = 0; k < 8; k++)
             TR(13, k);

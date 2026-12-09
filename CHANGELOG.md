@@ -10,6 +10,19 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.5.2-beta.3 (2026-12-09) - beta (hotfix)
+
+Hotfix: the receiver back to 0.5.2-alpha.5's. On the user's Windows timing rig and in feel, alpha.5's receiver is clearly better than beta.2's
+(the improvement came with only the receiver changed), although the receiver's own counters rated beta.2's HRT best (plan/50): they see the
+arm, not the host. Until the cause is found, beta.3 ships the receiver that measured best where it counts. The mouse is beta.2's, unchanged.
+- Receiver: fw/dongle, fw/motion/dongle_motion.c and src/dongle.py as in alpha.5: no HRT (the EGU path only), no SOF split, no crash log
+  (no bootloader fallback: SWD only, CLAUDE.md), no watchdog hang record, no reboot log, no gap-side counters. Its images are byte-identical
+  to alpha.5's (before the manifest; checked for `--grid125 --pll --usb-direct --channels 2478 --clock 256`, sha256 3cb4a666.., and the trace
+  build, 9d045a17..); the shared trace recorder keeps the mouse's newer capture triggers out of the receiver's (TR_RX).
+- `ko1 install`: `--no-hrt` and `--sof-split` removed (nothing to switch); `--no-reset-log` (mouse) stays. hyperdrako-panel offers no
+  receiver switches for this release.
+- Mouse: unchanged from beta.2 (alpha.7 + reset info; byte-identical to beta.2's builds).
+
 ## 0.5.2-beta.2 (2026-12-09) - beta
 
 The receiver without the SOF split by default (it upset the timing target on hardware), HRT kept; switches to leave out what came after

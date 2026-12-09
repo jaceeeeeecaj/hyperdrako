@@ -12,14 +12,7 @@
                 the mouse sends a frame per report interval itself; a gate counted from the last arm locks into a late phase) -> DIEPTSIZ, DIEPCTL |= EPENA | CNAK, the report into the endpoint's FIFO (the controller runs in completer mode)
      ud_usb_isr Zephyr's USB interrupt (udc_dwc2_isr_handler, 0x0E0B8034) wrapped: our endpoint's XFERCOMPL taken and cleared first (Zephyr never
                 sees it: it has no transfer there), then Zephyr's handler
-   Status: group 6 cmd 0x7C (fw/dongle/group6.c): [6] op 0 status / 1 set the offset ([7] us) -> counters; op 6 the HRT counters.
-
-   MOD_HRT (plan/49): the report path in one context above Zephyr's interrupt lock. The radio interrupt puts a motion frame into the state
-   (ud_hrt_frame, from fw/motion/dongle_motion.c rx_frame: no EGU, no stock queue, no kernel) and pends IRQ 41; IRQ 41 runs at 0x40 (above
-   irq_lock's BASEPRI 0x60, below the radio's 0x20) through its own vector (no Zephyr ISR wrapper): it is the endpoint's only writer besides
-   the arm's own interrupt-off sections, and calls no kernel code. In it: the arm on arrival, then the PLL's frame measure (pl_frame), then the
-   timed arm and the set point's probe as before. A Zephyr TX start in progress (ud_txw: it writes an endpoint under irq_lock, which IRQ 41
-   no longer respects) holds the arm back; ud_txw pends IRQ 41 again when it is done. */
+   Status: group 6 cmd 0x7C (fw/dongle/group6.c): [6] op 0 status / 1 set the offset ([7] us) -> counters. */
 #include "dongle.h"
 #include "../motion/trace.h"
 #ifdef MOD_USBDIRECT
@@ -35,7 +28,6 @@ u32 pq_busy(void);
 void pq_probe_armed(u32 armed, u32 t, u32 n_arm);
 void pq_r1(u32 r1, u32 t);
 void pq_sof(u32 en, u32 armed, u32 now);
-int pl_frame(u32 arg);
 #endif
 #define USB 0x2F700000u
 #define IEP(n, o) R32(USB + 0x900 + 0x20u * (n) + (o))   /* +0 DIEPCTL, +8 DIEPINT, +0x10 DIEPTSIZ, +0x18 DTXFSTS */
@@ -71,19 +63,6 @@ struct ud {
     u32 tk_valid, tk_miss;                                 /* microframes the endpoint was empty throughout (nothing armed); of them, without an IN token */
     u32 tk_cap;                                            /* the last SOF's capture (ticks) */
     u8 tk_ok, tk_pad[3];                                   /* that SOF was on time (within 3 us of a microframe after the one before) */
-    u8 zw, defer, hrt, hrt_pad;                            /* (plan/49) a Zephyr TX start in progress; an arrival arm waiting for IRQ 41; IRQ 41 installed as HRT */
-    u32 pl_hrt;                                            /* pl_frame's argument | 0x100, for IRQ 41 (set in the radio interrupt) */
-    u32 n_hrt, n_defer, n_flush;                           /* frames taken the HRT way; arms held back by a Zephyr write; TX FIFO flushes before an arm */
-    u8 armed8[8];                                          /* the report in the endpoint (its motion goes back into the state if the endpoint drops it unsent) */
-    u8 stuck, stuck_pad[3];                                /* (plan/49) a SOF saw the endpoint armed a whole microframe and an IN token still found its FIFO empty */
-    u32 n_unstuck, n_fwait, n_fskip;                       /* endpoints recovered so; arms that waited for a TX FIFO flush (Zephyr's) to end; arms left for later by one */
-    u32 n_yield;                                           /* (plan/50) IRQ 41 found it had interrupted Zephyr (its lock held, its USB interrupt or the EGU running): ran after it */
-    u32 n_top, n_tsof, n_bsof;                             /* (plan/50, MOD_USBTOP) the USB interrupt's top passes; SOFs stamped there; SOFs stamped in Zephyr's pass (later) */
-    u8 top, top_pad[3];                                    /* the top pass stamped this interrupt's SOF (TIMER021 CC1) */
-    u32 top_dsts;                                          /* DSTS (its frame number) read with that stamp: the PLL's host clock pairs the two */
-    u8 wr, wr_max, na, na_max;                             /* (plan/50) microframes in a row a report waited uncollected (armed at both SOFs, no arm between); in a row
-                                                              with no arm at all; the longest of each since op 5 */
-    u16 wr8, na8;                                          /* runs of each that reached 8 microframes (1 ms) */
 };
 #define U ((volatile struct ud *)(uintptr_t)UD_BASE)
 #define ud_ep    (U->ep)
@@ -118,22 +97,7 @@ __attribute__((used)) void ud_boot(void)                    /* start-up (fw/dong
 #endif
 }
 
-__attribute__((used)) u32 ud_dsts(void)                    /* (pll.c pl_sof, in ud_sof) DSTS as at the SOF's stamp: the top pass's read when it stamped, else now */
-{
-#ifdef MOD_USBTOP
-    if (U->top)
-        return U->top_dsts;
-#endif
-    return R32(USB + 0x808);
-}
-
 __attribute__((used)) int ud_is_on(void) { return U->magic == 0x55440001u && U->on; }   /* (rx_dispatch, fw/motion/dongle_motion.c) */
-
-#define HRT_IRQ 41u
-static inline void hrt_pend(void) { R32(0xE000E200u + 4u * (HRT_IRQ / 32u)) = 1u << (HRT_IRQ % 32u); }   /* NVIC ISPR: IRQ 41 (the endpoint's owner) now */
-#ifdef MOD_HRT
-#define HRT_PRIO 0x40u                                     /* NVIC priority byte: above irq_lock (0x60), the EGU (0x60), the USB interrupt (0x80); below the radio (0x20) */
-#endif
 
 static s32 clamp16(s32 v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 static s32 clamp8(s32 v) { return v > 127 ? 127 : v < -127 ? -127 : v; }
@@ -172,13 +136,6 @@ __attribute__((used)) void ud_put(const u8 *r)               /* the radio interr
     acc_dx += (s16)(r[2] | r[3] << 8);
     acc_dy += (s16)(r[4] | r[5] << 8);
     acc_dirty = 1;
-#ifdef MOD_HRT
-    if (ud_on && ud_ep && !U->noarr && U->hrt) {           /* plan/49: the arrival arm in IRQ 41, right after this interrupt (or the EGU's) returns */
-        U->defer = 1;
-        hrt_pend();
-        return;
-    }
-#endif
     if (ud_on && ud_ep && !U->noarr)                       /* arm on arrival: the endpoint free -> the report in it now, not at SOF + ud_off. The host's next poll (just after
                                                               the next SOF) is then the only edge a frame can miss, not the timed arm before it (2026-11-28, 4 kHz shift -50:
                                                               frames at SOF + 99..125, the arm at ~120: 1-2 % a microframe late). The timed arm stays: leftovers, queued buttons */
@@ -218,17 +175,8 @@ static void t021_init(void)
     R32(T021 + 0x304) = 1u << 20;
 #endif
     R32(T021 + 0x000) = 1;                                 /* START */
-#ifdef MOD_HRT
-    /* (IRQ 41's vector is hrt_entry in the image itself, src/dongle.py: stock copies the table to RAM at start-up, and the MPU makes that copy
-       read-only afterwards: a write here faulted, 2026-12-06, the crash log's record: MemManage DACCVIOL at 0x230000E4) */
-    R8(0xE000E400u + HRT_IRQ) = (u8)HRT_PRIO;              /* NVIC IPR */
-    U->hrt = 1;
-#else
     EXT(0x0E0B5B88, void (*)(u32, u32, u32))(41, 2, 0);   /* arm_irq_priority_set: below the radio, above the threads */
-#endif
     EXT(0x0E0B5B44, void (*)(u32))(41);                    /* arm_irq_enable */
-    extern void crash_arm(void);
-    crash_arm();                                           /* (plan/50: the watchdog's record, fw/dongle/crashlog.c) */
 }
 
 static void ud_sof(void)                                   /* a SOF: read by our wrapper of the USB interrupt, before any of Zephyr's code runs */
@@ -256,25 +204,8 @@ static void ud_sof(void)                                   /* a SOF: read by our
     if (DAINTMSK & (1u << e))                              /* our endpoint's interrupt kept from Zephyr (it would take our completion: no buffer, an error event to the
                                                               stack); Zephyr sets it again at a new configuration, so each SOF */
         DAINTMSK = DAINTMSK & ~(1u << e);
-#ifdef MOD_USBTOP
-    if (U->top)                                            /* (the top pass captured CC1 at the interrupt's entry, above the lock: the SOF's own time) */
-        U->n_tsof++;
-    else {
-        R32(T021 + 0x044) = 1;                             /* CAPTURE[1]: now (a SOF that came after the top pass: as before, late by the wait) */
-        U->n_bsof++;
-    }
-#else
     R32(T021 + 0x044) = 1;                                 /* CAPTURE[1]: now */
-#endif
     R32(T021 + 0x540) = R32(T021 + 0x544) + 16u * ud_off;
-#ifdef MOD_USBTOP
-    if (U->top) {                                          /* (the stamp is the SOF's own time now, not this pass's: after a wait past the arm's place the compare
-                                                              would be behind the counter and fire only at its wrap; the arm then at once) */
-        R32(T021 + 0x058) = 1;                             /* CAPTURE[6]: now */
-        if ((s32)(R32(T021 + 0x540) - R32(T021 + 0x558)) < 16 * 2)
-            R32(T021 + 0x540) = R32(T021 + 0x558) + 16u * 2;
-    }
-#endif
     U->nosof = 0;
     u32 trx;                                               /* (the trace's SOF argument, plan/39: bit 0 a report in the endpoint at this SOF, bit 1 one armed since the
                                                               last SOF: a report armed before a SOF and still there at the next one missed that microframe's poll) */
@@ -283,12 +214,6 @@ static void ud_sof(void)                                   /* a SOF: read by our
                                                               (a token taking a report sets neither). Cleared for the next microframe */
         u32 di = IEP(e, 8), en = IEP(e, 0) & EPENA ? 1u : 0u, cap = R32(T021 + 0x544);
         IEP(e, 8) = 1u << 4 | 1u << 13;
-        if (en && (di & (1u << 4)) && U->tk_en && U->tk_arm == ud_n_arm && ud_busy) {   /* (plan/49) armed since before the last SOF, no arm since, and an IN
-                                                              token in this microframe found the FIFO empty (the flag was cleared at the last SOF): the packet is not
-                                                              in the FIFO. The owner (IRQ 41) takes the endpoint back */
-            U->stuck = 1;
-            hrt_pend();
-        }
         u32 dt = cap - U->tk_cap, on_time = dt > 16u * 122 && dt < 16u * 128;   /* (this interrupt late, after the poll: the poll's flag would be cleared with the
                                                               last microframe's and the next one read as unpolled. Both ends on time, or not counted) */
         u32 ok = on_time && U->tk_ok;
@@ -307,17 +232,6 @@ static void ud_sof(void)                                   /* a SOF: read by our
                 if (U->tk_run < 255) U->tk_run++;
                 if (U->tk_run > U->tk_runmax) U->tk_runmax = U->tk_run;
             }
-        }
-        {                                                  /* (plan/50: which side a gap in the host's reports is on: the host not collecting, or nothing armed) */
-            u32 same = U->tk_arm == ud_n_arm;
-            u32 w = en && U->tk_en && same ? U->wr + 1u : 0u, a = same ? U->na + 1u : 0u;
-            if (w > 255) w = 255;
-            if (a > 255) a = 255;
-            if (w == 8) U->wr8++;
-            if (a == 8) U->na8++;
-            U->wr = (u8)w; U->na = (u8)a;
-            if (w > U->wr_max) U->wr_max = (u8)w;
-            if (a > U->na_max) U->na_max = (u8)a;
         }
         trx = en | (U->tk_arm != ud_n_arm ? 2u : 0u);
         U->tk_en = (u8)en;
@@ -340,64 +254,9 @@ static void ud_sof(void)                                   /* a SOF: read by our
     (void)trx;
 }
 
-static void requeue_armed(void)                            /* the report the endpoint dropped unsent back at the head of the queue: it goes next, whole, its buttons with it,
-                                                              before anything newer (a click in it is not lost). The queue full: its motion merged, counted */
-{
-    volatile u8 *a = U->armed8;
-    if (ud_qn < 4) {
-        ud_qh = (u8)((ud_qh + 3) & 3);
-        for (u32 k = 0; k < 8; k++)
-            ud_q[ud_qh][k] = a[k];
-        ud_qn = (u8)(ud_qn + 1);
-    } else {
-        acc_wh += (s8)a[1];
-        acc_dx += (s16)(a[2] | a[3] << 8);
-        acc_dy += (s16)(a[4] | a[5] << 8);
-        acc_dirty = 1;
-        ud_n_merge++;
-    }
-}
-
-static void flush_tx(u32 e)                                /* the endpoint's TX FIFO emptied (GRSTCTL TxFNum = e, TxFFlsh; the core clears it when done, ~a few AHB clocks) */
-{
-    for (u32 k = 0; k < 64 && (R32(USB + 0x010) & (1u << 5)); k++)
-        ;                                                  /* (another flush still running: one at a time) */
-    R32(USB + 0x010) = e << 6 | 1u << 5;
-    for (u32 k = 0; k < 200 && (R32(USB + 0x010) & (1u << 5)); k++)
-        ;
-    IEP(e, 0x10) = 0;                                      /* (DIEPTSIZ: nothing left to send) */
-    U->n_flush++;
-}
-
-#define SNAK (1u << 27)
-#define EPDIS (1u << 30)
-static void unstick_locked(u32 e)                          /* (plan/49, interrupts off) the endpoint armed with its FIFO empty (2026-12-06, SWD at the wedge: DIEPCTL EPENA,
-                                                              DIEPTSIZ PKTCNT 1 XFERSIZE 8, DIEPINT INTKNTXFEMP | NAK, every token NAKed): the dwc2 way out, the IN endpoint
-                                                              disabled (NAK first, then EPDIS, each with its event, bounded), its FIFO flushed, the report queued again */
-{
-    IEP(e, 0) = (IEP(e, 0) & ~EPENA) | SNAK;
-    for (u32 k = 0; k < 64 && !(IEP(e, 8) & (1u << 6)); k++)
-        ;
-    IEP(e, 0) = (IEP(e, 0) & ~EPENA) | EPDIS | SNAK;
-    for (u32 k = 0; k < 64 && !(IEP(e, 8) & (1u << 1)); k++)
-        ;
-    flush_tx(e);
-    IEP(e, 8) = 1u | 1u << 1 | 1u << 4 | 1u << 6 | 1u << 13;
-    requeue_armed();
-    ud_busy = 0;
-    U->n_unstuck++;
-}
-
 static void arm_locked(u32 e, u32 radio)                   /* the endpoint free -> the next report into it (radio: from ud_put, on the frame's arrival) */
 {
     u32 ctl = IEP(e, 0);
-    if (U->stuck) {
-        U->stuck = 0;
-        if ((ctl & (USBACTEP | EPENA)) == (USBACTEP | EPENA)) {
-            unstick_locked(e);
-            ctl = IEP(e, 0);
-        }
-    }
     if (!(ctl & USBACTEP)) {                               /* (a bus reset since the SOF: an inactive endpoint has no FIFO; Zephyr's warning: writing it can
                                                               corrupt another endpoint's) */
         ud_on = 0;
@@ -424,50 +283,24 @@ static void arm_locked(u32 e, u32 radio)                   /* the endpoint free 
                                                               here, not from its interrupt: the host polls just after the SOF, inside the USB interrupt's SOF pass, and
                                                               Zephyr's loop re-reads its status (2026-11-28: XFERCOMPL taken by Zephyr, one report per 8 ms) */
         ud_busy = 0;
-        if (IEP(e, 0x10) & 0x1FF80000u) {                  /* (PKTCNT left: disabled without sending, Zephyr's NAK-effective path) */
+        if (IEP(e, 0x10) & 0x1FF80000u)                    /* (PKTCNT left: disabled without sending, Zephyr's NAK-effective path) */
             ud_n_lost++;
-            flush_tx(e);                                   /* (its 8 bytes are still in the TX FIFO: the next report would go out behind them) */
-            requeue_armed();                               /* (and the report itself back, at the head of the queue) */
-        }
         else
             ud_n_done++;
         TR(14, 0);
     }
     u8 r[8] __attribute__((aligned(4)));
-    int have = take(r), probe_r = 0;
+    int have = take(r);
 #ifdef MOD_PLL
     if (!have && ud_probe && !ud_qn && !acc_dirty) {       /* plan/40: a probe: an empty report (the buttons as they are, no motion: nothing for the host to act on) */
         build(r, acc_btn, 0, 0, 0);
         have = 1;
-        probe_r = 1;
     }
 #endif                                    /* (interrupts off, arm below: the USB interrupt (above the timer's) */
-    if (have && (R32(USB + 0x010) & (1u << 5))) {          /* (plan/49) a TX FIFO flush in progress (Zephyr's, another endpoint's: GRSTCTL TxFNum 3 at the wedge): the core takes
-                                                              no FIFO writes meanwhile (the dwc2 rule); with interrupts off it ends by itself in a few AHB clocks */
-        U->n_fwait++;
-        for (u32 k = 0; k < 64 && (R32(USB + 0x010) & (1u << 5)); k++)
-            ;
-        if (R32(USB + 0x010) & (1u << 5)) {                /* (still: the report back where it came from, the timed arm or the next frame takes it) */
-            U->n_fskip++;
-            if (probe_r)
-                return;                                    /* (the set point's empty probe: nothing to keep) */
-            if (ud_qn < 4) {
-                ud_qh = (u8)((ud_qh + 3) & 3);
-                for (u32 k = 0; k < 8; k++)
-                    ud_q[ud_qh][k] = r[k];
-                ud_qn = (u8)(ud_qn + 1);
-            } else {
-                acc_wh += (s8)r[1]; acc_dx += (s16)(r[2] | r[3] << 8); acc_dy += (s16)(r[4] | r[5] << 8); acc_dirty = 1; ud_n_merge++;
-            }
-            return;
-        }
-    }
     if (have) {                                            /* sees the transfer only once it is whole and marked busy: the host collects it at once when */
         IEP(e, 8) = 1u | 1u << 4 | 1u << 5 | 1u << 13;    /* it polls right after the arm, its XFERCOMPL then the next USB interrupt's (2026-11-28: busy set;
                                                               also INTKNTXFEMP, INTKNEPMIS and NAK cleared: at a slip they say whether an IN token came at all */
         ud_busy = 1;                                       /* after the FIFO, that completion went to Zephyr, busy stayed: one report, then none) */
-        for (u32 k = 0; k < 8; k++)
-            U->armed8[k] = r[k];
         ud_last = ud_sofn;
         IEP(e, 0x10) = 1u << 29 | 1u << 19 | 8;           /* DIEPTSIZ: MC 1, PKTCNT 1, XFERSIZE 8 */
         IEP(e, 0) = IEP(e, 0) | EPENA | CNAK;
@@ -496,61 +329,9 @@ static void arm(u32 e, u32 radio)                          /* the whole arm with
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
 }
 
-__attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its software-ISR entry; with MOD_HRT its own vector, hrt_entry) */
+__attribute__((used)) void ud_arm_isr(const void *arg)      /* IRQ 41 (its software-ISR entry) */
 {
     (void)arg;
-#ifdef MOD_HRT
-    {                                                      /* (plan/50) never inside Zephyr's irq_lock: BASEPRI is not changed by an exception, so it is the interrupted code's:
-                                                              non-zero = a thread or the EGU's callback holds the lock; or the EGU (37) is part-way. Then this handler runs
-                                                              at 0x60 instead, the EGU path's own level (masked by the lock, above Zephyr's USB interrupt, which the EGU
-                                                              path always preempted, proven), right when the lock is released, and 0x40 again after. At 8 kHz with
-                                                              config traffic, without this: EP0's status stage stuck NAKing, the host gave up (2026-12-06, SWD).
-                                                              (A first version also stepped aside for Zephyr's USB interrupt, down to 0xA0: 4 kHz reports went irregular,
-                                                              interval std 15 us against 5 on the EGU path: the arm waited out the SOF handler the EGU never waited for.) */
-        u32 bp;
-        __asm__ volatile("mrs %0, basepri" : "=r"(bp));
-        u32 busy = bp || (R32(0xE000E300u + 4u * (37u / 32u)) >> (37u % 32u) & 1u);   /* (NVIC IABR: EGU020 active) */
-        if (busy && R8(0xE000E400u + HRT_IRQ) == HRT_PRIO) {
-            R8(0xE000E400u + HRT_IRQ) = 0x60u;
-            __asm__ volatile("dsb sy\n isb sy" ::: "memory");
-            U->n_yield++;
-            hrt_pend();
-            return;
-        }
-        if (R8(0xE000E400u + HRT_IRQ) != HRT_PRIO)
-            R8(0xE000E400u + HRT_IRQ) = (u8)HRT_PRIO;
-    }
-#endif
-    if (U->stuck) {                                        /* (plan/49: ud_sof found the endpoint stuck: out of it, and the report armed again) */
-        u32 e = ud_ep;
-        if (ud_on && e)
-            arm(e, 0);
-        else
-            U->stuck = 0;
-    }
-#ifdef MOD_HRT
-    if (U->defer) {                                        /* the arrival arm (ud_put) */
-        if (U->zw) {
-            U->n_defer++;                                  /* (Zephyr is writing an endpoint under its lock: after it; ud_txw pends this again) */
-        } else {
-            U->defer = 0;
-            u32 e = ud_ep;
-            if (ud_on && e)
-                arm(e, 1);
-        }
-    }
-#ifdef MOD_PLL
-    {
-        u32 a = U->pl_hrt;                                 /* (the radio interrupt's frame: its measure after the arm, as plan/38 put it after the dispatch) */
-        if (a) {
-            U->pl_hrt = 0;
-            pl_frame(a & 0xFF);
-        }
-    }
-#endif
-    if (!R32(T021 + 0x150) && !R32(T021 + 0x140))
-        return;                                            /* (pended by the radio interrupt or ud_txw: no compare of the timer's) */
-#endif
 #ifdef MOD_PLL
     if (R32(T021 + 0x150)) {                               /* plan/40: COMPARE[4], the host-poll sample: the endpoint now (fw/dongle/pll.c pq_sample) */
         R32(T021 + 0x150) = 0;
@@ -611,9 +392,6 @@ __attribute__((used)) void ud_usb_isr(const void *dev)    /* Zephyr's USB interr
     if (U->magic == 0x55440001u) {
         if (R32(USB + 0x014) & R32(USB + 0x018) & (1u << 3))   /* GINTSTS & GINTMSK: SOF. Ours read first (Zephyr clears it in its own pass, it keeps its SOF handling) */
             ud_sof();
-#ifdef MOD_USBTOP
-        U->top = 0;                                        /* (the top pass's stamp is this pass's only: used or not) */
-#endif
         u32 e = ud_ep;
         if (ud_on && e && (IEP(e, 8) & 1))                 /* our endpoint's latched XFERCOMPL cleared before Zephyr's handler (its interrupt masked: another endpoint's
                                                               interrupt would make Zephyr's loop see it); the completion itself is read at the arm */
@@ -639,13 +417,7 @@ __attribute__((used)) u32 ud_txw(u32 dev, u32 cfg, u32 buf, u32 d)   /* Zephyr's
 #ifdef MOD_TRACE
     TR(10, cfg ? R8(cfg + 0x18) : 0);
 #endif
-    U->zw = 1;                                             /* (plan/49: IRQ 41 holds the arm back meanwhile; this runs in a thread or the USB interrupt, never nested in itself) */
     u32 r = orig_0e0b768c(dev, cfg, buf, d);
-    U->zw = 0;
-#ifdef MOD_HRT
-    if (U->defer)
-        hrt_pend();
-#endif
 #ifdef MOD_TRACE
     TR(11, 0);
 #endif
@@ -674,17 +446,6 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
     }
     if (p[6] == 5) {                                       /* op 5: the poll count's figures cleared */
         U->tk_valid = 0; U->tk_miss = 0; U->tk_run = 0; U->tk_runmax = 0; U->tk_runs2 = 0;
-        U->wr_max = 0; U->na_max = 0; U->wr8 = 0; U->na8 = 0;
-    }
-    if (p[6] == 6) {                                       /* op 6 (plan/49): [7] 'H', [8] HRT installed, [9..32] frames the HRT way, arms held back by a Zephyr write, TX FIFO
-                                                              flushes, stuck endpoints recovered, arms that waited for a flush, arms left for later by one */
-        p[6] = 0x55; p[7] = 0x48; p[8] = U->hrt;
-        u32 h[12] = { U->n_hrt, U->n_defer, U->n_flush, U->n_unstuck, U->n_fwait, U->n_fskip, U->n_yield, U->n_top, U->n_tsof, U->n_bsof,
-                      (u32)U->wr_max | (u32)U->na_max << 8, (u32)U->wr8 | (u32)U->na8 << 16 };   /* (plan/50: + the USB top pass; the gap side runs) */
-        for (u32 k = 0; k < 12; k++)
-            for (u32 j = 0; j < 4; j++)
-                p[9 + 4 * k + j] = (u8)(h[k] >> 8 * j);
-        return 1;
     }
     p[6] = 0x55; p[7] = ud_ep; p[8] = ud_on; p[9] = ud_off; p[10] = (u8)(ud_busy | (U->noarr ? 0 : 2));
     u32 v[13] = { ud_sofn, ud_n_arm, ud_n_done, ud_n_skip, ud_n_merge, ud_n_lost, U->n_zref, U->n_free, U->pr_n, U->pr_sum,
@@ -696,55 +457,4 @@ int ud_cmd(void)                                           /* group 6 cmd 0x7C *
 
     return 1;
 }
-#ifdef MOD_USBTOP
-/* plan/50: the USB interrupt in two passes, so the SOF's time is taken above Zephyr's irq_lock (BASEPRI 0x60), as IRQ 41's arm is. IRQ 134's vector is
-   this function (src/dongle.py). Top pass, at USB_TOP (0x40): a SOF pending -> TIMER021 CAPTURE[1] (the time ud_sof uses), then the interrupt's own
-   priority down to Zephyr's level and return: its line is still asserted (nothing cleared), so it pends again at that level. Bottom pass (found at
-   that level): Zephyr's own interrupt wrapper, called as a function (it finds IRQ 134 from IPSR, runs the handler, pends PendSV if a thread was woken,
-   returns), then 0x40 again. Zephyr's code, its lock, its masks are unchanged; only the stamp moves. The first entry finds Zephyr's level and is a
-   bottom pass. A SOF that arrives after a top pass (while the bottom one waits) is stamped in Zephyr's pass, late, as before (n_bsof). */
-#define USB_IRQ 134u
-#define USB_TOP 0x40u                                      /* (IRQ 41's level: neither preempts the other; the top pass is a few register accesses) */
-#define USB_ZEPHYR 0x80u                                   /* (Zephyr's level for the USB interrupt, measured: plan/50) */
-__attribute__((used)) void usb_top(void)
-{
-    volatile u8 *ip = (volatile u8 *)(0xE000E400u + USB_IRQ);   /* NVIC IPR */
-    if (*ip == USB_TOP) {
-        if (U->magic == 0x55440001u) {
-            U->n_top++;
-            if (ud_init && (R32(USB + 0x014) & R32(USB + 0x018) & (1u << 3))) {   /* (TIMER021 runs once ud_init; GINTSTS & GINTMSK: SOF) */
-                R32(T021 + 0x044) = 1;                     /* CAPTURE[1] */
-                U->top_dsts = R32(USB + 0x808);            /* (the frame number with it: the bottom pass may come after the next SOF) */
-                U->top = 1;
-            }
-        }
-        *ip = (u8)USB_ZEPHYR;
-        __asm__ volatile("dsb sy\n isb sy" ::: "memory");
-        return;
-    }
-    EXT(0x0E0B5CB8, void (*)(void))();                     /* _isr_wrapper: _sw_isr_table[IPSR - 16] (udc_dwc2_isr_handler, our ud_usb_isr), then z_arm_int_exit (bx lr) */
-    *ip = (u8)USB_TOP;
-}
-#endif
-#ifdef MOD_HRT
-__attribute__((used)) void hrt_entry(void)                 /* IRQ 41's vector (an exception handler: no Zephyr wrapper, so no reschedule check: nothing here wakes a thread) */
-{
-    ud_arm_isr(0);
-}
-
-/* the radio interrupt, a fresh motion frame with the link up and the endpoint ours (fw/motion/dongle_motion.c rx_frame): the report into the
-   state, the arm and the PLL's measure (plarg: pl_frame's, 0 none) in IRQ 41 */
-__attribute__((used)) void ud_hrt_frame(const u8 *r, u32 plarg)
-{
-    U->n_hrt++;
-#ifdef MOD_PLL
-    if (plarg)
-        U->pl_hrt = plarg;
-#else
-    (void)plarg;
-#endif
-    ud_put(r);                                             /* (pends IRQ 41 for the arm) */
-    hrt_pend();                                            /* (and for pl_frame, also when nothing was armed) */
-}
-#endif
 #endif

@@ -29,12 +29,11 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     on = set(on)
     if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
     if "abs" in on and "pll" not in on: raise SystemExit("abs: its handshake is the PLL's coded downlink (0xAE): with pll only")
-    defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
-    if "usbdirect" in on and os.environ.get("KO1_DONGLE_USBTOP", "0") == "1": defs.append("MOD_USBTOP=1")   # (plan/50: the USB interrupt split, the SOF stamped above the lock; off by default since 2026-12-09 (it upsets the set point's judging, plan/50); KO1_DONGLE_USBTOP=1 / ko1 install --sof-split: on)
-    if "usbdirect" in on and os.environ.get("KO1_DONGLE_HRT", "1") != "0": defs.append("MOD_HRT=1")   # (plan/49: the report path above the kernel's lock, IRQ 41 its owner; KO1_DONGLE_HRT=0: the EGU path, for A/B)
+    defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "TR_RX=1", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
+    # if "usbdirect" in on: defs.append("MOD_ARMRX=1")       # (plan/39: a motion frame armed in the radio interrupt, not through the EGU's dispatch: fw/motion/dongle_motion.c rx_frame)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
-    files = sorted({f for m in on for f in FILES[m]}) + ["fw/dongle/group6.c", "fw/dongle/crashlog.c"] + (["fw/dongle/dtrace.c"] if trace else [])   # (the crash log in every source build, as the mouse's: plan/48)
+    files = sorted({f for m in on for f in FILES[m]}) + (["fw/dongle/group6.c"] if on & G6 or manifest or trace else []) + (["fw/dongle/dtrace.c"] if trace else [])
     t = tempfile.mkdtemp(prefix="dongle_mods_"); objs = []
     open(os.path.join(t, "dongle.h"), "w").write(relink.ram_text("dongle", open(os.path.join(ROOT, "fw", "dongle", "dongle.h")).read()).replace('#include "../motion/m33.h"', f'#include "{os.path.join(ROOT, "fw", "motion", "m33.h")}"'))
     for f in files:
@@ -54,14 +53,9 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     if manifest:
         import manifest as mf_
         p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
-    M["calls"][0x0E0B2E2A] = "group6"                     # (always: the crash log's cmd 0x7E)
-    M["ptrs"].update({0x0E0B1000 + 4 * v: "fl_vec" for v in range(3, 8)}); M["ptrs"][0x0E0B1000 + 4 * 2] = "fl_wdt"   # (plan/50: the NMI, the watchdog's timeout: fl_wdt)   # (plan/48: the fault vectors, copied to the RAM table at 0x23000000 at start-up as stock's are;
-    M["calls"][0x0E0C26C4] = "fl_fatal"                   #  k_sys_fatal_error_handler's call, stock: arch_system_halt, the halt for ever)
-    M["wraps"].update({0x0E0B2288: "rb_reset_a", 0x0E0B36F0: "rb_reset_b", 0x0E0B63F8: "rb_reset_c", 0x0E0B4E68: "rb_reboot_locked"})   # (plan/49: the reboot log)
+    if on & G6 or manifest or trace: M["calls"][0x0E0B2E2A] = "group6"
     if "usbdirect" in on:                                  # (plan/30: fw/dongle/usbdirect.c)
         M["wraps"][0x0E0B768C] = "ud_txw"; M["wraps"][0x0E0B8034] = "ud_usb_isr"; M["ptrs"][SWISR41] = "ud_arm_isr"
-        if "MOD_HRT=1" in defs: M["ptrs"][0x0E0B1000 + 4 * (16 + 41)] = "hrt_entry"   # (plan/49: IRQ 41's own vector, copied to the RAM table at start-up as the rest; the copy is read-only after it)
-        if "MOD_USBTOP=1" in defs: M["ptrs"][0x0E0B1000 + 4 * (16 + 134)] = "usb_top"   # (plan/50: the USB interrupt's vector: the SOF stamped above the lock, then Zephyr's wrapper)
     elif trace: M["wraps"][0x0E0B768C] = "dtr_arm"         # (chain sync: the IN endpoint's arm, fw/dongle/dtrace.c)
     if on & {"sof", "usbdirect"}: M["sites"][0x0E0B80CE] = (4, "usb_sof_hook")
     if "servo" in on: M["ptrs"][0x23002614] = "servo_gate"
@@ -92,7 +86,6 @@ def moved(on=YOURS, c=True, pad=0, order=None, ramdelta=0, channels=(2478,), bas
     m = mods(on, channels if "chanset" in on else None, manifest, trace, extra_defines)
     C = relink.c_replacements("dongle", defines=m["defines"] + (["MOD_GRID125=1"] if grid125 else []), more=[("fw/motion/trace_rec.c", {})] if trace else ()) if c else None
     M = relink.Moved("dongle", pad, order, C, ramdelta, base, m); M.grid125 = grid125
-    relink.no_cdata(M, "dongle")                           # (plan/42: initialised variables in our C break every tool's view of stock's RAM)
     return M
 
 

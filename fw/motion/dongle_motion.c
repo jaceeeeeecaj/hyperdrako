@@ -251,53 +251,8 @@ static void act_pub(void)                                  /* (the usbd thread, 
 #ifdef MOD_PLL
 extern volatile u32 pl_due;
 static __attribute__((noinline)) u32 rx_dispatch_b(void);
-#ifdef MOD_TRACE
-/* plan/48 step 1, trace builds only: how late this dispatch starts after the frame's CRCOK (TIMER021 CAPTURE[3], 16 ticks per us, pll.c),
-   every frame as event 25 (arg: ticks); past LATE_T the context it interrupted: the thread's stacked PC (23) and LR (24) from PSP, the
-   interrupts active (26: NVIC IABR half-word index << 16 | its bits, per half-word with any; this one's EGU included), then the slip trigger (reason 4).
-   A thread that held the interrupts off (BASEPRI) shows as the PC just after its unlock. Addresses as 24 bits: flash - 0x0E000000, RAM code
-   0x800000 | low 20 bits, anything else 0xFFFFFF. */
-#define LATE_T (16u * 22u)
-void dtr_trigger(u32 why);
-static u32 pc24(u32 a)
-{
-    return a >= 0x0E000000u && a < 0x0E100000u ? a - 0x0E000000u : a >= 0x23000000u && a < 0x23100000u ? 0x800000u | (a & 0xFFFFFu) : 0xFFFFFFu;
-}
-static void late_probe(void)
-{
-    if (!TR_REC(tr_state))
-        return;
-    R32(0x53029000u + 0x048) = 1;                          /* TIMER021 CAPTURE[2]: now (pl_frame takes its own again) */
-    u32 d = R32(0x53029000u + 0x548) - R32(0x53029000u + 0x54C);
-    if (d > 16u * 400u)
-        return;                                            /* (no fresh CRCOK) */
-    TR(25, d);
-    if (d < LATE_T)
-        return;
-    u32 psp;
-    __asm__ volatile("mrs %0, psp" : "=r"(psp));
-    u32 pc = 0, lr = 0;
-    if (!(psp & 3) && psp >= 0x23000000u && psp + 32 <= 0x23040000u) {
-        pc = ((volatile u32 *)(uintptr_t)psp)[6];
-        lr = ((volatile u32 *)(uintptr_t)psp)[5];
-    }
-    TR(23, pc24(pc));
-    TR(24, pc24(lr));
-    for (u32 k = 0; k < 16; k++) {                         /* (half-words of NVIC IABR: arg = half-word index << 16 | its bits; IRQ = index * 16 + bit) */
-        u32 v = R32(0xE000E300u + 4 * k);
-        if (v & 0xFFFFu)
-            TR(26, (2 * k) << 16 | (v & 0xFFFFu));
-        if (v >> 16)
-            TR(26, (2 * k + 1) << 16 | v >> 16);
-    }
-    dtr_trigger(4);
-}
-#endif
 __attribute__((used)) u32 rx_dispatch(void)               /* plan/38: the frame first (the report armed), then the PLL's measure of it (pl_frame), off the report's path */
 {
-#ifdef MOD_TRACE
-    late_probe();
-#endif
     u32 r = rx_dispatch_b(), a = pl_due;
     if (a) {
         pl_due = 0;
@@ -762,30 +717,6 @@ __attribute__((used, noinline)) u32 far_pll(volatile u8 *h, u32 *arg)   /* -> 1:
 volatile u32 pl_due;                                       /* (plan/38: pl_frame's argument | 0x100 for after the frame's dispatch, rx_dispatch below) */
 #endif
 
-#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
-void ud_hrt_frame(const u8 *r, u32 plarg);
-static FAR void far_hrt_motion(volatile u8 *h, u32 n, u32 plarg)   /* (in flash: the RAM code is full; the radio interrupt, a few us) */
-{
-    u8 b[12];
-    union { u8 b[8]; u32 w[2]; } e;
-    b[0] = (u8)n;
-    copy(b + 1, h + 0x10B, n > 11 ? 11 : n);
-    u32 hd = b[1];
-    (void)hd;
-    TR(3, hd);
-    motion_report(b, (u8)(n - 1), e.b);
-#ifdef MOD_ABS
-    if (hd & 8)
-        ab_delta(e.b);                                     /* (totals -> the delta since the last frame) */
-#endif
-#ifdef MOD_DISPLAY
-    if (e.w[0] | e.w[1])
-        act_n++;                                           /* (the dock screen's inactivity count, as rx_dispatch's) */
-#endif
-    ud_hrt_frame(e.b, plarg);
-}
-#endif
-
 /* a good frame: the ACK, the sequence bits, the frame to the dispatcher (EGU), the link's first frame */
 static void rx_frame(volatile u8 *h, u32 again)
 {
@@ -826,16 +757,16 @@ static void rx_frame(volatile u8 *h, u32 again)
     if (fresh) {
         if ((u8)(h[0x10B] + 0x58) > 1 && !R8(0x23006FC4) && h[0x109] > 2) {
             u32 n = (u8)(h[0x109] - 1);
-#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
-            if ((h[0x10B] & 7) == 2 && LINKED && ud_is_on()) {   /* plan/49: a motion frame straight into usbdirect's state, armed in IRQ 41 (the HRT context, above
-                                                              the kernel's lock), not through the EGU, the stock queue and rx_dispatch (behind irq_lock: k_sleep's
-                                                              timer reprogramming held it ~13 us, plan/48). The same decode as rx_dispatch's case 2 */
-#ifdef MOD_PLL
-                far_hrt_motion(h, n, done ? 0x100u | plarg : 0u);
-                pldis = done;                              /* (pl_frame: in IRQ 41 after the arm) */
-#else
-                far_hrt_motion(h, n, 0);
-#endif
+#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
+            if ((h[0x10B] & 7) == 2 && LINKED && ud_is_on()) {   /* plan/39: a motion frame armed here, in the radio interrupt, not through the EGU's dispatch (~8 us
+                                                              later on the hardware at 128 MHz): the same decode as rx_dispatch's, the same ud_put */
+                u8 b[12];
+                union { u8 b[8]; u32 w[2]; } e;
+                b[0] = (u8)n;
+                copy(b + 1, h + 0x10B, n > 11 ? 11 : n);
+                motion_report(b, (u8)(n - 1), e.b);
+                TR(3, h[0x10B]);
+                ud_put(e.b);
                 goto dispatched;
             }
 #endif
@@ -846,7 +777,7 @@ static void rx_frame(volatile u8 *h, u32 again)
             if (done) { pl_due = 0x100 | plarg; pldis = 1; }    /* (before the EGU: its interrupt runs pl_frame after the dispatch) */
 #endif
             R32(0x53025000) = 1;
-#if defined(MOD_USBDIRECT) && defined(MOD_HRT)
+#if defined(MOD_USBDIRECT) && defined(MOD_ARMRX)
 dispatched: __attribute__((unused));
 #endif
         }
