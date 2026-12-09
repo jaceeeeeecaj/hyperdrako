@@ -22,6 +22,12 @@
    Read with `work/ko1_dbg.py crash` (the debug peek); cleared / tested with the debug channel's 'F' (fw/mouse/settings_cmd.c). */
 #include "../motion/m33.h"
 
+#if !defined(FL_PRE_RESET) && defined(MOD_RESETINFO)
+#define FL_PRE_RESET() (*(volatile unsigned int *)0x53013328u = 1u)   /* (2026-12-09, the mouse's watchdog NMI: cleared before every reset of ours, fw/motion rl_*) */
+#endif
+#ifdef MOD_RESETINFO
+#define FL_STK_REC 0x2FC0FD00u                             /* (2026-12-09) the stack above the fault's frame: [0] 'KSW1' [1] its address [2..25] 24 words [26] checksum */
+#endif
 #define FL_REC    0x2FC0FE00u
 #define FL_PREV   0x2FC0FE80u
 #define FL_MAGIC  0x314C464Bu                              /* 'KFL1' */
@@ -95,6 +101,20 @@ __attribute__((noreturn, used)) void fl_record(u32 frame, u32 exc, const u32 *hi
     for (int k = 0; k < 31; k++)
         r[k] = w[k];
     r[31] = rec_sum(r);
+#ifdef FL_STK_REC
+    {                                                      /* the caller's stack: above the frame (8 words, 26 with the FP context: EXC_RETURN bit 4 clear) */
+        volatile u32 *sw = (volatile u32 *)(uintptr_t)FL_STK_REC;
+        u32 base = frame + (exc && !(exc & 0x10u) ? 104u : 32u), sum = FL_SUMK;
+        sw[0] = 0x3157534Bu; sw[1] = base;
+        for (int k = 0; k < 24; k++) {
+            u32 v = ram_ok(base + 4u * (u32)k, 4) ? R32(base + 4u * (u32)k) : 0xDEADDEADu;
+            sw[2 + k] = v;
+        }
+        for (int k = 0; k < 26; k++)
+            sum += sw[k];
+        sw[26] = sum;
+    }
+#endif
     if (boot)
         R32(BL_WORD) = BL_MAGIC;
 #ifdef FL_PRE_RESET
@@ -160,6 +180,11 @@ void fl_cmd(volatile u8 *p)
     if (op == 1) {
         for (int k = 0; k < 32; k++) {
             R32(FL_REC + 4 * k) = 0; R32(FL_PREV + 4 * k) = 0;
+#ifdef FL_STK_REC
+            R32(FL_STK_REC + 4 * k) = 0;                   /* (and the stack words, the reboot log, the watchdog's hang record) */
+            if (k < 19) R32(0x2FC0FC00u + 4 * k) = 0;
+            if (k < 4) R32(0x2FC0FCE0u + 4 * k) = 0;
+#endif
         }
         return;
     }

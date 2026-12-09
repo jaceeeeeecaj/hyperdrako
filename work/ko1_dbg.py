@@ -150,6 +150,11 @@ def crash(link, target, args):
     w = peek(link, target, FL_REC, 64)
     if any(x is None for x in w): raise SystemExit("the retained RAM did not read (a build without the crash log's reader windows?)")
     crash_show(w[:32], "last crash"); crash_show(w[32:], "the one before")
+    sw = peek(link, target, 0x2FC0FD00, 27)                # (2026-12-09, MOD_RESETINFO: the stack above the last fault's frame, fw/mouse/fault.c FL_STK_REC)
+    if sw[0] == 0x3157534B and None not in sw and sw[26] == (FL_SUMK + sum(sw[:26])) & 0xFFFFFFFF:
+        print(f"the last fault's stack above its frame (from {sw[1]:#010x}): code addresses (odd, in flash) are likely return addresses")
+        for k in range(0, 24, 6):
+            print("   " + "  ".join(f"{v:#010x}{'*' if v & 1 and 0x0E000000 <= v < 0x0E100000 else ' '}" for v in sw[2 + k: 8 + k]))
 
 
 def dump(link, target, lo, hi, path):

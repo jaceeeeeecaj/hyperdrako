@@ -2740,10 +2740,14 @@ static inline __attribute__((always_inline)) void blg_start(void)
 {
     u32 rr = R32(0x5301E4A4u);
     if (R32(BLG) != BLG_MAGIC) {
-        for (u32 k = 4; k < 0x5C; k += 4)
+        for (u32 k = 4; k < 0x7C; k += 4)                  /* (with MOD_RESETINFO's snapshot words, +92..+123) */
             R32(BLG + k) = 0;
         R32(BLG) = BLG_MAGIC;
     } else {
+#ifdef MOD_RESETINFO
+        for (u32 k = 0; k < 16; k += 4)                    /* the last snapshot of the session that just ended: the conditions before this reset */
+            R32(BLG + 108 + k) = R32(BLG + 92 + k);
+#endif
         u32 n = R32(BLG + 4) + 1, i = R32(BLG + 16) & 7;
         R32(BLG + 4) = n;
         R32(BLG + 20 + 8 * i) = n;
@@ -2754,6 +2758,75 @@ static inline __attribute__((always_inline)) void blg_start(void)
     R32(BLG + 12) = R32(BLG + 4);
     R32(BLG + 84) = rr;
     R32(BLG + 8) = 1;
+}
+#endif
+#ifdef MOD_RESETINFO
+/* ---- 2026-12-09: why the mouse reset (user: "more info"). Retained RAM, all of it free on the mouse (random contents read over the debug peek):
+   * the conditions snapshot, every 100 ticks into the boot log's +92: [0] the uptime (ticks), [1] battery % | charging << 8 | link up << 16 |
+     USB present << 24 | the 100 % latch << 25, [2] the battery ADC's average (16 raw samples), [3] the battery thread's state; at a warm start
+     copied to +108 (blg_start): the conditions just before the reset. Stock's addresses: out/analysis/battery_path.md (% 0x2300473C, charger
+     0x2300AE81, samples 0x23004348, latch 0x2300A971, state 0x2300A972); link up 0x2300B210; USB present: link mode's last real post (0x2302FF08)
+   * the reboot log (0x2FC0FC00): stock's own resets (its four NVIC_SystemReset functions; the system-mode thread's inlined one at 0x0E06E376,
+     the wired / wireless switch, cannot be wrapped: a warm start with no entry here, no crash and no hang record is that one) -> which, the
+     caller (LR), the uptime, the snapshot word; [0] 'KRB2' [1] count [2] next slot, [3..18] 4 x {which, LR, ticks, snapshot}
+   * the watchdog's hang record (0x2FC0FCE0, as the receiver's: 'K_D1', the hung PC, LR, the GRTC's low word): WDT010's NMI, armed once stock's
+     main thread has started the watchdog. Every reset of ours clears that NMI enable first (here, fw/mouse/fault.c's FL_PRE_RESET): an enable left
+     on fired again at the next boot and parked the receiver's bootloader once (plan/50). ko1's flash path resets through 0x0E06EDB4: wrapped. */
+#define RL_REC 0x2FC0FC00u
+#define RL_MAGIC 0x3242524Bu
+#define WD_REC 0x2FC0FCE0u
+#define WDT 0x53013000u
+static u8 ri_armed, ri_div;
+static inline __attribute__((always_inline)) u32 ri_word(void)
+{
+    return (u32)R8(0x2300473C) | (u32)(R8(0x2300AE81) & 1) << 8 | (u32)(R8(0x2300B210) & 1) << 16 | (R32(0x2302FF08u) & 1) << 24 | (u32)(R8(0x2300A971) & 1) << 25;
+}
+static inline __attribute__((always_inline)) void ri_snapshot(void)
+{
+    u32 sum = 0;
+    for (u32 k = 0; k < 16; k++)
+        sum += R16(0x23004348 + 2 * k);
+    R32(BLG + 92) = R32(BLG + 8);
+    R32(BLG + 96) = ri_word();
+    R32(BLG + 100) = sum >> 4;
+    R32(BLG + 104) = R8(0x2300A972);
+}
+static void rl_note(u32 which, u32 lr)
+{
+    volatile u32 *r = (volatile u32 *)(uintptr_t)RL_REC;
+    if (r[0] != RL_MAGIC) {
+        for (u32 k = 1; k < 19; k++)
+            r[k] = 0;
+        r[0] = RL_MAGIC;
+    }
+    u32 i = r[2] & 3;
+    r[1] = r[1] + 1;
+    r[2] = (i + 1) & 3;
+    r[3 + 4 * i] = which; r[4 + 4 * i] = lr; r[5 + 4 * i] = R32(BLG + 8); r[6 + 4 * i] = ri_word();
+    R32(WDT + 0x328) = 1;                                  /* NMIENCLR */
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+extern void orig_0e06b664(void), orig_0e06edb4(void), orig_0e070f34(void), orig_0e074370(void);
+#define RL_WRAP(name, which, orig) \
+    __attribute__((used, noinline)) void name(void) { u32 lr; __asm__ volatile("mov %0, lr" : "=r"(lr)); rl_note(which, lr); orig(); }
+RL_WRAP(rl_reset_1, 1, orig_0e06b664)
+RL_WRAP(rl_reset_2, 2, orig_0e06edb4)                      /* (the bootloader entry, ko1's flash path, resets through this one) */
+RL_WRAP(rl_reset_3, 3, orig_0e070f34)
+RL_WRAP(rl_reset_4, 4, orig_0e074370)                      /* (Zephyr's sys_reboot) */
+
+__attribute__((naked, noreturn, used)) void rl_wdt(void)    /* vector 2, the NMI: WDT010's timeout, ~61 us before its reset */
+{
+    __asm__ volatile(
+        "tst lr, #4\n\t" "ite eq\n\t" "mrseq r0, msp\n\t" "mrsne r0, psp\n\t"
+        "ldr r1, =0x2FC0FCE0\n\t"
+        "ldr r2, =0x31445F4B\n\t" "str r2, [r1]\n\t"          /* 'K_D1' */
+        "ldr r2, [r0, #24]\n\t" "str r2, [r1, #4]\n\t"         /* the hung PC */
+        "ldr r2, [r0, #20]\n\t" "str r2, [r1, #8]\n\t"         /* its LR */
+        "ldr r2, =0x5F99C770\n\t" "ldr r2, [r2]\n\t" "str r2, [r1, #12]\n\t"   /* the GRTC: the uptime (us) */
+        "ldr r1, =0x53013328\n\t" "movs r2, #1\n\t" "str r2, [r1]\n\t"    /* NMIENCLR */
+        "dsb sy\n\t"
+        "1: b 1b\n\t"
+        ".ltorg");
 }
 #endif
 #ifdef MOD_BTNNET
@@ -2809,6 +2882,19 @@ __attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms t
         R32(BLG + 8) = R32(BLG + 8) + 1;
 #else
     bn_up = 1;
+#endif
+#ifdef MOD_RESETINFO
+    if (++ri_div >= 100) {
+        ri_div = 0;
+        ri_snapshot();
+    }
+    if (!ri_armed && !ri_div && R32(BLG + 8) < 100)       /* (the first ticks: an NMI enable left on by an unwrapped reset, the system-mode thread's, cleared) */
+        R32(WDT + 0x328) = 1;
+    if (!ri_armed && R32(BLG + 8) >= 2048 && (R32(WDT + 0x400) & 1)) {   /* (RUNSTATUS, and 2 s up: stock's main thread is reloading it by then) */
+        ri_armed = 1;
+        R32(WDT + 0x100) = 0;                              /* EVENTS_TIMEOUT */
+        R32(WDT + 0x324) = 1;                              /* NMIENSET */
+    }
 #endif
 #ifdef MOD_BTNNET
     bn_one(0, 0x23008384u);

@@ -100,6 +100,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_BTNNET=1"]; mods["wraps"][0x0E06BFFC] = "bn_tick"
     if motion is True and os.environ.get("KO1_MOUSE_BOOTLOG", "1") != "0":  # (2026-12-08: the boot log in retained RAM, the same tick wrap; work/mouse_bootlog.py)
         tdefs += ["MOD_BOOTLOG=1"]; mods["wraps"][0x0E06BFFC] = "bn_tick"
+        if os.environ.get("KO1_MOUSE_RESETINFO", "1") != "0":   # (2026-12-09: why it reset: the reboot log, the conditions snapshot, the watchdog's hang record, the fault's stack)
+            tdefs += ["MOD_RESETINFO=1"]
+            mods["wraps"].update({0x0E06B664: "rl_reset_1", 0x0E06EDB4: "rl_reset_2", 0x0E070F34: "rl_reset_3", 0x0E074370: "rl_reset_4"})
+            mods["ptrs"][0x0E067000 + 4 * 2] = "rl_wdt"    # (the NMI vector: the watchdog's timeout)
     if abs_:                                               # (2026-12-05: motion as running totals, sent one way; fw/motion/mouse_motion.c ab_*, the receiver's --abs)
         if not pll: raise SystemExit("--abs needs --pll (its handshake is the PLL's coded downlink, 0xAE)")
         tdefs += ["MOD_ABS=1"]

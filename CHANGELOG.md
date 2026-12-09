@@ -12,6 +12,12 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+- Mouse: why it reset (MOD_RESETINFO, every source build; `KO1_MOUSE_RESETINFO=0` off): a conditions snapshot every 0.1 s (battery %,
+  charging, link, USB, battery ADC) kept across a warm reset as "just before the reset"; a reboot log of stock's four software resets
+  (which, caller, uptime, conditions); the watchdog's hang record (its NMI, armed 2 s after boot, cleared before every reset of ours and at
+  the first ticks); 24 stack words above a fault's frame. `work/mouse_bootlog.py` and `work/ko1_dbg.py crash` print them;
+  `work/btn_net_check.py` covers them (19 cases). The system-mode thread's inlined reset (the wired / wireless switch) cannot be wrapped:
+  a warm start with no entry anywhere is that one.
 - Build guard: a source build of the mouse or receiver with initialised variables in our C stops with a message (plan/42): the relinker
   places them correctly, but every harness and tool that reads stock's RAM assumes one shift. No current image changes.
 ## 0.5.2-alpha.7 (2026-12-08) - alpha

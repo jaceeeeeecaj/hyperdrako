@@ -29,7 +29,7 @@ class Rig:
     def __init__(self, M, y):
         self.M, self.y = M, y
         uc = self.uc = rb.boot(M, "mouse")
-        for b, n in ((GPIOTE, 0x1000), (0xE000E000, 0x1000), (0x5F938000, 0x1000), (0x2FC0F000, 0x1000), (0x5301E000, 0x1000)):   # (GPIO: click-core's edge wrap reads its
+        for b, n in ((GPIOTE, 0x1000), (0xE000E000, 0x1000), (0x5F938000, 0x1000), (0x2FC0F000, 0x1000), (0x5301E000, 0x1000), (0x53013000, 0x1000), (0x5F99C000, 0x1000)):   # (GPIO: click-core's edge wrap reads its
             # contacts; retained RAM and RESETINFO: the boot log)
             uc.mem_map(b, n)
         uc.mem_write(RET, b"\x00\xbf" * 8)
@@ -145,7 +145,45 @@ def main():
         w = struct.unpack("<23I", bytes(R.uc.mem_read(BLG, 92)))
         case("boot log, warm start: start 1, the session before 4500 ticks, both reset reasons",
              w[1] == 1 and w[3] == 1 and w[4] == 1 and (w[5], w[6]) == (1, 4500) and w[2] == 1 and w[21] == 1 and w[22] == 4, w[:7] + (w[21], w[22]))
-    print("PASS: the stock-engine buttons' safety net and the boot log, %d cases" % 12 if not fails else f"FAIL: {fails}")
+    if "rl_reset_2" in y:                                  # (2026-12-09, MOD_RESETINFO: the reboot log, the snapshot, the watchdog's NMI, the fault's stack)
+        BLG, RL, WDT = 0x2FC0FF00, 0x2FC0FC00, 0x53013000
+        R.wb(R.T(0x2300473C), 87); R.wb(R.T(0x2300AE81), 1); R.wb(R.T(0x2300B210), 1); R.wb(R.T(0x2300A971), 0); R.wb(R.T(0x2300A972), 3)
+        R.w32(0x2302FF08, 1)
+        for k in range(16): R.uc.mem_write(R.T(0x23004348) + 2 * k, struct.pack("<H", 3400 + k))
+        R.uc.mem_write(BLG, b"\xA5" * 0x80); R.setup(down=0); R.wb(y["bn_up"], 0); R.wb(y["ri_div"], 0); R.w32(WDT + 0x400, 0); R.w32(WDT + 0x324, 0)
+        R.tick(250)
+        w = struct.unpack("<4I", bytes(R.uc.mem_read(BLG + 92, 16)))
+        word = 87 | 1 << 8 | 1 << 16 | 1 << 24
+        case("snapshot every 100 ticks: uptime, battery % | charging | link | USB, ADC average, battery state", w == (200, word, 3407, 3), w)
+        case("watchdog not running: the NMI not armed", R.r32(WDT + 0x324) == 0, R.r32(WDT + 0x324))
+        R.w32(WDT + 0x400, 1); R.w32(WDT + 0x100, 1); R.tick(1)
+        case("watchdog running but under 2 s up: not armed yet", R.r32(WDT + 0x324) == 0, R.r32(WDT + 0x324))
+        R.w32(BLG + 8, 2047); R.tick(1)
+        case("watchdog running, 2 s up: TIMEOUT cleared, NMIENSET written", R.r32(WDT + 0x324) == 1 and R.r32(WDT + 0x100) == 0, (R.r32(WDT + 0x324), R.r32(WDT + 0x100)))
+        R.w32(BLG + 8, 200)                                # (back, for the snapshot check below)
+        R.wb(y["bn_up"], 0); R.tick(1)                     # (a warm start: blg_start keeps the session's last snapshot)
+        b = struct.unpack("<4I", bytes(R.uc.mem_read(BLG + 108, 16)))
+        case("warm start: the last snapshot kept as the conditions before the reset", b == (200, word, 3407, 3), b)
+        R.uc.mem_write(R.A(0x0E06EDB4), b"\x70\x47"); R.uc.mem_write(y["orig_0e06edb4"] & ~1, b"\x70\x47")   # (the reset itself: returns)
+        R.uc.mem_write(RL, b"\xA5" * 0x50); R.w32(WDT + 0x328, 0)
+        R.uc.reg_write(C.UC_ARM_REG_SP, 0x2303E000); R.uc.reg_write(C.UC_ARM_REG_LR, RET | 1)
+        R.uc.emu_start(y["rl_reset_2"] | 1, RET, count=20000)
+        r = struct.unpack("<7I", bytes(R.uc.mem_read(RL, 28)))
+        case("a stock reset (0x0E06EDB4, the bootloader entry): logged with which, caller, uptime, snapshot; NMI enable cleared",
+             r[0] == 0x3242524B and r[1] == 1 and r[2] == 1 and r[3] == 2 and r[4] == RET | 1 and r[6] == word and R.r32(WDT + 0x328) == 1, [hex(x) for x in r] + [R.r32(WDT + 0x328)])
+        # a fault: fl_record with a frame on the stack (no FP context), the stack words above it
+        fr = 0x2303D000
+        for k in range(8 + 24): R.w32(fr + 4 * k, 0x1000 + k)
+        R.uc.mem_write(0x2FC0FD00, b"\xA5" * 0x70); R.w32(WDT + 0x328, 0)
+        R.uc.reg_write(C.UC_ARM_REG_R0, fr); R.uc.reg_write(C.UC_ARM_REG_R1, 0xFFFFFFFD); R.uc.reg_write(C.UC_ARM_REG_R2, 0); R.uc.reg_write(C.UC_ARM_REG_R3, 3)
+        R.uc.reg_write(C.UC_ARM_REG_SP, 0x2303E000); R.uc.mem_write(0x2303E000, struct.pack("<I", 0x2303DF00))
+        try: R.uc.emu_start(y["fl_record"] | 1, RET, count=30000)
+        except Exception: pass
+        sw = struct.unpack("<27I", bytes(R.uc.mem_read(0x2FC0FD00, 108)))
+        case("a fault: 24 stack words above the frame, their address, checksum; NMI enable cleared before the reset",
+             sw[0] == 0x3157534B and sw[1] == fr + 32 and list(sw[2:26]) == [0x1008 + k for k in range(24)] and sw[26] == (0x5A5A5A5A + sum(sw[:26])) & 0xFFFFFFFF and R.r32(WDT + 0x328) == 1,
+             (hex(sw[0]), hex(sw[1]), [hex(x) for x in sw[2:5]], R.r32(WDT + 0x328)))
+    print("PASS: the stock-engine buttons' safety net, the boot log, the reset info, %d cases" % (12 + 7 * ("rl_reset_2" in y)) if not fails else f"FAIL: {fails}")
     return 1 if fails else 0
 
 
