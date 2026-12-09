@@ -10,6 +10,25 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.5.2-beta.4 (2026-12-09) - beta
+
+The mouse updated over the air (plan/47), and the receiver's crash log back.
+- **OTA (`--ota`, off by default):** `ko1 install mouse ... --ota`; then `ko1 ota mouse FILE.hex` updates the mouse through the receiver
+  (or the cable, `--via wired`), `ko1 ota status`. The image is staged in the vendor bootloader's second slot, checked whole (CRC-32, vector
+  table), then copied over the running one from RAM and the mouse restarts; a cut transfer leaves the running image untouched (run it again
+  to resume). Power lost during the copy (under a second): the cable rescue. Any mouse image can be installed; one built without `--ota`
+  has no OTA, so the update after it needs the cable again.
+- **Bulk mode (`--ota` on both ends):** `ko1 ota mouse FILE.hex --bulk`: for the update the link's radio is bulk mode's, 48-byte packets
+  from the receiver, each acknowledged; 150 KB in ~2.8 s on the user's hardware (the relay path: ~60..80 s). Both ends restart at the end;
+  `ko1 ota exit` takes the receiver out by hand, the mouse gives up by itself after 15 s without a packet. Outside an update: one flag
+  checked at the top of the radio and slot-timer interrupts (OTA builds only).
+- Found on the way, fixed in `--ota` builds only: a relayed settings message of 10 pieces (37..40 bytes) loses its last piece in a `--pll`
+  mouse (its header equals the PLL's clock-trim code 0xAD; the trim applied, the link can drop). Daily builds without `--ota` still have it.
+- **Receiver: the crash log and boot-loop exit are back in every source build** (alone, from 0.5.2-alpha.6's: no reboot log, no watchdog
+  record, nothing else of alpha.6..beta.2): a receiver image that faults twice within 5 s of boot comes up in its bootloader. Receiver
+  builds are therefore no longer byte-identical to alpha.5's (beta.3's promise); everything else in them is beta.3's.
+- Mouse: unchanged from beta.3 without `--ota`.
+
 ## 0.5.2-beta.3 (2026-12-09) - beta (hotfix)
 
 Hotfix: the receiver back to 0.5.2-alpha.5's. On the user's Windows timing rig and in feel, alpha.5's receiver is clearly better than beta.2's
