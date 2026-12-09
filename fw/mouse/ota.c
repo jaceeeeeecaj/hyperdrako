@@ -22,6 +22,7 @@
                 (status 1: not verified, 4: CRC wrong, 5: vectors wrong, 6: the CRC given is not the one begun)
    Only on request, in the protocol thread: nothing of it runs at start-up or on the hot path. */
 #include "../motion/m33.h"
+#include "../motion/ota_bulk.h"
 
 #define PRI      0x0E067000u
 #define SEC      0x0E106000u
@@ -132,6 +133,165 @@ static u32 write32(u32 off, volatile u8 *src)               /* 32 bytes at SEC +
     return 1;
 }
 
+/* ---- bulk mode (plan/47 step 2, fw/motion/ota_bulk.h): op 9 arms it (the link runs on: the reply goes out); the receiver's first bulk packet
+   heard in the link's receive window, or 60 ms without one, and the radio is ours:
+   the receiver's packets are done in the radio interrupt (the 48 bytes written into SEC there: MRAM takes ~30..200 us for them, nothing else
+   runs on the link now), each answered. The slot timer keeps ticking with its DPPI to the radio cut: its interrupt only clears its events,
+   keeps the idle counter at 0 and gives up after BK_GIVEUP us without a packet (a reset: the link as before). The install resets too. */
+#define BK_ARM_US  60000u
+#define BK_GIVEUP  15000000u
+volatile u8 bk_on;                                          /* 0 off, 2 arming (the link still runs), 1 bulk (fw/motion/mouse_motion.c: slot_timer, radio_irq) */
+static u8 bk_rx[64] __attribute__((aligned(4))), bk_ack[12] __attribute__((aligned(4)));
+static u32 bk_seq, bk_tx, bk_t0, bk_ch, bk_inst;
+
+static __attribute__((noreturn)) void bk_reset(void)
+{
+    __asm__ volatile("cpsid i" ::: "memory");
+    R32(WDT + 0x328) = 1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    R32(0xE000ED0Cu) = 0x05FA0004u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;)
+        ;
+}
+
+static u32 write_lines(u32 a, const volatile u8 *src, u32 n)   /* n bytes (a multiple of 16) at a: only the 16-byte MRAM words that differ; 3: read back wrong */
+{
+    u32 r = 0;
+    for (u32 l = 0; l < n; l += 16) {
+        u32 w[4], same = 1;
+        for (u32 k = 0; k < 4; k++) {
+            w[k] = get32((volatile u8 *)(src + l + 4 * k));
+            if (R32(a + l + 4 * k) != w[k]) same = 0;
+        }
+        if (same)
+            continue;
+        for (u32 k = 0; k < 4; k++)
+            R32(a + l + 4 * k) = w[k];
+        __asm__ volatile("dsb sy" ::: "memory");
+        for (u32 k = 0; k < 4; k++)
+            if (R32(a + l + 4 * k) != w[k]) r = 3;
+    }
+    return r;
+}
+
+static void bk_rx_start(void)
+{
+    BK_RAD(0xED0) = (u32)(uintptr_t)bk_rx;
+    bk_tx = 0;
+    BK_RAD(0x004) = 1;                                      /* RXEN (READY -> START by the short) */
+}
+
+static void bk_enter(void)
+{
+    bk_radio_take(bk_ch);
+    bk_seq = 0x100;
+    bk_inst = 0;
+    bk_t0 = R32(BK_GRTC);
+    bk_on = 1;
+    R32(0x53028000u) = 1;                                   /* the slot timer runs (START): the give-up clock */
+    bk_rx_start();
+}
+
+static void bk_do(void)
+{
+    volatile u8 *b = bk_rx;
+    u32 type = b[1], n = b[0], st = 0, info = 0;
+    switch (type) {
+    case BK_BEGIN: {
+        u32 sz = get32(b + 3), c = get32(b + 7);
+        if (n < 10 || !sz || sz > SLOT || (sz & 15u)) { st = 1; break; }
+        ota_size = sz; ota_crc = c; ota_state = 1;
+        break;
+    }
+    case BK_DATA: {
+        u32 off = b[3] | (u32)b[4] << 8 | (u32)b[5] << 16;
+        info = off;
+        if (n < 6 + BK_CHUNK - 1) { st = 0xE1; break; }
+        if (!ota_state) { st = 1; break; }
+        if ((off & 15u) || off >= ota_size || off + BK_CHUNK > SLOT) { st = 2; break; }
+        ota_state = 1;
+        st = write_lines(SEC + off, b + 6, BK_CHUNK);
+        break;
+    }
+    case BK_VERIFY: case BK_INSTALL: {
+        if (type == BK_INSTALL && (n < 6 || get32(b + 3) != ota_crc)) { st = 6; break; }
+        if (!ota_state || (type == BK_INSTALL && ota_state != 2)) { st = 1; break; }
+        u32 c = crc32(0, SEC, ota_size);
+        info = c;
+        if (c != ota_crc) { st = 4; ota_state = 1; break; }
+        if (!vectors_ok(SEC)) { st = 5; ota_state = 1; break; }
+        ota_state = 2;
+        if (type == BK_INSTALL) { st = 0x80; bk_inst = 1; }  /* (the ACK goes out first, then the copy: bk_radio) */
+        break;
+    }
+    case BK_PING:
+        break;
+    default:
+        st = 0xEE;
+    }
+    bk_ack[0] = 8; bk_ack[1] = BK_ACK; bk_ack[2] = b[2]; bk_ack[3] = (u8)st; bk_ack[4] = (u8)ota_state;
+    put32(bk_ack + 5, info);
+}
+
+__attribute__((used)) void bk_radio(void)                 /* the radio interrupt in bulk mode */
+{
+    if (!BK_RAD(0x220))
+        return;
+    BK_RAD(0x220) = 0;                                      /* EVENTS_DISABLED */
+    if (bk_tx) {                                            /* our ACK is out */
+        if (bk_inst)
+            install(ota_size);
+        bk_rx_start();
+        return;
+    }
+    volatile u8 *b = bk_rx;
+    if (BK_RAD(0xE0C) == 1 && b[0] >= 2 && b[0] <= 63 && (b[1] & 0xF0u) == 0xB0u && b[1] != BK_ACK) {
+        u32 t0 = R32(BK_GRTC);
+        bk_t0 = t0;
+        R16(0x2300A940) = 0;                                /* the idle counter */
+        if (b[2] != bk_seq) {                               /* (the seq of the one before: its ACK again, not done twice) */
+            bk_seq = b[2];
+            bk_do();
+        }
+        while ((u32)(R32(BK_GRTC) - t0) < 30u) { }          /* the receiver is back in RX by then (its own ramp ~40 us from the same end) */
+        BK_RAD(0xED0) = (u32)(uintptr_t)bk_ack;
+        bk_tx = 1;
+        BK_RAD(0x000) = 1;                                  /* TXEN */
+        return;
+    }
+    bk_rx_start();
+}
+
+__attribute__((used)) int bk_peek(void)                    /* the radio interrupt while armed (the link still runs): the receiver's first bulk packet heard in the link's
+                                                              receive window (its first byte 0xB0..0xB6: an ACK's is its sequence bits, 0..3) -> bulk mode now; 1: taken */
+{
+    if (!BK_RAD(0x21C))                                     /* (PHYEND: the link's own first test) */
+        return 0;
+    volatile u8 *b = (volatile u8 *)0x2300B354;             /* the link's receive buffer */
+    if (BK_RAD(0xE0C) != 1 || b[0] < 2 || b[0] > 63 || (b[1] & 0xF0u) != 0xB0u || b[1] == BK_ACK)
+        return 0;
+    bk_enter();                                             /* (the receiver sends it again after its time-out: answered then) */
+    return 1;
+}
+
+__attribute__((used)) int bk_slot(void)                    /* the slot timer's interrupt while bk_on: 1 = handled (the link's code skipped) */
+{
+    if (bk_on == 2) {                                       /* armed: bulk mode at the receiver's first packet (bk_peek), before the link would time out (the
+                                                              receiver has switched: it answers no frame now), or after BK_ARM_US */
+        if ((u32)(R32(BK_GRTC) - bk_t0) >= BK_ARM_US || (R8(0x2300B20F) && R16(0x2300A958) + 2u >= R16(0x2300A956)))
+            bk_enter();
+        return bk_on == 1;
+    }
+    volatile u32 *t = (volatile u32 *)0x53028000u;
+    for (u32 o = 0x140; o <= 0x158; o += 4)
+        t[o / 4] = 0;                                       /* EVENTS_COMPARE[0..6] */
+    R16(0x2300A940) = 0;
+    if ((u32)(R32(BK_GRTC) - bk_t0) > BK_GIVEUP)
+        bk_reset();
+    return 1;
+}
+
 void ota_cmd(volatile u8 *p)
 {
     u32 op = p[8], st = 0;
@@ -173,6 +333,31 @@ void ota_cmd(volatile u8 *p)
         ota_state = 2;
         if (op == 5)
             install(ota_size);
+        break;
+    }
+    case 8: {                                               /* timing (plan/47 bulk mode): [9..10] bytes (16..4096, a multiple of 16) of a pattern into SEC + 0x98000
+                                                              (inside the slot, past any image) -> [9..12] GRTC us for the stores + DSB, [13..16] for a read-back */
+        u32 n = p[9] | (u32)p[10] << 8, a = SEC + 0x98000u;
+        if (n < 16 || n > 4096 || (n & 15u)) { st = 2; break; }
+        volatile u32 *g = (volatile u32 *)0x5F99C770u;
+        u32 t0 = *g;
+        for (u32 k = 0; k < n; k += 4)
+            R32(a + k) = 0xA5000000u ^ k ^ t0;
+        __asm__ volatile("dsb sy" ::: "memory");
+        u32 t1 = *g, bad = 0;
+        for (u32 k = 0; k < n; k += 4)
+            bad |= R32(a + k) ^ (0xA5000000u ^ k ^ t0);
+        u32 t2 = *g;
+        put32(p + 9, t1 - t0); put32(p + 13, t2 - t1); p[17] = bad != 0;
+        break;
+    }
+    case 9: {                                               /* bulk mode (plan/47 step 2): [9] the channel (FREQUENCY, 2400 + n MHz) -> armed: the radio is bulk mode's
+                                                              ~60 ms after this reply; the receiver must start its half (group 6 cmd 0x7F op 1) on the same channel */
+        u32 ch = p[9];
+        if (ch > 100) { st = 2; break; }
+        bk_ch = ch;
+        bk_t0 = R32(BK_GRTC);
+        bk_on = 2;
         break;
     }
     default:

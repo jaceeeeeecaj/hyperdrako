@@ -132,3 +132,34 @@ PC --ko1 ota--> receiver --radio, bulk mode--> mouse: secondary slot (0x0E106000
 
 About a week to the first wireless update. Off by default (`--ota` on both ends) until step 5 has run. The alternative that lets the
 vendor bootloader do the install itself (it would need a change to the bootloader, over SWD) is plan/52.
+
+## Built and run on the hardware (2026-12-09)
+
+`ko1 install mouse ... --ota` and `ko1 install dongle ... --ota`; `ko1 ota mouse FILE.hex [--bulk] [--via receiver|wired]`, `ko1 ota status`,
+`ko1 ota exit`. All V on the user's mouse and receiver.
+
+**Staging and install (fw/mouse/ota.c).** The image goes into the bootloader's second slot (0x0E106000), is checked whole there (CRC-32 and
+the vector table), then a copier run from RAM (MPU off, interrupts off, the watchdog reloaded every 1 KB, its NMI off) copies SEC -> PRI and
+resets the radio core. No pending flag of the bootloader is used: a copy cut by power loss needs the cable rescue. MRAM writes from the
+radio core: ~0.2..1 byte/us (48 bytes 30..200 us; reads ~20 bytes/us).
+
+**Two transports.**
+* The settings relay (no receiver change; group 1 GET 0x96 'O', 32 bytes a request): ~2.3 KB/s, a full image in ~60..80 s. Found on the
+  way: a relayed message's 10th piece with its last bit has the header 0xAD (type 5 | last | 10 << 4), the PLL's clock-trim code: the mouse
+  took it as a trim (the request lost, the slot clock detuned until the link dropped). In --ota builds a coded item must be a short payload
+  (length 3); a message piece is length 6. **The daily --pll builds still have this** (a 37..40-byte settings message). The relay also drops
+  trailing zeros, and the mouse sleeps in radio mode while idle: each OTA request resets its idle counter. A piece now answered in the next
+  slot (as the coded items).
+* **Bulk mode (fw/motion/ota_bulk.h, fw/dongle/bulk.c, fw/mouse/ota.c):** for one update the link's radio and slot-timer interrupts are bulk
+  mode's (one flag at their top; nothing else on the hot path). The mouse is armed over the relay (op 9), the receiver started (group 6 cmd
+  0x7F); the mouse takes the radio at the receiver's first packet heard in its receive window, before its link would time out, or after 60 ms.
+  The receiver sends 53-byte packets (type, seq, 24-bit offset, 48 bytes) from a 32-place ring the host fills over USB, the mouse writes them
+  into SEC in its radio interrupt and answers each (a repeated seq gets the same ACK); the receiver resends after 1.2 ms (its slot timer,
+  its DPPI to the radio cut, is the clock). VERIFY and INSTALL are packets too. It ends with a reset on both ends: the mouse's install (or
+  after 15 s without a packet), the receiver's EXIT. **150 KB in 2.8 s (54 KB/s; ~1 % of packets sent again), the same with every MRAM line
+  rewritten**: the host's USB requests are the limit now. Chain simulator (both firmwares): work/bulk_sim.py, tests/test_ota_bulk.py (5 and
+  30 % of packets and ACKs lost, install).
+
+Hardware runs: installs over the cable and the relay (full images), bulk mode twice (an identical-code image, then a full rewrite), an abort
+(the receiver's EXIT mid-transfer: the receiver back at once, the mouse after 16 s, its running image untouched).
+The receiver got its crash log back for this (alone from c5b9e8e: a receiver image that faults at start-up comes up in its bootloader).

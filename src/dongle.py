@@ -8,7 +8,7 @@ import ko1_flash, relink  # noqa: E402
 YOURS = ["sof", "servo", "linkstat", "chanset", "display", "xtal"]
 FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"],
          "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"],
-         "abs": []}                                        # (--abs, 2026-12-05: its code is in fw/motion/dongle_motion.c and fw/dongle/pll.c, MOD_ABS)
+         "abs": [], "ota": ["fw/dongle/bulk.c"]}               # (ota: plan/47's bulk mode, the receiver's half; MOD_OTA in fw/motion/dongle_motion.c's two interrupts)                                        # (--abs, 2026-12-05: its code is in fw/motion/dongle_motion.c and fw/dongle/pll.c, MOD_ABS)
 G6 = {"display", "chanset", "linkstat", "servo", "usbdirect", "pll"}
 SWISR41 = 0x0E0C6C9C + 8 * 41 + 4                         # the software-ISR table's IRQ 41 handler word (TIMER021; stock: z_irq_spurious)
 

@@ -253,6 +253,8 @@ class Cpu(chain.Dev):
 
     def _mem(self, uc, acc, a, size, v, _):
         from unicorn import UC_MEM_WRITE
+        if a == 0x5F99C770 and acc != UC_MEM_WRITE:         # (GRTC SYSCOUNTER low: the device's own time in us; plan/47's bulk mode times by it)
+            uc.mem_write(a, struct.pack("<I", int(self.t) & 0xFFFFFFFF))
         if not self.timed: return chain.Dev._mem(self, uc, acc, a, size, v, _)
         self.t += T["apb"] if a < 0x58000000 else (T["apb_global"] if self.glob_us is None else self.glob_us)
         if acc != UC_MEM_WRITE: return

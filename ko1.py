@@ -568,9 +568,9 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         info = dict(info, features=sorted(on), options=dict(info.get("options") or {}, modules=opts, source_selection=selection, **({} if motion is True else {"motion_c": sorted(motion) if motion else []}), **({"motion_variant": variant} if variant else {}), **({"trace": True} if trace else {}), **({"hot_ram": list(sb.HOT_RAM)} if hot_ram else {}), **({"ram_shift": ram_shift} if ram_shift else {}), **({"phase_lock_us": phase_lock} if phase_lock is not None else {}), **({"motion_queue": motion_queue} if motion_queue else {}), **({"onset_read": True} if onset else {}), **({"grid125": True} if grid125 else {}), **({"usb_isr_debug": True} if usbdbg else {}), **({"status_yield": True} if status_yield else {}), **({"slot16": True} if slot16 else {}), **({"abs": True} if abs_ else {}), **({"ota": True} if ota else {})))
     else:
         import dongle as sdg
-        dsel = list(sdg.YOURS) + (["usbdirect"] if usb_direct else []) + (["pll"] if pll else []) + (["abs"] if abs_ else [])
+        dsel = list(sdg.YOURS) + (["usbdirect"] if usb_direct else []) + (["pll"] if pll else []) + (["abs"] if abs_ else []) + (["ota"] if ota else [])
         mk = lambda m=None: sdg.moved(dsel, channels=channels, clock=mhz, manifest=m, trace=trace, grid125=grid125)
-        if grid125 or usb_direct or abs_: info = dict(info, options=dict(info.get("options") or {}, **({"grid125": True} if grid125 else {}), **({"usb_direct": True} if usb_direct else {}), **({"pll": True} if pll else {}), **({"abs": True} if abs_ else {})))
+        if grid125 or usb_direct or abs_ or ota: info = dict(info, options=dict(info.get("options") or {}, **({"grid125": True} if grid125 else {}), **({"usb_direct": True} if usb_direct else {}), **({"pll": True} if pll else {}), **({"abs": True} if abs_ else {}), **({"ota": True} if ota else {})))
     if off_parts(name): info = dict(info, options=dict(info.get("options") or {}, off=off_parts(name)))
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
@@ -818,7 +818,7 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
             opts = {"clock": clock, "from_source": True, "channels": (channels if channels == "auto" else [2400 + c for c in channels]) if channels else None, "screen_timeout": screen_timeout,
                     "screen_timeout_mode": screen_mode,
                     "scene": os.path.basename(scene) if scene else None}
-            outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1], trace=trace, grid125=grid125, usb_direct=usb_direct, pll=pll, abs_=abs_)
+            outs[1] = build_from_source("dongle", manifest_info(name, profile, selection, opts), clock, None, channels, skip_tests, ref=outs[1], trace=trace, grid125=grid125, usb_direct=usb_direct, pll=pll, abs_=abs_, ota=ota)
         if not rc:
             outs[0] = build_app_variants(plan, outs[0], screen_timeout, skip_tests, scene, act_seconds=_import_out("screen_patch").parse_seconds(screen_timeout)
                                          if screen_mode == "inactivity" else None)
@@ -1071,7 +1071,8 @@ def cmd_install(argv):
                          "the receiver turns it on with a handshake (0xAE): an --abs mouse with another receiver stays relative (2026-12-05)")
     ap.add_argument("--ota", action="store_true",
                     help="with --from-source, mouse: the update over the air (`ko1 ota mouse FILE.hex`, through the receiver or the cable): the image staged in "
-                         "the vendor bootloader's second slot, checked whole, then copied over the running one from RAM (plan/47, fw/mouse/ota.c). Nothing on the receiver")
+                         "the vendor bootloader's second slot, checked whole, then copied over the running one from RAM (plan/47, fw/mouse/ota.c). Receiver: bulk mode's "
+                         "half (fw/dongle/bulk.c): the fast transfer (`ko1 ota mouse --bulk`); without it the update goes through the settings relay")
     ap.add_argument("--slot16", action="store_true",
                     help="with --from-source --pll, mouse: plan/38, the slot timer and the read timer at 16 MHz instead of 1 MHz: the dongle's PLL steps the slot "
                          "grid, and the phase lock the read, in 1/16 us (the mouse asks with 0xC6, a dongle with this tree's pll.c answers 0xAC steps). Changes "

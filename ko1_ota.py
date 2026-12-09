@@ -172,6 +172,103 @@ def stage(o, img, log=print):
     raise OtaError("the staged image does not verify after 3 passes")
 
 
+class Rx:
+    """The receiver's half of bulk mode (group 6 cmd 0x7F, fw/dongle/bulk.c)."""
+    def __init__(self):
+        import ko1_cfg as kc
+        self.kc = kc
+        dev, _ = kc.open_device("receiver")
+        self.link = kc.Link(dev, 0.001)
+
+    def cmd(self, op, *b, tries=20):
+        kc = self.kc
+        p = kc.pkt(0, 2 + len(b), 6, 0x7F, op, *b)
+        for _ in range(tries):
+            try:
+                self.link.dev.set_report(p)
+                t_end = time.monotonic() + 0.3
+                while time.monotonic() < t_end:
+                    r = self.link._get()
+                    if r[0] == 0xA1 and r[4] == 6 and r[5] == 0x7F and r[6] == 0x4B:
+                        return dict(res=r[7], free=r[8], acked=struct.unpack_from("<I", bytes(r), 9)[0], st=r[13], state=r[14],
+                                    info=struct.unpack_from("<I", bytes(r), 15)[0], step=r[19], seq=r[20], resent=struct.unpack_from("<I", bytes(r), 21)[0], on=r[25])
+                    time.sleep(0.0005)
+            except OSError:
+                time.sleep(0.05)
+        raise OtaError("the receiver does not answer bulk mode's command (group 6 cmd 0x7F): a receiver build without --ota?")
+
+    def exit(self):
+        try:
+            self.link.dev.set_report(self.kc.pkt(0, 2, 6, 0x7F, 4))
+        except OSError:
+            pass
+
+
+def bulk(img, ch=78, log=print, yes=False):
+    """plan/47 step 2: the image over the radio in bulk mode (both ends built with --ota), then installed. Ends with the receiver reset."""
+    img = img + b"\xFF" * (-len(img) % 48)
+    crc = zlib.crc32(img)
+    rx = Rx()
+    st = rx.cmd(3)
+    if st["on"]:
+        raise OtaError("the receiver is in bulk mode already: unplug it, or `ko1 ota exit`")
+    o = Ota("receiver")
+    o.status()
+    r = o.req(9, bytes([ch]))
+    if r[7] == 0xEE:
+        raise OtaError("the mouse's build has no bulk mode (op 9): update it once without --bulk")
+    if r[7]:
+        raise OtaError(f"the mouse refused bulk mode: {ST.get(r[7], r[7])}")
+    t0 = time.monotonic()
+    try:
+        rx.cmd(1, ch)
+        pk = [(0xB6, struct.pack("<II", len(img), crc))] + [(0xB0, struct.pack("<I", off)[:3] + img[off:off + 48]) for off in range(0, len(img), 48)] + [(0xB3, b"")]
+        i, last, free = 0, time.monotonic(), 0
+        while i < len(pk):
+            st = rx.cmd(2, pk[i][0], *pk[i][1])
+            if st["res"] == 1:                              # (the ring is full)
+                time.sleep(0.001); continue
+            if st["res"]:
+                raise OtaError(f"the receiver refused a packet: {st['res']:#x}")
+            if st["acked"] and st["st"] not in (0,):
+                raise OtaError(f"the mouse answered status {st['st']:#x} ({ST.get(st['st'], '?')}) at packet {st['acked']}")
+            i += 1
+            if time.monotonic() - last > 1.0:
+                last = time.monotonic(); el = last - t0
+                log(f"    {st['acked'] * 48 // 1024} KB acknowledged in {el:.1f} s ({st['acked'] * 48 / 1024 / el:.1f} KB/s), {st['resent']} sent again")
+            if time.monotonic() - t0 > 300:
+                raise OtaError("bulk mode: no progress in 300 s")
+        t_end = time.monotonic() + 30
+        while time.monotonic() < t_end:
+            st = rx.cmd(3)
+            if st["acked"] == len(pk) and st["step"] == 0:
+                break
+            time.sleep(0.01)
+        else:
+            raise OtaError(f"bulk mode: {st['acked']} of {len(pk)} packets acknowledged")
+        el = time.monotonic() - t0
+        if st["st"] or st["state"] != 2 or st["info"] != crc:
+            raise OtaError(f"the mouse's VERIFY: status {st['st']:#x} ({ST.get(st['st'], '?')}), state {st['state']}, CRC {st['info']:08x} (want {crc:08x})")
+        log(f"  sent in bulk mode and verified: {len(img)} bytes, CRC-32 {crc:08x}, {len(pk)} packets ({st['resent']} sent again) in {el:.1f} s "
+            f"({len(img) / 1024 / el:.1f} KB/s)")
+        if not yes and input("install it now? the mouse restarts into the new image (yes/no) ").strip().lower() not in ("y", "yes"):
+            log("not installed: the mouse gives up bulk mode in ~15 s and restarts with its running image")
+            return None
+        rx.cmd(2, 0xB4, *struct.pack("<I", crc))
+        t_end = time.monotonic() + 5
+        while time.monotonic() < t_end:
+            st = rx.cmd(3)
+            if st["acked"] == len(pk) + 1:
+                break
+            time.sleep(0.01)
+        if st["acked"] == len(pk) + 1 and st["st"] != 0x80:
+            raise OtaError(f"INSTALL refused: status {st['st']:#x} ({ST.get(st['st'], '?')})")
+        log("  installing: the mouse copies the image and restarts" + ("" if st["acked"] == len(pk) + 1 else " (its ACK was not heard)"))
+    finally:
+        rx.exit()                                           # (the receiver back to the link: its radio core resets, USB is back in ~2 s)
+    return crc, len(img)
+
+
 def wait_back(via, crc, size, timeout=40.0):
     t_end = time.monotonic() + timeout
     while time.monotonic() < t_end:
@@ -192,10 +289,15 @@ def main(argv=None):
     m.add_argument("--via", default="auto", choices=("auto", "receiver", "wired"))
     m.add_argument("--yes", action="store_true", help="install without asking")
     m.add_argument("--stage-only", action="store_true", help="stage and verify, do not install")
+    m.add_argument("--bulk", action="store_true", help="bulk mode: the fast transfer (mouse and receiver built with --ota; the receiver restarts at the end)")
+    m.add_argument("--channel", type=int, default=78, help="bulk mode's channel, 2400 + n MHz (default 78)")
+    x = sp.add_parser("exit", help="the receiver out of bulk mode (its radio core restarts)")
     s = sp.add_parser("status", help="what the mouse has staged, and the CRC of its running image")
     s.add_argument("--via", default="auto", choices=("auto", "receiver", "wired"))
     s.add_argument("--size", type=lambda v: int(v, 0), help="bytes of the running image to CRC (default: the staged size)")
     a = ap.parse_args(argv)
+    if a.cmd == "exit":
+        Rx().exit(); print("sent: the receiver restarts"); return 0
     if a.cmd == "status":
         o = Ota(a.via)
         st = o.status()
@@ -212,6 +314,20 @@ def main(argv=None):
     o.status()
     if o.crc(1, 0, raw) == zlib.crc32(img[:raw]):
         print("the mouse runs this image already: nothing to do")
+        return 0
+    if a.bulk:
+        if a.via == "wired":
+            raise OtaError("--bulk goes over the radio (--via receiver)")
+        print(f"bulk mode over the receiver, channel {2400 + a.channel} MHz ...")
+        res = bulk(img, a.channel, yes=a.yes)
+        if not res:
+            return 1
+        crc, size = res
+        time.sleep(3.0)
+        ok, got = wait_back("receiver", crc, size)
+        if not ok:
+            raise OtaError(f"the mouse is back but its image's CRC is {got:08x}, not {crc:08x}: flash it by cable (`ko1 fw flash`)")
+        print(f"done: the mouse runs the new image (CRC {crc:08x} checked after the restart)")
         return 0
     print(f"staging over {'the receiver (radio)' if o.t == 2 else 'the cable'} ...")
     crc = stage(o, img)

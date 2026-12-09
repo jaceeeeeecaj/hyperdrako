@@ -29,10 +29,14 @@ int dtrace_cmd(void);                                      /* (cmd 0x7B: the tra
 #endif
 int ud_cmd(void);                                          /* (cmd 0x7C: usbdirect, fw/dongle/usbdirect.c) */
 int pl_cmd(void);                                          /* (cmd 0x7D: pll, fw/dongle/pll.c) */
+int bk_cmd(void);                                          /* (cmd 0x7F: plan/47's bulk mode, fw/dongle/bulk.c) */
 int crash_cmd(void);                                       /* (cmd 0x7E: the crash log, fw/dongle/crashlog.c: in every build) */
 void group6(u32 a, u32 b, u32 c, u32 d)
 {
     if (crash_cmd()) return;
+#ifdef MOD_OTA
+    if (bk_cmd()) return;
+#endif
 #ifdef MOD_TRACE
     if (dtrace_cmd()) return;
 #endif

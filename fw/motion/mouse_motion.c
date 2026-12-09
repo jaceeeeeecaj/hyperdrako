@@ -456,8 +456,18 @@ TRB(int, frame_build)(u8 *out)
 }
 
 /* ---- 0x23003230: the slot timer's interrupt (vector 40's body) */
+#ifdef MOD_OTA
+extern volatile u8 bk_on;                                  /* plan/47 bulk mode (fw/mouse/ota.c): the radio and the slot timer are its while it runs */
+extern int bk_slot(void) __attribute__((long_call));
+extern void bk_radio(void) __attribute__((long_call));
+extern int bk_peek(void) __attribute__((long_call));
+#endif
 __attribute__((used)) void slot_timer(void)
 {
+#ifdef MOD_OTA
+    if (bk_on && bk_slot())
+        return;
+#endif
     volatile u32 *t = (volatile u32 *)0x53028000;
     TRX(TR_SLOT, (t[0x14C / 4] ? 1 : 0) | (t[0x150 / 4] ? 2 : 0) | (t[0x154 / 4] ? 4 : 0) | (t[0x158 / 4] ? 8 : 0));   /* (which compares: 1 the slot boundary, 8 the frame) */
     volatile u8 *g = (volatile u8 *)0x2300B1FE;            /* the radio state bytes: +0, +1, +2, +4 (B202), +0x12 (B210) */
@@ -1592,6 +1602,16 @@ static void ack_linked(void)
 
 __attribute__((used)) void radio_irq(void)
 {
+#ifdef MOD_OTA
+    if (bk_on) {
+        if (bk_on == 1) {
+            bk_radio();
+            return;
+        }
+        if (bk_peek())
+            return;
+    }
+#endif
     volatile u8 *g = (volatile u8 *)0x2300B20E;
     volatile u32 *r = (volatile u32 *)0x5302C000;
     TRX(TR_RADIO, (r[0x21C / 4] & 1) | (r[0x208 / 4] & 1) << 1 | (r[0x20C / 4] & 1) << 2 | (u32)g[0x186] << 8);   /* (the events pending: bit 0 21C,
