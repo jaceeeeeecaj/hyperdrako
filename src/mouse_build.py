@@ -96,6 +96,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_GRID125=1"]
     if motion is True and spi_fast:                        # (plan/39: the motion burst skips its unchanged set-up writes to the global domain; every other SPIM user clears it: fw/motion/mouse_motion.c spi_burst)
         tdefs += ["MOD_SPIFAST=1", "MOD_RXFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
+    if os.environ.get("KO1_MOUSE_OTAPROBE") == "1":     # (plan/47 P1 / P3, diagnostic only: the application region's write probe, fw/mouse/settings_cmd.c ota_probe)
+        tdefs += ["MOD_OTAPROBE=1"]
     if motion is True and os.environ.get("KO1_MOUSE_BTNNET", "1") != "0":   # (2026-12-08: the stock-engine buttons' lost release, fw/motion/mouse_motion.c bn_tick; KO1_MOUSE_BTNNET=0 off)
         tdefs += ["MOD_BTNNET=1"]; mods["wraps"][0x0E06BFFC] = "bn_tick"
     if motion is True and os.environ.get("KO1_MOUSE_BOOTLOG", "1") != "0":  # (2026-12-08: the boot log in retained RAM, the same tick wrap; work/mouse_bootlog.py)

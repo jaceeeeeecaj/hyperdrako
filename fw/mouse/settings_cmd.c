@@ -67,6 +67,80 @@ static void dbg_peek(void)
     }
     PKT[6] = 0x44; PKT[7] = (u8)st; PKT[20] = (u8)a; PKT[21] = (u8)(a >> 8);
 }
+#ifdef MOD_OTAPROBE
+/* ---- plan/47 P1 / P3 (diagnostic builds only, KO1_MOUSE_OTAPROBE=1): can the running radio core write its own application region, and how
+   fast. GET 0x96, length 13, [7] 'W', [8..11] the address: refused unless it is in OP_LO..OP_HI and 16-byte aligned (one MRAM word):
+   behind any image of ours (they end before ~0x0E08C200; stale bytes of older, larger images reach ~0x0E09xxxx, erased MRAM from
+   0x0E0A0000) and well below stock's settings page (0x0E1A7000) and whatever factory data sits up there; or a line wholly inside the build
+   manifest (data in the image itself: is the image's own region writable too). The 16 bytes there are read, a pattern
+   (their complement) written, read back, then the original written back and read again; every access with bus faults ignored (the
+   peek's idiom), the store's bus-fault state checked after a DSB (a pending imprecise one cleared too), so a protected region answers
+   an error instead of faulting. Reply (16): [6] 'W', [7] status: bit 0 the read faulted, 1 the write faulted (or left a pending /
+   imprecise fault), 2 the pattern read back, 3 the restore read back, 0x80 refused; [8..11] DWT cycles of the four stores + DSB,
+   [12..15] the first word after the write, [16..19] the first word before, [20..21] the address's low half. Nothing at start-up. */
+#define OP_LO 0x0E08D000u
+#define OP_HI 0x0E100000u
+static u32 op_store(u32 a, const u32 *w, u32 *cyc)
+{
+    u32 fm, ccr, e;
+    __asm__ volatile("mrs %0, faultmask\n cpsid f" : "=r"(fm) : : "memory");
+    ccr = R32(0xE000ED14u);
+    R32(0xE000ED14u) = ccr | (1u << 8);
+    R32(0xE000ED28u) = 0xFF00u;
+    R32(0xE000EDFCu) |= 1u << 24;                          /* DEMCR.TRCENA */
+    R32(0xE0001000u) |= 1u;                                /* DWT CYCCNT on */
+    __asm__ volatile("dsb\n isb" : : : "memory");
+    u32 t0 = R32(0xE0001004u);
+    for (u32 k = 0; k < 4; k++)
+        R32(a + 4 * k) = w[k];
+    __asm__ volatile("dsb\n isb" : : : "memory");
+    *cyc = R32(0xE0001004u) - t0;
+    e = (R32(0xE000ED28u) & 0xFF00u) != 0 || (R32(0xE000ED24u) & (1u << 13)) != 0;   /* BFSR, or SHCSR.BUSFAULTPENDED */
+    R32(0xE000ED24u) &= ~(1u << 13);
+    R32(0xE000ED28u) = 0xFF00u;
+    R32(0xE000ED14u) = ccr;
+    __asm__ volatile("dsb\n isb\n msr faultmask, %0" : : "r"(fm) : "memory");
+    return e;
+}
+static void ota_probe(void)
+{
+    u32 a = PKT[8] | (u32)PKT[9] << 8 | (u32)PKT[10] << 16 | (u32)PKT[11] << 24, st = 0, cyc = 0, orig[4], pat[4], back = 0, e = 0;
+    u32 in_mf = 0;
+#ifdef MOD_MANIFEST
+    in_mf = a >= (u32)(uintptr_t)manifest && a + 16 <= (u32)(uintptr_t)manifest + manifest_len;   /* (a line of the image itself that is data, not code: P1 for
+                                                              the image's own region, which the final copy has to write) */
+    {                                                      /* (or the same line in the vendor bootloader's second slot, 0x9F000 above: the copy it
+                                                              installs from, found 2026-12-09) */
+        u32 b = (u32)(uintptr_t)manifest + 0x9F000u;
+        if (a >= b && a + 16 <= b + manifest_len) in_mf = 1;
+    }
+#endif
+    if ((!in_mf && (a < OP_LO || a + 16 > OP_HI)) || (a & 15)) {
+        st = 0x80;
+    } else {
+        for (u32 k = 0; k < 4; k++) { orig[k] = peek_word(a + 4 * k, &e); st |= e; pat[k] = ~orig[k]; }
+        if (!(st & 1)) {
+            if (op_store(a, pat, &cyc)) st |= 2;
+            u32 ok = 1;
+            for (u32 k = 0; k < 4; k++) { u32 v = peek_word(a + 4 * k, &e); if (k == 0) back = v; if (v != pat[k] || e) ok = 0; }
+            if (ok) st |= 4;
+            if (!(PKT[12] == 0x4C && in_mf)) {                 /* ([12] 'L', a manifest line only: left complemented, for P4: does the bootloader
+                                                              check the image before it starts it. A second 'L' probe of the same line puts it back) */
+                u32 c2;
+                if (op_store(a, orig, &c2)) st |= 2;
+                ok = 1;
+                for (u32 k = 0; k < 4; k++) { u32 v = peek_word(a + 4 * k, &e); if (v != orig[k] || e) ok = 0; }
+                if (ok) st |= 8;
+            } else {
+                st |= 0x10;                                 /* (left changed) */
+            }
+        }
+    }
+    PKT[6] = 0x57; PKT[7] = (u8)st;
+    for (u32 j = 0; j < 4; j++) { PKT[8 + j] = (u8)(cyc >> 8 * j); PKT[12 + j] = (u8)(back >> 8 * j); PKT[16 + j] = (u8)((st & 0x80 ? 0 : orig[0]) >> 8 * j); }
+    PKT[20] = (u8)a; PKT[21] = (u8)(a >> 8);
+}
+#endif
 static u16 get16(bytes p) { return ((volatile struct un16 *)(uintptr_t)p)->v; }
 static void put16(bytes p, u32 v) { ((volatile struct un16 *)(uintptr_t)p)->v = (u16)v; }
 static u32 drv(u32 off) { u32 d = DRV; return d ? R32(d + off) : 0; }
@@ -365,6 +439,12 @@ __attribute__((used)) void settings_command(void)
                 PKT[8 + 4 * k] = (u8)v; PKT[9 + 4 * k] = (u8)(v >> 8); PKT[10 + 4 * k] = (u8)(v >> 16); PKT[11 + 4 * k] = (u8)(v >> 24);
             }
             PKT[7] = (u8)w; PKT[20] = (u8)n; PKT[21] = 0;
+            return reply(16);
+        }
+#endif
+#ifdef MOD_OTAPROBE
+        if (PKT[3] == 13 && PKT[7] == 0x57) {                /* plan/47's write probe (diagnostic builds) */
+            ota_probe();
             return reply(16);
         }
 #endif

@@ -64,3 +64,28 @@ Stop after phase 1 if P1 fails or P4 shows a check we cannot meet.
 
 * Whether the receiver needs to hold more than a frame (the host's USB pace against the radio's): measured in phase 3.
 * Signing: not planned (one user's devices); the hash covers integrity, not authorship.
+
+## Phase 1 results (2026-12-09, on the mouse, cable; diagnostic build `KO1_MOUSE_OTAPROBE=1`, `work/ota_probe.py`)
+
+* **P1, writes: V.** The running radio core writes MRAM with plain stores (stock's MRAM driver, `mram@e000000`, is memcpy + DMB, V): behind
+  the image (0x0E08D000, 0x0E0C0000, 0x0E0FFFF0) and inside it (a manifest line), no bus fault, read back, restored. A write survives the
+  radio core's own soft reset.
+* **The vendor bootloader has two slots: V.** Primary 0x0E067000 (runs), secondary **0x0E106000** (+0x9F000, the same size): a byte-for-byte
+  copy of the flashed image (22 sampled words: primary = secondary = the file), stale bytes mirrored too. A `ko1 fw flash` writes both.
+* **The bootloader copies secondary -> primary when it runs: V.** A line changed in the primary is put back by an `enter-bl` / `exit-bl`
+  round trip (it looked like "writes do not persist" at first); a line changed in the **secondary** shows up in the primary after the round
+  trip, and the app boots with it. The copy is blind: no hash or CRC of the image is checked (the changed line broke only the manifest's own
+  CRC). Stock's settings (0x0E1A7000) are not touched by it (lod-mm survived the round trip).
+* **The bootloader does not leave by itself with a USB host: V** (still `b06a` after 90 s without `exit-bl`). Without USB (wireless, on
+  battery): U, not testable here (the battery is disconnected). When the copy happens (at entry or at `exit-bl`): U.
+* P3 (speed): DWT's cycle counter does not count on this core (0 cycles); to be timed another way. P2: the secondary slot ends at
+  0x0E1A5000 (if it mirrors the primary's 0x9F000), below the settings page 0x0E1A7000: H.
+
+### What it changes in the design
+
+The update is: the mouse writes the new image into the **secondary slot**, verifies it there (a hash over the whole image, sent first),
+then restarts into the vendor bootloader, whose own copy installs it. No RAM copier of ours, no erase of the running application: a
+transfer cut anywhere leaves the running app untouched (only the secondary is spoiled, and the next cable flash rewrites both). The open
+point is the last step without a cable: whether the bootloader, entered with no USB host, copies and starts the app by itself. If it
+waits for `exit-bl` like on the cable, a wireless update needs one cable step (or a way to trigger the copy that the bootloader takes
+without a host: to be found in its code, 0x0E053000..0x0E066FFF, readable through the peek).
