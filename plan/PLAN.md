@@ -37,3 +37,4 @@ Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task bri
 | 48 | [48-receiver-swd-and-crashlog.md](48-receiver-swd-and-crashlog.md) | The receiver: SWD, its boot selector, and a way back without SWD (2026-12-06) |
 | 49 | [49-receiver-hrt-report-path.md](49-receiver-hrt-report-path.md) | The receiver's report path above the kernel's lock (HRT), the endpoint's one owner (2026-12-06) |
 | 50 | [50-device-issues.md](50-device-issues.md) | The device-side issues after plan/49 (2026-12-06) |
+| 51 | [51-sensor-probing.md](51-sensor-probing.md) | Probing the sensor: its frame clock and the stages firmware cannot see (2026-12-08) |
