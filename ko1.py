@@ -524,15 +524,24 @@ SOURCE_MOTION = True                                       # fw/motion's mouse C
 SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "display", "xtal")   # the dongle selection the source radio core is (src/dongle.py YOURS + the app core's layout)
 
 
-# parts of a source build that are on by default and can be left out (ko1 install --no-hrt / --no-sof-split / --no-reset-log), read by
+# parts of a source build that are on by default and can be left out (ko1 install --no-hrt / --no-reset-log), read by
 # src/dongle.py and src/mouse_build.py from these variables; ko1 sets them from its flags, and they are recorded in the build manifest ("off")
-OFF_ENV = {"dongle": {"hrt": "KO1_DONGLE_HRT", "sof-split": "KO1_DONGLE_USBTOP"},
+OFF_ENV = {"dongle": {"hrt": "KO1_DONGLE_HRT"},
            "mouse": {"reset-log": "KO1_MOUSE_BOOTLOG", "btn-net": "KO1_MOUSE_BTNNET"}}
 
 
 def off_parts(name):
     """the default-on parts this build leaves out (from OFF_ENV's variables)"""
     return sorted(k for k, v in OFF_ENV.get(name, {}).items() if os.environ.get(v) == "0")
+
+
+# parts that are off by default and can be added (ko1 install --sof-split): recorded in the manifest ("on") and the file name
+ON_ENV = {"dongle": {"sof-split": "KO1_DONGLE_USBTOP"}}
+
+
+def on_parts(name):
+    """the default-off parts this build adds (from ON_ENV's variables)"""
+    return sorted(k for k, v in ON_ENV.get(name, {}).items() if os.environ.get(v) == "1")
 
 
 def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=None, skip_tests=False, ref=None, selection="a", motion=True, variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False, click=None, abs_=False):
@@ -572,10 +581,11 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
         mk = lambda m=None: sdg.moved(dsel, channels=channels, clock=mhz, manifest=m, trace=trace, grid125=grid125)
         if grid125 or usb_direct or abs_: info = dict(info, options=dict(info.get("options") or {}, **({"grid125": True} if grid125 else {}), **({"usb_direct": True} if usb_direct else {}), **({"pll": True} if pll else {}), **({"abs": True} if abs_ else {})))
     if off_parts(name): info = dict(info, options=dict(info.get("options") or {}, off=off_parts(name)))
+    if on_parts(name): info = dict(info, options=dict(info.get("options") or {}, on=on_parts(name)))
     N0 = mk()
     info = dict(info, dev=name, base="source" if name == "mouse" else f"source radio core ({info.get('base')} application core)", pre_sha256=hashlib.sha256(bytes(N0.buf)).hexdigest())
     N1 = mk(info)
-    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}{f'_F{fps}' if fps else ''}{'_UD' if usb_direct else ''}{'_PLL' if pll else ''}{'_UDBG' if usbdbg else ''}{'_SY' if status_yield else ''}{'_S16' if slot16 else ''}{'_ABS' if abs_ else ''}{''.join('_NO' + k.replace('-', '').upper() for k in off_parts(name))}{'_WO' + '-'.join(sorted(without)) if without else ''}{'_CK' + ''.join((click or {}).get(k, 'safe')[:2].upper() for k in ('left', 'right')) + (click.get('fast-us.left', click.get('fast-us', '')) + ('-' + click['fast-us.right'] if 'fast-us.right' in click else '') if click else '') + ('L' if (click or {}).get('log') == 'on' else '') if click and any(v != 'safe' for v in click.values()) else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
+    out = f"source_{name}{'_RAD' if name == 'dongle' else ''}{'' if motion is True else '_M' + ''.join(g[0].upper() for g in sorted(motion)) + (str(len(motion)) if len(motion) > 1 else '') if motion else '_SM'}{f'_V{variant}' if variant else ''}{'_TR' if trace else ''}{'_HR' if hot_ram else ''}{f'_RS{ram_shift:X}' if ram_shift else ''}{f'_PL{phase_lock}' if phase_lock is not None else ''}{f'_MQ{motion_queue}' if motion_queue else ''}{'_ON' if onset else ''}{'_G125' if grid125 else ''}{f'_F{fps}' if fps else ''}{'_UD' if usb_direct else ''}{'_PLL' if pll else ''}{'_UDBG' if usbdbg else ''}{'_SY' if status_yield else ''}{'_S16' if slot16 else ''}{'_ABS' if abs_ else ''}{''.join('_NO' + k.replace('-', '').upper() for k in off_parts(name))}{''.join('_' + k.replace('-', '').upper() for k in on_parts(name))}{'_WO' + '-'.join(sorted(without)) if without else ''}{'_CK' + ''.join((click or {}).get(k, 'safe')[:2].upper() for k in ('left', 'right')) + (click.get('fast-us.left', click.get('fast-us', '')) + ('-' + click['fast-us.right'] if 'fast-us.right' in click else '') if click else '') + ('L' if (click or {}).get('log') == 'on' else '') if click and any(v != 'safe' for v in click.values()) else ''}_G{clock}{f'_Q{irq_level}' if irq_level else ''}.hex"
     ko1_flash.write_hex(out, N1.base, bytes(N1.buf))
     print(f"  {name} linked from source: {len(N1.buf)} bytes, {len(N1.cf)} stock functions replaced by our C: {out}  (before the manifest: sha256 {info['pre_sha256'][:16]})")
     if skip_tests:
@@ -1083,9 +1093,10 @@ def cmd_install(argv):
     ap.add_argument("--no-hrt", action="store_true",
                     help="with --usb-direct, dongle: leave out the report interrupt above Zephyr's lock (HRT, plan/49, on since 0.5.2-alpha.6): reports go "
                          "through the EGU path only, as up to 0.5.2-alpha.5")
-    ap.add_argument("--no-sof-split", action="store_true",
-                    help="with --usb-direct, dongle: leave out the USB interrupt's split (the SOF stamped above Zephyr's lock, plan/50, on since 0.5.2-alpha.7): "
-                         "the SOF stamped in Zephyr's handler, as up to 0.5.2-alpha.6")
+    ap.add_argument("--sof-split", action="store_true",
+                    help="with --usb-direct, dongle: the USB interrupt in two passes, the SOF stamped above Zephyr's lock (plan/50, on in 0.5.2-alpha.7 .. beta.1). "
+                         "EXPERIMENTAL, off by default: on hardware it upsets the set point's poll judging (plan/50, 2026-12-09)")
+    ap.add_argument("--no-sof-split", action="store_true", help=argparse.SUPPRESS)   # (the default since 2026-12-09; kept so older commands work)
     ap.add_argument("--no-reset-log", action="store_true",
                     help="mouse: leave out the boot log and the reset info (retained RAM, from stock's 1 ms tick; on since 0.5.2-alpha.7 / beta.1). "
                          "The wheel-click / side-button release net stays")
@@ -1117,12 +1128,16 @@ def cmd_install(argv):
         ap.error("--no-fix-a / --no-fix-b / --no-sds / --no-ce-static / --click-left / --click-right are the mouse's")
     if getattr(a, "usb_isr_debug", False) and (not a.from_source or a.target == "dongle"):
         ap.error("--usb-isr-debug: a mouse build with --from-source")
-    if (a.no_hrt or a.no_sof_split) and (a.target == "mouse" or not a.usb_direct):
-        ap.error("--no-hrt / --no-sof-split: a dongle build with --usb-direct")
+    if (a.no_hrt or a.no_sof_split or a.sof_split) and (a.target == "mouse" or not a.usb_direct):
+        ap.error("--no-hrt / --sof-split: a dongle build with --usb-direct")
+    if a.sof_split and a.no_sof_split:
+        ap.error("--sof-split and --no-sof-split")
     if a.no_reset_log and a.target == "dongle":
         ap.error("--no-reset-log: the mouse's")
-    for flag_, var_ in ((a.no_hrt, "KO1_DONGLE_HRT"), (a.no_sof_split, "KO1_DONGLE_USBTOP"), (a.no_reset_log, "KO1_MOUSE_BOOTLOG")):
+    for flag_, var_ in ((a.no_hrt, "KO1_DONGLE_HRT"), (a.no_reset_log, "KO1_MOUSE_BOOTLOG")):
         if flag_: os.environ[var_] = "0"                   # (read by src/dongle.py / src/mouse_build.py at build time; OFF_ENV)
+    if a.sof_split: os.environ["KO1_DONGLE_USBTOP"] = "1"  # (ON_ENV)
+    elif a.no_sof_split: os.environ["KO1_DONGLE_USBTOP"] = "0"
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")

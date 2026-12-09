@@ -30,7 +30,7 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     if "pll" in on and "usbdirect" not in on: raise SystemExit("pll: the SOF grid and TIMER021 are usbdirect's: with usbdirect only")
     if "abs" in on and "pll" not in on: raise SystemExit("abs: its handshake is the PLL's coded downlink (0xAE): with pll only")
     defs = list(extra_defines) + [f"MOD_{m.upper()}=1" for m in on] + (["MOD_MANIFEST=1"] if manifest else []) + (["MOD_TRACE=1", "TR_BASE=0x23029000u", "ON_WRAP=1"] if trace else [])   # (ON_WRAP: the wrapping ring and its trigger, the slip trigger)   # (the trace's ring above the dongle's RAM, plan/19's proven 0x23028000..)
-    if "usbdirect" in on and os.environ.get("KO1_DONGLE_USBTOP", "1") != "0": defs.append("MOD_USBTOP=1")   # (plan/50: the USB interrupt split, the SOF stamped above the lock; KO1_DONGLE_USBTOP=0: off, for A/B)
+    if "usbdirect" in on and os.environ.get("KO1_DONGLE_USBTOP", "0") == "1": defs.append("MOD_USBTOP=1")   # (plan/50: the USB interrupt split, the SOF stamped above the lock; off by default since 2026-12-09 (it upsets the set point's judging, plan/50); KO1_DONGLE_USBTOP=1 / ko1 install --sof-split: on)
     if "usbdirect" in on and os.environ.get("KO1_DONGLE_HRT", "1") != "0": defs.append("MOD_HRT=1")   # (plan/49: the report path above the kernel's lock, IRQ 41 its owner; KO1_DONGLE_HRT=0: the EGU path, for A/B)
     if channels and channels != "auto" and len(channels) == 1: channels = tuple(channels) * 5      # (one channel: single mode)
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))

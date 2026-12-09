@@ -23,7 +23,7 @@ Sensor read to PC is about **120 us** median at 4 kHz, against about 200 us on s
 | **Radio PLL** (`--pll`) | The mouse's radio slot phase-locked to the PC's USB clock, set from the PC's measured polling. |
 | **Receiver USB path** (`--usb-direct`) | The receiver sends reports to USB itself instead of through Zephyr. |
 | **USB report interrupt** (HRT over EGU) | The report endpoint has its own high-priority interrupt; the EGU path is used only when Zephyr holds its lock. |
-| **USB frame timing** (SOF split) | The USB frame time is recorded in a separate high-priority first pass, so timing stays clean under load. |
+| **USB frame timing** (SOF split, `--sof-split`) | Experimental, off by default: the USB frame time recorded in a separate high-priority first pass. On hardware it upsets the receiver's timing target (plan/50). |
 | **Buttons** | Optional fast left / right clicks with an anti-slam filter; stuck wheel or side buttons release themselves. |
 | **Sensor** | No DPI downshift, any lift-off distance ([README_lod.md](README_lod.md)), Corded mode, a fixed frame rate (`--fps`). |
 | **Crash and reset logs** | Both devices record crashes and watchdog hangs; the mouse also logs boots and why it reset. Shown in the panel's "Mouse: resets and crashes" card, ready to copy. |
@@ -51,7 +51,7 @@ installed system-wide.
 The mouse and the receiver must agree on `--grid125`, `--pll` and `--abs`: flash both. For each device `ko1 install` fetches
 the official firmware if needed (SHA-256 checked), builds and checks it, reads the device, asks for `YES`, backs up what is
 on it into `backups/`, then flashes and verifies. Useful flags: `--dry-run` (touch no device), `--yes`, `--skip-tests`
-(skip the emulator checks; the flash is still verified). Leaving out what came after 0.5.2-alpha.5: `--no-hrt --no-sof-split`
+(skip the emulator checks; the flash is still verified). Leaving out what came after 0.5.2-alpha.5: `--no-hrt`
 (receiver), `--no-reset-log` (mouse).
 
 **Going back:** `./ko1 restore mouse` (the newest backup) or `./ko1 install mouse --build stock` (official firmware; also

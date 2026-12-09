@@ -14,10 +14,14 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
-- `ko1 install`: `--no-hrt`, `--no-sof-split` (receiver, with `--usb-direct`) and `--no-reset-log` (mouse) leave out the parts added since
-  0.5.2-alpha.5 that change timing or run at boot: an alpha.5-like build that keeps the wheel-click release net. Recorded in the build
-  manifest (`off`) and the file name (`_NOHRT`, `_NOSOFSPLIT`, `_NORESETLOG`); the same switches as `KO1_DONGLE_HRT=0`,
-  `KO1_DONGLE_USBTOP=0`, `KO1_MOUSE_BOOTLOG=0`. hyperdrako-panel offers them as switches.
+- Receiver: **the SOF split is off by default** (plan/50, hardware A/B 2026-12-09): with it the set point's poll judging saw almost no
+  reports and the derived target went anywhere (8.2 .. 109.6 us; at 8.2 every report a microframe late). HRT alone is the best build
+  (CRCOK -> arm 11.9-12.5 us, target ~101 us, 0.008-0.18 % missed polls; alpha.3 / alpha.5: 14.3-14.4 us, up to 38 % in a run).
+  `ko1 install dongle --sof-split` (`KO1_DONGLE_USBTOP=1`) builds it in; `--no-sof-split` is accepted and is the default.
+- `ko1 install`: `--no-hrt` (receiver, with `--usb-direct`) and `--no-reset-log` (mouse) leave out the parts added since 0.5.2-alpha.5:
+  with both, an alpha.5-like build that keeps the wheel-click release net. Recorded in the build manifest (`off`, and `on` for
+  `--sof-split`) and the file name (`_NOHRT`, `_NORESETLOG`, `_SOFSPLIT`); the same switches as `KO1_DONGLE_HRT=0`,
+  `KO1_MOUSE_BOOTLOG=0`. hyperdrako-panel offers them as switches.
 - README: rewritten for the current state.
 ## 0.5.2-beta.1 (2026-12-09) - beta
 
