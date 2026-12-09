@@ -55,9 +55,9 @@ side buttons check) or IronSide.
 
 * The bootloader is the cable recovery path: a fault in the patch on the pending path only (the USB path is untouched) leaves the
   bootloader looping on install; the boot selector still starts the application only if the bootloader is not chosen. H: the selector
-  chooses the bootloader on the button combo and on the application's request (0x0E06EDB4), so a stuck pending flag could loop: the stub
-  clears "pending" before it starts the copy only after the copy, and gives up after N tries (a counter in the flag area). To be decided
-  with S4.
+  chooses the bootloader on the button combo and on the application's request (0x0E06EDB4), so a pending flag that never clears could
+  loop. The stub clears "pending" only once the copy has completed, and gives up after N tries (a counter in the flag area), then falls
+  back to the unchanged USB path. To be settled with S4.
 * Every vendor update of the bootloader would remove the patch (H: the vendor's updates write from 0x0E067000 up only, plan/35; the
   bootloader itself is not in the update files).
 * Size: 1-2 days for S2 / S3 (the Teensy write routine), 1-2 days for the patch and S4, then plan/47's steps 2-3 (bulk mode, `ko1 ota`)
