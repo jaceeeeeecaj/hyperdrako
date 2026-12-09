@@ -150,3 +150,14 @@ With the split the set point's judging (pq_sof, in usbdirect's SOF handling, now
 stragglers, and the derived target goes anywhere (8.2 us: every report a whole microframe late, felt by the user as slower response).
 HRT alone is the best build. H: the bottom pass runs late, past the next arm (judged needs "nothing armed since"); the SOF judging and the
 probe have to use the top pass's view (en at the top pass) or move into it. Until then: `--no-sof-split`.
+
+Against older receivers (2026-12-09, the same method and mouse; alpha.3 / alpha.5 built from their tags with the same flags):
+
+| receiver | CRCOK -> arm | set point | judged / missed |
+|---|---|---|---|
+| 0.5.2-alpha.3 | 14.3 / 14.4 us | 85.6 / 102.6 us | 222k 0.59 % / 21k 38 % |
+| 0.5.2-alpha.5 | 14.4 / 14.4 us | 98.5 / 98.5 us | 31k 25 % / 59k 15 % |
+| current, HRT only | 11.9 us | 100.6 us | 233k 0.008 % |
+
+The judging code is the same in all three (pll.c pq_sof unchanged since alpha.5): the EGU path's runs judge fewer reports and miss more
+(the host's share varies run to run, cf. the both-off legs above), HRT judges nearly every report and misses almost none.
