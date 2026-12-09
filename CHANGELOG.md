@@ -12,6 +12,15 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-beta.1 (2026-12-09) - beta
+
+First beta of 0.5.2: the receiver's SOF timing fix, the report gaps explained, the mouse's wheel-click fix, and why-did-it-reset records.
+- Receiver: the USB interrupt split in two (the SOF stamped above Zephyr's lock: unusable SOF samples 0.4 % from 6-7 % under load), the
+  gap-side counters (the 3.5-4 ms report gaps are the PC's, plan/50), radio losses ~1 per 10 min on 2478 accepted.
+- Mouse: the wheel-click / side-button lost-release safety net; the boot log; the reset info (conditions snapshot, reboot log of stock's
+  resets, watchdog hang record, a fault's stack words), all readable with `work/mouse_bootlog.py`, `work/ko1_dbg.py crash` and the panel.
+- Build guard against initialised variables in our C; `ko1 link channels switch` re-links a cabled mouse.
+- Tools: the Uno servo sketch, the Teensy's light-sampling commands; docs: SWD on demand for both devices; plans archived (plan/archive).
 - Mouse: why it reset (MOD_RESETINFO, every source build; `KO1_MOUSE_RESETINFO=0` off): a conditions snapshot every 0.1 s (battery %,
   charging, link, USB, battery ADC) kept across a warm reset as "just before the reset"; a reboot log of stock's four software resets
   (which, caller, uptime, conditions); the watchdog's hang record (its NMI, armed 2 s after boot, cleared before every reset of ours and at
