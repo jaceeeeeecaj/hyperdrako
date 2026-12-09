@@ -33,8 +33,9 @@ Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task bri
 | 44 | [44-16k-32k-readiness.md](44-16k-32k-readiness.md) | a chain ready for 16 / 32 kHz between the endpoints (research, 2026-12-04) |
 | 45 | [45-wireless-algorithm.md](45-wireless-algorithm.md) | a wireless algorithm against interference that cannot make things worse (proposal, 2026-12-04) |
 | 46 | [46-power-states.md](46-power-states.md) | sleep states, Competition (CE) mode, power without latency (parked, 2026-12-05) |
-| 47 | [47-ota-dfu.md](47-ota-dfu.md) | firmware over the air: the mouse updated through the receiver (plan, 2026-12-05) |
+| 47 | [47-ota-dfu.md](47-ota-dfu.md) | firmware over the air: the mouse updated through the receiver (phase 1 done 2026-12-09: the bootloader's two slots) |
 | 48 | [48-receiver-swd-and-crashlog.md](48-receiver-swd-and-crashlog.md) | The receiver: SWD, its boot selector, and a way back without SWD (2026-12-06) |
 | 49 | [49-receiver-hrt-report-path.md](49-receiver-hrt-report-path.md) | The receiver's report path above the kernel's lock (HRT), the endpoint's one owner (2026-12-06) |
 | 50 | [50-device-issues.md](50-device-issues.md) | The device-side issues after plan/49 (2026-12-06) |
 | 51 | [51-sensor-probing.md](51-sensor-probing.md) | Probing the sensor: its frame clock and the stages firmware cannot see (2026-12-08) |
+| 52 | [52-ota-bootloader-swd.md](52-ota-bootloader-swd.md) | OTA with the vendor bootloader doing the install: a small, safe change to it over SWD (plan, 2026-12-09) |

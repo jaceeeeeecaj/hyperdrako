@@ -113,3 +113,22 @@ application core's pair (0x11 / 0x12 near 0x0E1FF000) and 0x10 (0x0E1FD800). V.
    primary, but the secondary is complete and verified: wheel + side buttons at power-up, then `ko1 fw exit-bl`, and the bootloader's own
    copy finishes the install. No reflash needed.
 Phase 2 (the radio bulk mode) and phase 3 (`ko1 ota`, the relay) as planned; phase 4 shrinks to the copier and the flag.
+
+## Status and the work left (2026-12-09)
+
+Feasible without a new bootloader; phase 1 is done (above). The flow:
+
+```
+PC --ko1 ota--> receiver --radio, bulk mode--> mouse: secondary slot (0x0E106000) -> hash check -> RAM copier: secondary -> primary -> reset
+                                                     (the bootloader's "pending" flag set first: a cut copy is finished by `exit-bl` on the cable)
+```
+
+| Step | What | Checks | Size (H) |
+|---|---|---|---|
+| 2 | Bulk mode on mouse and receiver: today's downlink rides in ACK payloads, ~5 bytes a slot (an image would take 30 s or more); full frames, each acknowledged with its offset | the chain simulator, both firmwares, loss | 2-4 days |
+| 3 | `ko1 ota mouse FILE.hex` and the receiver's relay command (group 6, a free code); resumable (the mouse reports its highest contiguous offset) | the host side against tests/fake_hid.py | 1 day |
+| 4 | The RAM copier (2 KB steps, interrupts off, only 0x0E067000..0x0E106000, checked in code) and the bootloader's pending flag (its flag area, id 4: to be located) | the emulator: the copier on a model of MRAM, a power cut at every step (the primary broken, the secondary intact, the flag set) | 1-2 days |
+| 5 | Hardware: the first updates of an identical image, the cable in as the backup | the mouse, then the rescue path tried once on purpose | 1 day |
+
+About a week to the first wireless update. Off by default (`--ota` on both ends) until step 5 has run. The alternative that lets the
+vendor bootloader do the install itself (it would need a change to the bootloader, over SWD) is plan/52.
