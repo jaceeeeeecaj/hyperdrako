@@ -27,6 +27,8 @@
 //   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
+//   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
+//   frx N         N samples of pin 14 (light) and pin 18 (the sensor's NCS) together: frame flashes vs reads (work/frx.py)
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
 //   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
 //   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
@@ -61,6 +63,8 @@ String buf;
 static void dio_rel() { pinMode(DIO_OUT, INPUT); }
 static void dio_low() { digitalWrite(DIO_OUT, LOW); pinMode(DIO_OUT, OUTPUT); }
 static void dio_set(int b) { if (b) dio_rel(); else dio_low(); }
+int PULL14 = INPUT;                                 // (2026-12-10: pin 14's mode for adc / ledraw / led: INPUT, INPUT_PULLDOWN (~100 k: the load for a phototransistor wired
+                                                   //  3.3 V -> collector, emitter -> pin 14), INPUT_PULLUP; set by `pull d|u|n`)
 int DMODE = 0;                                      // (2026-12-10: SWDIO read: 0 the ADC at 0.9 V (proven), 1 a digital read of the same pin (fast; 1.8 V is below the
                                                    //  Teensy's guaranteed VIH: `speed` checks it), set by `dmode`)
 static int dio_in() { return DMODE ? digitalReadFast(DIO_A) : analogRead(DIO_A) > DIO_THRESH; }
@@ -602,6 +606,12 @@ static void handle(String c) {
     int k = mem_write(1, ad, v); mem_read(1, ad, &back);
     Serial.printf("poke 0x%08lX = 0x%08lX: %s, read back 0x%08lX done\r\n", (unsigned long)ad, (unsigned long)v, ackname(k), (unsigned long)back);
   }
+  else if (c.startsWith("pull ")) {                       // 'pull d|u|n': pin 14's internal pull for the light commands (d: the phototransistor's load)
+    char m = c.length() > 5 ? c[5] : 'n';
+    PULL14 = m == 'd' ? INPUT_PULLDOWN : m == 'u' ? INPUT_PULLUP : INPUT;
+    pinMode(14, PULL14);
+    Serial.printf("pin 14: %s\r\n", m == 'd' ? "pull-down" : m == 'u' ? "pull-up" : "no pull");
+  }
   else if (c.startsWith("adc")) {                          // 'adc [S] [pin]': the ADC on pin 14 (A0; or the given pin) ten times a second for S seconds (default 5): volts, then min / max /
                                                               // mean of the whole run at full speed in between (the light probe's orientation and placement, plan/51 / plan/57)
     String a = c.substring(3); a.trim();
@@ -610,7 +620,7 @@ static void handle(String c) {
     bool forever = a.length() && secs == 0;               // ('adc 0': until anything arrives on the serial line)
     if (!forever && (secs <= 0 || secs > 60)) secs = 5;
     if (pin == 2 || pin == 3 || pin == 15 || pin == 17) { Serial.print("adc: not an SWD pin\r\n"); return; }
-    pinMode(pin, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    pinMode(pin, pin == 14 ? PULL14 : INPUT); analogReadResolution(12); analogReadAveraging(1);
     for (int k = 0; forever || k < secs * 10; k++) {
       unsigned long t_end = millis() + 100; uint32_t n = 0, sum = 0; int mn = 4095, mx = 0;
       while ((long)(t_end - millis()) > 0) { int v = analogRead(pin); n++; sum += v; if (v < mn) mn = v; if (v > mx) mx = v; }
@@ -630,9 +640,23 @@ static void handle(String c) {
     }
     pinMode(14, INPUT); Serial.print("ledtest done\r\n");
   }
+  else if (c.startsWith("frx")) {                          // 'frx N': N samples back to back of pin 14 (the light probe, 12 bit) and pin 18 (the sensor's NCS through 1 k: a read's chip
+                                                              // select, digital), each sample's word: adc | ncs << 15. Frame flashes and reads on one clock (plan/57 stage 0 + 1; work/frx.py)
+    int n = c.length() > 4 ? c.substring(4).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;
+    pinMode(14, PULL14); pinMode(18, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    static uint16_t fb[8000];
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    for (int k = 0; k < 200; k++) analogRead(14);
+    uint32_t t0 = ARM_DWT_CYCCNT;
+    for (int k = 0; k < n; k++) { uint16_t ncs = digitalReadFast(18); fb[k] = (uint16_t)analogRead(14) | (uint16_t)(ncs << 15); }
+    uint32_t dt = ARM_DWT_CYCCNT - t0;
+    Serial.printf("FRX %d samples, %.4f us each (adc 12 bit | ncs << 15)\r\n", n, dt / 600.0 / n);
+    for (int k = 0; k < n; k += 40) { Serial.print("R"); for (int j = k; j < k + 40 && j < n; j++) Serial.printf(" %u", fb[j]); Serial.print("\r\n"); }
+    Serial.print("FRX done\r\n");
+  }
   else if (c.startsWith("ledraw")) {                        // 'ledraw N': N raw A0 samples back to back (<= 8000), their period: for a spectrum on the host
     int n = c.length() > 7 ? c.substring(7).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;
-    pinMode(14, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    pinMode(14, PULL14); analogReadResolution(12); analogReadAveraging(1);
     static uint16_t buf[8000];
     ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
     for (int k = 0; k < 200; k++) analogRead(14);          // (settle)
@@ -645,7 +669,7 @@ static void handle(String c) {
   }
   else if (c.startsWith("led")) {                           // 'led MS': the sensor's illumination on a phototransistor at A0 (pin 14; 3.3 V -> collector, emitter -> A0, 10 k to GND)
     int ms = c.length() > 4 ? c.substring(4).toInt() : 200; if (ms < 10 || ms > 5000) ms = 200;
-    pinMode(14, INPUT); analogReadResolution(10); analogReadAveraging(1);
+    pinMode(14, PULL14); analogReadResolution(10); analogReadAveraging(1);
     static uint16_t raw[400]; static uint32_t edge[20000];
     ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
     uint32_t t0 = ARM_DWT_CYCCNT; int mn = 1023, mx = 0; uint32_t sum = 0;
