@@ -1041,8 +1041,8 @@ def cmd_install(argv):
     ap.add_argument("--onset-read", action="store_true",
                     help="with --from-source, mouse: after a pause the sensor's MOTION edge asks for one extra read now instead of at the next read tick "
                          "(fw/motion/onset.c, plan/29): the first count at 1, 2, 4 kHz as fast as at 8 kHz (chain simulator); the grid and the phase lock untouched")
-    ap.add_argument("--frame-lock", action="store_true",
-                    help="with --from-source, mouse: the frame lock (plan/57): the sensor at 12k (--fps 12k-lock, 83.33 us frames: 3 a 250 us read) held so "
+    ap.add_argument("--frame-lock", nargs="?", const="12k", choices=("12k", "8k", "4k"), default=None,
+                    help="with --from-source, mouse: the frame lock (plan/57) at 12k (default; --fps 12k-lock, 83.33 us frames: 3 a 250 us read), 8k (125 us: 2 a read, 1 at 8 kHz polling) or 4k (250 us: 1 a read), held so "
                          "each read's data is ~18 us old instead of 0..75 us free-running (2026-12-10: wait mean 22 vs 37 us, p90 29 vs 67, max 46 vs 75). "
                          "Needs --slot16, --phase-lock and --irq-level 3..6; wireless only; work/flock.py switches it live")
     ap.add_argument("--fps", metavar="PRESET", default=None,
@@ -1153,9 +1153,10 @@ def cmd_install(argv):
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
         if a.frame_lock:
-            if a.fps and a.fps != "12k-lock":
-                ap.error(f"--frame-lock runs its own frame rate (12k-lock): not with --fps {a.fps}")
-            a.fps = "12k-lock"
+            want = a.frame_lock + "-lock"
+            if a.fps and a.fps != want:
+                ap.error(f"--frame-lock {a.frame_lock} runs its own frame rate ({want}): not with --fps {a.fps}")
+            a.fps = want
         if a.fps:
             import json as _json                           # (the source build's frame-rate presets: src/sensor_values.json)
             names = [k.split("=", 1)[1] for k in _json.load(open(os.path.join(base_dir(), "src", "sensor_values.json"))) if k.startswith("fps-fixed=")]

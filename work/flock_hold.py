@@ -14,7 +14,12 @@ import flock_check as fc
 
 def hold(txt):
     tl, v, falls = parse_frxe(txt)
-    r = fc.analyse(txt); T = r["T"]
+    r = fc.analyse(txt)
+    from fs_phase import light_f0
+    x = v - v.mean(); tt = tl * 1e-6                       # (the frame near 12k: a wide search can land on the reads' own 20 kHz harmonic, crosstalk into pin 14)
+    fs = np.arange(11500, 12500, 0.5); f0 = fs[int(np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(fs, tt)) @ x)))]
+    fs = np.arange(f0 - 1, f0 + 1, 0.02); f0 = fs[int(np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(fs, tt)) @ x)))]
+    T = 1e6 / f0
     d = np.diff(falls); rs = falls[np.r_[True, d > 100]]
     # (the reads only: on the 250 us grid; the pause probe's own register reads (2026-12-10) can come > 100 us after a read)
     if len(rs) > 3:
@@ -28,6 +33,7 @@ def hold(txt):
     on = (int(np.argmax(np.roll(sm, -1) - sm)) + 0.5) / nb
     age = ((rs / T) - on) % 1.0 * T
     u = np.unwrap(age * 2 * np.pi / T) * T / (2 * np.pi)
+    if len(u) < 10 or not np.all(np.isfinite(u)): return dict(T=T, reads=len(rs), drift=float('nan'), spread=float('nan'), age0=float('nan'), contrast=r["contrast"])
     k = np.arange(len(u)); sl, c = np.polyfit(k, u, 1); res = u - (sl * k + c)
     return dict(T=T, reads=len(rs), drift=sl, spread=np.percentile(res, 90) - np.percentile(res, 10), age0=c % T, contrast=r["contrast"])
 

@@ -4627,16 +4627,16 @@ extern void ck_tail(void);                                 /* (fw/features/click
 /* (2026-12-10, the Teensy's frxe: at P 50 the sensor's frames are 64.6..67.5 us, not 62.5: its shortest frame with the exposure it runs (P 60 gives
    75.00 us exactly: its clock is right). 4 frames a read cannot be held at 16k-b there. fl_nf: frames a read, 0 = 4 (P 50, 62.5 us) or 3
    (12k: 83.33 us = 1.25 us x 66.67: P 67 as the base, 1.25 us a read too long, the learned rate's steers to 66 make up the third) */
-#ifdef FL_AUTO
-#define FL_PB 67                                           /* (the build's P: --fps 12k-lock (--frame-lock), 83.75 us at D 1; the lock's own base) */
-#else
+#if defined(FL_AUTO) && !defined(FL_PB)
+#define FL_PB 67                                           /* (the build's P: --fps 12k-lock (--frame-lock), 83.75 us at D 1; 8k-lock 100, 4k-lock 200 (src/mouse_build.py)) */
+#elif !defined(FL_PB)
 #define FL_PB 50                                           /* (the build's P: 16k-b; what the sensor runs with the lock off) */
 #endif
 #define FL_RD 4000                                         /* (read-timer ticks a read: 250 us at 16 MHz, --slot16) */
 #ifndef FL_DB
 #define FL_DB 40                                           /* (ticks: 2.5 us) */
 #endif
-#define FL_MARGIN 96                                       /* (ticks: the newest data ready 6 us before the next read) */
+#define FL_MARGIN 288                                      /* (ticks: the newest data ready 18 us before the next read; 6 us crossed the read at 12k, 2026-12-10) */
 __attribute__((used)) volatile u8 fl_on, fl_cur, fl_want, fl_nf;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, FL_PB); fl_nf: frames a read, 0 = 4) */
 __attribute__((used)) volatile u16 fl_target;              /* (ticks after the read, within the frame; 0: the frame - FL_MARGIN) */
 __attribute__((used)) volatile u32 fl_t, fl_seq, fl_seen, fl_steer, fl_writes, fl_skip;
@@ -4683,7 +4683,8 @@ static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learn
     else if (a <= -65536) { a += 65536; fl_want = (u8)(p0 + 1); fl_ff++; }
     fl_acc = a;
 }
-__attribute__((used)) volatile u32 fl_last, fl_gaps;
+__attribute__((used)) volatile u32 fl_last, fl_gaps, fl_rdc, fl_tgc;   /* (fl_rdc / fl_tgc: the read period and target in use, ticks: 'Q' reports them) */
+__attribute__((used)) volatile u8 fl_nfc, fl_p0c;
 /* ---- option B (2026-12-10): the phase held through pauses by sensor register 0x01:53, which takes a new value once a frame at a fixed point
    (Teensy fs_phase: ~23..27 us after the flash start at 12k, 82 % of windows; its outliers -> the median of FL_PM probes). In a pause (no
    MOTION edge for FL_PSETTLE reads), every second read the tail reads 0x01:53 back to back (polled, bank 1, ~10 us a read) around the change it
@@ -4698,9 +4699,9 @@ __attribute__((used)) volatile u32 fl_pn, fl_pref, fl_pk, fl_pnone, fl_probes, f
 __attribute__((used)) volatile s32 fl_pe;                  /* (the last pause decision's error, ticks) */
 __attribute__((used)) volatile u32 fl_pd[9];
 static u32 fl_pv[FL_PM];
-static u32 fl_probe(u32 ft, u32 ws, u32 we);
+static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd);
 static inline __attribute__((always_inline)) u32 fl_med3(u32 a, u32 b, u32 c) { return a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b)); }
-static inline __attribute__((always_inline)) u32 fl_pause(u32 ft)   /* -> 1: handled (a probe ran) */
+static inline __attribute__((always_inline)) u32 fl_pause(u32 ft, u32 nf, u32 p0, u32 rd)   /* -> 1: handled (a probe ran) */
 {
     if (!fl_pref && (fl_pn & 1)) return 0;                 /* (searching (a whole frame): every second read; referenced (a short window): every read) */
     u32 ws, we;
@@ -4709,12 +4710,12 @@ static inline __attribute__((always_inline)) u32 fl_pause(u32 ft)   /* -> 1: han
         u32 ph = fl_pref - 1;
         ws = ph; while (ws < 600u + FL_PWIN) ws += ft;     /* (>= ~37 us after the read: past the burst and the tail's start) */
         we = ws + FL_PWIN; ws -= FL_PWIN;
-        if (we > 3300u) { ws -= ft; we -= ft; }            /* (and done by ~206 us: the cleanup's ~20 us, then the next read at 250) */
+        if (we > rd - 700u) { ws -= ft; we -= ft; }        /* (and done ~44 us before the next read: the cleanup's ~20 us) */
     }
-    u32 t = fl_probe(ft, ws, we);
+    u32 t = fl_probe(ft, ws, we, rd);
     if (!t) { fl_pnone++; if (fl_pnone > 8) { fl_pref = 0; fl_pk = 0; fl_pnone = 0; } return 1; }   /* (no change in the window 9 times running: lost; a new reference) */
     fl_pnone = 0; fl_probes++;
-    u32 ph = ((t * 3u) % FL_RD) / 3u;                      /* (the change's phase in the frame, ticks) */
+    u32 ph = ((t * nf) % rd) / nf;                         /* (the change's phase in the frame, ticks) */
     fl_pv[fl_pk++] = ph;
     if (fl_pk < FL_PM) return 1;
     fl_pk = 0;
@@ -4727,12 +4728,12 @@ static inline __attribute__((always_inline)) u32 fl_pause(u32 ft)   /* -> 1: han
     fl_pe = e;
     s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the change later than the reference: frames earlier) */
     if (!(fl_moff & 1)) { s32 r = fl_r + sg * FL_KI; fl_r = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r; }
-    if (sg) {                                              /* (proportional: a step moves 3 frames x 1.25 us = 60 ticks) */
-        u32 ae = (u32)(e < 0 ? -e : e), m = (ae + 30u) / 60u;
+    if (sg) {                                              /* (proportional: a step moves nf frames x 1.25 us = nf x 20 ticks) */
+        u32 ae = (u32)(e < 0 ? -e : e), st = nf * 20u, m = (ae + st / 2) / st;
         m = m < 1 ? 1 : m > FL_MFAR ? FL_MFAR : m;
-        fl_want = (u8)(67 - sg * (s32)m); fl_psteer++;
+        fl_want = (u8)((s32)p0 - sg * (s32)m); fl_psteer++;
     }
-    else fl_ffw(67);
+    else fl_ffw(p0);
     return 1;
 }
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
@@ -4751,7 +4752,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
                                                               'Q' after this keeps the user's choice) */
         fl_init = 1;
         extern void on_enable(u32 on);
-        fl_nf = 3; fl_target = 1040; fl_on = 1;
+        fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
         on_enable(1);
         fl_prio();
     }
@@ -4766,7 +4767,15 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         if (cur != FL_PB) fl_want = FL_PB;
         return;
     }
-    u32 nf = fl_nf == 3 ? 3 : 4, p0 = nf == 3 ? 67 : 50, ft = FL_RD / nf;
+    /* (2026-12-10: the read period from the phase lock's nominal (250 us at 4 kHz, 125 at 8 kHz), frames a read 'Q' [11] or the build's P's
+       nearest whole number, the base P the read's share rounded up (the learned rate shortens it to the exact share)) */
+    u32 rd = (pl_nom + 1000u) / 2000u * 2000u;
+    if (rd < 2000u || rd > 16000u) rd = FL_RD;
+    u32 nf = fl_nf ? fl_nf : (rd + FL_PB * 10u) / (FL_PB * 20u);
+    if (nf < 1) nf = 1;
+    u32 ft = rd / nf, p0 = (ft + 19u) / 20u;
+    if (p0 > 250u) p0 = 250u;
+    fl_rdc = rd; fl_nfc = (u8)nf; fl_p0c = (u8)p0; fl_tgc = fl_target ? fl_target : ft - FL_MARGIN;
     if (cur != p0) {                                       /* (a steering read done, or the base just chosen: back to the base) */
         fl_want = (u8)p0;
         return;
@@ -4776,14 +4785,14 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     u32 q = fl_seq;
     if (q == fl_seen) {                                    /* (no new edge: no motion; v3 holds the phase by the learned rate) */
         fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;     /* (no stop at 0xFFFF: odd, fl_pause's every-second-read test never passed again; 2026-12-10) */
-        if ((fl_moff & 16u) && nf == 3 && fl_pn >= FL_PSETTLE && fl_pause(ft)) /* (option B: 0x01:53's change as the reference) */
+        if ((fl_moff & 16u) && fl_pn >= FL_PSETTLE && fl_pause(ft, nf, p0, rd)) /* (option B: 0x01:53's change as the reference) */
             return;
         fl_ffw(p0);
         return;
     }
     fl_seen = q;
     fl_pn = 0; fl_pref = 0; fl_pk = 0;                     /* (motion: MOTION's edges again; the next pause takes a new reference) */
-    s32 e = (s32)(((fl_t % FL_RD) * nf % FL_RD) / nf) - (s32)(fl_target ? fl_target : ft - FL_MARGIN);
+    s32 e = (s32)(((fl_t % rd) * nf % rd) / nf) - (s32)fl_tgc;
     if (e > (s32)ft / 2) e -= (s32)ft;
     if (e < -(s32)ft / 2) e += (s32)ft;
     /* (2026-12-10, first run: steering on every edge chased the edge interrupt's own latency (level 4: held behind the read, the SPI end, the
@@ -4843,11 +4852,11 @@ static inline __attribute__((always_inline)) u32 fl_x1(volatile u32 *sp, volatil
 }
 static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u) = 1; return R32(0x5F9A2544u); }   /* (the read timer, CC1) */
 static inline __attribute__((always_inline)) void fl_us(u32 n) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < n) { } }   /* (GRTC, 1 us) */
-static u32 fl_probe(u32 ft, u32 ws, u32 we)                /* -> the change's time after the read in ticks (+ 0: none), or 0 */
+/* (the SPI from the tail (level 4): the burst's own transfer may still run (wait for it), its SPI-end interrupt (421, level 3) masked while ours
+   run (their END would look like a burst's), the burst's TX bytes and DMA pointers put back after, 421's pend cleared, 421 back if it was on) */
+static u32 fl_take(void)                                   /* -> 421's enable bit (+ 1: taken), 0: not now */
 {
-    fl_pd[0]++;                                            /* (diagnostics, 2026-12-10: [0] calls, [1..4] the guard's refusals (SPI busy, a read on, a command, no link),
-                                                              [5] probes run, [6] samples in the last window, [7] the last value | the first << 8, [8] the window's start | end << 16) */
-    if (!a_load(0x230084CC)) {                             /* (the tail often starts before the burst's SPI end: wait up to ~30 us for it) */
+    if (!a_load(0x230084CC)) {
         u32 t0 = fl_now();
         while (!a_load(0x230084CC) && fl_now() - t0 < 480u) { }
         if (!a_load(0x230084CC)) { fl_pd[1]++; return 0; }
@@ -4855,16 +4864,54 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we)                /* -> the change's ti
     if (R8(0x2300AAC7)) { fl_pd[2]++; return 0; }
     if (a_load(0x2300A8F4) == 1) { fl_pd[3]++; return 0; }
     if (!R8(0x2300AAC8)) { fl_pd[4]++; return 0; }
+    u32 isr = 0xE000E100u + 4 * (421 / 32), bit = 1u << (421 % 32), was = R32(isr) & bit;
+    R32(0xE000E180u + 4 * (421 / 32)) = bit;
+    __asm volatile ("dsb; isb");
+    a_set(0x230084CC, 0);
+    return was | 1u;
+}
+static void fl_give(u32 h)
+{
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4), bit = 1u << (421 % 32);
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = bit;
+    if (h & bit) R32(0xE000E100u + 4 * (421 / 32)) = bit;
+    a_set(0x230084CC, 1);
+}
+__attribute__((used)) volatile u32 fl_twrites;
+static void fl_apply_tail(void)                            /* (2026-12-10: in a pause no burst ends in the fast SPI-end path (it runs only while reports carry
+                                                              motion: 0x2300B20E / F), so fl_apply never ran and nothing the lock decided reached the sensor; the
+                                                              tail writes P itself then) */
+{
+    u32 w = fl_want;
+    if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
+    u32 h = fl_take();
+    if (!h) return;                                        /* (kept for the next read) */
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    fl_wr(sp, tx, rx, 0x7F, 0x07);
+    fl_wr(sp, tx, rx, 0x42, w);
+    fl_wr(sp, tx, rx, 0x7F, 0x00);
+    fl_give(h);
+    fl_cur = (u8)w; fl_want = 0; fl_writes++; fl_twrites++;
+}
+static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's time after the read in ticks (+ 0: none), or 0 */
+{
+    fl_pd[0]++;                                            /* (diagnostics, 2026-12-10: [0] calls, [1..4] the guard's refusals (SPI busy, a read on, a command, no link),
+                                                              [5] probes run, [6] samples in the last window, [7] the last value | the first << 8, [8] the window's start | end << 16) */
+    u32 h = fl_take();
+    if (!h) return 0;
     fl_pd[5]++;
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
-    u32 isr = 0xE000E100u + 4 * (421 / 32), bit = 1u << (421 % 32), was = R32(isr) & bit;
-    R32(0xE000E180u + 4 * (421 / 32)) = bit;               /* (ICER: the burst's SPI end off while our transfers run) */
-    __asm volatile ("dsb; isb");
-    a_set(0x230084CC, 0);
     fl_wr(sp, tx, rx, 0x7F, 0x01);
-    if (!we) { ws = fl_now(); we = ws + ft + 160u; if (we > 3300u) we = 3300u; }   /* (no reference: a frame and 10 us from now) */
+    if (!we) { ws = fl_now(); we = ws + ft + 160u; if (we > rd - 700u) we = rd - 700u; }   /* (no reference: a frame and 10 us from now, or to the read's end) */
     u32 t = fl_now(), got = 0;
     while (t + 40u < ws) t = fl_now();                     /* (wait for the window: ~2.5 us early, one read's length) */
     R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, 0x53); fl_us(2); u32 v0 = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
@@ -4880,12 +4927,7 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we)                /* -> the change's ti
     }
     fl_pd[6] = ns; fl_pd[7] = vl | v0 << 8;
     fl_wr(sp, tx, rx, 0x7F, 0x00);
-    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the motion burst's TX bytes and pointers back, as fl_apply) */
-    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
-    sp[0x108 / 4] = 0;
-    R32(0xE000E280u + 4 * (421 / 32)) = bit;               /* (ICPR: our ENDs' pend gone) */
-    if (was) R32(isr) = bit;                               /* (ISER: the burst's SPI end back, if it was on) */
-    a_set(0x230084CC, 1);
+    fl_give(h);
     return got ? got : 0;
 }
 void fl_apply(u32 spim)
@@ -4914,6 +4956,8 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
 {
 #ifdef MOD_FLOCK
     fl_decide();
+    if (fl_want && !(R8(0x2300B20E) && R8(0x2300B20F)))   /* (no fast SPI end this read (no motion going out): the tail writes) */
+        fl_apply_tail();
 #endif
 #ifdef MOD_CLICK
     if (rt_ck) { rt_ck = 0; ck_tail(); }

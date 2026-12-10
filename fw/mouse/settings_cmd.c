@@ -478,7 +478,9 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
-#ifdef FL_AUTO
+#if defined(FL_AUTO) && defined(FL_PB)
+#define FL_PB_Q FL_PB
+#elif defined(FL_AUTO)
 #define FL_PB_Q 67                                         /* (the build's P in the reply while the lock never wrote: --frame-lock 67, else 16k-b's 50) */
 #else
 #define FL_PB_Q 50
@@ -494,13 +496,14 @@ __attribute__((used)) void settings_command(void)
             { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u) | (8u ^ ((PKT[10] - 1u) & 8u)) | ((PKT[10] - 1u) & 16u)); }   /* (bit 4: option B, the pause probe) */   /* (+ bit 2: observe only; bit 3: the edge's IRQ high (fl_moff bit 3 set: stock's level)) */
             { extern void fl_prio(void); extern volatile u8 fl_init; if (PKT[8] < 2) fl_init = 1; fl_prio(); }   /* (the edge's level (fw/motion/mouse_motion.c); an on / off before the first read: the build's auto start skipped) */
             { extern volatile s32 fl_r, fl_acc; if (PKT[12]) { fl_r = (s32)(s8)PKT[12] * 512; fl_acc = 0; } }   /* ([12] the rate's seed, s8 in 1/128 step a read; 0 keep) */
-            extern volatile u8 fl_nf; if (PKT[11] == 3 || PKT[11] == 4) fl_nf = PKT[11] == 3 ? 3 : 0;   /* ([11] frames a read: 3 (12k, P 67/66) or 4 (16k-b, P 50); 0 keep) */
-            u32 q = fl_seq, st = fl_steer, tg = fl_target ? fl_target : (fl_nf == 3 ? 1333u : 1000u) - 96u; s32 e = fl_e;
+            extern volatile u8 fl_nf, fl_nfc; extern volatile u32 fl_tgc;
+            if (PKT[11] >= 1 && PKT[11] <= 4) fl_nf = PKT[11]; else if (PKT[11] == 0xFF) fl_nf = 0;   /* ([11] frames a read 1..4, 0xFF automatic (the read period / the build's P), 0 keep) */
+            u32 q = fl_seq, st = fl_steer, tg = fl_tgc; s32 e = fl_e;
             PKT[6] = 0x51; PKT[7] = fl_on; PKT[8] = fl_cur ? fl_cur : FL_PB_Q; PKT[9] = (u8)tg; PKT[10] = (u8)(tg >> 8);
             PKT[11] = (u8)q; PKT[12] = (u8)(q >> 8); PKT[13] = (u8)(q >> 16); PKT[14] = (u8)(q >> 24);
             PKT[15] = (u8)st; PKT[16] = (u8)(st >> 8); PKT[17] = (u8)(st >> 16); PKT[18] = (u8)(st >> 24);
             PKT[19] = (u8)e; PKT[20] = (u8)((u32)e >> 8);
-            { extern volatile u8 fl_moff; PKT[21] = (u8)((3u ^ (fl_moff & 3u)) | (fl_moff & 4u) | (8u ^ (fl_moff & 8u)) | (fl_nf == 3 ? 3u : 4u) << 4); }   /* ([21] the v3 mode now | frames a read << 4) */
+            { extern volatile u8 fl_moff; PKT[21] = (u8)((3u ^ (fl_moff & 3u)) | (fl_moff & 4u) | (8u ^ (fl_moff & 8u)) | (fl_nfc & 15u) << 4); }   /* ([21] the v3 mode now | frames a read in use << 4) */
 #else
             PKT[6] = 0x51; PKT[7] = 0xEE;
 #endif
