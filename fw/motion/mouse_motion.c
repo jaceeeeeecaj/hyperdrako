@@ -4646,11 +4646,14 @@ static u8 fl_n;
    - a steer later); every read without a feedback steer adds fl_r to fl_acc and steers one step when it reaches one (feed-forward): the phase held
    through pauses (no MOTION edges) by the learned rate. fl_moff bit 0 turns (2) off, bit 1 (1) (zero-init: both on; 'Q' [10]) */
 #define FL_MMAX 2                                          /* (P0 -/+ 2) */
+#define FL_MFAR 4                                          /* (beyond FL_FAR: P 63..71 at 3 frames, 78.75..88.75 us, above the exposure's ~65 us floor) */
+#define FL_FAR 240                                         /* (ticks: 15 us) */
 #define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
 #define FL_RMAX 32768                                      /* (Q16: at most a step every 2 reads) */
 __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
 __attribute__((used)) volatile u32 fl_ff;
+__attribute__((used)) volatile u32 fl_olog[8 * 64], fl_ogap[8], fl_oi, fl_ocur, fl_ok, fl_ord, fl_elast;
 __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
@@ -4661,6 +4664,12 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
     u32 i = fl_li;
     fl_log[i & 255] = rt_n << 16 | (t & 0xFFFF);
     fl_li = i + 1;
+    /* (the onset recorder, 2026-12-10: edges again after >= 50 ms without (the GRTC): the next 64 edges of up to 8 onsets, each (reads since the
+       onset) << 16 | its time after the read; fl_ogap the quiet before it in ms. The re-lock's speed: work/flock_onset.py) */
+    u32 now = R32(0x5F99C770u), rd = rt_n;
+    if (now - fl_elast > 50000u && fl_oi < 8) { fl_ogap[fl_oi] = (now - fl_elast) / 1000u; fl_ocur = fl_oi++; fl_ok = 0; fl_ord = rd; }
+    fl_elast = now;
+    if (fl_ok < 64 && fl_oi) fl_olog[fl_ocur * 64 + fl_ok++] = (rd - fl_ord) << 16 | (t & 0xFFFF);
 }
 static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learned rate: one read's share) */
 {
@@ -4703,7 +4712,10 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
        tick, USB, up to ~20 us), 5190 steers in 8536 edges. A latency only makes an edge look later: the phase is the earliest of FL_NE
        edges; one decision a window; a step starts a new window (the next edges come after it landed)) */
     if (!fl_n || e < fl_min) fl_min = e;
-    if (++fl_n < FL_NE)
+    ++fl_n;
+    /* (acquisition, 2026-12-10 onset recorder: 4 edges a decision and 2 steps at most re-locked at ~0.4 us a read with sparse edges (47 ms
+       from 32 us off). A latency only makes an edge late: an early one beyond FL_FAR is real, acted on at once; a late one beyond it after 2) */
+    if (!(fl_min < -FL_FAR || (fl_min > FL_FAR && fl_n >= 2) || fl_n >= FL_NE))
         return;
     e = fl_min;
     fl_n = 0;
@@ -4721,7 +4733,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (!(fl_moff & 2)) {
         u32 step = nf * 20, ae = (u32)(e < 0 ? -e : e);    /* (a step: nf frames x 1.25 us = nf x 20 ticks) */
         m = (ae + step / 2) / step;
-        m = m < 1 ? 1 : m > FL_MMAX ? FL_MMAX : m;
+        u32 mx = ae > FL_FAR ? FL_MFAR : FL_MMAX;
+        m = m < 1 ? 1 : m > mx ? mx : m;
     }
     fl_want = (u8)((s32)p0 - sg * (s32)m);
     fl_steer++;

@@ -484,6 +484,7 @@ __attribute__((used)) void settings_command(void)
             extern volatile u8 fl_on, fl_cur; extern volatile u16 fl_target; extern volatile u32 fl_seq, fl_steer; extern volatile s32 fl_e;
             extern void on_enable(u32 on);
             if (PKT[8] < 2) { fl_on = PKT[8]; if (fl_on) on_enable(1); }
+            { extern volatile u32 fl_oi, fl_ok; if (PKT[8] == 1) { fl_oi = 0; fl_ok = 64; } }   /* (on: the onset recorder starts over) */
             if (PKT[9]) fl_target = (u16)(PKT[9] * 16u);
             { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u)); }   /* (+ bit 2: observe only) */   /* ([10]: 0 keep, else the v3 mode + 1: bit 0 the rate, bit 1 proportional) */
             { extern volatile s32 fl_r, fl_acc; if (PKT[12]) { fl_r = (s32)(s8)PKT[12] * 512; fl_acc = 0; } }   /* ([12] the rate's seed, s8 in 1/128 step a read; 0 keep) */
