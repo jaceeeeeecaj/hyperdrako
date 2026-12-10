@@ -486,6 +486,7 @@ __attribute__((used)) void settings_command(void)
             if (PKT[8] < 2) { fl_on = PKT[8]; if (fl_on) on_enable(1); }
             if (PKT[9]) fl_target = (u16)(PKT[9] * 16u);
             { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u)); }   /* (+ bit 2: observe only) */   /* ([10]: 0 keep, else the v3 mode + 1: bit 0 the rate, bit 1 proportional) */
+            { extern volatile s32 fl_r, fl_acc; if (PKT[12]) { fl_r = (s32)(s8)PKT[12] * 512; fl_acc = 0; } }   /* ([12] the rate's seed, s8 in 1/128 step a read; 0 keep) */
             extern volatile u8 fl_nf; if (PKT[11] == 3 || PKT[11] == 4) fl_nf = PKT[11] == 3 ? 3 : 0;   /* ([11] frames a read: 3 (12k, P 67/66) or 4 (16k-b, P 50); 0 keep) */
             u32 q = fl_seq, st = fl_steer, tg = fl_target ? fl_target : (fl_nf == 3 ? 1333u : 1000u) - 96u; s32 e = fl_e;
             PKT[6] = 0x51; PKT[7] = fl_on; PKT[8] = fl_cur ? fl_cur : 50; PKT[9] = (u8)tg; PKT[10] = (u8)(tg >> 8);

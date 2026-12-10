@@ -7,10 +7,10 @@ import argparse, os, struct, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path.dirname(HERE), os.path.join(os.path.dirname(HERE), "out")]
 
 
-def q(link, target, on, tgt_us=0, mode=None, nf=0):
+def q(link, target, on, tgt_us=0, mode=None, nf=0, rate=None):
     import ko1_cfg as kc
     for _ in range(8):
-        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x51, on, tgt_us, 0 if mode is None else mode + 1, nf), rounds=4, poll=30)
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x51, on, tgt_us, 0 if mode is None else mode + 1, nf, 0 if rate is None else (max(-127, min(127, round(rate * 128))) & 0xFF) or 1), rounds=4, poll=30)
         if r[3] == 16 and r[6] == 0x51:
             if r[7] == 0xEE: raise SystemExit("this build has no frame lock (KO1_MOUSE_FLOCK=1)")
             b = bytes(r)
@@ -25,10 +25,11 @@ def main(argv=None):
     ap.add_argument("cmd", nargs="?", default="status", choices=("on", "off", "status")); ap.add_argument("--target", type=int, default=0); ap.add_argument("--via", default="wired")
     ap.add_argument("--mode", type=int, choices=range(8), help="v3: bit 0 the learned rate, bit 1 proportional steps (3 both, 0 = v2), bit 2 observe only (no steering)")
     ap.add_argument("--nf", type=int, default=0, choices=(0, 3, 4), help="frames a read: 3 (12k) or 4 (16k-b); 0 keep")
+    ap.add_argument("--rate", type=float, help="seed the learned rate, steps a read (+ = frames earlier; 1/128 resolution)")
     a = ap.parse_args(argv)
     import mouse_trace as mt
     link, target = mt.link_for(a.via)
-    print(q(link, target, {"on": 1, "off": 0, "status": 2}[a.cmd], a.target, a.mode, a.nf))
+    print(q(link, target, {"on": 1, "off": 0, "status": 2}[a.cmd], a.target, a.mode, a.nf, a.rate))
 
 
 if __name__ == "__main__":

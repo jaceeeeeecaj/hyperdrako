@@ -4646,7 +4646,7 @@ static u8 fl_n;
    - a steer later); every read without a feedback steer adds fl_r to fl_acc and steers one step when it reaches one (feed-forward): the phase held
    through pauses (no MOTION edges) by the learned rate. fl_moff bit 0 turns (2) off, bit 1 (1) (zero-init: both on; 'Q' [10]) */
 #define FL_MMAX 2                                          /* (P0 -/+ 2) */
-#define FL_KI 1024                                         /* (Q16: a feedback steer moves the rate 1/64 step a read) */
+#define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
 #define FL_RMAX 32768                                      /* (Q16: at most a step every 2 reads) */
 __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
@@ -4670,8 +4670,14 @@ static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learn
     else if (a <= -65536) { a += 65536; fl_want = (u8)(p0 + 1); fl_ff++; }
     fl_acc = a;
 }
+__attribute__((used)) volatile u32 fl_last, fl_gaps;
 static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read tail, once a read) */
 {
+    /* (2026-12-10: after a pause the link sleeps, the reads stop, and the wake re-initialises the sensor: its P back to the build's (the sampler
+       read 0x32 while fl_cur said 67). Reads more than 2 ms apart (the GRTC, 1 us, ~1 us to read): the sensor's state unknown, written again) */
+    u32 now = R32(0x5F99C770u);
+    if (now - fl_last > 2000u) { fl_cur = 0; fl_n = 0; fl_acc = 0; fl_gaps++; }
+    fl_last = now;
     u32 cur = fl_cur ? fl_cur : FL_PB;
     if (!fl_on) {
         if (cur != FL_PB) fl_want = FL_PB;
