@@ -89,6 +89,14 @@ __attribute__((used)) u32 q_count(u32 i)
     return (u8)((c + q[2] - q[3]) % c);
 }
 
+#ifdef MOD_LATREC
+/* ---- plan/59 the lateness / freeze recorder (KO1_MOUSE_LATREC=1; work/latrec.py). The GRTC (1 us, ~1 us a read from here): per read the gap
+   since the last read, the read tail's start after its read (16 us bins), the read and SPI-end handlers' run times, the bursts refused for a
+   busy SPI. Each worst with its GRTC time, to line up with what the user saw */
+__attribute__((used)) volatile u32 lr_rd_g, lr_prev, lr_gap_max, lr_gap_t, lr_gap_n, lr_tail_h[17], lr_tail_max, lr_tail_t,
+    lr_rd_dur, lr_rd_dur_t, lr_se_dur, lr_se_dur_t, lr_skip, lr_skip_run, lr_skip_runmax;
+static inline __attribute__((always_inline)) u32 lr_now(void) { return R32(0x5F99C770u); }
+#endif
 /* ---- 0x0E06BA8C: SPI end (vector 421) */
 #ifdef MOD_RDLAT
 __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI end's time since the read event (the read timer's count, captured here): [0..63] 1 us bins,
@@ -97,7 +105,19 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
 #ifdef MOD_FLOCK
 void fl_apply(u32 spim);                                   /* (plan/57 frame lock: the sensor's period register written after the burst; below) */
 #endif
+static inline __attribute__((always_inline)) void spi_end_isr_body(void);
 __attribute__((used)) void spi_end_isr(void)
+{
+#ifdef MOD_LATREC
+    u32 g0 = lr_now();
+    spi_end_isr_body();
+    u32 d = lr_now() - g0;
+    if (d > lr_se_dur) { lr_se_dur = d; lr_se_dur_t = g0; }
+#else
+    spi_end_isr_body();
+#endif
+}
+static inline __attribute__((always_inline)) void spi_end_isr_body(void)
 {
 #ifdef MOD_RDLAT
     {
@@ -4319,8 +4339,15 @@ TRB(int, spi_burst)(u32 reg, u32 n)
     }
 #endif
     TR(TR_STEP, 2);
-    if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC))
+    if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC)) {
+#ifdef MOD_LATREC
+        if (reg == 0x16) { lr_skip++; if (++lr_skip_run > lr_skip_runmax) lr_skip_runmax = lr_skip_run; }
+#endif
         return 0;
+    }
+#ifdef MOD_LATREC
+    if (reg == 0x16) lr_skip_run = 0;
+#endif
     R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
     TR(TR_STEP, 3);
     a_set(0x230084CC, 0);
@@ -5045,6 +5072,13 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
 }
 __attribute__((used)) void rt_isr(void)
 {
+#ifdef MOD_LATREC
+    if (rt_pl) {
+        u32 g = lr_now(), l = g - lr_rd_g;
+        lr_tail_h[l / 16u < 16u ? l / 16u : 16u]++;
+        if (l > lr_tail_max) { lr_tail_max = l; lr_tail_t = g; }
+    }
+#endif
     if (rt_pl) {
         rt_work();
         rt_n++;
@@ -5075,10 +5109,32 @@ static inline __attribute__((always_inline)) void rt_pend(void)
     R32(0xE000E200u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ISPR: pended; runs when read_isr (and anything at its level or above) is done */
 }
 #endif
+static inline __attribute__((always_inline)) void read_isr_body(void);
 __attribute__((used)) void read_isr(void)
+{
+#ifdef MOD_LATREC
+    u32 g0 = lr_now();
+    read_isr_body();
+    u32 d = lr_now() - g0;
+    if (d > lr_rd_dur) { lr_rd_dur = d; lr_rd_dur_t = g0; }
+#else
+    read_isr_body();
+#endif
+}
+static inline __attribute__((always_inline)) void read_isr_body(void)
 {
 #ifdef MOD_PHASELOCK
     R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
+#endif
+#ifdef MOD_LATREC
+    {
+        u32 g = lr_now(), gap = g - lr_prev;
+        if (lr_prev) {
+            if (gap > lr_gap_max) { lr_gap_max = gap; lr_gap_t = g; }
+            if (gap > 1000u) lr_gap_n++;
+        }
+        lr_prev = g; lr_rd_g = g;
+    }
 #endif
 #if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
     es_try();
