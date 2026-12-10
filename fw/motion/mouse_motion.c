@@ -4422,6 +4422,10 @@ __attribute__((used)) void paw_tick(void)
 #endif
 static u32 pl_nom, pl_set;
 __attribute__((used)) volatile u32 pl_lead_us;             /* (plan/57: the debug channel's 'G', a lead in us for a sweep without a reflash; 0 = the build's PL_LEAD) */
+__attribute__((used)) volatile u8 pl_half;                 /* (plan/57: the debug channel's 'J': 1 = the 2..8 us zone corrected by half the error a read (an experiment, worse: off)) */
+#ifdef MOD_RDLAT
+__attribute__((used)) volatile u32 rl_p[66];               /* (plan/57: the lock's error per read, us: [0..63] = -32..31, [64] beyond, [65] unused; work/rdlat.py --pl) */
+#endif
 static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
 static inline __attribute__((always_inline)) void pl_step(void)
 {
@@ -4443,6 +4447,12 @@ static inline __attribute__((always_inline)) void pl_step(void)
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
     TR(TR_PLOCK, (u32)(e / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */
+#ifdef MOD_RDLAT
+    {
+        int eu = e / SLOT_TPU + 32;
+        rl_p[eu >= 0 && eu < 64 ? eu : 64]++;
+    }
+#endif
 #if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
     if (e > SU(PL_STEP)) e = SU(PL_STEP);
     if (e < -SU(PL_STEP)) e = -SU(PL_STEP);
@@ -4453,7 +4463,15 @@ static inline __attribute__((always_inline)) void pl_step(void)
     {
         int a = e < 0 ? -e : e;
         if (a <= SU(PL_DB)) e = 0;
-        else if (a <= SU(PL_JUMP)) e = e > 0 ? 1 : -1;     /* (one tick a read: 1 us, or 62.5 ns with --slot16) */
+        else if (a <= SU(PL_JUMP)) {
+            if (!pl_half)
+                e = e > 0 ? 1 : -1;                        /* (one tick a read: 1 us, or 62.5 ns with --slot16) */
+            else
+                e = e / 2 ? e / 2 : (e > 0 ? 1 : -1);      /* (plan/57, 2026-12-10, an experiment, off: half the error a read. The +3..+11 us excursions it was meant for
+                                                              were the trace builds' (their points stretch the read path); in a normal build the old law holds
+                                                              all but 1 read in 335k within 3 us, and halving chased the measurement's noise: |e| > 2 us 111 -> 1071 of
+                                                              335k reads. pl_half: the debug channel's 'J', 1 = halved) */
+        }
         else pl_run = 0;                                   /* (a jump: a re-sync, not drift; the run starts again) */
         /* (plan/50) the frequency term: one tick a read is the anchor's most, 500 ppm with --slot16; a read timer further off than that (seen on
            one boot in ~20, 2026-12-05: reads ~500 ppm slow, a sawtooth of jumps) never settles. Corrections all one way for PL_FRUN reads in a

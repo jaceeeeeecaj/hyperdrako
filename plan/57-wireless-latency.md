@@ -85,3 +85,9 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   placement re-derived at each lock: 104.5 an hour earlier), 103 99.3..99.4 (p90 ~100), 0 of 122 missed**; 104 83.9 median, p90 99.4, mixed
   modes, ~1.5 % missed over all runs (each +125 us). **Set: static 103** (`ko1 cfg --via receiver pll --target 103`, in the receiver's store).
   Open: why the automatic target lands ~20 us later from one lock to the next; a firmware default of 103 at the 125 us grid.
+* 2026-12-10, **the phase lock around grid steps** (item 2): in trace builds the first read after a receiver grid step was 8..9 us off in 3
+  of 6 cases and 74 of 4213 reads sat at +3..+11 us; the lock corrects 2..8 us at a tick (62.5 ns) a read. Halving the error a read instead
+  (runtime 'J') was tried: in a **normal build** (lock error histogram rl_p, 335k reads each, link mode, synthetic motion) the old law holds
+  |e| > 2 us on 111 reads (0.033 %), > 3 us on 1; halving 1071 (0.32 %) / 9: it chases the measurement's noise. **The old law stays.** The
+  excursions were the trace builds' own (their points stretch the read path). Lesson (plan/55 T10): diagnose with the instrument, but judge
+  a fix in the build that ships.

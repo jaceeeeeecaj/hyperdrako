@@ -117,6 +117,18 @@ def rtail(link, target, v):
     raise SystemExit("no answer to 'R'")
 
 
+def plgain(link, target, v):
+    """'J': the phase lock's 2..8 us zone, 1 halved / 0 a tick a read"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x4A, v), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x4A:
+            if r[7] == 0xEE: raise SystemExit("this build has no phase lock switch")
+            return r[7]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'J'")
+
+
 def window(link, target, ad, seconds):
     h0 = snap(link, target, ad); time.sleep(seconds); h1 = snap(link, target, ad)
     return [(y - x) & 0xFFFFFFFF for x, y in zip(h0[:BINS + 1], h1[:BINS + 1])], h1
@@ -127,8 +139,9 @@ def main(argv=None):
     ap.add_argument("elf", nargs="?"); ap.add_argument("--seconds", type=float, default=30); ap.add_argument("--via", default="wired")
     ap.add_argument("--synth", type=int, default=0); ap.add_argument("--label", default=""); ap.add_argument("--json")
     ap.add_argument("--from-json", nargs="+"); ap.add_argument("--alternate", type=int, default=0)
+    ap.add_argument("--pl", action="store_true", help="the phase lock's error per read (rl_p, us -32..31) instead")
     ap.add_argument("--spi", action="store_true", help="the SPI end's time since the read event (rl_s) instead of the read interrupt's latency")
-    ap.add_argument("--what", choices=("wfi", "spin", "es", "rt"), default="wfi", help="--alternate: idle-WFI on / off, or the keep-alive spin off / on (idle-WFI on)")
+    ap.add_argument("--what", choices=("wfi", "spin", "es", "rt", "pl"), default="wfi", help="--alternate: idle-WFI on / off, or the keep-alive spin off / on (idle-WFI on)")
     a = ap.parse_args(argv)
     if a.from_json:
         for f in a.from_json:
@@ -136,9 +149,9 @@ def main(argv=None):
         return
     import mouse_trace as mt, e2e_age as ea
     global BINS, NW, SCALE
-    if a.spi: BINS, NW, SCALE = 64, 66, 1.0
+    if a.spi or a.pl: BINS, NW, SCALE = 64, 66, 1.0
     link, target = mt.link_for(a.via)
-    ad = addr_of(a.elf, "rl_s" if a.spi else "rl_h")
+    ad = addr_of(a.elf, "rl_p" if a.pl else "rl_s" if a.spi else "rl_h")
     if a.alternate:
         tot = {1: [0] * (BINS + 1), 0: [0] * (BINS + 1)}
         if a.synth: ea.synth(link, target, a.synth, a.alternate * 2 * (a.seconds + 1) + 10, 0); time.sleep(0.5)
@@ -147,6 +160,7 @@ def main(argv=None):
             if a.what == "wfi": wfi(link, target, st)
             elif a.what == "es": es(link, target, st)
             elif a.what == "rt": rtail(link, target, st)
+            elif a.what == "pl": plgain(link, target, st)
             else: wfi(link, target, 1); spin(link, target, st)   # (st 1 = no spin)
             time.sleep(0.3)
             d, _ = window(link, target, ad, a.seconds)
@@ -157,10 +171,16 @@ def main(argv=None):
         if a.what == "spin": spin(link, target, 0)          # (back to the build's default: stock's spin)
         if a.what == "es": es(link, target, 1)
         if a.what == "rt": rtail(link, target, 1)
-        name = {"wfi": "idle-WFI", "spin": "keep-alive spin removed", "es": "early SPI start", "rt": "read tail lowered"}[a.what]
+        if a.what == "pl": plgain(link, target, 0)          # (back to the default: the old law)
+        name = {"wfi": "idle-WFI", "spin": "keep-alive spin removed", "es": "early SPI start", "rt": "read tail lowered", "pl": "lock zone halved"}[a.what]
         for st in (0, 1):
             show(f"{a.label} {name} {'yes' if st else 'no'} (sum)", summary(tot[st], 16))
         if a.json: json.dump({"label": a.label, "on": tot[1], "off": tot[0]}, open(a.json, "w"))
+        if a.pl:                                         # (the lock's error: reads outside the dead band, by size)
+            for st in (0, 1):
+                h = tot[st]; n = sum(h[:64]) or 1
+                out = {f">{k}us": sum(h[32 + k + 1:64]) + sum(h[:32 - k]) for k in (2, 3, 5, 8)}
+                print(f"  lock error, {'halved' if st else 'a tick a read'}: n {n}  " + "  ".join(f"|e|{k} {v} ({100 * v / n:.3f}%)" for k, v in out.items()))
         return
     if a.synth:
         ea.synth(link, target, a.synth, a.seconds + 5, 0); time.sleep(0.5)

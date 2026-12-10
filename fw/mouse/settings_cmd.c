@@ -472,6 +472,16 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x4A) {                /* plan/57: the phase lock's 2..8 us zone (MOD_PHASELOCK builds): [8] 1 halved (an experiment), 0 a tick a read (the default), 2 ask; reply [6] 'J', [7] 1 / 0 / 0xEE */
+#ifdef MOD_PHASELOCK
+            extern volatile u8 pl_half;
+            if (PKT[8] < 2) pl_half = PKT[8] ? 1 : 0;
+            PKT[6] = 0x4A; PKT[7] = pl_half;
+#else
+            PKT[6] = 0x4A; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x52) {                /* plan/57: the read interrupt's tail at a lower level (KO1_MOUSE_RTAIL builds): [8] 1 on, 0 off, 2 ask; reply [6] 'R', [7] 1 / 0 / 0xEE */
 #ifdef MOD_RTAIL
             extern volatile u8 rt_off;
