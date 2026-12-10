@@ -269,11 +269,16 @@ __attribute__((used)) u32 rx_dispatch(void)
     if (frame_get(&p) != 1)
         return 1;
     u32 h = b[1], n = (u8)(b[0] - 1), fin = h >> 3 & 1, seq = h >> 4;
-    TR(3, h);
+    TR(3, h | (u32)b[2] << 8 | n << 16);                   /* (2026-12-10: the frame's first payload byte (motion: buttons | wheel) and its length too) */
     switch (h & 7) {
     case 2: {                                              /* motion: buttons | wheel direction, count | dx dy */
         union { u8 b[8]; u32 w[2]; } e;
         motion_report(b, n, e.b);
+#if defined(MOD_TRACE) && defined(MOD_PLL)
+        extern void dtr_trigger(u32 why);
+        if ((e.b[0] & 0x1C) == 0x1C)
+            dtr_trigger(6);                                /* (2026-12-10: middle + both side buttons in one frame: the phantom at a relink; the trace stops half a ring later) */
+#endif
 #ifdef MOD_ABS
         if (h & 8)
             ab_delta(e.b);                                 /* (totals -> the delta since the last frame) */

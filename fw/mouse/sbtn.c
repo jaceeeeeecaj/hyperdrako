@@ -45,10 +45,13 @@
 #define CLICK_REPORT EXT(0x230016AC, void (*)(u32, u32, u32, u32))
 #define SEND EXT(0x230028BC, u32 (*)(u32, const u8 *))      /* radio_send (fw/motion): type 7, the mask remembered when it goes */
 
-static u8 sb_st[3], sb_n[3], sb_lk[3], sb_ok[3], sb_qfull, sb_resent;
+static u8 sb_st[3], sb_n[3], sb_lk[3], sb_ok[3], sb_qfull, sb_resent, sb_glitch;
 static u16 sb_warm;
 #define SB_WARM 100u                                       /* ticks after boot: the level taken as it is, nothing reported (stock's init sets the pins up) */
 #define LINKED R8(0x2300B20Fu)                             /* the radio link is up */
+#define SB_MINPRESS 2u                                     /* ticks a press must hold at least, whatever the press wait (0 included): one sample is never a press */
+#define R_NC 10u                                           /* right's contacts on P2 (as middle): both read closed at once = a bad read of the port */
+#define R_NO 9u
 
 static inline u32 port_of(u32 k) { return k == 0 ? P2 : P1; }
 static inline u32 pin_of(u32 k) { return k == 0 ? 5u : k == 1 ? 7u : 9u; }   /* middle P2.05 (index 4), P1.07 (5), P1.09 (6) */
@@ -112,9 +115,22 @@ __attribute__((used)) void sb_tick(void)
     u32 quiet = sb_warm < SB_WARM || (R8(TRANSPORT) == 1 && !LINKED);   /* booting, or wireless without a link: followed, not reported */
     if (sb_warm < SB_WARM)
         sb_warm++;
+    /* One read of each port for the tick. A port read that comes back all low (seen at power transitions: 0.4.6's notes; 2026-12-10, middle +
+       both sides in one report at a relink) looks like every button pressed: thrown away when it is impossible (right's NC and NO both
+       closed on P2), or when all three buttons go down on the same tick from up. */
+    u32 i1 = IN(P1), i2 = IN(P2), bad2 = !((i2 >> R_NC) & 1u) && !((i2 >> R_NO) & 1u);
+    u32 lv[3] = { (i2 >> 5) & 1u, (i1 >> 7) & 1u, (i1 >> 9) & 1u };
+    if (!sb_st[0] && !sb_st[1] && !sb_st[2] && !lv[0] && !lv[1] && !lv[2])
+        bad2 = 2;
+    if (bad2 && sb_glitch != 0xFF)
+        sb_glitch++;
     for (u32 k = 0; k < 3; k++) {
         u32 p = port_of(k), n = pin_of(k);
         R8(BSTATE + 0xA + 12u * (4 + k)) = 1;              /* stock's engine locked out of this button */
+        if ((bad2 == 2) || (bad2 && k == 0)) {             /* (this tick's read is not believed: the count starts again) */
+            sb_n[k] = 0;
+            continue;
+        }
         if (heal(CNF(p, n))) {                             /* (stock's init / sleep / link code rewrote the pin: input off or no pull-up reads "pressed") */
             sb_ok[k] = 0;
             sb_n[k] = 0;
@@ -126,7 +142,7 @@ __attribute__((used)) void sb_tick(void)
             continue;
         }
         if (quiet) {                                       /* the state follows the pin; once linked, resend() puts the radio's mask right */
-            sb_st[k] = (u8)!((IN(p) >> n) & 1u);
+            sb_st[k] = (u8)!lv[k];
             sb_n[k] = 0;
             sb_lk[k] = 0;
             continue;
@@ -136,27 +152,32 @@ __attribute__((used)) void sb_tick(void)
             sb_n[k] = 0;
             continue;
         }
-        u32 v = !((IN(p) >> n) & 1u);
+        u32 v = !lv[k];
         if (v == sb_st[k]) {
             sb_n[k] = 0;
             continue;
         }
         u32 wait = R8(TIMING + (v ? 1u : 2u));             /* ms the new level must hold (press / release wait) */
-        if (++sb_n[k] < (wait ? wait : 1u))
+        if (v && wait < SB_MINPRESS)
+            wait = SB_MINPRESS;
+        if (!wait)
+            wait = 1;
+        if (++sb_n[k] < wait)
             continue;
         if (report(4 + k, v)) {
             sb_st[k] = (u8)v;
             sb_n[k] = 0;
             sb_lk[k] = R8(TIMING + (v ? 3u : 4u));         /* then that change's lockout */
         } else {
-            sb_n[k] = (u8)(wait ? wait : 1u);              /* (held: reported at the next tick the queue has room) */
+            sb_n[k] = (u8)wait;                            /* (held: reported at the next tick the queue has room) */
         }
     }
     if (sb_warm >= SB_WARM && !(R8(TRANSPORT) == 1 && !LINKED))   /* (no link: nothing to send yet; once linked, the mask once) */
         resend();
 }
 
-/* read-out for ko1 (fw/mouse/settings_cmd.c, GET 0x96 'S'): [7] states (bit k), [8] queue-full waits, [9] re-sends, [10..12] the pins now */
+/* read-out for ko1 (fw/mouse/settings_cmd.c, GET 0x96 'S'): [7] states (bit k), [8] queue-full waits, [9] re-sends, [10..12] the pins now,
+   [13] bad port reads thrown away (saturating) */
 void sb_stat(volatile u8 *p)
 {
     p[6] = 0x53;
@@ -165,4 +186,5 @@ void sb_stat(volatile u8 *p)
     p[9] = sb_resent;
     for (u32 k = 0; k < 3; k++)
         p[10 + k] = (u8)((IN(port_of(k)) >> pin_of(k)) & 1u);
+    p[13] = sb_glitch;
 }

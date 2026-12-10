@@ -34,7 +34,7 @@ class Rig:
         self.state[y["sb_warm"]] = (100).to_bytes(2, "little") if warm else bytes(2)     # (past the boot warm-up unless a test wants it)
         self.linked = 1
         self.cnf = {a: 0x00030002 for a in (P2 + 0x80 + 4 * 5, P1 + 0x80 + 4 * 7, P1 + 0x80 + 4 * 9, P0 + 0x80 + 4 * 1, P2 + 0x80 + 4 * 11)}   # (SENSE low, input disconnected, no pull: all to heal)
-        self.lvl = {"mid": 1, "s5": 1, "s6": 1}
+        self.lvl = {"mid": 1, "s5": 1, "s6": 1, "rnc": 1, "rno": 1}
         self.prof = bytearray(0x100)
         for k in (4, 5, 6):                                 # (profile 0: buttons 4..6 bound to mouse buttons 3, 4, 5: kind 1)
             self.prof[16 * k + 2], self.prof[16 * k + 4] = 1, k - 1
@@ -47,7 +47,7 @@ class Rig:
     def tick(self):
         y, m = self.y, self.m
         p1 = (self.lvl["s5"] << 7) | (self.lvl["s6"] << 9) | 0xFFFFFD7F
-        p2 = (self.lvl["mid"] << 5) | 0xFFFFFFDF
+        p2 = (self.lvl["mid"] << 5) | (self.lvl["rnc"] << 10) | (self.lvl["rno"] << 9) | 0xFFFFF9DF
         D = m.D                                             # (the harness takes stock's addresses and moves those in its range; our variables are linked where they are)
         back = lambda a: a - D if D and m.MLO + D <= a < m.MHI + D else a
         mem = [(back(a), v) for a, v in self.state.items()] + [(a, struct.pack("<I", v)) for a, v in self.cnf.items()]
@@ -126,8 +126,9 @@ def test_the_debounce_settings_carry(img):
     r = Rig(img, timing=(0, 2, 0, 10))
     r.tick()
     r.lvl["mid"] = 0
+    assert r.tick() == []                                   # (press wait 0, but one sample is never a press: the floor of 2 ticks)
     c = r.tick()
-    assert c and c[0][2:5] == (1, 1, 4), c                  # (press wait 0: the first tick)
+    assert c and c[0][2:5] == (1, 1, 4), c
     r.lvl["mid"] = 1
     calls = [r.tick() for _ in range(3)]
     assert calls[0] == [] and calls[1] and calls[1][0][2:5] == (1, 0, 4), calls   # (release wait 2)
@@ -167,3 +168,20 @@ def test_nothing_while_it_cannot_be_right(img):
     r.linked = 1
     c = r.tick()
     assert [x[1] for x in c] == [SEND] and c[0][3][1][2] == 0x08, c   # (linked: the mask once, side button 5 bound to mouse button 4: bit 3)
+
+
+def test_impossible_reads_are_thrown_away(img):
+    """an all-low read of P2 (right's NC and NO both closed: impossible on the switch) is no press of middle however long it lasts; all three
+    going down on one tick from up is no press either (2026-12-10: 0x1C, middle + both sides, for 1 ms at a relink)"""
+    r = Rig(img, timing=(0, 2, 0, 10))
+    r.lvl.update(mid=0, rnc=0, rno=0)
+    assert not any(r.tick() for _ in range(6))
+    r.lvl.update(mid=1, rnc=1, rno=1)
+    r.tick()
+    r.lvl.update(mid=0, s5=0, s6=0)
+    assert r.tick() == []
+    r.lvl.update(mid=1, s5=1, s6=1)
+    assert not any(r.tick() for _ in range(4))
+    r.lvl["mid"] = 0                                        # (a real middle press still goes: 2 ticks)
+    calls = [r.tick() for _ in range(3)]
+    assert calls[0] == [] and calls[1] and calls[1][0][2:5] == (1, 1, 4), calls

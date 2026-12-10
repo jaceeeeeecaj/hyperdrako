@@ -103,7 +103,11 @@ class Ota:
         self.link.delay = delay
 
     def status(self):
-        r = self.req(0)
+        for _ in range(10):                                 # (right after a restart a stale or stock reply can come first)
+            r = self.req(0)
+            if r[18] == 1:
+                break
+            time.sleep(0.3)
         if r[18] != 1:
             raise OtaError(f"the mouse speaks OTA protocol {r[18]}, this tool 1")
         return dict(state=r[9], size=struct.unpack_from("<I", bytes(r), 10)[0], crc=struct.unpack_from("<I", bytes(r), 14)[0])

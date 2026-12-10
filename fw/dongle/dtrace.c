@@ -20,8 +20,11 @@ __attribute__((used)) u32 dtr_arm(u32 a, u32 b, u32 c, u32 d)
 /* the slip trigger (op 4): the ring wraps until one of these, then stops half a ring later, so a capture holds ~10 ms before and after the event.
    Called from pll.c (1: a frame off the loop's target by more than 3 us while locked; 2: a frame interval not a whole number of slots within 4 us)
    and usbdirect.c (3: a frame came and the last report is still in the endpoint: the host did not poll it). The reason is in the ring (19). */
+static u32 tr_why;                                         /* (op 4 [7..8]: the reasons that stop the ring, bit n = reason n; 0 any) */
 __attribute__((used)) void dtr_trigger(u32 why)
 {
+    if (tr_why && !(tr_why >> why & 1u))
+        return;
     if (tr_state == TR_WAIT && !tr_stop) {
         u32 s = tr_head + TR_N / 2;
         tr_stop = s ? s : 1;
@@ -44,6 +47,7 @@ int dtrace_cmd(void)
         for (u32 k = 0; k < 8; k++)
             TR(13, k);                                     /* (calibration: back-to-back points) */
     } else if (op == 4) {                                  /* the slip trigger's arm: the ring wraps until dtr_trigger */
+        tr_why = p[7] | (u32)p[8] << 8;
         tr_state = 0;
         R32(TR_TIMER + 0x004) = 1; R32(TR_TIMER + 0x00C) = 1; R32(TR_TIMER + 0x504) = 0; R32(TR_TIMER + 0x508) = 3;
         R32(TR_TIMER + 0x510) = 0; R32(TR_TIMER + 0x200) = 0; R32(TR_TIMER + 0x308) = 0xFFFFFFFF; R32(TR_TIMER + 0x000) = 1;

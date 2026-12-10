@@ -30,7 +30,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if vals: raise SystemExit(f"modules {vals}: not in the source build (plan/41: v5's value modules are our C, src/own.py VALUES)")
     b = mb.load_image()
     if onset and "click-core" in on: opts = dict(opts, **{"click-core.mark": "on"})      # (the onset read's tick is not a filter step)
-    mods = modules.build(on, opts, (["MOD_PHASELOCK=1"] if phase_lock is not None else []) + (["CK_BURST_FIRST=1"] if burst_first else [])); b = bytearray(b)   # (CK_BURST_FIRST, plan/39: the read tick starts the sensor's burst before click-core's per-read work, fw/features/click_glue.c); b = bytearray(b)
+    mods = modules.build(on, opts, (["MOD_PHASELOCK=1"] if phase_lock is not None else []) + (["CK_BURST_FIRST=1"] if burst_first else []) + ["CK_LINKUP=0x2300b20f"]); b = bytearray(b)   # (CK_BURST_FIRST, plan/39: the read tick starts the sensor's burst before click-core's per-read work, fw/features/click_glue.c); b = bytearray(b)
     if irq_level:                                          # 308 and 418: their priority arguments; 421: its connect call (fw/mouse/irq.c)
         assert 3 <= irq_level <= 6; P = (irq_level - 11) & 7
         mods.setdefault("values", {}).update({0x0E0699D0: bytes([P, 0x21]), 0x0E06C152: bytes([0x4F, 0xF0, P, 0x01])}); mods["calls"][0x0E06BC16] = "irq421_connect"; mods["defines"] = mods["defines"] + [f"IRQ_PRIO={P}"]
