@@ -291,3 +291,25 @@ are to be checked against the nRF54H20 product specification before anything dep
   clock, keeps its state and cache, and wakes in about the interrupt's own latency, at a fraction of the power. To try as a hot-path
   change (plan/55 T3): a constraint held while the link is up, the spin left idle, A/B on jitter (irqscope latency, jitter_ab) and on
   battery current.
+
+### The sleep states, from the code (V, stock image; the relinked builds keep stock's tables)
+
+The image's PM state table (pm_state_cpu_get_all -> 0x0E085E30) holds two states for the radio core:
+* SUSPEND_TO_IDLE substate 2: minimum residency 5000 us, exit latency 7 us;
+* SUSPEND_TO_RAM: minimum residency 200 000 us, exit latency 33 us.
+
+`pm_policy_next_state` (0x0E07E5EA) picks the deepest unlocked state whose residency + latency fits before the next kernel timeout.
+Stock's 1.024 ms k_timer tick is always pending, so neither state ever fits while it runs: **the core only ever does plain WFI**
+(arch_cpu_idle), and wakes in about the interrupt's own latency. Deep sleep is not in the hot path. (H: unless the tick timer is
+stopped in a long-idle mode; then SUSPEND_TO_IDLE with its 7 us could be taken.)
+
+What the idle path does cost: every idle entry runs the policy (pm_system_suspend -> pm_policy_next_state -> the per-state lock check)
+**with interrupts locked** (Zephyr's idle loop locks before the PM call and unlocks in arch_cpu_idle's WFI; H for this build, standard
+Zephyr). A read, SPI-end or USB interrupt that arrives in that window waits for it. The pm_* functions take ~1.5 % of the CPU during
+radio use (captures above), spread over thousands of idle entries a second: short windows, many of them. The keep-alive spin avoids
+this by never letting the idle thread run. Candidate fix (a hot-path change, plan/55 T3): while the link is up, idle goes straight to
+WFI without the policy (or the policy's states locked and its walk skipped). Measured by irqscope's latency for the read interrupt,
+before and after.
+
+Battery operation over SWD: the Teensy did not connect with the cable out (ground reference); not pursued. irqscope reads out through
+the receiver, so the battery case is measured with it instead.
