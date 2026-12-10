@@ -125,3 +125,17 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   lock's idle gaps (MOTION fires only with motion). Lock v3 design: MOTION's edges while moving; in pauses, a probe every N reads (0x01:53
   read a few us apart over one frame, the change's time = the boundary), and frequency tracking between both, so the phase holds through
   pauses; proportional pull-in.
+
+## Frame lock v3 and --frame-lock (2026-12-10, V: Teensy frxe / fs_phase / flock_wait, the user's mouse)
+
+* 16k-b's 64.6..67.5 us frames were the light probe's doing (the lens covered: the exposure's floor); on a surface P 50 = 62.50 us. The
+  user keeps frame rates <= 13.3k (tracking stability): the lock runs 12k, 3 frames a 250 us read (P 67, D 1), `ko1 install --frame-lock`
+  (`--fps 12k-lock`), on from the first radio read.
+* Lock: MOTION's edge (IRQ 105 at level 2 while locked: within 10 us 79 -> 86 %), the data ready 18 us before the read (6 us crossed the
+  read at 12k: 14..67 % of reads took the previous frame), one P step near the target, up to 4 far, a learned rate between edges.
+* Data's wait at the read while moving (Teensy stamps, no mouse-side latency): locked 12k mean 22.4 / p90 29.2 / max 46.0 us vs free
+  75 us frames 37.3 / 66.6 / 74.8 us. Re-lock after a pause: cold 8 ms, short pauses median ~6 ms.
+* Pauses: the learned rate alone drifts 0.1..0.5 us a read (the steer's effect varies): the phase is lost within ~100 ms without edges.
+  Option B (0x01:53 read twice a read in pauses) would hold it: at 12k 0x01:53 changes ~23..27 us after the flash start (82 % of 101
+  windows; at 14.8k: 38.6 us, 93 %).
+* Rest: plugged in (auto and link mode) the sensor stayed at 12k and the reads at 4 kHz for 60 s still: no rest mode seen. On battery: U.
