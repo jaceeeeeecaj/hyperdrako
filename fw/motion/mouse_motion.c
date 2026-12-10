@@ -4451,10 +4451,49 @@ static inline __attribute__((always_inline)) void pl_step(void)
 __attribute__((used)) void pl_capture(void) { R32(0x5302805C) = 1; }   /* TIMER020 TASKS_CAPTURE[7], first thing in a read interrupt */
 __attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
 #endif
+#ifdef MOD_RDLAT
+/* ---- plan/56 irqscope v1 (measurement builds only, KO1_MOUSE_RDLAT=1): how late the read interrupt runs. The read timer (TIMER130, 0x5F9A2000)
+   clears itself at COMPARE0, so its count captured at the interrupt's start is the time since the event: the interrupt's latency, whatever
+   held it (a handler at the same or a higher level, the kernel's lock, the idle loop's power policy under BASEPRI). CC3 is free (onset builds
+   use it: not together). rl_h[0..RL_BINS-1]: reads by latency in 1/4 us bins; [RL_BINS] beyond; [RL_BINS + 1] the longest (timer ticks);
+   [RL_BINS + 2] the ticks per us. Counts only grow: the host reads them twice (the debug peek, by the ELF's address) and takes the difference. */
+#define RL_BINS 128u
+__attribute__((used)) volatile u32 rl_h[RL_BINS + 3];
+static inline __attribute__((always_inline)) void rl_take(void)
+{
+    R32(0x5F9A204Cu) = 1;                                  /* TASKS_CAPTURE[3] */
+    u32 t = R32(0x5F9A254Cu);                              /* CC[3] */
+#ifdef MOD_SLOT16
+    u32 b = t >> 2, tpu = 16;                              /* (16 MHz: 1/16 us ticks) */
+#else
+    u32 b = t * 4, tpu = 1;                                /* (1 MHz) */
+#endif
+    rl_h[b < RL_BINS ? b : RL_BINS]++;
+    if (t > rl_h[RL_BINS + 1]) rl_h[RL_BINS + 1] = t;
+    rl_h[RL_BINS + 2] = tpu;
+}
+#endif
+#ifdef MOD_IDLEWFI
+/* ---- plan/56 (a hot-path change, plan/55 T3: its own switch, KO1_MOUSE_IDLEWFI=1, off by default): Zephyr's idle loop (0x0E07AFC8) runs the
+   power policy (pm_system_suspend 0x0E072D64) with BASEPRI 0x60 raised, so the read chain (level 3..7) waits behind it on every idle entry. With
+   stock's 1.024 ms tick pending the policy can never choose a state (residencies 5 ms / 200 ms, the image's table 0x0E085E30): its answer is
+   always "none, WFI". While the radio is on or the cable is in, the call is skipped (0 = no state entered: the loop goes straight to WFI);
+   otherwise (asleep, on battery) stock's policy runs as before, so the long-idle states keep saving power. */
+__attribute__((used)) volatile u8 iw_off;                  /* (the debug channel's 'I' (fw/mouse/settings_cmd.c): 1 = stock's policy always, for A / B without a reflash; zeroed at boot: on) */
+__attribute__((used)) u32 idle_pm(u32 ticks)
+{
+    if (!iw_off && (R8(0x2300B20E) || (R32(0x2302FF08u) & 1)))   /* (the radio on; USB present: fw/mouse/linkmode.c's last real post) */
+        return 0;
+    return EXT(0x0E072D64, u32 (*)(u32))(ticks);
+}
+#endif
 __attribute__((used)) void read_isr(void)
 {
 #ifdef MOD_PHASELOCK
     R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
+#endif
+#ifdef MOD_RDLAT
+    rl_take();
 #endif
     TR(TR_READ, 0);
     if (R32(0x5F9A2140) == 1) {

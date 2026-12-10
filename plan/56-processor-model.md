@@ -313,3 +313,31 @@ before and after.
 
 Battery operation over SWD: the Teensy did not connect with the cable out (ground reference); not pursued. irqscope reads out through
 the receiver, so the battery case is measured with it instead.
+
+## Status (2026-12-10, later): irqscope v1 and the idle-WFI A/B
+
+* **The cable keep-alive difference was not dev's** (R9: the first comparison was confounded). Bisect: lean dev (no sbtn / button net /
+  boot log / reset info / OTA) no spin; with the frequency term off no spin; beta.5 with RAM moved 0x400 no spin; **plain beta.5 again
+  no spin either**. Whether stock's radio code leaves the keep-alive on while cabled depends on history not yet pinned down (a link-mode
+  round trip did not bring it back). Stock behaviour, in every build; not on the radio path, where the builds are equal.
+* **irqscope v1 = the read interrupt's latency** (`KO1_MOUSE_RDLAT=1`, fw/motion/mouse_motion.c rl_take; work/rdlat.py): the read
+  timer's count captured at read_isr's start (it clears at its compare event), a 1/4 us histogram read twice over the debug peek and
+  differenced. The all-interrupt timeline (vector wrapping) is v2, still to do.
+* **Idle straight to WFI** (`KO1_MOUSE_IDLEWFI=1`, idle_pm at the idle loop's pm_system_suspend call 0x0E07AFEC; off by default, plan/55
+  T3). The idle loop raises BASEPRI 0x60 (masks levels 3..7, the read chain included) before the timeout lookup and the policy. With the
+  radio on or the cable in, idle_pm returns "no state" and the loop goes to WFI; otherwise stock's policy runs. Wiring checked in the
+  built image (call site -> veneer -> idle_pm in RAM; the radio flag relocated; the fallback to the relinked pm_system_suspend). A
+  runtime switch for A / B: the debug channel's 'I' (iw_off), `rdlat.py --alternate`.
+* **Results** (dev + --ota, Q3, link mode = the radio carries motion; reads delayed over 5 us):
+
+| | separate flashes A1 / B1 | A2 / B2 | one build, switched ABBA, 8 x 2 x 8 s |
+|---|---|---|---|
+| link idle, policy | 0.26 %, max 10.0 us | 0.022 %, max 7.25 us | 0.076 %, max 9.25 us, p99 3.0 |
+| link idle, WFI | 0.0016 %, max 6.25 us | 0.0000 %, max 4.75 us | 0.0028 %, max 8.0 us, p99 2.5 |
+| link motion, policy | 0.19 %, max 11.5 us | 0.027 %, max 6.25 us | 0.141 %, max 9.0 us, p99 3.0 |
+| link motion, WFI | 0.0024 %, max 5.5 us | 0.0008 %, max 6.0 us | 0.0021 %, max 6.25 us, p99 2.25 |
+
+  Every link-mode comparison favours WFI: the reads over 5 us drop 27..67x in the interleaved run. Run-to-run spread between flashes
+  is large (A1 vs A2: 10x), so interleaved runs of one build are the method; separate flashes only as a check.
+* Next: the battery case (rdlat over the receiver: `--via receiver`), then the switch as a ko1 option with its default decided by the
+  user, then irqscope v2.

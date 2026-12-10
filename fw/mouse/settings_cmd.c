@@ -462,6 +462,16 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+        if (PKT[3] == 13 && PKT[7] == 0x49) {                /* plan/56: idle straight to WFI (KO1_MOUSE_IDLEWFI builds): [8] 1 on, 0 off (stock's policy), 2 ask; reply [6] 'I', [7] 1 on / 0 off / 0xEE not built */
+#ifdef MOD_IDLEWFI
+            extern volatile u8 iw_off;
+            if (PKT[8] < 2) iw_off = PKT[8] ? 0 : 1;
+            PKT[6] = 0x49; PKT[7] = iw_off ? 0 : 1;
+#else
+            PKT[6] = 0x49; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);

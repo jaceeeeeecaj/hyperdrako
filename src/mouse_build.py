@@ -100,6 +100,11 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_OTA=1"]; more = more + [("fw/mouse/ota.c", {})]
     if os.environ.get("KO1_MOUSE_OTAPROBE") == "1":     # (plan/47 P1 / P3, diagnostic only: the application region's write probe, fw/mouse/settings_cmd.c ota_probe)
         tdefs += ["MOD_OTAPROBE=1"]
+    if motion is True and os.environ.get("KO1_MOUSE_RDLAT") == "1":   # (plan/56 irqscope v1: the read interrupt's latency histogram, measurement builds only; work/rdlat.py)
+        if onset: raise SystemExit("KO1_MOUSE_RDLAT: the onset read uses the read timer's CC3 too")
+        tdefs += ["MOD_RDLAT=1"]
+    if motion is True and os.environ.get("KO1_MOUSE_IDLEWFI") == "1":   # (plan/56: idle straight to WFI while the radio is on or the cable is in; a hot-path change, off by default)
+        tdefs += ["MOD_IDLEWFI=1"]; mods["calls"][0x0E07AFEC] = "idle_pm"
     sbtn = motion is True and os.environ.get("KO1_MOUSE_SBTN", "1") != "0"   # (2026-12-10: our own engine for middle and the side buttons, fw/mouse/sbtn.c; stock's shut out)
     if sbtn:
         tdefs += ["MOD_SBTN=1"]; more = more + [("fw/mouse/sbtn.c", {})]; mods["wraps"][0x0E06BFFC] = "bn_tick"
