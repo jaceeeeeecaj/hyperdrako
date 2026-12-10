@@ -56,6 +56,24 @@ def analyse(txt):
                 frames_per_read=dict(zip(*np.unique(fpr, return_counts=True))), contrast_mV=1000 * (prof.max() - prof.min()))
 
 
+def motion_only(txt, f_nom=16000.0):
+    """no light: MOTION's falls as the frame markers. The frame period refined so the falls bunch at one phase (frame-synchronous) ->
+    their concentration (1.0: all at one phase), the period, and per read the time since the last MOTION fall"""
+    dt, v, ncs = parse(txt); mot = parse_motion(txt); t = np.arange(len(ncs)) * dt
+    mfall = np.where((mot[:-1] == 1) & (mot[1:] == 0))[0] + 1
+    falls = np.where((ncs[:-1] == 1) & (ncs[1:] == 0))[0] + 1
+    out = dict(motion_falls=len(mfall), n_reads=len(falls))
+    if len(mfall) < 5: return out
+    tm = t[mfall]; best = (0, f_nom)
+    for f in np.arange(f_nom * 0.97, f_nom * 1.03, 0.5):
+        c = abs(np.mean(np.exp(2j * np.pi * tm * f)))
+        if c > best[0]: best = (c, f)
+    out.update(concentration=best[0], f0=best[1], gaps_frames=np.round(np.diff(tm) * best[1], 2)[:12])
+    rb = [(fr - mfall[mfall < fr][-1]) * dt * 1e6 for fr in falls if len(mfall[mfall < fr])]
+    out["read_after_motion"] = np.array(rb)
+    return out
+
+
 def show(r):
     if "ages" not in r:
         print(f"  frame rate {r['f0']:.1f} Hz; {r.get('note', '')}"); return
@@ -75,6 +93,7 @@ def show(r):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--motion-only", action="store_true", help="no light probe: MOTION's falls as the frame markers")
     ap.add_argument("--captures", type=int, default=4); ap.add_argument("--from", dest="files", nargs="+"); ap.add_argument("--save")
     a = ap.parse_args(argv)
     texts = [open(f).read() for f in a.files] if a.files else []
@@ -84,7 +103,18 @@ def main(argv=None):
         if a.save: open(f"{a.save}_{k}.txt", "w").write(out)
     allages = []
     for k, txt in enumerate(texts):
-        print(f"capture {k}:"); r = analyse(txt); show(r)
+        print(f"capture {k}:")
+        if a.motion_only:
+            m = motion_only(txt)
+            if m["motion_falls"] < 5: print(f"  MOTION falls {m['motion_falls']}: too few (move the mouse)"); continue
+            b = np.sort(m["read_after_motion"]); j = len(b)
+            print(f"  MOTION falls {m['motion_falls']}, frame-synchronous concentration {m['concentration']:.3f} at {m['f0']:.1f} Hz (1.0 = every fall at one frame phase);"
+                  f" gaps in frames {list(m['gaps_frames'])}")
+            print(f"  read after the last MOTION fall ({j} reads): min {b[0]:.1f}  p10 {b[int(.1*j)]:.1f}  median {b[j//2]:.1f}  p90 {b[int(.9*j)]:.1f}  max {b[-1]:.1f} us")
+            T = 1e6 / m["f0"]; f = np.sort(b % T)
+            print(f"  the newest frame's data at the read, (read - MOTION) mod {T:.1f} us: p10 {f[int(.1*j)]:.1f}  median {f[j//2]:.1f}  p90 {f[int(.9*j)]:.1f}  spread {f[int(.9*j)] - f[int(.1*j)]:.1f} us")
+            continue
+        r = analyse(txt); show(r)
         if "ages" in r: allages += list(r["ages"])
     if allages and len(texts) > 1:
         a_ = np.sort(allages); n = len(a_)

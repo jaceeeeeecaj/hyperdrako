@@ -112,3 +112,11 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   sensor's MOTION pin (onset.c's GPIOTE) timestamped on the read timer; the register write between bursts (the read tail); care at mode /
   surface / lift changes (XBAB's early stalls). Next: verify MOTION's timing against the flash (Teensy pin 16 on sensor pin 9), then a
   prototype behind a switch, judged by frx (the frame's age at the read) and e2e.
+* 2026-12-10, **the frame lock prototype** (`KO1_MOUSE_FLOCK=1`, 16k-b; work/flock.py; measured by frx --motion-only, the Teensy on
+  MOTION + NCS, the newest frame's data at each read = (read - MOTION) mod 62.5 us). v1 (a step on every edge): chased the edge
+  interrupt's latency, 5190 steers in 8536 edges, no lock. v2 (the earliest of 4 edges, one decision a window, 5 us a step): 12 % of
+  edges steered; target 6 us before the read wrapped (jitter +-5 us put the data after the read: the previous frame, ~60 us); target
+  12.5 us: **locked in some captures (data 11..20 us before the read, spread 9 us vs 55..60 free-running)**, lost in others: MOTION fires
+  only on frames with motion, so in pauses the lock is blind while the sensor's clock (~0.2 % off) drifts, and the pull-in (5 us a window
+  of 4 edges) is slower than a burst of motion. Next: a PLL with frequency tracking (the sensor clock's offset learnt from the phase's
+  drift, corrected on schedule while idle) and proportional pull-in (P +-1 held for as many reads as the error needs).

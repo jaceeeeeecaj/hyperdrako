@@ -94,6 +94,9 @@ __attribute__((used)) u32 q_count(u32 i)
 __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI end's time since the read event (the read timer's count, captured here): [0..63] 1 us bins,
                                                               [64] beyond, [65] the longest in ticks; work/rdlat.py --spi) */
 #endif
+#ifdef MOD_FLOCK
+void fl_apply(u32 spim);                                   /* (plan/57 frame lock: the sensor's period register written after the burst; below) */
+#endif
 __attribute__((used)) void spi_end_isr(void)
 {
 #ifdef MOD_RDLAT
@@ -130,6 +133,9 @@ __attribute__((used)) void spi_end_isr(void)
             R32(0x5F938404) = 0x80;
             R8(0x2300AAC7) = 0;
             a_set(0x230084CC, 1);
+#ifdef MOD_FLOCK
+            fl_apply(spim);                                /* (the burst done, the SPI free, the next read ~230 us away) */
+#endif
             EXT(0x0E073844, void (*)(void))();
             EXT(0x0E073384, void (*)(void))();
             return;
@@ -4608,8 +4614,104 @@ __attribute__((used)) volatile u32 rt_n;                   /* (tails run: the de
 #ifdef MOD_CLICK
 extern void ck_tail(void);                                 /* (fw/features/click_glue.c) */
 #endif
+#ifdef MOD_FLOCK
+/* ---- plan/57: the frame lock (a prototype; KO1_MOUSE_FLOCK=1, the debug channel's 'Q'). The sensor's frames run free (its own clock, ~0.3 %
+   off): each read gets a frame 0..T old. Here they are held at a fixed phase to the reads (16k-b: T = 62.5 us, 4 frames a 250 us read; the
+   frame = 1.25 us x P (bank 7 reg 0x42) at D 1, P 50). The phase: the sensor's MOTION pin falls when a frame's data is ready (frame-synchronous:
+   the Teensy's frx, 2026-12-10); its GPIOTE interrupt (fw/motion/onset.c) captures the read timer (cleared at each read's compare: the edge's
+   time after the read; CC2, onset's captures use CC3). Per read (the tail): phase = that time mod T; off the target by more than FL_DB -> P 49
+   (frames earlier) or 51 (later) for one read (4 frames: 5 us), then 50 again. The write: three 2-byte transfers at the end of the burst's SPI
+   end (the next read ~230 us away), polled, their END events and the NVIC pend cleared, the burst's TX bytes and DMA pointers put back after
+   (spi_fast and the early start stay valid). Only with the link up, the SPI free, no sensor register command running; no edges (idle): no
+   steering, P back to 50. */
+#define FL_T 1000                                          /* (read-timer ticks: 62.5 us at 16 MHz, --slot16) */
+#define FL_P0 50
+#ifndef FL_DB
+#define FL_DB 40                                           /* (ticks: 2.5 us) */
+#endif
+__attribute__((used)) volatile u8 fl_on, fl_cur, fl_want;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, the build's 50)) */
+__attribute__((used)) volatile u16 fl_target;              /* (ticks; 0: FL_TARGET) */
+#define FL_TARGET 904                                      /* (ticks: 56.5 us after the read: the next data-ready 6 us before the following read) */
+__attribute__((used)) volatile u32 fl_t, fl_seq, fl_seen, fl_steer, fl_writes, fl_skip;
+__attribute__((used)) volatile s32 fl_e;                   /* (the last phase error, ticks: the debug peek) */
+#define FL_NE 4                                            /* (edges a decision: their earliest is the phase) */
+static s32 fl_min;
+static u8 fl_n;
+__attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
+{
+    R32(0x5F9A2048) = 1;                                   /* TIMER130 TASKS_CAPTURE[2] */
+    fl_t = R32(0x5F9A2548);
+    fl_seq++;
+}
+static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read tail, once a read) */
+{
+    if (!fl_on) {
+        if (fl_cur && fl_cur != FL_P0) fl_want = FL_P0;
+        return;
+    }
+    if (fl_cur && fl_cur != FL_P0) {                       /* (one read of steering done: back) */
+        fl_want = FL_P0;
+        return;
+    }
+    u32 q = fl_seq;
+    if (q == fl_seen)                                      /* (no new edge: no motion, nothing to track) */
+        return;
+    fl_seen = q;
+    s32 e = (s32)(fl_t % FL_T) - (s32)(fl_target ? fl_target : FL_TARGET);
+    if (e > FL_T / 2) e -= FL_T;
+    if (e < -FL_T / 2) e += FL_T;
+    /* (2026-12-10, first run: steering on every edge chased the edge interrupt's own latency (level 4: held behind the read, the SPI end, the
+       tick, USB, up to ~20 us), 5190 steers in 8536 edges. A latency only makes an edge look later: the phase is the earliest of FL_NE
+       edges; one decision a window; a step starts a new window (the next edges come after it landed)) */
+    if (!fl_n || e < fl_min) fl_min = e;
+    if (++fl_n < FL_NE)
+        return;
+    e = fl_min;
+    fl_n = 0;
+    fl_e = e;
+    if (e > FL_DB) { fl_want = FL_P0 - 1; fl_steer++; }   /* (the data ready later than wanted: frames earlier) */
+    else if (e < -FL_DB) { fl_want = FL_P0 + 1; fl_steer++; }
+}
+static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
+{
+    R32(0x5F938408) = 0x80;                                /* chip select down */
+    tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 2; sp[0x704 / 4] = rx; sp[0x708 / 4] = 2;
+    sp[0x108 / 4] = 0;
+    sp[0] = 1;                                             /* START */
+    for (u32 i = 0; i < 200 && !sp[0x108 / 4]; i++) { }    /* (END: 2 bytes at 8 MHz, ~2 us; each poll ~1 us, the global domain) */
+    sp[0x108 / 4] = 0; (void)sp[0x108 / 4];
+    sp[1] = 1;                                             /* STOP */
+    R32(0x5F938404) = 0x80;                                /* chip select up */
+    for (u32 i = 0; i < 5; i++) (void)sp[0x108 / 4];       /* (~5 us between writes: tSWW) */
+}
+void fl_apply(u32 spim)
+{
+    u32 w = fl_want;
+    if (!w || w == fl_cur || (!fl_cur && w == FL_P0)) { fl_want = 0; return; }
+    if (!a_load(0x230084CC) || R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    a_set(0x230084CC, 0);                                  /* (the SPI ours: the sensor thread's writes wait) */
+    fl_wr(sp, tx, rx, 0x7F, 0x07);
+    fl_wr(sp, tx, rx, 0x42, w);
+    fl_wr(sp, tx, rx, 0x7F, 0x00);
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the motion burst's TX bytes and pointers as spi_burst leaves them: spi_fast holds) */
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);  /* (our transfers' END: no SPI-end interrupt for them) */
+    a_set(0x230084CC, 1);
+    fl_cur = (u8)w;
+    fl_want = 0;
+    fl_writes++;
+}
+#endif
 static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's work, in read_isr's old order: the click core, the wheel, the lock) */
 {
+#ifdef MOD_FLOCK
+    fl_decide();
+#endif
 #ifdef MOD_CLICK
     if (rt_ck) { rt_ck = 0; ck_tail(); }
 #endif

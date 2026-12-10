@@ -86,8 +86,14 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
           if taken: raise SystemExit(f"trace: the boot recorder wraps what a module wraps already: {', '.join(f'{a_:#x} ({n})' for a_, n in taken.items())}")
           tdefs += ["MOD_BOOTREC=1"]; mods["defines"] = mods["defines"] + ["MOD_BOOTREC=1"]; more = more + [("fw/mouse/bootrec.c", {})]
           mods["wraps"].update(BOOTREC); mods["wraps_optional"] = set(mods["wraps_optional"]) | set(BOOTREC)
-    if (trace or onset) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
+    flock = motion is True and os.environ.get("KO1_MOUSE_FLOCK") == "1"   # (plan/57: the frame lock, a prototype: MOTION's channel (onset.c), the tail, 16k-b)
+    if flock:
+        if opts.get("fps-fixed") != "16k-b" or not slot16 or phase_lock is None or not irq_level:
+            raise SystemExit("KO1_MOUSE_FLOCK: needs --fps 16k-b, --slot16, --phase-lock and --irq-level 3..6 (the read tail)")
+        tdefs += ["MOD_FLOCK=1"]
+    if (trace or onset or flock) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
         tdefs += ["ON_WRAP=1"] + (["MOD_ONSET=1"] if onset else []); mods["wraps"][GPIOTE105] = "on_gpiote"
+        if flock: mods["defines"] = mods["defines"] + ["MOD_FLOCK=1"]
         more = more + [("fw/motion/onset.c", {})]
     elif onset:
         raise SystemExit("onset: vector 105 is a module's (buttons, click-irq or eager-wake): not with those")

@@ -120,10 +120,17 @@ __attribute__((used)) void on_gpiote(void)
             }
 #endif
             (void)arg;
+#ifdef MOD_FLOCK
+            {
+                extern void fl_edge(void);                 /* (plan/57: the frame lock's phase; the channel stays on) */
+                fl_edge();
+            }
+#else
 #ifdef MOD_TRACE
             if (!TR_REC(s))
 #endif
                 R32(ON_GPIOTE + 0x358) = 1u << (c - 1);    /* one shot (re-armed by the idle count), unless the trace records every edge */
+#endif
         }
     }
     orig_0e078c58();
