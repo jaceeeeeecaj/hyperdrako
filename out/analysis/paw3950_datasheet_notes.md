@@ -30,3 +30,15 @@ Everything else the user asked about (banks 0x05/0x06/0x09/0x0C/0x18/0x19 bulk r
 * bank 0x19 0x41..0x4C: 0x41 0x32; 0x47 0x12 (HP, LP), 0x24 (corded), 0x64 (office); 0x4B and 0x4C 0x01 (HP, LP) or 0x02 (corded, office). Not described.
 * The stock `0x40 = 0x83` read on the mouse (2026-10-28, `ko1 cfg peek 0x40`) equals the vendor's corded-mode value: bit 7 set (rest disabled, so no sensor wake-up delay) and mode bits 11. Motion Sync is off on that mouse (user).
 * Rest timers 0x77-0x7E at 0xFF (competition mode) matter only if rest is enabled, which `0x40 = 0x83` already prevents.
+
+## The register map read out (2026-12-10, work/sensor_dump.py; data: out/analysis/sensor_regs/)
+
+* Registers 0x00..0x3F read the same in every bank; only 0x40..0x7E are banked (0x7F the bank select). 0x00 = 0x53 (product ID).
+* Banks 0x00, 0x05, 0x06, 0x07, 0x09, 0x0C, 0x0D, 0x18 (the ones the init scripts write): 13 live registers between two passes, all image
+  statistics / exposure (0x07 SQUAL, 0x09 / 0x0A raw max / min, bank 9 0x5F, bank 0x0C 0x4F). Bank 7 0x42 = the frame period P (plan/57).
+* Banks 0x01..0x16 hold undocumented content; live between passes: bank 0x0B 0x40..0x55 (4-byte groups, signed 32-bit values near 0:
+  motion-estimation internals, H), bank 0x01 0x50 / 0x53 (0x53 changes completely between 40 ms reads, its neighbours do not: an 8-bit
+  counter candidate, U), bank 0x08 0x44 / 0x46 / 0x56 (statistics).
+* **Hazard:** a read at about **bank 0x16 reg 0x6F** (or just after) put the sensor into a state where every read returns 0x00 (product ID
+  included) until the mouse re-initialises it (a soft reset: the link-mode switch). Never sweep bank 0x16 past 0x6E or banks 0x17..0x1F;
+  no damage seen (after the re-init every register read back as before).
