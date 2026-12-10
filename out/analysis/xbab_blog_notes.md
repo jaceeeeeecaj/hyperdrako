@@ -14,3 +14,13 @@ Five posts by qsxcv about the XA25 (wired 8K mouse, PAW3950 at 20k fps, Nuvoton 
 * **Set-down smoothing matches our `set-down-smoothing reduced`** (bank `0x0C` reg `0x4D`: `0x90` corded, `0x02` the vendor's wireless / HP / LP value): per the blog this is the setting that shortens the interval; the depth (16 frames) belongs to another undisclosed register. At 13.3k fps a 16-frame window is about 1.2 ms, so the cost is small either way, but it is the one thing in the blog that acts right after a landing. Untested on our mouse which of the two our `0x4D` write changes; a knock-test style measurement after landing (the `setdown` command measures landing to first movement) would show it.
 * **The phase work is the same idea** as the blog's synchronised SPI read: read just before the poll with a dynamically adjusted delay.
 * **Nothing here explains lift-off or surface behaviour.** That stays our own measurement (`plan/12-lift-off-and-surfaces.md`).
+
+## SensorLock (https://xbabtech.com/blog/sensorlock/, read 2026-12-10, with its three scope captures)
+
+PAW3950 (XA25) / PAW3955 (Kunai): every periodic activity phase-locked to the USB polls; 8k fps, one sensor frame per report. Method
+withheld (tekkusai: "controls sensor frame timing beyond setting a framerate"); the RC oscillator drifts single-digit % with temperature,
+so a fixed fps alone cannot hold alignment. Early versions stalled the sensor on some surfaces; incompatible with mode changes. Scopes
+(50 us/div): "LED" channel (an electrical dip at each frame capture, slow recovery) every 125 us, the USB poll at a fixed offset: XA25
+wired 37 us frame -> USB; Kunai wireless 80 us; Viper V4 Pro (Frame Sync) 97 (frame -> SPI) + 109 (-> radio) + 79 (-> USB) = 285 us.
+Sensor processing ~28 us after capture, SPI burst ~5 us. Motion Sync = buffering / scaling (PixArt US11385069B2), adds ~one poll of
+latency. No numeric jitter, no histograms; ABX tester in the XA25 panel. Our follow-up: plan/57 (the frame period steerable live).

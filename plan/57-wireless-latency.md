@@ -100,3 +100,15 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   frame (the age scales with it), within what the surface's exposure allows; the real fix, frames aligned to the reads (a frame lock: the
   sensor's frame period nudged by its fps registers in 2.5 us steps to hold the phase), is a research item: it needs the frame's phase in
   the firmware (the MOTION pin, or plan/51's per-frame register route).
+* 2026-12-10, **XBAB's SensorLock** (https://xbabtech.com/blog/sensorlock/, read with its scope captures): the PAW3950 / 3955's frames
+  phase-locked to the USB polls (8k fps, one frame per report), mechanism withheld ("controls sensor frame timing beyond setting a
+  framerate", tekkusai); frame capture -> USB 37 us wired (XA25), **80 us wireless (Kunai)**, 285 us Viper V4 Pro (Frame Sync). Their
+  "LED" trace is electrical (a sharp dip at each capture). Motion Sync: buffering, not alignment, ~one poll of latency (matches ours).
+  Ours, frame capture -> host: the frame's age (0..75 us, median ~34) + read -> host (~99 us) = ~100..175 us, median ~133.
+* 2026-12-10, **the frame period is steerable live** (Teensy probe, `ko1 cfg poke`): frame = 1.25 us x P x D, P = bank 0x07 reg 0x42,
+  D = bank 0x06 regs 0x53 / 0x62 (from src/sensor_values.json's fps rows mapped through the sensor scripts). Poked P 20 -> 21 -> 24 -> 20
+  at D 3: 74.82 -> 78.60 -> 89.91 -> 74.92 us, at once. **A frame lock is feasible:** at 16k-b (D 1, P 50 = 62.5 us, 4 frames a 250 us
+  read) a step of P is 1.25 us a frame; hold P +-1 for a frame or two to move the flash. Needs the frame's phase in the firmware: the
+  sensor's MOTION pin (onset.c's GPIOTE) timestamped on the read timer; the register write between bursts (the read tail); care at mode /
+  surface / lift changes (XBAB's early stalls). Next: verify MOTION's timing against the flash (Teensy pin 16 on sensor pin 9), then a
+  prototype behind a switch, judged by frx (the frame's age at the read) and e2e.
