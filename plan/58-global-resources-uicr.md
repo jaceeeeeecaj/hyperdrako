@@ -1,0 +1,54 @@
+# 58 -- the chip's global resource assignment (UICR / PERIPHCONF) read over SWD; what a hardware SPI start would take (2026-12-10)
+
+Why: plan/57's best structural lever, the read timer starting the sensor's SPI in hardware (TIMER130 COMPARE -> DPPIC133 -> SPI130 START),
+was found impossible in December (chainprobe `dppic133`: CHENSET left CHEN at 0). The user asked how dangerous changing that is. All
+reads below are read-only, over the Teensy (radio core's AP1), 2026-12-10, on the user's mouse. Labels V / H / U, N (Nordic docs).
+
+## What is on the chip (V)
+
+* **UICR at 0x0FFF8000 is readable from the radio core's AP.** Word 0: `0x00020000` (format 2.0; N: NCS's latest wants >= 2.2 for its
+  own builds). Words 1..25: `0xBD2328A8` each; then `0xFFFFFFFF 0x0E1FE000 0x00000200`; the rest to 0x0FFF81FF `0xBD2328A8`.
+  * H: `0xBD2328A8` is IronSide's "disabled" value (not found in public docs: U) and the `FFFFFFFF 0E1FE000 200` triple is
+    PERIPHCONF {enabled, address 0x0E1FE000, at most 512 entries}. If so: LOCK, APPROTECT, ERASEPROTECT, PROTECTEDMEM all disabled.
+* **PERIPHCONF at 0x0E1FE000** (ordinary MRAM_11, not the UICR's NVR page): 174 (register, value) pairs, then erased words. IronSide SE
+  writes them at every boot before the cores start (N). Groups:
+  * SPU130 (0x5F920000) features: 60 entries `0x0003011x` / `0x0003010x` (owner field 3 = the radio core, N: Zephyr's owner IDs):
+    DPPIC130 channels, groups, IPCT / GPIOTE130 channels and more.
+  * PPIB / bridge wiring 0x5F923000 (32), 0x5F924000 (7), 0x5F925000 (6), 0x5F99D000 / 0x5F9BD000 (3 + 3).
+  * GPIO 0x5F938000 / 0x5F939000: 38 pins' control select = 2.
+  * **SPU133 (0x5F9A0000, the bus of TIMER130 and SPI130): only three PERIPH permissions** (0x508 = TIMER130, 0x510, 0x514 = SPI130,
+    owner 3) and **no FEATURE.DPPIC entry**: no DPPIC133 channel is the radio core's. SPU132 and SPU134 (the neighbour buses) do give it
+    DPPI channels 0, 2, 3 (`0x5F990680/688/68C`, `0x5F9B0680/688/68C` = `0x00030100`) and their bridges.
+* SPU133's own registers fault on read from the radio core (secure only): ownership is visible only through PERIPHCONF.
+
+## What the hardware SPI start would take
+
+Two PERIPHCONF entries in the same format as SPU132's, e.g. `0x5F9A0680 = 0x00030100` (DPPIC133 channel 0 to the radio core), maybe
+its group. TIMER130 and SPI130 are on the same bus, so no bridge. Then a reset: IronSide applies the table.
+
+## Danger, honestly
+
+* **What makes it plausible:** the table is plain MRAM at a known address with room for 338 more entries; the UICR appears unlocked
+  (LOCK / ERASEPROTECT disabled: H); the radio core already writes MRAM_11 (OTA staging at 0x0E106000, the store at 0x0E1FB000).
+* **What makes it dangerous:**
+  1. IronSide checks each entry against an allow list "documented with each IronSide SE release" (N); a refused or failed entry aborts
+     the configuration and is a boot error: "the secondary firmware" or the application CPU started halted (N). Whether the radio core
+     then starts at all is U, and its debug AP "is only usable when the Radio domain has booted" (N). The way back (rewriting the table)
+     would then need the application core's AP, or an ERASEALL.
+  2. ERASEALL (`nrfutil device recover`) erases the application's MRAM and the UICR, everything after IronSide's recovery firmware
+     (N). That is the vendor's app-core image, boot selector, bootloader, settings and factory data: we hold the radio app and the
+     app-core update images, a partial dump of the selector and bootloader, not a verified full image of every region (U: what the
+     factory data is). After an ERASEALL the mouse would need all of it put back, and the UICR rewritten by us.
+  3. The exact SPU FEATURE.DPPIC value semantics (secure bit, lock bit) are inferred from the vendor's own neighbours, not documented.
+* **Not dangerous:** every read done here; the address arithmetic (U only in meaning, not in safety).
+
+## If ever attempted (order)
+
+1. A full SWD backup of everything readable: both MRAMs as far as the radio AP reads, the UICR, PERIPHCONF, and, if reachable, the
+   app-core AP's view. Verified by reading twice.
+2. Find IronSide's allow list for this IronSide version (its version from the boot report / the secure firmware's header).
+3. Prove the recovery path first: that the application core's AP can rewrite 0x0E1FE000 while the radio domain is not booted.
+4. Only then: one entry, appended (never rewrite the existing 174), on the receiver or a spare device first if one exists.
+
+Store note (plan/54): the mouse's planned store region 0x0E1FB800..0x0E1FD7FF ends 0x800 below PERIPHCONF (0x0E1FE000). Never extend
+the store past 0x0E1FDFFF.
