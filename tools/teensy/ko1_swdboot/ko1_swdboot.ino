@@ -27,6 +27,7 @@
 //   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
+//   adc [S] [pin] pin 14 (A0) ten times a second for S s: mean / min / max volts (the light probe's check)
 //   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
 //   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
 //   rxbl yes      the RECEIVER: magic word + its bootloader's reset routine (0x0E09FB10): its bootloader (USB 373E:B06B), plan/48
@@ -600,6 +601,22 @@ static void handle(String c) {
     if (!connect_q(true)) return;
     int k = mem_write(1, ad, v); mem_read(1, ad, &back);
     Serial.printf("poke 0x%08lX = 0x%08lX: %s, read back 0x%08lX done\r\n", (unsigned long)ad, (unsigned long)v, ackname(k), (unsigned long)back);
+  }
+  else if (c.startsWith("adc")) {                          // 'adc [S] [pin]': the ADC on pin 14 (A0; or the given pin) ten times a second for S seconds (default 5): volts, then min / max /
+                                                              // mean of the whole run at full speed in between (the light probe's orientation and placement, plan/51 / plan/57)
+    String a = c.substring(3); a.trim();
+    int sp = a.indexOf(' ');
+    int secs = a.length() ? a.substring(0, sp < 0 ? a.length() : sp).toInt() : 5, pin = sp < 0 ? 14 : a.substring(sp + 1).toInt();
+    if (secs <= 0 || secs > 60) secs = 5;
+    if (pin == 2 || pin == 3 || pin == 15 || pin == 17) { Serial.print("adc: not an SWD pin\r\n"); return; }
+    pinMode(pin, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    for (int k = 0; k < secs * 10; k++) {
+      unsigned long t_end = millis() + 100; uint32_t n = 0, sum = 0; int mn = 4095, mx = 0;
+      while ((long)(t_end - millis()) > 0) { int v = analogRead(pin); n++; sum += v; if (v < mn) mn = v; if (v > mx) mx = v; }
+      Serial.printf("A%d  mean %.3f V  min %.3f  max %.3f  (%lu samples)\r\n", pin, sum * 3.3f / 4095.0f / n, mn * 3.3f / 4095.0f, mx * 3.3f / 4095.0f, (unsigned long)n);
+      if (Serial.available()) { while (Serial.available()) Serial.read(); break; }
+    }
+    analogReadResolution(10);
   }
   else if (c.startsWith("ledtest")) {                       // 'ledtest S': an LED from 3.3 V to A0 (10 k to GND): pin HIGH = LED off, input = dim on (never LOW: no series resistor)
     int secs = c.length() > 8 ? c.substring(8).toInt() : 10; if (secs < 1 || secs > 120) secs = 10;
