@@ -4389,6 +4389,7 @@ __attribute__((used)) void paw_tick(void)
 #define PL_FMAX 8                                          /* (ticks of trim, either way: 8 = 4000 ppm with --slot16's 1/16 us) */
 #endif
 static u32 pl_nom, pl_set;
+__attribute__((used)) volatile u32 pl_lead_us;             /* (plan/57: the debug channel's 'G', a lead in us for a sweep without a reflash; 0 = the build's PL_LEAD) */
 static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
 static inline __attribute__((always_inline)) void pl_step(void)
 {
@@ -4405,7 +4406,8 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
     if (!p || ph >= p || fb >= p) { pl_set = cc; return; }
 
-    int e = (int)ph - ((int)fb - SU(PL_LEAD));
+    u32 lead = pl_lead_us;
+    int e = (int)ph - ((int)fb - (int)SU(lead ? lead : PL_LEAD));
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
     TR(TR_PLOCK, (u32)(e / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */

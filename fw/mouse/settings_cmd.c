@@ -472,6 +472,16 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x47) {                /* plan/57: the phase lock's lead (MOD_PHASELOCK builds): [8] 0xFF ask, else the lead in us (0 = the build's); reply [6] 'G', [7] the override (0: the build's) */
+#ifdef MOD_PHASELOCK
+            extern volatile u32 pl_lead_us;
+            if (PKT[8] != 0xFF && PKT[8] < 100) pl_lead_us = PKT[8];
+            PKT[6] = 0x47; PKT[7] = (u8)pl_lead_us;
+#else
+            PKT[6] = 0x47; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x4B) {                /* plan/56: the radio's keep-alive spin (KO1_MOUSE_IDLEWFI builds): [8] 1 = no spin (WFI), 0 = stock's spin, 2 ask; reply [6] 'K', [7] 1 / 0 / 0xEE */
 #ifdef MOD_IDLEWFI
             extern volatile u8 ka_nospin;
