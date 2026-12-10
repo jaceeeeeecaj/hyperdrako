@@ -78,3 +78,10 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   type 8 queue 1, motion type 9 queue 2), each put under the kernel's lock (q_put's irq_lock), and its 0x2300B20A is not the motion path's.
   Moving both to level 4 makes them equal-level with the 1 ms tick and the button edges, which call the same click report: fewer preemption
   pairs, not more. A / B (270k SPI ends each): the bulk 12 -> 11 us; >= 14 us 3838 -> 2380, >= 15 us 1005 -> 698, >= 17 us 6 -> 1. rt_miss 0.
+* 2026-12-10, **receiver PLL target at 8 kHz** (e2e, link mode, today's defaults on both ends, trace builds): the edge is between 100 and 105,
+  not near 115 as at 4 kHz. armed -> taken comes in three modes (~2 us: taken by the same microframe's poll; ~17.7; ~130: a missed poll).
+  Coarse: auto (100) 104.5 / 0 of 26 missed; 105 83.4 / 2 of 24; 110..125 every poll missed (~205..215 us). Fine: 101 99.3 / 3 of 50;
+  102 99.1 / 3 of 61; 103 99.4 / 0 of 48; 104 83.9 / 2 of 63. Interleaved (2 rounds of 6 captures): **auto 123.6..123.8 us median (its
+  placement re-derived at each lock: 104.5 an hour earlier), 103 99.3..99.4 (p90 ~100), 0 of 122 missed**; 104 83.9 median, p90 99.4, mixed
+  modes, ~1.5 % missed over all runs (each +125 us). **Set: static 103** (`ko1 cfg --via receiver pll --target 103`, in the receiver's store).
+  Open: why the automatic target lands ~20 us later from one lock to the next; a firmware default of 103 at the 125 us grid.
