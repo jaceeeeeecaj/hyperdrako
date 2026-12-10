@@ -269,16 +269,50 @@ def bulk(img, ch=78, log=print, yes=False):
     return crc, len(img)
 
 
-def wait_back(via, crc, size, timeout=40.0):
+def image_manifest(img):
+    """the build manifest inside an image (our builds), or None"""
+    import json
+    i = img.find(b"KO1M")
+    for j in range(i + 4, i + 16) if i >= 0 else ():
+        try:
+            return json.loads(zlib.decompressobj().decompress(img[j:]))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def wait_back(via, crc, size, timeout=40.0, img=None):
+    """the mouse back after an install: the running image's CRC (an image with OTA), else its build manifest's time and hash (an image
+    without OTA cannot answer the CRC: beta.3 and older, or a build without --ota); None, None: only that it answers"""
+    mf = image_manifest(img) if img is not None else None
+    has_ota = bool(mf and (mf.get("options") or {}).get("ota"))
     t_end = time.monotonic() + timeout
     while time.monotonic() < t_end:
         try:
-            o = Ota(via)
-            got = o.crc(1, 0, size)
-            return got == crc, got
+            if has_ota or img is None:
+                o = Ota(via)
+                got = o.crc(1, 0, size)
+                return got == crc, got
+            import ko1_dbg as kd, ko1_manifest as km
+            link, t = kd.link_for(via)
+            got = km.read_pages(km.mouse_fetch(link, t), 14)
+            if mf is None:
+                return None, None
+            same = bool(got) and got.get("built") == mf.get("built") and got.get("pre_sha256") == mf.get("pre_sha256")
+            return same, f"manifest built {got.get('built') if got else None}"
         except (SystemExit, Exception):  # noqa: BLE001  (the mouse restarting: its USB / link come back)
             time.sleep(1.0)
     raise OtaError(f"the mouse did not come back over {via} within {timeout:.0f} s")
+
+
+def report_back(ok, got, crc):
+    if ok is None:
+        print("done: the mouse answers again (this image has no manifest to check it by)")
+    elif not ok:
+        raise OtaError(f"the mouse is back but runs something else ({got if isinstance(got, str) else f'CRC {got:08x}'}, want CRC {crc:08x}): flash it by cable (`ko1 fw flash`)")
+    else:
+        print(f"done: the mouse runs the new image ({'CRC ' + format(crc, '08x') if not isinstance(got, str) else got} checked after the restart)"
+              + ("" if not isinstance(got, str) else "; it has no OTA: the next update needs the cable"))
 
 
 def main(argv=None):
@@ -324,10 +358,8 @@ def main(argv=None):
             return 1
         crc, size = res
         time.sleep(3.0)
-        ok, got = wait_back("receiver", crc, size)
-        if not ok:
-            raise OtaError(f"the mouse is back but its image's CRC is {got:08x}, not {crc:08x}: flash it by cable (`ko1 fw flash`)")
-        print(f"done: the mouse runs the new image (CRC {crc:08x} checked after the restart)")
+        ok, got = wait_back("receiver", crc, size, img=img)
+        report_back(ok, got, crc)
         return 0
     print(f"staging over {'the receiver (radio)' if o.t == 2 else 'the cable'} ...")
     crc = stage(o, img)
@@ -340,10 +372,8 @@ def main(argv=None):
             return 1
     print("installing: the mouse copies the image and restarts ...")
     o.install(crc)
-    ok, got = wait_back(a.via, crc, len(img))
-    if not ok:
-        raise OtaError(f"the mouse is back but its image's CRC is {got:08x}, not {crc:08x}: flash it by cable (`ko1 fw flash`)")
-    print(f"done: the mouse runs the new image (CRC {crc:08x} checked after the restart)")
+    ok, got = wait_back(a.via, crc, len(img), img=img)
+    report_back(ok, got, crc)
     return 0
 
 
