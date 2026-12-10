@@ -50,3 +50,11 @@ starts at the read. The biggest unknown spread left is there: the read samples a
 * **Default from 2026-12-10: idle-WFI on** (`ko1 install --no-idle-wfi` leaves it out), **the keep-awake spin kept** (runtime 'K'
   removes it; to measure over many reads before it goes).
 * Next: the phase lock's lead (now ~15 us of slack between queued and the frame build) and the PLL target, each swept with e2e.
+* 2026-12-10, **phase-lock lead** (runtime 'G', e2e 4 captures, pulses every 8 reads; idle-WFI on): read -> frame median / p90 / max:
+  32: 86.8 / 92.5 / 212.6 (1 frame of 26 a slot late); 28: 83.2 / 84.3 / 86.7; **26: 79.2 / 80.8 / 83.5 (0 of 35)**; 24: 79.4 / 80.1 /
+  89.3; 22: >10 % a slot late; 20 and below: every frame a slot late. read -> frame moves in steps (24 is no faster than 26). **Set to 26**
+  (the user's install, the panel's tune preset). The slot's deadline is near read + lead - 1..+2 us; 26 leaves ~4 us over the motion's
+  queue time (22.3 us with WFI).
+* SPI130 (the sensor's SPIM) is in the slow global domain: ~1 us an access, 8 MHz top. The fast SPIM120/121 have dedicated pins and the
+  sensor is not on them (board). Left: fewer accesses (spi_fast: 3 per read) and the DPPI start (the read timer's compare -> SPI130 START,
+  chip select by a GPIOTE task on an earlier compare): next, after the user reads the timer findings.
