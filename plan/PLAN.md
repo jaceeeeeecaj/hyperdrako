@@ -41,3 +41,4 @@ Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task bri
 | 52 | [52-ota-bootloader-swd.md](52-ota-bootloader-swd.md) | OTA with the vendor bootloader doing the install: a small, safe change to it over SWD (plan, 2026-12-09) |
 | 53 | [53-rigor.md](53-rigor.md) | rigor: the rules every change is held to (shared state, failures, lifecycles, wire collisions, capture before cure), the review checklist, the code audit and its findings (2026-12-10) |
 | 54 | [54-store.md](54-store.md) | a store: our settings across restarts and power cycles on both devices (log in MRAM, RAM-first set, a writer thread; design, 2026-12-10) |
+| 55 | [55-hot-path-isolation.md](55-hot-path-isolation.md) | the hot path kept apart from tangential features: tiers H0 / H1 / B / X, rules T1..T10 (gates, no work at hot level, one hot change per release, mechanical isolation proof, budgets, --lean), alpha.6..beta.4 classified (2026-12-10) |
