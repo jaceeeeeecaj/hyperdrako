@@ -91,3 +91,12 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   |e| > 2 us on 111 reads (0.033 %), > 3 us on 1; halving 1071 (0.32 %) / 9: it chases the measurement's noise. **The old law stays.** The
   excursions were the trace builds' own (their points stretch the read path). Lesson (plan/55 T10): diagnose with the instrument, but judge
   a fix in the build that ships.
+* 2026-12-10, **stage 0 + 1 measured** (the Teensy: a phototransistor under the lens on pin 14, the sensor's NCS through 1 k on pin 18,
+  sampled together, `frx`, work/frx.py; 718 reads at 13.3k): **the frame's age at the read is uniform over one frame period: min 0.3,
+  p10 5, median 34, p90 65, max 75 us**; frames per read 3 (2/3) or 4 (1/3). The sensor's clock runs on its own (13,331..13,398 Hz
+  measured against the Teensy). The largest spread left in the chain. **Motion Sync (bank 0x0D 0x48 = 0xFD, poked live) changes nothing**,
+  fixed or variable fps: the frames run free. Variable 13-20k (it chose ~16.7k on the desk): median 30, spread 47 us. Fixed 20k could not
+  be verified: with the probe in front of the lens the sensor's exposure stretched frames to ~61 us (16.4k). The lever today: a shorter
+  frame (the age scales with it), within what the surface's exposure allows; the real fix, frames aligned to the reads (a frame lock: the
+  sensor's frame period nudged by its fps registers in 2.5 us steps to hold the phase), is a research item: it needs the frame's phase in
+  the firmware (the MOTION pin, or plan/51's per-frame register route).
