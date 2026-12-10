@@ -98,3 +98,9 @@ rules):
 | 1 | 2026-12-10 | click-core refresh | complement left as the radio's mask with the link down -> middle + side buttons at every connect | user-visible | fixed cce14d0; regression tests/test_click_retry.py (an outage with sends failing at random: no mask with foreign bits, nothing sent or changed while down; fails on the old code) |
 | 2 | 2026-12-09 | downlink codes | relayed message piece 10 with last bit = 0xAD, taken as the PLL trim | user-visible (link drops) | fixed in --ota builds; daily builds open |
 | 3 | 2026-12-10 | sbtn (ours, new) | reports made while booting / unlinked queued and sent at the connect | user-visible | fixed e496be1 |
+
+* **2026-12-10, `WH1` (0x2300AE88) lost update (stock's, mirrored by our C; fixed).** The button event thread (priority 2) counted wheel
+  bindings 0x10 / 0x11 with `AE88 = AE88 + 1`; the motion callback in the SPI-end interrupt reads it into the report and clears it. An
+  interrupt between the thread's load and store sends and clears the steps, and the store brings them back: a double scroll step. Fixed with
+  an atomic add / subtract in the thread (fw/motion/mouse_motion.c). `WH2` (0x2300AB84) is stored whole by the macro thread: safe.
+  Found by the shared-state analysis for plan/57's read tail.

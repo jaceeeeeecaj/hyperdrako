@@ -72,3 +72,9 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   read runs inline (`rt_miss`, 0 in the A / B). A / B, 270k SPI ends each, link mode, synthetic motion: p50 12 -> 11, p90 13 -> 12, p99
   14 -> 13, p99.9 15 -> 15, max 20 -> 19 us. The rest of read_isr stays (the driver's flags must precede the SPI end; the wheel and the click
   core share state with the motion path: to analyse before they move).
+* 2026-12-10, **the tail extended: click-core's steps and the wheel too** (same switch). Shared-state analysis (plan/53 R1) first: the wheel's
+  state is its own (0x2300AE85..87, A920..A9CC); its steps go out as click reports (stock 0x230016AC: an atomic mask, a plain halfword already
+  written from levels 3 and 4, the button queue), never into the motion report; click-core's sends use their own queues (type 7 queue 0,
+  type 8 queue 1, motion type 9 queue 2), each put under the kernel's lock (q_put's irq_lock), and its 0x2300B20A is not the motion path's.
+  Moving both to level 4 makes them equal-level with the 1 ms tick and the button edges, which call the same click report: fewer preemption
+  pairs, not more. A / B (270k SPI ends each): the bulk 12 -> 11 us; >= 14 us 3838 -> 2380, >= 15 us 1005 -> 698, >= 17 us 6 -> 1. rt_miss 0.

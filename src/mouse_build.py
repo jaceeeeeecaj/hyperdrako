@@ -111,6 +111,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         if phase_lock is None: raise SystemExit("KO1_MOUSE_RTAIL: needs --phase-lock (the tail is its step)")
         if not irq_level or not 3 <= irq_level <= 6: raise SystemExit("KO1_MOUSE_RTAIL: needs --irq-level 3..6 (the tail runs one level below the read)")
         tdefs += ["MOD_RTAIL=1", f"RT_LEVEL={irq_level + 1}"]; mods["ptrs"][0x0E067000 + 4 * (16 + 39)] = "rt_isr"
+        mods["defines"] = mods["defines"] + ["MOD_RTAIL=1"]           # (click_glue.c's ck_poll defers its steps to the tail too)
     sbtn = motion is True and os.environ.get("KO1_MOUSE_SBTN", "1") != "0"   # (2026-12-10: our own engine for middle and the side buttons, fw/mouse/sbtn.c; stock's shut out)
     if sbtn:
         tdefs += ["MOD_SBTN=1"]; more = more + [("fw/mouse/sbtn.c", {})]; mods["wraps"][0x0E06BFFC] = "bn_tick"

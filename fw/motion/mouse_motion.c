@@ -2049,8 +2049,11 @@ __attribute__((used, noreturn)) void btn_main(void)
         case 1: {
             u32 v = b[0];
             if (press == 1) {
-                if (v == 0x10) { R8(0x2300AE88) = (u8)(R8(0x2300AE88) + 1); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
-                else if (v == 0x11) { R8(0x2300AE88) = (u8)(R8(0x2300AE88) - 1); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
+                /* (2026-12-10, plan/53 finding: stock's `AE88 = AE88 + 1` here, in this thread, against the motion callback's read-and-clear of it in
+                   the SPI-end interrupt: an interrupt between the load and the store sent the steps and cleared them, and the store brought them back
+                   (a double scroll step). An atomic add: the interrupt's clear is never undone) */
+                if (v == 0x10) { __atomic_fetch_add((volatile u8 *)0x2300AE88, 1, __ATOMIC_SEQ_CST); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
+                else if (v == 0x11) { __atomic_fetch_sub((volatile u8 *)0x2300AE88, 1, __ATOMIC_SEQ_CST); __atomic_fetch_or((volatile u32 *)0x23009D44, 2u, __ATOMIC_SEQ_CST); }
                 break;
             }
             if (v - 0x10u <= 1u) break;
@@ -4579,12 +4582,25 @@ static inline __attribute__((always_inline)) void es_try(void)
 #define RT_IRQ 39u
 __attribute__((used)) volatile u8 rt_off;
 static volatile u8 rt_pl, rt_ready;
+__attribute__((used)) volatile u8 rt_ck, rt_wh;           /* (click-core's steps (fw/features/click_glue.c ck_poll sets it) and the wheel, deferred to the tail too:
+                                                              2026-12-10 analysis: neither shares state with the SPI-end path; the wheel's own state is its own, its steps
+                                                              go out as click reports (atomic mask, the button queue); click-core's sends use their own locked queues) */
 __attribute__((used)) volatile u32 rt_n;                   /* (tails run: the debug peek) */
+#ifdef MOD_CLICK
+extern void ck_tail(void);                                 /* (fw/features/click_glue.c) */
+#endif
+static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's work, in read_isr's old order: the click core, the wheel, the lock) */
+{
+#ifdef MOD_CLICK
+    if (rt_ck) { rt_ck = 0; ck_tail(); }
+#endif
+    if (rt_wh) { rt_wh = 0; EXT(0x0E06A9C4, void (*)(u32))(0); }
+    if (rt_pl) { rt_pl = 0; pl_step(); }
+}
 __attribute__((used)) void rt_isr(void)
 {
     if (rt_pl) {
-        rt_pl = 0;
-        pl_step();
+        rt_work();
         rt_n++;
     }
     EXT(0x0E073844, void (*)(void))();
@@ -4598,8 +4614,9 @@ static inline __attribute__((always_inline)) void rt_pend(void)
         R32(0xE000E280u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ICPR first: nothing stale */
         rt_ready = 1;
     }
-    if (rt_pl) {                                           /* (the last tail never ran: this read's step inline, the lock never loses one) */
+    if (rt_pl) {                                           /* (the last tail never ran: its work and this read's inline, nothing is lost) */
         rt_miss++;
+        rt_work();
         pl_step();
         return;
     }
@@ -4653,7 +4670,14 @@ __attribute__((used)) void read_isr(void)
             }
         }
         if (go)
+#if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
+        {
+            if (!rt_off) rt_wh = 1;                        /* (the tail runs it: rt_pend below) */
+            else EXT(0x0E06A9C4, void (*)(u32))(0);
+        }
+#else
             EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
+#endif
 #if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
         if (!rt_off) rt_pend(); else
 #endif

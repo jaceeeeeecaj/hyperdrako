@@ -161,6 +161,7 @@ static inline __attribute__((always_inline)) void ck_steps(void)
 #endif
 }
 
+__attribute__((used)) void ck_tail(void) { ck_steps(); }   /* (plan/57: the read tail's call) */
 __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint32_t d)   /* (the burst takes two; r2, r3 passed on too) */
 {
 #if CK_MARK && !defined(MUT_NOMARK)
@@ -173,6 +174,10 @@ __attribute__((used)) uint32_t ck_poll(uint32_t a, uint32_t b, uint32_t c, uint3
                                           that much sooner (the button work does not need the burst; the SPI end interrupt waits for this one) */
     {
         uint32_t r = stock_burst(a, b, c, d);
+#ifdef MOD_RTAIL                       /* plan/57: in the read's tail (fw/motion/mouse_motion.c rt_isr, one level below), so the SPI end is not held behind it */
+        extern volatile uint8_t rt_off, rt_ck;
+        if (!rt_off) { rt_ck = 1; return r; }
+#endif
         ck_steps();
         return r;
     }
