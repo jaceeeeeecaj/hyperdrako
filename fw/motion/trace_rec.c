@@ -91,6 +91,11 @@ __attribute__((used, noinline)) void tr_rec(u32 id, u32 arg)
             }
             tr_rlast = t;
         }
+        if (tr_trig == 4) {                                /* (arm mode 6, plan/57: a read whose SPI end comes over 24 us after it (768 ticks; 15.5 us is the normal) stops it half a
+                                                              ring later: with irqscope v2 the ring shows every interrupt that ran in between) */
+            if (id == TR_READ) tr_r6 = t;
+            else if (id == TR_SPIEND && tr_r6 && t - tr_r6 > 768u && !tr_stop) tr_stop = h + 1 + TR_N / 2;
+        }
         if (tr_trig == 3 && id == TR_TX) {                 /* (arm mode 5, plan/50: a link stall: the receiver heard nothing for ~1.6 ms (its trace, 2026-12-06): 4 resends
                                                               in a row (sent, never acknowledged), or no TR_TX for 1 ms (32000 ticks), stops it half a ring later. Every frame passes
                                                               a TR_TX point (one per FRAME in normal captures; an earlier note that most 8 kHz frames skip it was wrong)) */
@@ -114,6 +119,7 @@ u8 tr_trig;
 #ifndef TR_RX
 u32 tr_rlast, tr_rdt;                                     /* (the late-read trigger: the last read's time, the last normal interval; zero-initialised) */
 u32 tr_rrun, tr_tlast;                                   /* (the stall trigger, plan/50: resends in a row, the last frame's time) */
+u32 tr_r6;                                                 /* (the SPI-end-late trigger: the last read's time) */
 #endif
 
 __attribute__((used, noinline)) u32 tr_now(void)

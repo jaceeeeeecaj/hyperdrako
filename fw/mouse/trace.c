@@ -5,6 +5,8 @@
    Reply length 16: [6] 'T', [7] op, then for status / arm / stop: [8] state (0 off, 1 recording, 2 full), [9..10] head, [11..14] TIMER022 now, [15] TR_N / 64, [16] version 1. */
 #include "../motion/trace.h"
 #include "../motion/onset.h"
+void iq_on(void);                                          /* (fw/mouse/irqscope.c) */
+void iq_off(void);
 
 static u32 now(void) { R32(TR_TIMER + 0x40) = 1; return R32(TR_TIMER + 0x540); }
 
@@ -30,12 +32,13 @@ void tr_cmd(volatile u8 *p)
 #if ON_WRAP
         tr_mask = p[10] & 8 ? (1u << TR_SLOT | 1u << TR_QGET | 1u << TR_FRAME) : 0;   /* [10] bit 3: the radio's per-slot events left out */
         tr_after = p[10] & 7;
-        tr_trig = p[9] == 3 ? 1 : p[9] == 4 ? 2 : p[9] == 5 ? 3 : 0;   /* ([9] 3: wait for a resend instead of an onset, plan/38; 4: for a late read, 2026-12-05;
+        tr_trig = p[9] == 3 ? 1 : p[9] == 4 ? 2 : p[9] == 5 ? 3 : p[9] == 6 ? 4 : 0;   /* (6: the SPI end late, plan/57) */   /* ([9] 3: wait for a resend instead of an onset, plan/38; 4: for a late read, 2026-12-05;
                                                               5: for a link stall: 4 resends in a row or no frame sent for 1 ms, plan/50) */
         tr_rlast = 0;
         tr_rdt = 0;
         tr_rrun = 0;
         tr_tlast = 0;
+        tr_r6 = 0;
 #endif
 #if TR_SAMPLER
         if (p[9] == 2) {                                   /* [9] 2: the sampler: a record per TR_SW reads until the ring is full (fw/motion/trace_rec.c) */
@@ -49,8 +52,9 @@ void tr_cmd(volatile u8 *p)
                                                               wait mode reads it): one select, not a pair of IT blocks, which the emulator mis-runs (out/stockdiff.py
                                                               unicorn_fix: it drops the instructions behind such a pair) */
             tr_last = now();
-            tr_state = p[9] == 1 || p[9] == 3 || p[9] == 4 || p[9] == 5 ? TR_WAIT : TR_ON;   /* (4: the late-read trigger, 2026-12-05; 5: the stall trigger) */
+            tr_state = p[9] == 1 || p[9] == 3 || p[9] == 4 || p[9] == 5 || p[9] == 6 ? TR_WAIT : TR_ON;   /* (4: the late-read trigger, 2026-12-05; 5: the stall trigger) */
         }
+        if (p[10] & 0x10) iq_on(); else iq_off();          /* ([10] bit 4: irqscope v2, every interrupt's entry and exit in the ring; fw/mouse/irqscope.c) */
         for (u32 k = 0; k < 8; k++)                        /* calibration: back-to-back points, the trace's own cost per point (the reader subtracts it) */
             TR(TR_CAL, k);
 #if ON_WRAP
@@ -58,6 +62,7 @@ void tr_cmd(volatile u8 *p)
 #endif
     } else if (op == 3) {
         tr_state = 0;
+        iq_off();
 #if ON_WRAP
         if (!on_armed) on_enable(0);
 #endif

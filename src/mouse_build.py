@@ -76,7 +76,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         stock = [n for n in TRACED if n not in ours]
         if "crashlog" in on: raise SystemExit("trace: TIMER022 is crashlog's (its hang catcher): not with crashlog")
         tdefs += ["MOD_TRACE=1", "TR_SAMPLER=1"] + [f"TRW_{n}=1" for n in stock]          # (+=: the phase lock's defines are in it already; TR_SAMPLER: the long-term sampler)
-        more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {})]
+        more = more + [("fw/mouse/trace.c", {}), ("fw/mouse/trace_wrap.c", {}), ("fw/motion/trace_rec.c", {}), ("fw/mouse/irqscope.c", {})]   # (irqscope v2: plan/56)
         mods["wraps"].update({TRACED[n]: f"trw_{n}" for n in stock}); mods["defines"] = mods["defines"] + ["MOD_TRACE=1"]
         mods["wraps_optional"] = set(mods.get("wraps_optional", ())) | {TRACED[n] for n in stock}   # (with some of our C in, a traced stock function may have no caller left)
         BOOTREC_ON = os.environ.get("KO1_BOOTREC_EMULATOR_ONLY") == "1"      # (read per build: a test sets it after the import)

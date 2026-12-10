@@ -25,7 +25,7 @@
 #else
 #define TR_REC(s) (((s) | 2u) == TR_WAIT)                  /* recording: TR_ON or TR_WAIT */
 #endif
-enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET, TR_ONWHY, TR_CNT, TR_USOF, TR_PULSE, TR_GRID, TR_TX, TR_STEP };   /* TR_STEP (plan/39): a point inside the read's path, arg 1 paw_tick entry, 2 spi_burst entry, 3 its chip select down, 5 its TX buffer filled, 6 its SPI pointers set, 4 its SPI started */   /* TR_TX: a frame sent (plan/38): kind << 16 (1 connect, 2 resend, 3 empty (link not up), 4 keep-alive, 5 new) | the channel << 8 | its type byte; TR_GRID: a grid correction (plan/38): 0x100 | us the dongle's 0xAA shift, the PLL's 0xAB step (s8), 0x200 the period put back; TR_USOF: a USB SOF, arg its microframe number (DSTS.SOFFN; plan/37); TR_PULSE: a synthetic pulse read, arg its number */   /* TR_CNT: a read's |dx| + |dy| (saturated at 255), right after TR_DECODE */
+enum { TR_READ = 1, TR_BURST, TR_SPIEND, TR_DECODE, TR_MCB_IN, TR_MCB_OUT, TR_QPUT, TR_QGET, TR_SLOT, TR_FRAME, TR_RADIO, TR_PLOCK, TR_CAL, TR_PLWHY, TR_PLPH, TR_PLP, TR_PLFB, TR_PLCC, TR_ONSET, TR_ONWHY, TR_CNT, TR_USOF, TR_PULSE, TR_GRID, TR_TX, TR_STEP, TR_IRQIN, TR_IRQOUT };   /* TR_IRQIN / TR_IRQOUT (plan/56 irqscope v2, fw/mouse/irqscope.c): an interrupt's handler entered / left, arg its exception number (IRQ + 16) */   /* TR_STEP (plan/39): a point inside the read's path, arg 1 paw_tick entry, 2 spi_burst entry, 3 its chip select down, 5 its TX buffer filled, 6 its SPI pointers set, 4 its SPI started */   /* TR_TX: a frame sent (plan/38): kind << 16 (1 connect, 2 resend, 3 empty (link not up), 4 keep-alive, 5 new) | the channel << 8 | its type byte; TR_GRID: a grid correction (plan/38): 0x100 | us the dongle's 0xAA shift, the PLL's 0xAB step (s8), 0x200 the period put back; TR_USOF: a USB SOF, arg its microframe number (DSTS.SOFFN; plan/37); TR_PULSE: a synthetic pulse read, arg its number */   /* TR_CNT: a read's |dx| + |dy| (saturated at 255), right after TR_DECODE */
 #ifndef ON_WRAP
 #define ON_WRAP 0                                          /* (src/mouse_build.py: 1 when vector 105 is ours, fw/motion/onset.c: the onset probe) */
 #endif
@@ -47,6 +47,7 @@ extern u32 tr_mask;                                        /* (the mouse: ids no
 extern u8 tr_after;                                        /* (the mouse: the onset trigger's events after it, in eighths of the ring; 0 = half) */
 extern u8 tr_trig;
 extern u32 tr_rrun, tr_tlast;                               /* (the stall trigger's state, fw/motion/trace_rec.c) */                                         /* (the mouse: 1 = the wrap mode waits for a resend (TR_TX kind 2), not for an onset; set at arm) */
+extern u32 tr_r6;                                         /* (the SPI-end-late trigger: the last read's time, fw/motion/trace_rec.c) */
 extern u32 tr_rlast, tr_rdt;                               /* (the mouse: the late-read trigger's last read time and normal interval, fw/motion/trace_rec.c) */
 #ifdef MOD_BOOTREC                                         /* (plan/32: while the boot recorder runs and the trace does not, the point goes to it, fw/mouse/bootrec.c) */
 #include "bootrec.h"

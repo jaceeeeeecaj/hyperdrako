@@ -60,7 +60,9 @@ String buf;
 static void dio_rel() { pinMode(DIO_OUT, INPUT); }
 static void dio_low() { digitalWrite(DIO_OUT, LOW); pinMode(DIO_OUT, OUTPUT); }
 static void dio_set(int b) { if (b) dio_rel(); else dio_low(); }
-static int dio_in() { return analogRead(DIO_A) > DIO_THRESH; }
+int DMODE = 0;                                      // (2026-12-10: SWDIO read: 0 the ADC at 0.9 V (proven), 1 a digital read of the same pin (fast; 1.8 V is below the
+                                                   //  Teensy's guaranteed VIH: `speed` checks it), set by `dmode`)
+static int dio_in() { return DMODE ? digitalReadFast(DIO_A) : analogRead(DIO_A) > DIO_THRESH; }
 static void hold() { delayMicroseconds(HALF); }
 static void wbit(int b) { dio_set(b); digitalWrite(CLK, LOW); hold(); digitalWrite(CLK, HIGH); hold(); }
 static int rbit() { digitalWrite(CLK, LOW); hold(); int b = dio_in(); digitalWrite(CLK, HIGH); hold(); return b; }
@@ -143,6 +145,13 @@ static int mem_read(int ap, uint32_t addr, uint32_t *v) {
     clear_errors();
     if (!connect_q(false)) delay(5);
   }
+  return k;
+}
+static int mem_read_q(int ap, uint32_t addr, uint32_t *v) {   // (one attempt, no reconnect wait: dump's, where a fault is an answer, not a glitch)
+  int k = ap_wr(ap, 0x4, addr);
+  if (k == 1) { uint32_t dummy; k = xfer(1, 1, 0xC, &dummy); }
+  if (k == 1) k = dp_read(0xC, v);
+  if (k != 1) { clear_errors(); if (k != 4) { connect_q(false); if (ap_wr(ap, 0x4, addr) == 1) { uint32_t d2; if (xfer(1, 1, 0xC, &d2) == 1 && dp_read(0xC, v) == 1) return 1; } clear_errors(); } }
   return k;
 }
 static int mem_write(int ap, uint32_t addr, uint32_t v) {
@@ -245,13 +254,13 @@ static void probe() {
   Serial.print("probe done (read only)\r\n");
 }
 
-static void dump(uint32_t start, uint32_t n) {
+static void dump(uint32_t start, uint32_t n, int ap = 1) {
   want_secure = true;
   if (!connect_q(true)) return;
   Serial.printf("DUMP 0x%08lX %lu words\r\n", (unsigned long)start, (unsigned long)n);
   for (uint32_t i = 0; i < n; i += 4) {
     uint32_t a = start + 4 * i, w[4] = { 0, 0, 0, 0 }; int bad = 0;
-    for (int j = 0; j < 4 && i + j < n; j++) { int k = mem_read(1, a + 4 * j, &w[j]); if (k != 1) bad = k; }
+    for (int j = 0; j < 4 && i + j < n; j++) { int k = mem_read_q(ap, a + 4 * j, &w[j]); if (k != 1) bad = k; }
     if (bad) Serial.printf("%08lX: ERR %s\r\n", (unsigned long)a, ackname(bad));
     else Serial.printf("%08lX: %08lX %08lX %08lX %08lX\r\n", (unsigned long)a, (unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3]);
     if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("dump stopped\r\n"); return; }
@@ -653,13 +662,29 @@ static void handle(String c) {
     }
     pinMode(pin, INPUT); Serial.printf("tog done: pin %d an input again\r\n", pin);
   }
-  else if (c.startsWith("half ")) { int h = c.substring(5).toInt(); if (h >= 2 && h <= 200) HALF = h; Serial.printf("half period %d us\r\n", HALF); }
+  else if (c.startsWith("half ")) { int h = c.substring(5).toInt(); if (h >= 0 && h <= 200) HALF = h; Serial.printf("half period %d us\r\n", HALF); }
+  else if (c.startsWith("dmode ")) { DMODE = c.substring(6).toInt() ? 1 : 0; if (DMODE) pinMode(DIO_A, INPUT); Serial.printf("SWDIO read: %s\r\n", DMODE ? "digital" : "ADC"); }
+  else if (c.startsWith("speed")) {                       // 'speed N': N reads of DPIDR (expected 0x6BA02477) and N radio-core reads of one MRAM word: errors and time
+    int n = c.substring(5).toInt(); if (n <= 0) n = 1000;
+    want_secure = true;
+    if (!connect_q(true)) return;
+    uint32_t ref = 0, bad = 0, bad2 = 0, v;
+    mem_read_q(1, 0x0E067000, &ref);
+    unsigned long t0 = micros();
+    for (int k = 0; k < n; k++) { v = 0; if (dp_read(0x0, &v) != 1 || v != 0x6BA02477u) bad++; }
+    unsigned long t1 = micros();
+    for (int k = 0; k < n; k++) { v = 0; if (mem_read_q(1, 0x0E067000, &v) != 1 || v != ref) bad2++; }
+    unsigned long t2 = micros();
+    Serial.printf("speed: DPIDR %d reads %lu us (%lu bad); MRAM word 0x%08lX %d reads %lu us (%lu bad); half %d, %s\r\n", n, t1 - t0, (unsigned long)bad,
+                  (unsigned long)ref, n, t2 - t1, (unsigned long)bad2, HALF, DMODE ? "digital" : "ADC");
+  }
   else if (c == "bootsel") dump(SEL_LO, (SEL_HI - SEL_LO) / 4);
   else if (c == "bloader") dump(0x0E053000, 0x5000);
   else if (c.startsWith("dump ")) {
     int sp = c.indexOf(' ', 5);
-    if (sp < 0) { Serial.print("dump <hex start> <hex words>\r\n"); return; }
-    dump(parse_hex(c.substring(5, sp)), parse_hex(c.substring(sp + 1)));
+    if (sp < 0) { Serial.print("dump <hex start> <hex words> [ap]\r\n"); return; }
+    int sp2 = c.indexOf(' ', sp + 1);                         // (2026-12-10: [ap], default 1 the radio core; 0 the application core, plan/58)
+    dump(parse_hex(c.substring(5, sp)), parse_hex(sp2 < 0 ? c.substring(sp + 1) : c.substring(sp + 1, sp2)), sp2 < 0 ? 1 : (int)parse_hex(c.substring(sp2 + 1)));
   }
   else if (c.startsWith("bloop")) bloop(c.substring(5));
   else if (c.startsWith("bpower")) bpower(c.substring(6));
