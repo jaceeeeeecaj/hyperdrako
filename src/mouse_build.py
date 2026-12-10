@@ -100,7 +100,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_OTA=1"]; more = more + [("fw/mouse/ota.c", {})]
     if os.environ.get("KO1_MOUSE_OTAPROBE") == "1":     # (plan/47 P1 / P3, diagnostic only: the application region's write probe, fw/mouse/settings_cmd.c ota_probe)
         tdefs += ["MOD_OTAPROBE=1"]
-    if motion is True and os.environ.get("KO1_MOUSE_BTNNET", "1") != "0":   # (2026-12-08: the stock-engine buttons' lost release, fw/motion/mouse_motion.c bn_tick; KO1_MOUSE_BTNNET=0 off)
+    sbtn = motion is True and os.environ.get("KO1_MOUSE_SBTN", "1") != "0"   # (2026-12-10: our own engine for middle and the side buttons, fw/mouse/sbtn.c; stock's shut out)
+    if sbtn:
+        tdefs += ["MOD_SBTN=1"]; more = more + [("fw/mouse/sbtn.c", {})]; mods["wraps"][0x0E06BFFC] = "bn_tick"
+    if motion is True and not sbtn and os.environ.get("KO1_MOUSE_BTNNET", "1") != "0":   # (2026-12-08: the stock-engine buttons' lost release, fw/motion/mouse_motion.c bn_tick; KO1_MOUSE_BTNNET=0 off; not with sbtn: those buttons are ours)
         tdefs += ["MOD_BTNNET=1"]; mods["wraps"][0x0E06BFFC] = "bn_tick"
     if motion is True and os.environ.get("KO1_MOUSE_BOOTLOG", "1") != "0":  # (2026-12-08: the boot log in retained RAM, the same tick wrap; work/mouse_bootlog.py)
         tdefs += ["MOD_BOOTLOG=1"]; mods["wraps"][0x0E06BFFC] = "bn_tick"

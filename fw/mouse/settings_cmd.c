@@ -448,6 +448,13 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif
+#ifdef MOD_SBTN
+        if (PKT[3] == 13 && PKT[7] == 0x53) {                /* our middle / side button engine's state (fw/mouse/sbtn.c) */
+            extern void sb_stat(volatile u8 *p);
+            sb_stat(PKT);
+            return reply(16);
+        }
+#endif
 #ifdef MOD_OTA
         if ((PKT[3] == 13 || PKT[3] == 40) && PKT[7] == 0x4F) {   /* plan/47: the update over the air (fw/mouse/ota.c) */
             extern void ota_cmd(volatile u8 *p);

@@ -2752,7 +2752,7 @@ __attribute__((used)) void btn_wk_fe4(void) { wk_pin(0x23008384); }
 __attribute__((used)) void btn_wk_903c(void) { wk_pin(0x2300837C); }
 __attribute__((used)) void btn_wk_9094(void) { wk_pin(0x23008378); }
 
-#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG)
+#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG) || defined(MOD_SBTN)
 static u8 bn_up;                                           /* (the first tick seen: the boot log's start. From the first tick on: RAM is zeroed before it, so a button
                                                               stock has not set up yet reads up and nothing is done) */
 #endif
@@ -2899,7 +2899,7 @@ static inline __attribute__((always_inline)) void bn_one(u32 k, u32 recp)
     R32(BN_GPIOTE + 0x354) = 1u << ch;                     /* (its interrupt on) */
 }
 #endif
-#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG)
+#if defined(MOD_BTNNET) || defined(MOD_BOOTLOG) || defined(MOD_SBTN)
 extern void orig_0e06bffc(void);
 __attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped: the button net, the boot log */
 {
@@ -2930,6 +2930,12 @@ __attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms t
     bn_one(0, 0x23008384u);
     bn_one(1, 0x2300837Cu);
     bn_one(2, 0x23008378u);
+#endif
+#ifdef MOD_SBTN
+    {
+        extern void sb_tick(void);                         /* our own engine for middle and the side buttons (fw/mouse/sbtn.c): stock's is shut out of them */
+        sb_tick();
+    }
 #endif
 }
 #endif
