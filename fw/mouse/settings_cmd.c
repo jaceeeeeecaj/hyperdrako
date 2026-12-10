@@ -472,6 +472,16 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x45) {                /* plan/57: the early SPI start (KO1_MOUSE_EARLYSPI builds): [8] 1 on, 0 off, 2 ask; reply [6] 'E', [7] 1 on / 0 off / 0xEE */
+#ifdef MOD_EARLYSPI
+            extern volatile u8 es_off;
+            if (PKT[8] < 2) es_off = PKT[8] ? 0 : 1;
+            PKT[6] = 0x45; PKT[7] = es_off ? 0 : 1;
+#else
+            PKT[6] = 0x45; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x47) {                /* plan/57: the phase lock's lead (MOD_PHASELOCK builds): [8] 0xFF ask, else the lead in us (0 = the build's); reply [6] 'G', [7] the override (0: the build's) */
 #ifdef MOD_PHASELOCK
             extern volatile u32 pl_lead_us;

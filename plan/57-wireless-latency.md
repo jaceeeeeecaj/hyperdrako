@@ -58,3 +58,11 @@ starts at the read. The biggest unknown spread left is there: the read samples a
 * SPI130 (the sensor's SPIM) is in the slow global domain: ~1 us an access, 8 MHz top. The fast SPIM120/121 have dedicated pins and the
   sensor is not on them (board). Left: fewer accesses (spi_fast: 3 per read) and the DPPI start (the read timer's compare -> SPI130 START,
   chip select by a GPIOTE task on an earlier compare): next, after the user reads the timer findings.
+* 2026-12-10, **irqscope v2** (the trace with every interrupt's entry / exit): late SPI ends (33 / 33 / 47 us) in trace builds: the radio's
+  interrupts (levels 0..1) preempting read_isr before its SPI start (start at 23.5 us instead of 7.9), or the SPI-end handler right as the
+  slot's frame build began after a PLL grid step (the lock at +9 us). With --usb-isr-debug also USB at the read's level ahead of the SPI end.
+  The trace's own points stretch read_isr (~17 us vs ~8): in builds without it, **no SPI end at or over 24 us in 540k reads**.
+* **Early SPI start** (read_isr's first instructions; A / B by the runtime 'E', 270k SPI ends each, link mode, synthetic motion): SPI end
+  after the read event p50 13 -> 12, p90 15 -> 12, p99 17 -> 14, p99.9 19 -> 15, max 21 -> 17 us. **On by default** (`--no-early-spi`).
+* The hardware-triggered start (TIMER130 -> DPPIC133 -> SPI130 START) is not possible: DPPIC133 is not assigned to the radio core
+  (plan/58); changing that is not safe on the only mouse.

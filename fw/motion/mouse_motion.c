@@ -90,8 +90,25 @@ __attribute__((used)) u32 q_count(u32 i)
 }
 
 /* ---- 0x0E06BA8C: SPI end (vector 421) */
+#ifdef MOD_RDLAT
+__attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI end's time since the read event (the read timer's count, captured here): [0..63] 1 us bins,
+                                                              [64] beyond, [65] the longest in ticks; work/rdlat.py --spi) */
+#endif
 __attribute__((used)) void spi_end_isr(void)
 {
+#ifdef MOD_RDLAT
+    {
+        R32(0x5F9A204Cu) = 1;
+        u32 t = R32(0x5F9A254Cu);
+#ifdef MOD_SLOT16
+        u32 b = t >> 4;
+#else
+        u32 b = t;
+#endif
+        rl_s[b < 64 ? b : 64]++;
+        if (t > rl_s[65]) rl_s[65] = t;
+    }
+#endif
     TR(TR_SPIEND, 0);
     u32 spim = R32(0x23003B4C);
 #ifdef MOD_RXFAST                                          /* plan/39's diet on the RX side (out/analysis/sensor_read_audit_20261205.md 3.2): the burst's RX buffer is in
@@ -4265,8 +4282,20 @@ __attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d) { spi_fast = 0; 
 extern u32 orig_0e06bcd4(void);
 __attribute__((used)) u32 spiw_off(void) { spi_fast = 0; return orig_0e06bcd4(); }
 #endif
+#if defined(MOD_EARLYSPI) && !defined(MOD_SPIFAST)
+#error "MOD_EARLYSPI needs MOD_SPIFAST (the motion burst's set-up left standing)"
+#endif
+#ifdef MOD_EARLYSPI
+static volatile u8 es_started;                             /* (read_isr's early start, below: this read's burst is running; spi_burst only reports it) */
+#endif
 TRB(int, spi_burst)(u32 reg, u32 n)
 {
+#ifdef MOD_EARLYSPI
+    if (es_started && reg == 0x16 && n == 6) {             /* (the read tick's motion burst, started at the read interrupt's first instructions: nothing to do) */
+        es_started = 0;
+        return 1;
+    }
+#endif
     TR(TR_STEP, 2);
     if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC))
         return 0;
@@ -4501,10 +4530,49 @@ __attribute__((used)) u32 ka_on(void)
     return EXT(0x0E06AC88, u32 (*)(void))();
 }
 #endif
+#ifdef MOD_EARLYSPI
+/* ---- plan/57: the sensor's burst started at the read interrupt's first instructions. The read path started it ~8 us in (the event clear and
+   the dispatcher first: global-domain accesses), and a radio / slot-timer interrupt (levels 0..1) taken in those first microseconds held the
+   start back by its whole length (irqscope v2, 2026-12-10: SPI end 33 us after the read instead of 15.5, the start at 23.5 us). Here the same
+   conditions the normal path checks (the divider, the sensor driver's gates in paw_tick, spi_burst's own, spi_fast's set-up standing) are read
+   from local RAM; if all hold, chip select and START now, and spi_burst reports this burst as started when the normal path reaches it. The
+   SPI-end interrupt has the read's level: it cannot run before read_isr has finished. es_off (the debug channel's 'E'): 1 = the normal path
+   only, for A / B. Not with the onset read (its pended entries are not timer events). On by default after its A / B (2026-12-10, 270k SPI ends
+   each, link mode: p50 13 -> 12, p99 17 -> 14, max 21 -> 17 us); `ko1 install --no-early-spi` leaves it out. */
+__attribute__((used)) volatile u8 es_off;
+__attribute__((used)) volatile u32 es_n;                   /* (bursts started early: the debug peek) */
+static inline __attribute__((always_inline)) void es_try(void)
+{
+    if (es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || !a_load(0x230084CC) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
+        return;                                            /* (spi_burst's gates, and the set-up of a motion burst standing) */
+    u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
+    if ((op | 1u) != ((u32)(uintptr_t)paw_tick | 1u))
+        return;                                            /* (the driver's tick op is ours) */
+    u32 d = R8(0x2300AE8A);
+    if (!d || (u8)(R8(0x2300AE8B) + 1) < d)
+        return;                                            /* (this tick reads: the divider) */
+    if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C) || R8(0x2300BD23) == 1 || (R8(0x2300BD22) & 0xF7) != 0xB7)
+        return;                                            /* (paw_tick's gates: the driver up, no register command, the last burst sound) */
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
+    a_set(0x230084CC, 0);
+    u32 k = irq_lock();
+    R8(0x2300AAC7) = 1;
+    R8(0x2300AAC6) = 6;
+    sp[0x108 / 4] = 0;
+    sp[0] = 1;                                             /* START */
+    irq_unlock(k);
+    es_started = 1;
+    es_n++;
+}
+#endif
 __attribute__((used)) void read_isr(void)
 {
 #ifdef MOD_PHASELOCK
     R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
+#endif
+#if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
+    es_try();
 #endif
 #ifdef MOD_RDLAT
     rl_take();

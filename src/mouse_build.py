@@ -105,6 +105,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_RDLAT=1"]
     if motion is True and os.environ.get("KO1_MOUSE_IDLEWFI", "1") != "0":   # (plan/56: idle straight to WFI while the radio is on or the cable is in; the keep-awake spin kept, a runtime switch; on by default after its A / B, ko1 --no-idle-wfi off)
         tdefs += ["MOD_IDLEWFI=1"]; mods["calls"][0x0E07AFEC] = "idle_pm"; mods["ptrs"][0x0E071D40] = "ka_on"   # (ka_on: the radio's keep-alive request, a runtime switch)
+    if motion is True and os.environ.get("KO1_MOUSE_EARLYSPI", "1") != "0" and not onset:   # (plan/57: the sensor's burst started at the read interrupt's first instructions; on by default after its A / B, ko1 --no-early-spi off)
+        tdefs += ["MOD_EARLYSPI=1"]
     sbtn = motion is True and os.environ.get("KO1_MOUSE_SBTN", "1") != "0"   # (2026-12-10: our own engine for middle and the side buttons, fw/mouse/sbtn.c; stock's shut out)
     if sbtn:
         tdefs += ["MOD_SBTN=1"]; more = more + [("fw/mouse/sbtn.c", {})]; mods["wraps"][0x0E06BFFC] = "bn_tick"

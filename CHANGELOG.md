@@ -17,6 +17,9 @@ dev carries everything from alpha.6 on (beta.4's line) plus beta.5's fix; `ko1 v
   Zephyr's idle loop ran its power policy with the interrupt mask raised on every idle entry; with stock's 1 ms tick pending it can never
   choose a sleep state, so it was pure delay: the read interrupt's reads over 5 us 27..67x fewer, the SPI-end interrupt ~5 us earlier on
   most reads (plan/56, plan/57). Asleep on battery stock's policy runs as before. The radio's keep-awake spin is kept (runtime switch 'K').
+- Mouse: **the sensor's burst started at the read interrupt's first instructions** (on by default; `--no-early-spi`): SPI end after the read
+  event p99 17 -> 14 us, max 21 -> 17 us (plan/57). Mouse, trace builds: **irqscope v2** (every interrupt on the trace's timeline while
+  armed; work/irqscope.py, Perfetto output) and the SPI-end-late trigger.
 - Mouse, measurement builds: the read interrupt's latency histogram (`KO1_MOUSE_RDLAT=1`, work/rdlat.py); runtime switches on the debug
   channel: 'I' idle-WFI, 'K' the keep-awake spin, 'G' the phase lock's lead (plan/57 sweeps without a reflash).
 - Tools: work/pcscope.py (where the CPU spends its time, sampled over SWD, any image), work/rdlat.py; e2e_age's SOF fit robust to stale
