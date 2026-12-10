@@ -40,3 +40,4 @@ Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task bri
 | 51 | [51-sensor-probing.md](51-sensor-probing.md) | Probing the sensor: its frame clock and the stages firmware cannot see (2026-12-08) |
 | 52 | [52-ota-bootloader-swd.md](52-ota-bootloader-swd.md) | OTA with the vendor bootloader doing the install: a small, safe change to it over SWD (plan, 2026-12-09) |
 | 53 | [53-rigor.md](53-rigor.md) | rigor: the rules every change is held to (shared state, failures, lifecycles, wire collisions, capture before cure), the review checklist, the code audit and its findings (2026-12-10) |
+| 54 | [54-store.md](54-store.md) | a store: our settings across restarts and power cycles on both devices (log in MRAM, RAM-first set, a writer thread; design, 2026-12-10) |
