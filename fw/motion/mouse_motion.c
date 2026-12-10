@@ -4446,6 +4446,17 @@ __attribute__((used)) volatile u8 pl_half;                 /* (plan/57: the debu
 __attribute__((used)) volatile u32 rl_p[66];               /* (plan/57: the lock's error per read, us: [0..63] = -32..31, [64] beyond, [65] unused; work/rdlat.py --pl) */
 #endif
 static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
+__attribute__((used)) volatile u32 pl_late, pl_latemax;    /* (CC0 writes that would have been at or below the count, and the worst, ticks) */
+static inline __attribute__((always_inline)) void pl_cc0(volatile u32 *rt, u32 v)   /* (2026-12-10, caught on the mouse: CC0 3213 with the count at
+                                                              34.6 M: a CC0 written below the count is never matched, the timer runs to its wrap
+                                                              (minutes at 16 MHz) and no read comes: the user's freezes. pl_step runs in the read tail since
+                                                              the tail change and can be late. Never at or below the count: then just ahead of it) */
+{
+    rt[0x44 / 4] = 1;                                      /* TASKS_CAPTURE[1] (CC1: the sampler's / the lock's clock) */
+    u32 now = rt[0x544 / 4], g = SU(4);
+    if (v <= now + g) { pl_late++; if (now + g - v > pl_latemax) pl_latemax = now + g - v; v = now + g; }
+    rt[0x540 / 4] = v;
+}
 static inline __attribute__((always_inline)) void pl_step(void)
 {
     volatile u32 *rt = (volatile u32 *)0x5F9A2000, *st = (volatile u32 *)0x53028000;
@@ -4453,7 +4464,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
     if (cc != pl_set)
         pl_nom = cc;
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
-        if (cc != pl_nom) rt[0x540 / 4] = pl_nom;      /* (the link went: the nominal period back) */
+        if (cc != pl_nom) pl_cc0(rt, pl_nom);          /* (the link went: the nominal period back) */
         pl_set = pl_nom;
         pl_trim = pl_run = 0;
         return;
@@ -4516,8 +4527,8 @@ static inline __attribute__((always_inline)) void pl_step(void)
                                                               slot; from it the lock settled 10 us off. 125, 250, 500, 1000 at 8, 4, 2, 1 kHz) */
     if (base < p) base = p;
     u32 v = (u32)((int)base - e);                          /* (late: a shorter next period; early: a longer one) */
-    rt[0x540 / 4] = v;
-    pl_set = v;
+    pl_cc0(rt, v);
+    pl_set = rt[0x540 / 4];
 }
 __attribute__((used)) void pl_capture(void) { R32(0x5302805C) = 1; }   /* TIMER020 TASKS_CAPTURE[7], first thing in a read interrupt */
 __attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
@@ -4675,11 +4686,17 @@ __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
 __attribute__((used)) volatile u32 fl_ff;
 __attribute__((used)) volatile u32 fl_olog[8 * 64], fl_ogap[8], fl_oi, fl_ocur, fl_ok, fl_ord, fl_elast;
+__attribute__((used)) volatile u32 fl_tstall;             /* (read-timer stalls recovered by a MOTION edge) */
 __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
     R32(0x5F9A2048) = 1;                                   /* TIMER130 TASKS_CAPTURE[2] */
     u32 t = R32(0x5F9A2548);
+    if (t > R32(0x5F9A2540) + 8000u) {                     /* (the count two reads past CC0: a missed compare (see pl_cc0); restart the timer, the reads resume) */
+        R32(0x5F9A200C) = 1;                               /* TASKS_CLEAR */
+        fl_tstall++;
+        return;
+    }
     fl_t = t;
     fl_seq++;
     u32 i = fl_li;

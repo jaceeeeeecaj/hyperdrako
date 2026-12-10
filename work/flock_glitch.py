@@ -21,9 +21,10 @@ def main(argv=None):
             except SystemExit: time.sleep(0.1)
         raise SystemExit("no answer")
     w = lambda n: pk(S[n] & ~3)[0]
-    c = {n: w(n) for n in ("rt_n", "fl_gln", "fl_wd", "fl_late", "fl_twrites", "fl_writes", "fl_probes")}
+    c = {n: w(n) for n in ("rt_n", "fl_gln", "fl_wd", "fl_late", "fl_twrites", "fl_writes", "fl_probes", "fl_tstall", "pl_late", "pl_latemax")}
     print(f"reads {c['rt_n']}  glitches {c['fl_gln']}  watchdog recoveries {c['fl_wd']}  tail work skipped as late {c['fl_late']}  "
           f"P writes {c['fl_writes']} (tail {c['fl_twrites']})  probes {c['fl_probes']}")
+    print(f"read-timer stalls recovered {c['fl_tstall']}  late CC0 writes caught {c['pl_late']} (worst {c['pl_latemax'] / 16:.1f} us late)")
     gl = []
     for k in range(4): gl += pk(S["fl_gl"] + 16 * 2 * k, 8)
     for i in range(min(c["fl_gln"], 8)):
