@@ -10,9 +10,9 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased (dev, after 0.5.2-beta.5)
+## Unreleased (dev, toward 0.5.2-beta.7; beta.6 is taken by an existing tag)
 
-dev carries everything from alpha.6 on (beta.4's line) plus beta.5's fix; `ko1 version` shows `0.5.2-beta.5+g<commit>` until the next release.
+dev carries everything from alpha.6 on (beta.4's line) plus beta.5's fix; `ko1 version` shows `0.5.2-beta.7+g<commit>` until it is released.
 - Mouse: **idle straight to WFI while the radio or the cable is active** (on by default; `ko1 install mouse --no-idle-wfi` leaves it out).
   Zephyr's idle loop ran its power policy with the interrupt mask raised on every idle entry; with stock's 1 ms tick pending it can never
   choose a sleep state, so it was pure delay: the read interrupt's reads over 5 us 27..67x fewer, the SPI-end interrupt ~5 us earlier on
