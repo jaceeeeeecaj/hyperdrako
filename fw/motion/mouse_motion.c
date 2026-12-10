@@ -4566,6 +4566,49 @@ static inline __attribute__((always_inline)) void es_try(void)
     es_n++;
 }
 #endif
+#if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
+/* ---- plan/57: the read interrupt's tail at a lower level. irqscope v2 (2026-12-10) showed the SPI-end interrupt (the read's level) waiting for
+   read_isr to finish when the radio's interrupts (levels 0..1) stretched it, although the early start had the data in long before. The phase
+   lock's step is the biggest part of what read_isr does after the burst (its timer accesses, ~10 us measured 2026-11-27) and shares nothing
+   with the SPI-end path: its inputs are the slot timer's capture taken at the read's first instruction and the timers' own registers; its output
+   the read timer's next period, needed before the next compare (a read period away). It runs in rt_isr instead: IRQ 39 (no peripheral of
+   this core's raises it; the stock vector table sends it to Zephyr's spurious path), pended by read_isr, at hardware level RT_LEVEL (the
+   read's + 1), so the SPI end preempts it. The flag and the level are set at the first read with the tail on (never at start-up). rt_off (the
+   debug channel's 'R'): 1 = pl_step inside read_isr as before. The rest of read_isr stays: the driver's flags (0x2300A8F8, the divider, the
+   error counts) must be set before the SPI end runs, and the wheel and the click core share state with the motion path (to analyse first). */
+#define RT_IRQ 39u
+__attribute__((used)) volatile u8 rt_off;
+static volatile u8 rt_pl, rt_ready;
+__attribute__((used)) volatile u32 rt_n;                   /* (tails run: the debug peek) */
+__attribute__((used)) void rt_isr(void)
+{
+    if (rt_pl) {
+        rt_pl = 0;
+        pl_step();
+        rt_n++;
+    }
+    EXT(0x0E073844, void (*)(void))();
+    EXT(0x0E073384, void (*)(void))();
+}
+__attribute__((used)) volatile u32 rt_miss;                /* (a tail still pending at the next read: its step run inline then) */
+static inline __attribute__((always_inline)) void rt_pend(void)
+{
+    if (!rt_ready) {
+        R8(0xE000E400u + RT_IRQ) = (u8)(RT_LEVEL << 5);    /* NVIC_IPR: its level */
+        R32(0xE000E280u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ICPR first: nothing stale */
+        rt_ready = 1;
+    }
+    if (rt_pl) {                                           /* (the last tail never ran: this read's step inline, the lock never loses one) */
+        rt_miss++;
+        pl_step();
+        return;
+    }
+    rt_pl = 1;
+    R32(0xE000E100u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ISER every time: stock's peripheral off-switch (0x0E0781C4, EGU021 = IRQ 39 when the
+                                                              link starts) disables the line; its peripheral's own interrupts stay off (INTENCLR) */
+    R32(0xE000E200u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ISPR: pended; runs when read_isr (and anything at its level or above) is done */
+}
+#endif
 __attribute__((used)) void read_isr(void)
 {
 #ifdef MOD_PHASELOCK
@@ -4611,6 +4654,9 @@ __attribute__((used)) void read_isr(void)
         }
         if (go)
             EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
+#if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
+        if (!rt_off) rt_pend(); else
+#endif
 #ifdef MOD_PHASELOCK
         pl_step();                                         /* (after the read is started: the lock only sets the next period; its accesses to the read and slot
                                                               timers cost ~10 us, measured 2026-11-27, which delayed the burst when it ran first) */

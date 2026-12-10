@@ -105,6 +105,18 @@ def es(link, target, v):
     raise SystemExit("no answer to 'E'")
 
 
+def rtail(link, target, v):
+    """'R': the read interrupt's tail at a lower level, 1 on / 0 off"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x52, v), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x52:
+            if r[7] == 0xEE: raise SystemExit("this build has no read tail switch (KO1_MOUSE_RTAIL=1)")
+            return r[7]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'R'")
+
+
 def window(link, target, ad, seconds):
     h0 = snap(link, target, ad); time.sleep(seconds); h1 = snap(link, target, ad)
     return [(y - x) & 0xFFFFFFFF for x, y in zip(h0[:BINS + 1], h1[:BINS + 1])], h1
@@ -116,7 +128,7 @@ def main(argv=None):
     ap.add_argument("--synth", type=int, default=0); ap.add_argument("--label", default=""); ap.add_argument("--json")
     ap.add_argument("--from-json", nargs="+"); ap.add_argument("--alternate", type=int, default=0)
     ap.add_argument("--spi", action="store_true", help="the SPI end's time since the read event (rl_s) instead of the read interrupt's latency")
-    ap.add_argument("--what", choices=("wfi", "spin", "es"), default="wfi", help="--alternate: idle-WFI on / off, or the keep-alive spin off / on (idle-WFI on)")
+    ap.add_argument("--what", choices=("wfi", "spin", "es", "rt"), default="wfi", help="--alternate: idle-WFI on / off, or the keep-alive spin off / on (idle-WFI on)")
     a = ap.parse_args(argv)
     if a.from_json:
         for f in a.from_json:
@@ -134,6 +146,7 @@ def main(argv=None):
             st = (k + (k // 2)) % 2                          # (on off off on on off ...: ABBA, so drift does not favour either)
             if a.what == "wfi": wfi(link, target, st)
             elif a.what == "es": es(link, target, st)
+            elif a.what == "rt": rtail(link, target, st)
             else: wfi(link, target, 1); spin(link, target, st)   # (st 1 = no spin)
             time.sleep(0.3)
             d, _ = window(link, target, ad, a.seconds)
@@ -143,7 +156,8 @@ def main(argv=None):
         wfi(link, target, 1)
         if a.what == "spin": spin(link, target, 0)          # (back to the build's default: stock's spin)
         if a.what == "es": es(link, target, 1)
-        name = {"wfi": "idle-WFI", "spin": "keep-alive spin removed", "es": "early SPI start"}[a.what]
+        if a.what == "rt": rtail(link, target, 1)
+        name = {"wfi": "idle-WFI", "spin": "keep-alive spin removed", "es": "early SPI start", "rt": "read tail lowered"}[a.what]
         for st in (0, 1):
             show(f"{a.label} {name} {'yes' if st else 'no'} (sum)", summary(tot[st], 16))
         if a.json: json.dump({"label": a.label, "on": tot[1], "off": tot[0]}, open(a.json, "w"))

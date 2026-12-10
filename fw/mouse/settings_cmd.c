@@ -472,6 +472,16 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x52) {                /* plan/57: the read interrupt's tail at a lower level (KO1_MOUSE_RTAIL builds): [8] 1 on, 0 off, 2 ask; reply [6] 'R', [7] 1 / 0 / 0xEE */
+#ifdef MOD_RTAIL
+            extern volatile u8 rt_off;
+            if (PKT[8] < 2) rt_off = PKT[8] ? 0 : 1;
+            PKT[6] = 0x52; PKT[7] = rt_off ? 0 : 1;
+#else
+            PKT[6] = 0x52; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x45) {                /* plan/57: the early SPI start (KO1_MOUSE_EARLYSPI builds): [8] 1 on, 0 off, 2 ask; reply [6] 'E', [7] 1 on / 0 off / 0xEE */
 #ifdef MOD_EARLYSPI
             extern volatile u8 es_off;

@@ -66,3 +66,9 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   after the read event p50 13 -> 12, p90 15 -> 12, p99 17 -> 14, p99.9 19 -> 15, max 21 -> 17 us. **On by default** (`--no-early-spi`).
 * The hardware-triggered start (TIMER130 -> DPPIC133 -> SPI130 START) is not possible: DPPIC133 is not assigned to the radio core
   (plan/58); changing that is not safe on the only mouse.
+* 2026-12-10, **the read tail lowered** (`KO1_MOUSE_RTAIL=1`, runtime 'R'; off by default): the phase lock's step moved out of read_isr into
+  rt_isr (IRQ 39, pended, one level below the read), so the SPI end is not held behind it. IRQ 39 is EGU021's line: stock's peripheral
+  off-switch (0x0E0781C4) disables it when the link starts, so the line is re-enabled at every pend, and a tail still pending at the next
+  read runs inline (`rt_miss`, 0 in the A / B). A / B, 270k SPI ends each, link mode, synthetic motion: p50 12 -> 11, p90 13 -> 12, p99
+  14 -> 13, p99.9 15 -> 15, max 20 -> 19 us. The rest of read_isr stays (the driver's flags must precede the SPI end; the wheel and the click
+  core share state with the motion path: to analyse before they move).
