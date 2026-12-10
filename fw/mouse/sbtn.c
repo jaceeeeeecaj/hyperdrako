@@ -20,7 +20,11 @@
        and right (P0.01, P2.11: stock's button thread uses set C) SENSE off too, and the engine's lockout held for 4..6: stock's engine gets no
        edge from any of them and reports none;
      * wireless: the mask the radio last took (0x2300B20A) corrected for these buttons when it differs (a dropped button message: the release
-       is sent again until it goes), as click-core does for left and right.
+       is sent again until it goes), as click-core does for left and right;
+     * nothing believed or reported while it cannot be right (2026-12-10: a storm of side clicks at every connect after a flash): a tick on
+       which a pin's config had to be put back, and the one after it (stock's init, sleep and link code rewrite the pins: an input switched
+       off or without its pull-up reads "pressed"); the first SB_WARM ticks after boot; and, wireless, while the link is down (the reports
+       queued and all went out at the connect): the state follows the pin, and once linked the resend puts the radio's mask right.
    Nothing at start-up: the first tick runs after stock's init. */
 #include "../motion/m33.h"
 
@@ -41,16 +45,21 @@
 #define CLICK_REPORT EXT(0x230016AC, void (*)(u32, u32, u32, u32))
 #define SEND EXT(0x230028BC, u32 (*)(u32, const u8 *))      /* radio_send (fw/motion): type 7, the mask remembered when it goes */
 
-static u8 sb_st[3], sb_n[3], sb_lk[3], sb_qfull, sb_resent;
+static u8 sb_st[3], sb_n[3], sb_lk[3], sb_ok[3], sb_qfull, sb_resent;
+static u16 sb_warm;
+#define SB_WARM 100u                                       /* ticks after boot: the level taken as it is, nothing reported (stock's init sets the pins up) */
+#define LINKED R8(0x2300B20Fu)                             /* the radio link is up */
 
 static inline u32 port_of(u32 k) { return k == 0 ? P2 : P1; }
 static inline u32 pin_of(u32 k) { return k == 0 ? 5u : k == 1 ? 7u : 9u; }   /* middle P2.05 (index 4), P1.07 (5), P1.09 (6) */
 
-static inline void heal(u32 a)
+static inline u32 heal(u32 a)                              /* 1: it had to be put back (its level this tick is not to be believed) */
 {
     u32 v = R32(a);
-    if ((v & PIN_MASK) != PIN_WANT)
-        R32(a) = (v & ~PIN_MASK) | PIN_WANT;
+    if ((v & PIN_MASK) == PIN_WANT)
+        return 0;
+    R32(a) = (v & ~PIN_MASK) | PIN_WANT;
+    return 1;
 }
 
 static inline uintptr_t binding(u32 idx)                   /* the active profile's entry for button idx (as click-core reads it) */
@@ -100,10 +109,28 @@ __attribute__((used)) void sb_tick(void)
 {
     heal(CNF(0x5F938000u, 1));                             /* left's and right's set-B pins (P0.01, P2.11): SENSE off */
     heal(CNF(P2, 11));
+    u32 quiet = sb_warm < SB_WARM || (R8(TRANSPORT) == 1 && !LINKED);   /* booting, or wireless without a link: followed, not reported */
+    if (sb_warm < SB_WARM)
+        sb_warm++;
     for (u32 k = 0; k < 3; k++) {
         u32 p = port_of(k), n = pin_of(k);
-        heal(CNF(p, n));
         R8(BSTATE + 0xA + 12u * (4 + k)) = 1;              /* stock's engine locked out of this button */
+        if (heal(CNF(p, n))) {                             /* (stock's init / sleep / link code rewrote the pin: input off or no pull-up reads "pressed") */
+            sb_ok[k] = 0;
+            sb_n[k] = 0;
+            continue;
+        }
+        if (!sb_ok[k]) {                                   /* (one tick for the pull-up to bring the line back) */
+            sb_ok[k] = 1;
+            sb_n[k] = 0;
+            continue;
+        }
+        if (quiet) {                                       /* the state follows the pin; once linked, resend() puts the radio's mask right */
+            sb_st[k] = (u8)!((IN(p) >> n) & 1u);
+            sb_n[k] = 0;
+            sb_lk[k] = 0;
+            continue;
+        }
         if (sb_lk[k]) {                                    /* a lockout after a reported change: the level not looked at */
             sb_lk[k]--;
             sb_n[k] = 0;
@@ -125,7 +152,8 @@ __attribute__((used)) void sb_tick(void)
             sb_n[k] = (u8)(wait ? wait : 1u);              /* (held: reported at the next tick the queue has room) */
         }
     }
-    resend();
+    if (sb_warm >= SB_WARM && !(R8(TRANSPORT) == 1 && !LINKED))   /* (no link: nothing to send yet; once linked, the mask once) */
+        resend();
 }
 
 /* read-out for ko1 (fw/mouse/settings_cmd.c, GET 0x96 'S'): [7] states (bit k), [8] queue-full waits, [9] re-sends, [10..12] the pins now */

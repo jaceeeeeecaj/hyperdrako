@@ -22,15 +22,17 @@ def img():
 
 
 class Rig:
-    def __init__(self, img, timing=(4, 4, 0, 0)):
+    def __init__(self, img, timing=(4, 4, 0, 0), warm=True, settle=True):
         N, nc, y = img
         self.N, self.y = N, y
         self.m = nc.M(N, N.A)
-        for a in (REPORT, SEND):                            # (stock's report and the radio send: logged calls, not run)
-            self.m.inv[N.A(a)] = (a, ["r0", "r1", "r2", "r3"])
-        self.vars = [(y[k], 3 if k in ("sb_st", "sb_n", "sb_lk") else 1) for k in ("sb_st", "sb_n", "sb_lk", "sb_qfull", "sb_resent")]
+        self.m.inv[N.A(REPORT)] = (REPORT, ["r0", "r1", "r2", "r3"])   # (stock's report and the radio send: logged calls, not run)
+        self.m.inv[N.A(SEND)] = (SEND, ["r0", "m4@1"])                  # (the send: its type and the 4 bytes of its message)
+        self.vars = [(y[k], 3 if k in ("sb_st", "sb_n", "sb_lk", "sb_ok") else 2 if k == "sb_warm" else 1) for k in ("sb_st", "sb_n", "sb_lk", "sb_ok", "sb_qfull", "sb_resent", "sb_warm")]
         self.timing = timing                                # (press wait, release wait, press lockout, release lockout: ms = ticks)
         self.state = {a: bytes(n) for a, n in self.vars}
+        self.state[y["sb_warm"]] = (100).to_bytes(2, "little") if warm else bytes(2)     # (past the boot warm-up unless a test wants it)
+        self.linked = 1
         self.cnf = {a: 0x00030002 for a in (P2 + 0x80 + 4 * 5, P1 + 0x80 + 4 * 7, P1 + 0x80 + 4 * 9, P0 + 0x80 + 4 * 1, P2 + 0x80 + 4 * 11)}   # (SENSE low, input disconnected, no pull: all to heal)
         self.lvl = {"mid": 1, "s5": 1, "s6": 1}
         self.prof = bytearray(0x100)
@@ -38,6 +40,9 @@ class Rig:
             self.prof[16 * k + 2], self.prof[16 * k + 4] = 1, k - 1
         self.wireless, self.qused, self.sent = 0, 0, 0
         self.lockouts = None
+        if settle:
+            for _ in range(2):                              # (the pins healed, then one tick to settle: nothing believed meanwhile)
+                assert self.tick() == []
 
     def tick(self):
         y, m = self.y, self.m
@@ -48,7 +53,7 @@ class Rig:
         mem = [(back(a), v) for a, v in self.state.items()] + [(a, struct.pack("<I", v)) for a, v in self.cnf.items()]
         mem += [(P1 + 0xC, struct.pack("<I", p1)), (P2 + 0xC, struct.pack("<I", p2)), (PROFILE, b"\0"), (PROFTAB, bytes(self.prof)),
                 (MSGQ + 0xC, struct.pack("<I", 7)), (MSGQ + 0x20, struct.pack("<I", self.qused)), (SENT, bytes([self.sent])),
-                (TRANSPORT, bytes([1 if self.wireless else 0])), (BSTATE, bytes(12 * 7)), (TIMING, bytes([0, *self.timing]))]
+                (TRANSPORT, bytes([1 if self.wireless else 0])), (BSTATE, bytes(12 * 7)), (TIMING, bytes([0, *self.timing])), (0x2300B20F, bytes([self.linked]))]
         X = m.run(y["sb_tick"], 0, [], mem)
         assert not X["fault"], X["fault"]
         raw = bytes(m.uc.mem_read(0x23000000, 0x40000))
@@ -135,3 +140,30 @@ def test_the_debounce_settings_carry(img):
     r.lvl["s5"] = 0
     calls = [r.tick() for _ in range(21)]
     assert not any(calls[:19]) and calls[19] and calls[19][0][2:5] == (1, 1, 5), [bool(c) for c in calls]
+
+
+def test_nothing_while_it_cannot_be_right(img):
+    """2026-12-10: a storm of side clicks at every connect after a flash. Pressed-looking pins during the boot warm-up, a pin whose config
+    keeps being rewritten (input off / no pull-up reads 0), and a press while the radio link is down: no report; once linked, the radio's
+    mask is put right once (a held button shows as held)"""
+    r = Rig(img, timing=(0, 2, 0, 10), warm=False, settle=False)
+    r.lvl.update(mid=0, s5=0, s6=0)
+    assert not any(r.tick() for _ in range(100))           # (booting: followed, not reported)
+    r.lvl.update(mid=1, s5=1, s6=1)
+    for _ in range(4): r.tick()
+    calls = []
+    for i in range(30):                                     # (stock rewriting the pins every 3rd tick, the line reading 0 then)
+        if i % 3 == 0:
+            for a in r.cnf: r.cnf[a] = 0x00030002
+            r.lvl.update(mid=0, s5=0, s6=0)
+        else:
+            r.lvl.update(mid=1, s5=1, s6=1)
+        calls += r.tick()
+    assert calls == [], calls
+    r = Rig(img, timing=(0, 2, 0, 10))
+    r.wireless, r.linked = 1, 0
+    r.lvl["s5"] = 0
+    assert not any(r.tick() for _ in range(6))              # (no link: nothing queued)
+    r.linked = 1
+    c = r.tick()
+    assert [x[1] for x in c] == [SEND] and c[0][3][1][2] == 0x08, c   # (linked: the mask once, side button 5 bound to mouse button 4: bit 3)

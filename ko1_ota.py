@@ -241,7 +241,7 @@ def bulk(img, ch=78, log=print, yes=False):
         t_end = time.monotonic() + 30
         while time.monotonic() < t_end:
             st = rx.cmd(3)
-            if st["acked"] == len(pk) and st["step"] == 0:
+            if st["acked"] >= len(pk) and st["step"] == 0 and st["free"] == 32:   # (>=: a PUT whose USB reply was lost is sent again and queued twice: harmless, its ACK counted too)
                 break
             time.sleep(0.01)
         else:
@@ -254,16 +254,17 @@ def bulk(img, ch=78, log=print, yes=False):
         if not yes and input("install it now? the mouse restarts into the new image (yes/no) ").strip().lower() not in ("y", "yes"):
             log("not installed: the mouse gives up bulk mode in ~15 s and restarts with its running image")
             return None
+        n_before = rx.cmd(3)["acked"]
         rx.cmd(2, 0xB4, *struct.pack("<I", crc))
         t_end = time.monotonic() + 5
         while time.monotonic() < t_end:
             st = rx.cmd(3)
-            if st["acked"] == len(pk) + 1:
+            if st["acked"] > n_before:
                 break
             time.sleep(0.01)
-        if st["acked"] == len(pk) + 1 and st["st"] != 0x80:
+        if st["acked"] > n_before and st["st"] != 0x80:
             raise OtaError(f"INSTALL refused: status {st['st']:#x} ({ST.get(st['st'], '?')})")
-        log("  installing: the mouse copies the image and restarts" + ("" if st["acked"] == len(pk) + 1 else " (its ACK was not heard)"))
+        log("  installing: the mouse copies the image and restarts" + ("" if st["acked"] > n_before else " (its ACK was not heard)"))
     finally:
         rx.exit()                                           # (the receiver back to the link: its radio core resets, USB is back in ~2 s)
     return crc, len(img)
