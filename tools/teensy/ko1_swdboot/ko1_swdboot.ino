@@ -28,6 +28,7 @@
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
 //   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
+//   wake K GAP    K motion starts after >= GAP ms quiet: the time from MOTION falling to the next reads (NCS), us
 //   frxe N        as frx, but NCS / MOTION falls by interrupt with 600 MHz cycle stamps (light still ~5.6 us a sample)
 //   frx N         N samples of pin 14 (light), pin 16 (the sensor's MOTION) and pin 18 (its NCS) together: frame flashes vs reads (work/frx.py)
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
@@ -592,6 +593,13 @@ static void pcs(String args) {
   Serial.printf("\r\npcs done: %lu samples in %lu ms, %lu failed reads; DEMCR restored to 0x%08lX\r\n", (unsigned long)n, millis() - t0, (unsigned long)bad, (unsigned long)dm);
 }
 
+// wake's edge state (cycle stamps; micros for the quiet, which can be longer than the cycle counter's 7 s wrap)
+static volatile uint32_t wk_ncs_last, wk_mot_us, wk_on_c, wk_before, wk_after[3], wk_gap_ms, wk_gap_set; static volatile int wk_state, wk_na;
+static volatile uint32_t wk_read_last;                      // (a read's start: an NCS fall >= 100 us after the one before; the lock's P writes follow a read within ~60 us)
+static volatile uint32_t wk_nany, wk_first_any, wk_nmot;
+static void wk_ncs() { uint32_t c = ARM_DWT_CYCCNT; if (wk_state == 1) { if (!wk_nany++) wk_first_any = c - wk_on_c; } if (c - wk_ncs_last > 60000u) { if (wk_state == 1 && wk_na < 3) wk_after[wk_na++] = c - wk_on_c; wk_read_last = c; } wk_ncs_last = c; }
+static void wk_mot() { uint32_t c = ARM_DWT_CYCCNT, u = micros(); if (wk_state == 0 && u - wk_mot_us > wk_gap_set * 1000u) { wk_on_c = c; wk_before = c - wk_read_last; wk_gap_ms = (u - wk_mot_us) / 1000u; wk_na = 0; wk_nany = 0; wk_nmot = 0; wk_state = 1; } else if (wk_state == 1) wk_nmot++; wk_mot_us = u; }
+
 // frxe's edge log: cycle stamp with the tag in bit 0 (0 NCS falling, 1 MOTION falling)
 #define FE_MAX 6000
 static volatile uint32_t fe_t[FE_MAX]; static volatile int fe_n;
@@ -646,6 +654,30 @@ static void handle(String c) {
       delay(480); if (Serial.available()) break;
     }
     pinMode(14, INPUT); Serial.print("ledtest done\r\n");
+  }
+  else if (c.startsWith("wake")) {                         // 'wake K GAP': K motion starts after >= GAP ms without a MOTION fall (pin 16): per start the time since the last read
+                                                              // (NCS fall, pin 18) and to the next 3 reads, us (cycle stamps); stops after K or on any input (work/wake.py)
+    int sp = c.indexOf(' ', 5); int k = c.length() > 5 ? c.substring(5).toInt() : 5; int gap = sp > 0 ? c.substring(sp + 1).toInt() : 200;
+    if (k < 1 || k > 50) k = 5; if (gap < 5) gap = 200;
+    pinMode(18, INPUT); pinMode(16, INPUT); ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    wk_gap_set = gap; wk_state = 0; wk_mot_us = micros(); wk_ncs_last = wk_read_last = ARM_DWT_CYCCNT;
+    attachInterrupt(digitalPinToInterrupt(18), wk_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), wk_mot, FALLING);
+    Serial.printf("WAKE waiting for %d motion starts after >= %d ms quiet (W quiet_ms since_last_read_us next_reads_us...)\r\n", k, gap);
+    int got = 0; uint32_t t_on = 0;
+    while (got < k && !Serial.available()) {
+      if (wk_state == 1) {
+        if (!t_on) t_on = millis();
+        if (wk_na >= 3 || millis() - t_on > 5000) {
+          noInterrupts(); int na = wk_na; uint32_t b = wk_before, gm = wk_gap_ms, a0 = wk_after[0], a1 = wk_after[1], a2 = wk_after[2]; interrupts();
+          Serial.printf("X ncs_any %lu first_any_us %.1f motion_falls_after %lu\r\n", (unsigned long)wk_nany, wk_nany ? wk_first_any / 600.0 : -1.0, (unsigned long)wk_nmot);
+          Serial.printf("W %lu %.2f", (unsigned long)gm, b / 600.0);
+          uint32_t aa[3] = {a0, a1, a2}; for (int j = 0; j < na; j++) Serial.printf(" %.2f", aa[j] / 600.0);
+          Serial.print("\r\n"); got++; t_on = 0; wk_state = 0;
+        }
+      }
+    }
+    detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+    Serial.print("WAKE done\r\n");
   }
   else if (c.startsWith("frxe")) {                         // 'frxe N': N light samples (pin 14, 12 bit) each with its cycle stamp, plus every falling edge of pin 18 (NCS: a read's
                                                               // start) and pin 16 (MOTION) by interrupt, cycle-stamped (600 MHz: ~0.1 us + the IRQ entry). One clock for both (work/fs_phase.py)

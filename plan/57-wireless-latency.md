@@ -138,4 +138,7 @@ starts at the read. The biggest unknown spread left is there: the read samples a
 * Pauses: the learned rate alone drifts 0.1..0.5 us a read (the steer's effect varies): the phase is lost within ~100 ms without edges.
   Option B (0x01:53 read twice a read in pauses) would hold it: at 12k 0x01:53 changes ~23..27 us after the flash start (82 % of 101
   windows; at 14.8k: 38.6 us, 93 %).
-* Rest: plugged in (auto and link mode) the sensor stayed at 12k and the reads at 4 kHz for 60 s still: no rest mode seen. On battery: U.
+* Rest: plugged in (auto and link mode) the sensor stayed at 12k and the reads at 4 kHz for 60 s still: no rest mode seen.
+* Wake (Teensy `wake`, work/wake.py; on battery needs Teensy GND -> TP6): on battery and on cable the reads keep running at 4 kHz through
+  pauses up to 18 s: the first motion waits only for the next read, 43..240 us (0..250 by phase; 6 starts). No wake-up delay seen.
+  Link mode while plugged in is different: its reads stop ~2 s after motion and motion does not bring the link back (test-only mode).

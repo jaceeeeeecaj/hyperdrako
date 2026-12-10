@@ -30,9 +30,10 @@ def main(argv=None):
         while True:
             r, _, _ = select.select([fd], [], [], 0.2)
             if r:
-                sys.stdout.write(os.read(fd, 65536).decode(errors="replace")); sys.stdout.flush(); last = time.time()
-            elif time.time() - last > (3.0 if argv[0] not in ("adc", "pcs", "dump") else 1.5):
-                break                                      # (the answer is over)
+                b = os.read(fd, 65536).decode(errors="replace"); sys.stdout.write(b); sys.stdout.flush(); last = time.time()
+                if "WAKE done" in b: break
+            elif argv[0] != "wake" and time.time() - last > (3.0 if argv[0] not in ("adc", "pcs", "dump") else 1.5):
+                break                                      # (the answer is over; `wake` waits for motion: it ends with its own "WAKE done")
     except KeyboardInterrupt:
         os.write(fd, b"\r"); drain(0.3)                    # (any input stops a running command)
         print()
