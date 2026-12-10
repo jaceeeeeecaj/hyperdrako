@@ -337,6 +337,9 @@ the receiver, so the battery case is measured with it instead.
 | link motion, policy | 0.19 %, max 11.5 us | 0.027 %, max 6.25 us | 0.141 %, max 9.0 us, p99 3.0 |
 | link motion, WFI | 0.0024 %, max 5.5 us | 0.0008 %, max 6.0 us | 0.0021 %, max 6.25 us, p99 2.25 |
 
+  Cable (auto mode, the keep-alive off this time), interleaved: policy 0.35 % over 5 us, max 10.0 us, p99 3.0; WFI 0.17 %, max 9.5
+  us, p99 2.5: half, so on the cable most of the remaining slow reads have another cause (U: USB's kernel calls, irq_lock elsewhere;
+  irqscope v2's job).
   Every link-mode comparison favours WFI: the reads over 5 us drop 27..67x in the interleaved run. Run-to-run spread between flashes
   is large (A1 vs A2: 10x), so interleaved runs of one build are the method; separate flashes only as a check.
 * Next: the battery case (rdlat over the receiver: `--via receiver`), then the switch as a ko1 option with its default decided by the
