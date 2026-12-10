@@ -4636,7 +4636,11 @@ extern void ck_tail(void);                                 /* (fw/features/click
 #ifndef FL_DB
 #define FL_DB 40                                           /* (ticks: 2.5 us) */
 #endif
-#define FL_MARGIN 288                                      /* (ticks: the newest data ready 18 us before the next read; 6 us crossed the read at 12k, 2026-12-10) */
+#ifndef FL_MARGIN_US
+#define FL_MARGIN_US 18                                    /* (us: the newest data ready this long before the next read; 6 crossed the read at 12k, 2026-12-10;
+                                                              ko1 --frame-lock-margin) */
+#endif
+#define FL_MARGIN (FL_MARGIN_US * 16u)
 __attribute__((used)) volatile u8 fl_on, fl_cur, fl_want, fl_nf;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, FL_PB); fl_nf: frames a read, 0 = 4) */
 __attribute__((used)) volatile u16 fl_target;              /* (ticks after the read, within the frame; 0: the frame - FL_MARGIN) */
 __attribute__((used)) volatile u32 fl_t, fl_seq, fl_seen, fl_steer, fl_writes, fl_skip;
@@ -4753,6 +4757,11 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_init = 1;
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
+#if defined(FL_PAUSE) && FL_PAUSE == 2
+        fl_moff |= 16u;                                    /* (ko1 --frame-lock-pause probe: 0x01:53 holds the phase in pauses) */
+#elif defined(FL_PAUSE) && FL_PAUSE == 0
+        fl_moff |= 1u;                                     /* (--frame-lock-pause off: no learned rate; the phase drifts in a pause, MOTION re-locks it) */
+#endif
         on_enable(1);
         fl_prio();
     }

@@ -1045,6 +1045,12 @@ def cmd_install(argv):
                     help="with --from-source, mouse: the frame lock (plan/57) at 12k (default; --fps 12k-lock, 83.33 us frames: 3 a 250 us read), 8k (125 us: 2 a read, 1 at 8 kHz polling) or 4k (250 us: 1 a read), held so "
                          "each read's data is ~18 us old instead of 0..75 us free-running (2026-12-10: wait mean 22 vs 37 us, p90 29 vs 67, max 46 vs 75). "
                          "Needs --slot16, --phase-lock and --irq-level 3..6; wireless only; work/flock.py switches it live")
+    ap.add_argument("--frame-lock-margin", metavar="US", type=int, default=None,
+                    help="with --frame-lock: how long before each read the frame's data is ready, us (default 18; 6..40: smaller = fresher, "
+                         "but the lock's wobble can then cross the read and a read takes the frame before)")
+    ap.add_argument("--frame-lock-pause", choices=("rate", "probe", "off"), default=None,
+                    help="with --frame-lock: what holds the phase while the mouse is still: rate (default: the learned rate), probe (option B: "
+                         "sensor register 0x01:53 read in the read tail as the frame's reference), off (drifts; MOTION re-locks it)")
     ap.add_argument("--fps", metavar="PRESET", default=None,
                     help="with --from-source, mouse: the sensor's frame rate, a fps-fixed preset (default selection a's 13.3k-b, the 75 us frame): "
                          "20k .. 4k, 13.3k, 13.3k-b, 12k-lock (--frame-lock), 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
@@ -1152,6 +1158,12 @@ def cmd_install(argv):
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
+        if (a.frame_lock_margin is not None or a.frame_lock_pause) and not a.frame_lock:
+            ap.error("--frame-lock-margin / --frame-lock-pause: with --frame-lock")
+        if a.frame_lock_margin is not None:
+            if not 6 <= a.frame_lock_margin <= 40: ap.error("--frame-lock-margin: 6..40 us")
+            os.environ["KO1_FL_MARGIN"] = str(a.frame_lock_margin)   # (src/mouse_build.py)
+        if a.frame_lock_pause: os.environ["KO1_FL_PAUSE"] = a.frame_lock_pause
         if a.frame_lock:
             want = a.frame_lock + "-lock"
             if a.fps and a.fps != want:
