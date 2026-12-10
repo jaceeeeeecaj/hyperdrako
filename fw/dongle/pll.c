@@ -150,6 +150,10 @@ static void pq_boot(void)
     volatile u32 *b = (volatile u32 *)Q;                   /* (by words: this can run in the USB interrupt's SOF pass, the first time) */
     for (u32 k = 0; k < (sizeof(struct pq) + 3) / 4; k++) b[k] = 0;
     Q->magic = PQ_MAGIC;
+#ifdef PL_STATIC
+    Q->manual_auto = 1;                                    /* (`ko1 install dongle --pll-target N`: the target fixed at PL_TARGET from boot, the derived one off;
+                                                              `ko1 cfg pll --auto on` brings it back until the next restart) */
+#endif
     Q->r1_est = (16 * 16) << 8;                            /* (a start: 16 us) */
     Q->r1_min = 0xFFFF;
 }
