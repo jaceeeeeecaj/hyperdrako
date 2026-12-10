@@ -125,6 +125,19 @@ __attribute__((used)) void spi_end_isr(void)
         if (!(rx & 3) && R8(0x2300AAC6) <= 7) {
             w[0] = R32(rx);
             w[1] = R32(rx + 4);
+#ifdef MOD_FLOCK
+            {   /* (2026-12-10, the glitch recorder: a delta no hand makes (> 1000 counts in one read) logged with its context: the raw burst, the
+                   read number, the watchdog's last firing and the tail's last SPI use (their read numbers), fl_cur. work/flock_glitch.py) */
+                extern volatile u32 fl_gl[8][4], fl_gln, fl_wdt, fl_tbus, rt_n;
+                const u8 *b = (const u8 *)w + 1;
+                s32 dx = (s16)(b[2] | b[3] << 8), dy = (s16)(b[4] | b[5] << 8);
+                if ((b[0] & 0x80) && (dx > 1000 || dx < -1000 || dy > 1000 || dy < -1000)) {
+                    u32 i = fl_gln++ & 7;
+                    fl_gl[i][0] = rt_n; fl_gl[i][1] = w[0]; fl_gl[i][2] = w[1];
+                    fl_gl[i][3] = (fl_wdt & 0xFFFF) << 16 | (fl_tbus & 0xFFFF);
+                }
+            }
+#endif
             u32 op = R32(R32(0x23009D28) + 0x44);
             if (op)
                 ((void (*)(u8 *, u32))(uintptr_t)op)((u8 *)w + 1, R8(0x2300AAC6));
@@ -4863,7 +4876,8 @@ static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u)
 static inline __attribute__((always_inline)) void fl_us(u32 n) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < n) { } }   /* (GRTC, 1 us) */
 /* (the SPI from the tail (level 4): the burst's own transfer may still run (wait for it), its SPI-end interrupt (421, level 3) masked while ours
    run (their END would look like a burst's), the burst's TX bytes and DMA pointers put back after, 421's pend cleared, 421 back if it was on) */
-__attribute__((used)) volatile u32 fl_late;               /* (tail SPI work skipped: too close to the next read) */
+__attribute__((used)) volatile u32 fl_gl[8][4], fl_gln;   /* (the glitch recorder: spi_end_isr) */
+__attribute__((used)) volatile u32 fl_late, fl_tbus;      /* (fl_tbus: the read the tail last used the SPI in) */               /* (tail SPI work skipped: too close to the next read) */
 static u32 fl_take(u32 need)                               /* -> 421's enable bit (+ 1: taken), 0: not now. need: ticks of SPI work it may still do */
 {
     /* (2026-12-10, the user: "works for some time then just stops". The tail runs at level 4 and can start late (USB, the system clock at the
@@ -4902,13 +4916,20 @@ static void fl_give(u32 h)
     a_set(0x230084CC, 1);
 }
 __attribute__((used)) volatile u32 fl_twrites;
-__attribute__((used)) volatile u32 fl_wd;                 /* (the SPI watchdog's recoveries) */
+__attribute__((used)) volatile u32 fl_wd, fl_wdt;         /* (the SPI watchdog's recoveries; the read it last fired in) */
 static u8 fl_wdn;
 static void fl_wdog(void)                                  /* (2026-12-10, caught on the mouse: the SPI-free flag (0x230084CC) stuck at 0 and the read-in-flight byte
                                                               (0x2300AAC7) set, the reads firing on, no burst ever again: a burst whose END was lost. A burst takes
                                                               ~11 us; 16 tails (4 ms at 4 kHz) without the SPI free: the flags released, the reads resume) */
 {
+    /* (2026-12-10, v1 counted "busy when the tail looked": the tail normally runs while its read's burst is in flight (~78 % of tails), so 16
+       in a row happened by chance, the watchdog stopped a live burst and the decode got half a burst: the user's teleports. Now: busy only if
+       still busy after waiting for the burst (up to ~30 us), late enough in the read for any burst to be done) */
+    if (fl_moff & 64u) return;                             /* ('Q' mode bit 6: the watchdog off) */
     if (a_load(0x230084CC)) { fl_wdn = 0; return; }
+    u32 t0 = fl_now();
+    while (!a_load(0x230084CC) && fl_now() - t0 < 480u) { }
+    if (a_load(0x230084CC) || fl_now() < 960u) { fl_wdn = 0; return; }   /* (free after all, or too early in the read to judge) */
     if (++fl_wdn < 16) return;
     fl_wdn = 0;
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
@@ -4918,6 +4939,7 @@ static void fl_wdog(void)                                  /* (2026-12-10, caugh
     R8(0x2300AAC7) = 0;
     a_set(0x230084CC, 1);
     fl_wd++;
+    fl_wdt = rt_n;
 }
 static void fl_apply_tail(void)                            /* (2026-12-10: in a pause no burst ends in the fast SPI-end path (it runs only while reports carry
                                                               motion: 0x2300B20E / F), so fl_apply never ran and nothing the lock decided reached the sensor; the
@@ -4934,7 +4956,7 @@ static void fl_apply_tail(void)                            /* (2026-12-10: in a 
     fl_wr(sp, tx, rx, 0x42, w);
     fl_wr(sp, tx, rx, 0x7F, 0x00);
     fl_give(h);
-    fl_cur = (u8)w; fl_want = 0; fl_writes++; fl_twrites++;
+    fl_cur = (u8)w; fl_want = 0; fl_writes++; fl_twrites++; fl_tbus = rt_n;
 }
 static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's time after the read in ticks (+ 0: none), or 0 */
 {
@@ -4965,6 +4987,7 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
     fl_pd[6] = ns; fl_pd[7] = vl | v0 << 8;
     fl_wr(sp, tx, rx, 0x7F, 0x00);
     fl_give(h);
+    fl_tbus = rt_n;
     return got ? got : 0;
 }
 void fl_apply(u32 spim)
@@ -4993,7 +5016,7 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
 {
 #ifdef MOD_FLOCK
     fl_decide();
-    if (fl_want && !(R8(0x2300B20E) && R8(0x2300B20F)))   /* (no fast SPI end this read (no motion going out): the tail writes) */
+    if (fl_want && !(fl_moff & 32u) && !(R8(0x2300B20E) && R8(0x2300B20F)))   /* (no fast SPI end this read: the tail writes; 'Q' mode bit 5 off) */
         fl_apply_tail();
     fl_wdog();
 #endif
