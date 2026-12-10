@@ -267,6 +267,12 @@ static void set_lod(u32 i)
         S_0x0E07C8D4(1u << 24 | (u32)PKT[7] << 16 | (u32)PKT[8] << 8);
         return reply(2);
     }
+    if (s == 3 && PKT[3] == 6) {                           /* plan/57: one register read [9] times back to back (page [7], reg [8]), stamped: the sensor thread; paw_fs_* the result */
+        extern volatile u8 paw_fs_n;
+        paw_fs_n = 0;
+        S_0x0E07C8D4(2u << 24 | (u32)PKT[7] << 16 | (u32)PKT[8] << 8 | PKT[9]);
+        return reply(2);
+    }
     if (s == 3 && PKT[3] == 3) {
         R8(0x2300BD2E) = (u8)(PKT[7] - 7);
         return reply(2);

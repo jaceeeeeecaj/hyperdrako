@@ -75,11 +75,31 @@ static void set_mode(u32 mode, u32 b)
 
 #ifdef MOD_SREG                                            /* (the sensor's registers: every source build, plan/38) */
 volatile u8 paw_peek[4];                                   /* the last read of any register: [0] 1 = done, [1] the value, [2] page, [3] reg (fw/mouse/settings_cmd.c) */
+/* plan/57 (2026-12-10): one register read N times back to back, each read's start stamped with the read timer (its count, the period
+   in the upper half): a counter steps at its own rate, a statistic wanders, a constant stays (work/sensor_sample.py, by the ELF's addresses) */
+__attribute__((used)) volatile u8 paw_fs_v[64], paw_fs_n;   /* (values; the count done: 0 while sampling) */
+__attribute__((used)) volatile u32 paw_fs_t[64];
 #endif
 
 static void set_lod(u32 a)
 {
 #ifdef MOD_SREG                                            /* any register: page << 16 | reg << 8 | value = write it; 1 << 24 | page << 16 | reg << 8 = read it (every source build) */
+    if (a >> 24 == 2) {                                    /* (2 << 24 | page << 16 | reg << 8 | n: the fast sample) */
+        u32 n = a & 0xFF;
+        if (n > 64) n = 64;
+        wr(0x7F, a >> 16 & 0xFF);
+        for (u32 k = 0; k < n; k++) {                      /* (the stamp: the read timer TIMER130 captured into CC1 (16 MHz, cleared at each read's compare; CC1
+                                                              unused): the host unwraps it with the period. DWT CYCCNT read 0 here) */
+            volatile u8 v = 0;
+            R32(0x5F9A2044u) = 1;
+            paw_fs_t[k] = R32(0x5F9A2544u) | R32(0x5F9A2540u) << 16;   /* (count | the period in the upper half) */
+            rd(a >> 8 & 0xFF, &v);
+            paw_fs_v[k] = v;
+        }
+        wr(0x7F, 0);
+        paw_fs_n = (u8)n;
+        return;
+    }
     if (a >> 24 == 1) {
         volatile u8 v = 0;
         wr(0x7F, a >> 16 & 0xFF);

@@ -42,3 +42,9 @@ Everything else the user asked about (banks 0x05/0x06/0x09/0x0C/0x18/0x19 bulk r
 * **Hazard:** a read at about **bank 0x16 reg 0x6F** (or just after) put the sensor into a state where every read returns 0x00 (product ID
   included) until the mouse re-initialises it (a soft reset: the link-mode switch). Never sweep bank 0x16 past 0x6E or banks 0x17..0x1F;
   no damage seen (after the re-init every register read back as before).
+* **Fast sampling** (fw/sensor/paw_main.c code 2 << 24, work/sensor_sample.py: one register read 64 times back to back in the sensor thread,
+  ~23 us a read, stamped on the read timer): no frame counter. The live registers are per-frame statistics, updated once a frame (16k-b:
+  changes every ~65 us between reads 23 us apart): **bank 0x01 reg 0x53** (a new value almost every frame: 25 distinct in 64 reads; it
+  changes with the mouse still), bank 0x0B 0x40..0x55, bank 0x08 0x44, SQUAL (0x07; repeats between frames). Bank 0's raw data (0x08
+  sum, 0x09 max, 0x0A min) barely move (+-1 a few times a frame period). Shutter 0x0C constant on a still desk. A frame-boundary probe
+  for a frame lock that works without motion: read 0x01:53 a few us apart and see where it changes (plan/57).

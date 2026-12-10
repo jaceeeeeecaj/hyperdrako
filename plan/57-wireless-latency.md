@@ -120,3 +120,8 @@ starts at the read. The biggest unknown spread left is there: the read samples a
   only on frames with motion, so in pauses the lock is blind while the sensor's clock (~0.2 % off) drifts, and the pull-in (5 us a window
   of 4 edges) is slower than a burst of motion. Next: a PLL with frequency tracking (the sensor clock's offset learnt from the phase's
   drift, corrected on schedule while idle) and proportional pull-in (P +-1 held for as many reads as the error needs).
+* 2026-12-10, **the sensor's registers studied for the lock** (out/analysis/paw3950_datasheet_notes.md, the register map and the fast
+  sampler): no frame counter; **bank 0x01 reg 0x53 takes a new value every frame, with the mouse still too**: a frame-boundary probe for the
+  lock's idle gaps (MOTION fires only with motion). Lock v3 design: MOTION's edges while moving; in pauses, a probe every N reads (0x01:53
+  read a few us apart over one frame, the change's time = the boundary), and frequency tracking between both, so the phase holds through
+  pauses; proportional pull-in.
