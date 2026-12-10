@@ -265,3 +265,29 @@ are to be checked against the nRF54H20 product specification before anything dep
   constant synthetic motion, clicks) and long (60 s).
 * Tools: `pcs.py` / `pcmap.py` in the session scratchpad; to make into `work/pcscope.py` (capture, symbolise with the build's ELF, per
   function / thread / context table, A/B of two captures).
+
+### Captures 2026-12-10 (work/pcscope.py; 60 s each, 51 000 samples; the mouse on its cable, fresh boot after each flash; same flags, Q3)
+
+| Build, mode | keep-alive spin | asleep (arch_cpu_idle) | the rest (work) |
+|---|---|---|---|
+| beta.5, auto (cable), idle | 81.3 % | 0 % | 18.7 % |
+| dev (+ota), auto (cable), idle | **0 %** | **77.7 %** | 22.3 % |
+| beta.5, link mode (radio), idle | 18.2 % | ~37 % | ~45 % |
+| dev, link mode, idle | 16.8 % | ~37 % | ~46 % |
+| beta.5, link mode, synthetic motion | 15.1 % | 33.3 % | 51.6 % |
+| dev, link mode, synthetic motion | 14.6 % | 34.5 % | 50.9 % |
+| beta.5, auto (cable), synthetic motion | 56.3 % | 0 % | 43.7 % |
+
+* **With the radio running, beta.5 and dev spend the CPU the same way** (every function within a few tenths of a percent; the dev
+  features cost no measurable CPU). **Both sleep a third of the time between radio events**, so stock's keep-alive covers only part of the
+  radio's activity: in between, the idle thread runs `pm_system_suspend`. Which power state it then enters is U. If it is a deep one,
+  every read interrupt that lands in that window pays the exit latency and a cache refill: a jitter source in stock and every build alike.
+* **On the cable (no radio), beta.5 keeps the core awake and dev lets it sleep.** Same mode, same boot. The keep-alive's on / off
+  functions (0x0E06AC88 / 0x0E06ACB4) are callbacks in the vendor radio's config block (0x23009D90 + 0x38 / + 0x3C, filled by
+  0x0E071C9C). One of dev's changes alters when they run on the cable: to bisect with plan/55's `--no-X` builds.
+* **The keep-alive pattern** (a priority-14 thread spinning on a RAM flag so the idle thread never runs) is a workaround, not the right
+  tool. Zephyr's own is a PM constraint: `pm_policy_state_lock_get()` on the states that must not be entered, or
+  `pm_policy_latency_request_add()` with the latency the hot path tolerates. The idle thread then only executes WFI: the core stops its
+  clock, keeps its state and cache, and wakes in about the interrupt's own latency, at a fraction of the power. To try as a hot-path
+  change (plan/55 T3): a constraint held while the link is up, the spin left idle, A/B on jitter (irqscope latency, jitter_ab) and on
+  battery current.
