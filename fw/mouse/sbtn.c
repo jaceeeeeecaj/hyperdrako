@@ -9,9 +9,13 @@
    pins too). The 0.4.x button service shut that path; the source builds (0.5.0 on) had given these buttons back to stock.
 
    Here, at stock's 1.024 ms tick (bn_tick): every tick
-     * each button's pin read (its level: 0 = closed = pressed); a level counts once it has held SB_HOLD ticks (bounce, slam chatter and a bad
-       read all last far less); a change is reported through stock's click report function (the profile's binding: a mouse button, a key, DPI,
-       a macro: as stock reports it) with the button queue checked first (full: tried again at the next tick, the state unchanged);
+     * each button's pin read (its level: 0 = closed = pressed), timed by the button timing stock's engine uses (0x2300AA96 [1..4], loaded by
+       fw/mouse/debounce.c from the profile or debounce-fixed; the 20 ms press wait while lifted too, which the liftoff thread puts there): a
+       press is reported once the pin has read pressed for the press wait (0: the first tick), a release once released for the release wait,
+       and after each the level is not looked at for that change's lockout (press / release). The same rules as stock's model
+       (out/debounce_patch.py), from the pin's level each tick instead of edges. A change is reported through stock's click report function
+       (the profile's binding: a mouse button, a key, DPI, a macro: as stock reports it) with the button queue checked first (full: tried
+       again at the next tick, the state unchanged);
      * the pins kept inputs with pull-ups and SENSE off (stock's sleep / wake path rewrites them: healed within a tick), the set-B pins of left
        and right (P0.01, P2.11: stock's button thread uses set C) SENSE off too, and the engine's lockout held for 4..6: stock's engine gets no
        edge from any of them and reports none;
@@ -32,14 +36,12 @@
 #define MSGQ 0x230083E4u                                   /* the button queue (k_msgq): +0xC max_msgs, +0x20 used */
 #define SENT 0x2300B20Au                                   /* the button mask the radio last took */
 #define TRANSPORT 0x2300AE83u                              /* 1: wireless */
-#ifndef SB_HOLD
-#define SB_HOLD 4u                                         /* ticks (1.024 ms) a level must hold */
-#endif
+#define TIMING 0x2300AA96u                                 /* stock's button timing, ms: [1] press wait, [2] release wait, [3] press lockout, [4] release lockout */
 
 #define CLICK_REPORT EXT(0x230016AC, void (*)(u32, u32, u32, u32))
 #define SEND EXT(0x230028BC, u32 (*)(u32, const u8 *))      /* radio_send (fw/motion): type 7, the mask remembered when it goes */
 
-static u8 sb_st[3], sb_n[3], sb_qfull, sb_resent;
+static u8 sb_st[3], sb_n[3], sb_lk[3], sb_qfull, sb_resent;
 
 static inline u32 port_of(u32 k) { return k == 0 ? P2 : P1; }
 static inline u32 pin_of(u32 k) { return k == 0 ? 5u : k == 1 ? 7u : 9u; }   /* middle P2.05 (index 4), P1.07 (5), P1.09 (6) */
@@ -102,18 +104,25 @@ __attribute__((used)) void sb_tick(void)
         u32 p = port_of(k), n = pin_of(k);
         heal(CNF(p, n));
         R8(BSTATE + 0xA + 12u * (4 + k)) = 1;              /* stock's engine locked out of this button */
+        if (sb_lk[k]) {                                    /* a lockout after a reported change: the level not looked at */
+            sb_lk[k]--;
+            sb_n[k] = 0;
+            continue;
+        }
         u32 v = !((IN(p) >> n) & 1u);
         if (v == sb_st[k]) {
             sb_n[k] = 0;
             continue;
         }
-        if (++sb_n[k] < SB_HOLD)
+        u32 wait = R8(TIMING + (v ? 1u : 2u));             /* ms the new level must hold (press / release wait) */
+        if (++sb_n[k] < (wait ? wait : 1u))
             continue;
         if (report(4 + k, v)) {
             sb_st[k] = (u8)v;
             sb_n[k] = 0;
+            sb_lk[k] = R8(TIMING + (v ? 3u : 4u));         /* then that change's lockout */
         } else {
-            sb_n[k] = (u8)SB_HOLD;                         /* (held: reported at the next tick the queue has room) */
+            sb_n[k] = (u8)(wait ? wait : 1u);              /* (held: reported at the next tick the queue has room) */
         }
     }
     resend();
