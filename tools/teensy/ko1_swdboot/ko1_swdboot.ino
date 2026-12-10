@@ -28,6 +28,7 @@
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
 //   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
+//   frxe N        as frx, but NCS / MOTION falls by interrupt with 600 MHz cycle stamps (light still ~5.6 us a sample)
 //   frx N         N samples of pin 14 (light), pin 16 (the sensor's MOTION) and pin 18 (its NCS) together: frame flashes vs reads (work/frx.py)
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
 //   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
@@ -591,6 +592,12 @@ static void pcs(String args) {
   Serial.printf("\r\npcs done: %lu samples in %lu ms, %lu failed reads; DEMCR restored to 0x%08lX\r\n", (unsigned long)n, millis() - t0, (unsigned long)bad, (unsigned long)dm);
 }
 
+// frxe's edge log: cycle stamp with the tag in bit 0 (0 NCS falling, 1 MOTION falling)
+#define FE_MAX 6000
+static volatile uint32_t fe_t[FE_MAX]; static volatile int fe_n;
+static void fe_ncs() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c & ~1u; fe_n = k + 1; }
+static void fe_mot() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c | 1u; fe_n = k + 1; }
+
 static void handle(String c) {
   c.trim();
   if (!c.length()) return;
@@ -639,6 +646,25 @@ static void handle(String c) {
       delay(480); if (Serial.available()) break;
     }
     pinMode(14, INPUT); Serial.print("ledtest done\r\n");
+  }
+  else if (c.startsWith("frxe")) {                         // 'frxe N': N light samples (pin 14, 12 bit) each with its cycle stamp, plus every falling edge of pin 18 (NCS: a read's
+                                                              // start) and pin 16 (MOTION) by interrupt, cycle-stamped (600 MHz: ~0.1 us + the IRQ entry). One clock for both (work/fs_phase.py)
+    int n = c.length() > 5 ? c.substring(5).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;
+    pinMode(14, PULL14); pinMode(18, INPUT); pinMode(16, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    static uint16_t lv[8000]; static uint32_t lt[8000];
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    for (int k = 0; k < 200; k++) analogRead(14);
+    fe_n = 0;
+    uint32_t t0 = ARM_DWT_CYCCNT;
+    attachInterrupt(digitalPinToInterrupt(18), fe_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), fe_mot, FALLING);
+    for (int k = 0; k < n; k++) { lt[k] = ARM_DWT_CYCCNT; lv[k] = (uint16_t)analogRead(14); }
+    detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+    uint32_t dt = ARM_DWT_CYCCNT - t0; int ne = fe_n > FE_MAX ? FE_MAX : fe_n;
+    Serial.printf("FRXE %d samples, %.4f us each, %d edges%s, cycles at %u Hz (R: cycle adc pairs; E: cycle tag, tag 0 NCS 1 MOTION)\r\n",
+                  n, dt / 600.0 / n, ne, fe_n > FE_MAX ? " (overflow)" : "", (unsigned)F_CPU_ACTUAL);
+    for (int k = 0; k < n; k += 20) { Serial.print("R"); for (int j = k; j < k + 20 && j < n; j++) Serial.printf(" %u %u", lt[j] - t0, lv[j]); Serial.print("\r\n"); }
+    for (int k = 0; k < ne; k += 20) { Serial.print("E"); for (int j = k; j < k + 20 && j < ne; j++) Serial.printf(" %u %u", (fe_t[j] & ~1u) - t0, fe_t[j] & 1); Serial.print("\r\n"); }
+    Serial.print("FRXE done\r\n");
   }
   else if (c.startsWith("frx")) {                          // 'frx N': N samples back to back of pin 14 (the light probe, 12 bit) and pin 18 (the sensor's NCS through 1 k: a read's chip
                                                               // select, digital), each sample's word: adc | ncs << 15. Frame flashes and reads on one clock (plan/57 stage 0 + 1; work/frx.py)
