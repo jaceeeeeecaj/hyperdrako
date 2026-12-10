@@ -478,6 +478,11 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+#ifdef FL_AUTO
+#define FL_PB_Q 67                                         /* (the build's P in the reply while the lock never wrote: --frame-lock 67, else 16k-b's 50) */
+#else
+#define FL_PB_Q 50
+#endif
         if (PKT[3] == 13 && PKT[7] == 0x51) {                /* plan/57: the frame lock (KO1_MOUSE_FLOCK builds): [8] 1 on, 0 off, 2 ask; [9] the target in us after the read
                                                               (0: keep); [10] v3 mode + 1 (0 keep; bit 0 the learned rate, bit 1 proportional steps); [11] frames a read (3, 4; 0 keep); reply [6] 'Q', [7] on (0xEE not built), [8] P now, [9..10] target ticks, [11..14] edges, [15..18] steers, [19..20] last error (s16 ticks) */
 #ifdef MOD_FLOCK
@@ -487,17 +492,11 @@ __attribute__((used)) void settings_command(void)
             { extern volatile u32 fl_oi, fl_ok; if (PKT[8] == 1) { fl_oi = 0; fl_ok = 64; } }   /* (on: the onset recorder starts over) */
             if (PKT[9]) fl_target = (u16)(PKT[9] * 16u);
             { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u) | (8u ^ ((PKT[10] - 1u) & 8u))); }   /* (+ bit 2: observe only; bit 3: the edge's IRQ high (fl_moff bit 3 set: stock's level)) */
-            {   /* (2026-12-10, plan/55 behind this switch: mode bit 3 -> IRQ 105 (GPIOTE130: MOTION's edge, and stock's button edges) at level 2, the
-                   highest the kernel's lock still masks (0, 1: the radio's zero-latency levels), above the read chain (3) and its tail: the edge's
-                   time no longer waits behind the read and the SPI end. Off: back to the level stock gave it) */
-                extern volatile u8 fl_moff; static u8 ipr0;
-                if (!ipr0) ipr0 = R8(0xE000E400u + 105) | 1u;     /* (bit 0: saved; the 3 priority bits are 7..5) */
-                R8(0xE000E400u + 105) = (fl_on && !(fl_moff & 8u)) ? (u8)(2u << 5) : (u8)(ipr0 & 0xE0u);   /* (A/B 2026-12-10, 1280 edges each: within 10 us 79 -> 86 %, p90 +22.8 -> +10.9 us: the default) */
-            }   /* ([10]: 0 keep, else the v3 mode + 1: bit 0 the rate, bit 1 proportional) */
+            { extern void fl_prio(void); extern volatile u8 fl_init; if (PKT[8] < 2) fl_init = 1; fl_prio(); }   /* (the edge's level (fw/motion/mouse_motion.c); an on / off before the first read: the build's auto start skipped) */
             { extern volatile s32 fl_r, fl_acc; if (PKT[12]) { fl_r = (s32)(s8)PKT[12] * 512; fl_acc = 0; } }   /* ([12] the rate's seed, s8 in 1/128 step a read; 0 keep) */
             extern volatile u8 fl_nf; if (PKT[11] == 3 || PKT[11] == 4) fl_nf = PKT[11] == 3 ? 3 : 0;   /* ([11] frames a read: 3 (12k, P 67/66) or 4 (16k-b, P 50); 0 keep) */
             u32 q = fl_seq, st = fl_steer, tg = fl_target ? fl_target : (fl_nf == 3 ? 1333u : 1000u) - 96u; s32 e = fl_e;
-            PKT[6] = 0x51; PKT[7] = fl_on; PKT[8] = fl_cur ? fl_cur : 50; PKT[9] = (u8)tg; PKT[10] = (u8)(tg >> 8);
+            PKT[6] = 0x51; PKT[7] = fl_on; PKT[8] = fl_cur ? fl_cur : FL_PB_Q; PKT[9] = (u8)tg; PKT[10] = (u8)(tg >> 8);
             PKT[11] = (u8)q; PKT[12] = (u8)(q >> 8); PKT[13] = (u8)(q >> 16); PKT[14] = (u8)(q >> 24);
             PKT[15] = (u8)st; PKT[16] = (u8)(st >> 8); PKT[17] = (u8)(st >> 16); PKT[18] = (u8)(st >> 24);
             PKT[19] = (u8)e; PKT[20] = (u8)((u32)e >> 8);

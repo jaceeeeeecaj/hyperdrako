@@ -1041,9 +1041,13 @@ def cmd_install(argv):
     ap.add_argument("--onset-read", action="store_true",
                     help="with --from-source, mouse: after a pause the sensor's MOTION edge asks for one extra read now instead of at the next read tick "
                          "(fw/motion/onset.c, plan/29): the first count at 1, 2, 4 kHz as fast as at 8 kHz (chain simulator); the grid and the phase lock untouched")
+    ap.add_argument("--frame-lock", action="store_true",
+                    help="with --from-source, mouse: the frame lock (plan/57): the sensor at 12k (--fps 12k-lock, 83.33 us frames: 3 a 250 us read) held so "
+                         "each read's data is ~18 us old instead of 0..75 us free-running (2026-12-10: wait mean 22 vs 37 us, p90 29 vs 67, max 46 vs 75). "
+                         "Needs --slot16, --phase-lock and --irq-level 3..6; wireless only; work/flock.py switches it live")
     ap.add_argument("--fps", metavar="PRESET", default=None,
                     help="with --from-source, mouse: the sensor's frame rate, a fps-fixed preset (default selection a's 13.3k-b, the 75 us frame): "
-                         "20k .. 4k, 13.3k, 13.3k-b, 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
+                         "20k .. 4k, 13.3k, 13.3k-b, 12k-lock (--frame-lock), 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
     for m_, what_ in (("fix-a", "the DPI downshift fix A (the sensor scripts' downshift registers)"), ("fix-b", "the DPI downshift fix B (sensor register 0x0544)"),
                       ("sds", "the shorter set-down window"), ("ce-static", "Competition's sensor tuning without Competition mode")):
         ap.add_argument(f"--no-{m_}", action="append_const", const=m_, dest="toggles_off",
@@ -1148,6 +1152,10 @@ def cmd_install(argv):
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
+        if a.frame_lock:
+            if a.fps and a.fps != "12k-lock":
+                ap.error(f"--frame-lock runs its own frame rate (12k-lock): not with --fps {a.fps}")
+            a.fps = "12k-lock"
         if a.fps:
             import json as _json                           # (the source build's frame-rate presets: src/sensor_values.json)
             names = [k.split("=", 1)[1] for k in _json.load(open(os.path.join(base_dir(), "src", "sensor_values.json"))) if k.startswith("fps-fixed=")]

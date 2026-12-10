@@ -4627,7 +4627,11 @@ extern void ck_tail(void);                                 /* (fw/features/click
 /* (2026-12-10, the Teensy's frxe: at P 50 the sensor's frames are 64.6..67.5 us, not 62.5: its shortest frame with the exposure it runs (P 60 gives
    75.00 us exactly: its clock is right). 4 frames a read cannot be held at 16k-b there. fl_nf: frames a read, 0 = 4 (P 50, 62.5 us) or 3
    (12k: 83.33 us = 1.25 us x 66.67: P 67 as the base, 1.25 us a read too long, the learned rate's steers to 66 make up the third) */
+#ifdef FL_AUTO
+#define FL_PB 67                                           /* (the build's P: --fps 12k-lock (--frame-lock), 83.75 us at D 1; the lock's own base) */
+#else
 #define FL_PB 50                                           /* (the build's P: 16k-b; what the sensor runs with the lock off) */
+#endif
 #define FL_RD 4000                                         /* (read-timer ticks a read: 250 us at 16 MHz, --slot16) */
 #ifndef FL_DB
 #define FL_DB 40                                           /* (ticks: 2.5 us) */
@@ -4680,8 +4684,27 @@ static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learn
     fl_acc = a;
 }
 __attribute__((used)) volatile u32 fl_last, fl_gaps;
+__attribute__((used)) volatile u8 fl_init, fl_ipr0;
+void fl_prio(void)                                         /* (MOTION's IRQ 105 (shared with stock's button edges) at level 2 while the lock is on, unless 'Q' mode
+                                                              bit 3 is off: the highest level the kernel's lock masks (0, 1: the radio's zero-latency ones); A/B
+                                                              2026-12-10: within 10 us 79 -> 86 %, p90 +22.8 -> +10.9 us. Off: back to the level stock gave it) */
+{
+    if (!fl_ipr0) fl_ipr0 = R8(0xE000E400u + 105) | 1u;    /* (bit 0: saved; the priority is bits 7..5) */
+    R8(0xE000E400u + 105) = (fl_on && !(fl_moff & 8u)) ? (u8)(2u << 5) : (u8)(fl_ipr0 & 0xE0u);
+}
 static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read tail, once a read) */
 {
+#ifdef FL_AUTO
+    if (!fl_init) {                                        /* (--frame-lock: on from the first radio read; 3 frames a read, the data ready 18 us before
+                                                              the read (2026-12-10, 12k vs free 75 us: wait mean 22.4 vs 37.3, p90 29.2 vs 66.6, max 46 vs 75 us);
+                                                              'Q' after this keeps the user's choice) */
+        fl_init = 1;
+        extern void on_enable(u32 on);
+        fl_nf = 3; fl_target = 1040; fl_on = 1;
+        on_enable(1);
+        fl_prio();
+    }
+#endif
     /* (2026-12-10: after a pause the link sleeps, the reads stop, and the wake re-initialises the sensor: its P back to the build's (the sampler
        read 0x32 while fl_cur said 67). Reads more than 2 ms apart (the GRTC, 1 us, ~1 us to read): the sensor's state unknown, written again) */
     u32 now = R32(0x5F99C770u);
