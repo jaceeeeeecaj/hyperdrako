@@ -28,7 +28,7 @@
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
 //   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
-//   frx N         N samples of pin 14 (light) and pin 18 (the sensor's NCS) together: frame flashes vs reads (work/frx.py)
+//   frx N         N samples of pin 14 (light), pin 16 (the sensor's MOTION) and pin 18 (its NCS) together: frame flashes vs reads (work/frx.py)
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
 //   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
 //   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
@@ -643,14 +643,14 @@ static void handle(String c) {
   else if (c.startsWith("frx")) {                          // 'frx N': N samples back to back of pin 14 (the light probe, 12 bit) and pin 18 (the sensor's NCS through 1 k: a read's chip
                                                               // select, digital), each sample's word: adc | ncs << 15. Frame flashes and reads on one clock (plan/57 stage 0 + 1; work/frx.py)
     int n = c.length() > 4 ? c.substring(4).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;
-    pinMode(14, PULL14); pinMode(18, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    pinMode(14, PULL14); pinMode(18, INPUT); pinMode(16, INPUT); analogReadResolution(12); analogReadAveraging(1);
     static uint16_t fb[8000];
     ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
     for (int k = 0; k < 200; k++) analogRead(14);
     uint32_t t0 = ARM_DWT_CYCCNT;
-    for (int k = 0; k < n; k++) { uint16_t ncs = digitalReadFast(18); fb[k] = (uint16_t)analogRead(14) | (uint16_t)(ncs << 15); }
+    for (int k = 0; k < n; k++) { uint16_t ncs = digitalReadFast(18), mot = digitalReadFast(16); fb[k] = (uint16_t)analogRead(14) | (uint16_t)(mot << 14) | (uint16_t)(ncs << 15); }
     uint32_t dt = ARM_DWT_CYCCNT - t0;
-    Serial.printf("FRX %d samples, %.4f us each (adc 12 bit | ncs << 15)\r\n", n, dt / 600.0 / n);
+    Serial.printf("FRX %d samples, %.4f us each (adc 12 bit | motion << 14 | ncs << 15)\r\n", n, dt / 600.0 / n);
     for (int k = 0; k < n; k += 40) { Serial.print("R"); for (int j = k; j < k + 40 && j < n; j++) Serial.printf(" %u", fb[j]); Serial.print("\r\n"); }
     Serial.print("FRX done\r\n");
   }

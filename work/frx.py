@@ -20,6 +20,11 @@ def parse(txt):
     return dt, (w & 0xFFF) * 3.3 / 4095, (w >> 15) & 1
 
 
+def parse_motion(txt):
+    w = np.array([int(x) for l in txt.splitlines() if l.startswith("R ") for x in l.split()[1:]], dtype=np.int64)
+    return (w >> 14) & 1
+
+
 def analyse(txt):
     dt, v, ncs = parse(txt)
     t = np.arange(len(v)) * dt; x = v - v.mean()
@@ -39,7 +44,15 @@ def analyse(txt):
         return dict(f0=f0, n_reads=len(falls), note="no NCS edges: pin 18 not wired, or the mouse not reading")
     ages = (((t[falls] * f0) - onset_phase) % 1.0) * T * 1e6
     fpr = np.diff(np.floor(t[falls] * f0 - onset_phase))
+    mot = parse_motion(txt)
+    mfall = np.where((mot[:-1] == 1) & (mot[1:] == 0))[0] + 1
+    m_after_flash = (((t[mfall] * f0) - onset_phase) % 1.0) * T * 1e6 if len(mfall) else np.array([])
+    m_before_read = []                                         # (each read: the time since the last MOTION fall before it)
+    for fr in falls:
+        prev = mfall[mfall < fr]
+        if len(prev): m_before_read.append((fr - prev[-1]) * dt * 1e6)
     return dict(f0=f0, period_us=T * 1e6, n_reads=len(falls), read_period_us=float(np.median(np.diff(t[falls]))) * 1e6, ages=ages,
+                motion_falls=len(mfall), motion_after_flash=m_after_flash, motion_before_read=np.array(m_before_read),
                 frames_per_read=dict(zip(*np.unique(fpr, return_counts=True))), contrast_mV=1000 * (prof.max() - prof.min()))
 
 
@@ -49,6 +62,14 @@ def show(r):
     a = np.sort(r["ages"]); n = len(a)
     print(f"  frame {r['f0']:.1f} Hz ({r['period_us']:.2f} us), light contrast {r['contrast_mV']:.0f} mV; {n} reads, every {r['read_period_us']:.1f} us;"
           f" frames per read {{{', '.join(f'{int(k)}: {v}' for k, v in r['frames_per_read'].items())}}}")
+    if r.get("motion_falls"):
+        m = np.sort(r["motion_after_flash"]); k = len(m)
+        print(f"  MOTION falls {r['motion_falls']}: after its frame's flash start min {m[0]:.1f}  median {m[k//2]:.1f}  max {m[-1]:.1f} us (the data ready, by the sensor's pin)")
+        if len(r["motion_before_read"]):
+            b = np.sort(r["motion_before_read"]); j = len(b)
+            print(f"  read after the last MOTION fall: min {b[0]:.1f}  median {b[j//2]:.1f}  max {b[-1]:.1f} us")
+    else:
+        print("  MOTION: no falls (the sensor saw no motion: move the mouse / the surface)")
     print(f"  frame age at the read (since its flash started): min {a[0]:.1f}  p10 {a[int(.1*n)]:.1f}  median {a[n//2]:.1f}  p90 {a[int(.9*n)]:.1f}  max {a[-1]:.1f} us")
 
 
