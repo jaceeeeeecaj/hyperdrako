@@ -247,3 +247,21 @@ Then the same review for the receiver, and then dev's features one at a time aga
 
 The memory and power pages were read through a fetch tool that returned summaries of their lower parts. Their numbers are marked N and
 are to be checked against the nRF54H20 product specification before anything depends on them.
+
+## Status (2026-12-10): pcscope's first readout, the mouse on beta.5
+
+* **The sampler works** (V): the Teensy sketch's `pcs N` reads DWT PCSR without halting. With `half 2` it takes ~850 samples a second
+  with no failed reads (`half 10` ~235 a second, the default 50 ~50). PCSR is implemented on this core.
+* **The image on the mouse is beta.5 from the panel, with `--irq-level 3`** (manifest). Rebuilt in the beta.5 worktree, its code bytes
+  matched the device's bytes at the hot spot (read over SWD), so its ELF symbolises the samples. Stock addresses do **not** apply:
+  source builds relink stock's functions (U_<stock address> symbols in the build's a.elf).
+* **81 % of 12 113 samples: stock's "Keep CPU alive" thread (entry 0x0E06ABBC, priority 14) spinning.** Its loop: k_sem_take(A), a
+  semaphore call, k_sem_take(B), then `while (flag) ;` on a byte in local RAM. **0 samples in WFI.** The core never sleeps while this
+  runs: the vendor keeps it awake on purpose (no wake-up latency, the cache stays warm; P8). So the real work fits in ~19 % of the
+  CPU, and the background spin costs nothing on the bus (a RAM byte, a loop the cache holds). But anything that stops this spin (a
+  change to that thread, its semaphores or its flag) would bring sleep states and their wake-up latency into the hot path: a channel 6
+  hazard to check in every build. On the receiver the same thread is the store's writer (plan/54); st_idle returns at once when idle.
+* The mouse's activity during the capture (idle / moving, cable / wireless) was not recorded: the next captures are labelled (idle,
+  constant synthetic motion, clicks) and long (60 s).
+* Tools: `pcs.py` / `pcmap.py` in the session scratchpad; to make into `work/pcscope.py` (capture, symbolise with the build's ELF, per
+  function / thread / context table, A/B of two captures).
