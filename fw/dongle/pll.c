@@ -335,8 +335,13 @@ __attribute__((used)) void pq_sof(u32 en, u32 armed, u32 now)
         pq_boot();
     if (Q->pend && !armed && Q->p_state != 2 && Q->t_act && now - Q->t_act < 16u * 2000) {   /* (a report in use, the mouse moving (an arm on arrival
                                                               in the last 2 ms), in the endpoint at the last SOF, nothing armed since; not a probe) */
-        Q->n_judged++; Q->w_n++;
-        if (en) { Q->n_miss++; Q->w_miss++; }              /* (still there: the whole microframe's poll missed it, or the host did not poll) */
+        Q->n_judged++;
+        if (en) Q->n_miss++;                               /* (still there: the whole microframe's poll missed it, or the host did not poll) */
+        if (!Q->manual_auto) {                             /* (2026-12-10, plan/57: the penalty is the derived target's: misses under a static target (`ko1 cfg pll
+                                                              --target`, a sweep past the edge) drove it to its 16 us cap, and the derived target, once back on, started
+                                                              ~16 us early and took minutes of motion to recover: the e2e age 104.5 -> 123.6 us between two sessions) */
+        Q->w_n++;
+        if (en) Q->w_miss++;
         if (Q->w_n >= 2048) {
             if (Q->w_miss * 256 > Q->w_n) {                /* (above 1/256: a miss is +125 us, so the band sits below the p99; 1/64 before held ~1.2 %
                                                               of reports a poll late on the hardware, every one in the p99, 2026-12-04) */
@@ -362,6 +367,7 @@ __attribute__((used)) void pq_sof(u32 en, u32 armed, u32 now)
             }
             Q->w_n = Q->w_miss = 0;
         }
+        }
     }
     Q->pend = (u8)en;                                      /* (in the endpoint at this SOF: the next SOF judges it) */
 }
@@ -380,6 +386,7 @@ static void pl_mode(u32 automatic, u32 target)             /* (interrupts off: t
     __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
     if (Q->magic != PQ_MAGIC) pq_boot();
     Q->manual_auto = !automatic;
+    Q->w_n = Q->w_miss = 0;                                /* (the window starts over at a mode change: nothing judged under the other mode counts) */
     P->tgt = automatic ? 0 : (u8)target;
     __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
     if (automatic) pq_derive(1);

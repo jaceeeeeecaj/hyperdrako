@@ -4615,8 +4615,11 @@ static inline __attribute__((always_inline)) void rt_pend(void)
         R32(0xE000E280u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ICPR first: nothing stale */
         rt_ready = 1;
     }
-    if (rt_pl) {                                           /* (the last tail never ran: its work and this read's inline, nothing is lost) */
+    if (rt_pl) {                                           /* (the last tail never ran: its click / wheel work inline, and one lock step, this read's: the missed read's
+                                                              step is superseded by this read's capture; two in a row over-corrected (2026-12-10: the chain simulator,
+                                                              which does not run IRQ 39, took this path every read: the age 125 -> 141 us; tests/test_setpoint.py)) */
         rt_miss++;
+        rt_pl = 0;
         rt_work();
         pl_step();
         return;

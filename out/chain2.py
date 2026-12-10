@@ -19,7 +19,7 @@ import chain, motion_patch as mp, stockdiff as sd  # noqa: E402
 
 TMR, RAD, DPPI, RDT, SOFT, SPI = 0x53028000, 0x5302C000, 0x53022000, 0x5F9A2000, 0x5F9A3000, 0x5F9A5000
 TRAP = 0x23038100
-IRQ = {"mouse": {"slot": 40, "radio": 44, "read": 418, "spi": 421, "irq41": 41, "irq42": 42, "irq105": 105}, "dongle": {"slot": 40, "radio": 44, "irq41": 41}}
+IRQ = {"mouse": {"slot": 40, "radio": 44, "read": 418, "spi": 421, "irq41": 41, "irq42": 42, "irq105": 105, "irq39": 39}, "dongle": {"slot": 40, "radio": 44, "irq41": 41}}
 REGS = [f"R{i}" for i in range(13)] + ["SP", "LR", "APSR", "BASEPRI", "PRIMASK"]
 DIS, RXRU, RXIDLE, RX, TXRU, TXIDLE, TX = 0, 1, 2, 3, 9, 10, 11
 
@@ -477,6 +477,8 @@ class Sim2:
             m.timers[b] = Timer(m, b, 8, self.drift); m.timers[b].on = False
             m.lines.append((f"irq{q}", None, *self.handler(m, vec(m, q), q), m.timers[b].line, T["irq_zephyr"]))
         m.lines.append(("irq105", None, *self.handler(m, vec(m, 105), 105), self.gpiote_line, T["irq_zephyr"]))
+        if vec(m, 39) != vec(m, 38):                        # (2026-12-10, plan/57: the read's tail, rt_isr on IRQ 39: a direct vector, pended by software (ISPR) only, its level
+            m.lines.append(("irq39", None, vec(m, 39), (), lambda: False, T["irq"]))   #  from its IPR write; the image's line 38 still has the common one)
         self.pin_low, self.gpiote_ch, self.gpiote_on = False, 4, set(); m.w32(0x5F93800C, 0xFFFFFFFF); m.w32(0x5F93840C, 0xFFFFFFFF)
         for p_ in (0x5F938000, 0x5F938200, 0x5F938400, 0x5F938C00, 0x5F938E00, 0x5F939200): m.w32(p_ + 0xC, 0xFFFFFFFF)
         m.stubs_extra = {0x0E078B30: self.gpiote_alloc, 0x0E07B000: self.key, 0x0E082A86: lambda x: 0}
