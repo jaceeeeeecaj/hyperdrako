@@ -15,6 +15,7 @@ ko1 - one entry point for the CRDRAKO KO-ONE firmware tooling (Linux / Windows /
   ko1 cfg    <command> ...          configurator: list | info | show | get | set | dpi | ...
   ko1 soak   <command> ...          hardware soak logger: run | summary | compare (AGENT_TASK_stability.md)
   ko1 link live | once               the radio link as the dongle sees it: per channel, per slot phase, hops (dongle feature `linkstat`; ko1_linkview.py)
+  ko1 store  stats | list | get | set | del | flush   our settings store on the receiver (plan/54; ko1_store.py)
   ko1 ota    mouse FILE.hex | status  the mouse updated over the air through the receiver (or the cable); a mouse build with --ota (ko1_ota.py)
   ko1 screen <command> ...          dock screen from the host: status | face | push | text | clock (dongle feature `display`; ko1_screen.py)
   ko1 emulate IMAGE.hex OUT.log     run the sensor scripts under Unicorn and log the register writes
@@ -1332,6 +1333,9 @@ def main(argv=None):
     if cmd == "link":
         import ko1_linkview
         return ko1_linkview.main(rest) or 0
+    if cmd == "store":
+        import ko1_store
+        return ko1_store.main(rest) or 0
     if cmd == "ota":
         import ko1_ota
         return ko1_ota.main(rest) or 0

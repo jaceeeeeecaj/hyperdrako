@@ -90,6 +90,8 @@ static struct {
     u32 phase, step, cur, n, retry;                        /* the writer: phase, its step, the entry being written, its words, retries */
     u32 rec[3 * 4];                                        /* the record being written (up to 3 words) */
     u32 errors, skipped, compactions, writes;              /* stats */
+    u32 foreign;                                           /* 1: no valid store header and the region not erased: something else's data. Nothing is
+                                                              written (the values work from RAM until a restart); stats report it */
 } S;
 enum { PH_IDLE, PH_REC, PH_ERASE_DST, PH_COPY, PH_HDR, PH_ERASE_OLD, PH_FORMAT };
 
@@ -159,11 +161,14 @@ void st_load(void)
     S.errors = S.skipped = S.compactions = S.writes = 0;
     S.retry = 0;
     S.phase = PH_IDLE; S.step = 0; S.seq = 1;
-    if (!v0 && !v1) {                                      /* nothing valid: the writer formats area 0 (nothing written here) */
-        S.act = 0; S.gen = 0; S.wpos = 16; S.phase = PH_FORMAT;
+    if (!v0 && !v1) {                                      /* nothing valid: the writer formats area 0 (nothing written here), but only an erased region */
+        S.act = 0; S.gen = 0; S.wpos = 16; S.phase = PH_FORMAT; S.foreign = 0;
+        for (u32 o = 0; o < 2 * ST_AREA; o += 4)
+            if (rd32(o) != 0xFFFFFFFFu) { S.foreign = 1; S.phase = PH_IDLE; break; }
         S.loaded = 1;
         return;
     }
+    S.foreign = 0;
     S.act = (v0 && (!v1 || g0 > g1)) ? 0 : 1;
     S.gen = S.act ? g1 : g0;
     u32 base = S.act * ST_AREA, end = base + ST_AREA, off = base + 16;
@@ -282,7 +287,7 @@ static int take(int i)                                     /* the entry's newest
 
 int st_work(void)
 {
-    if (!S.loaded)
+    if (!S.loaded || S.foreign)
         return 0;
     u32 dst = (S.act ^ 1) * ST_AREA, src = S.act * ST_AREA;
     switch (S.phase) {
@@ -368,13 +373,26 @@ int st_work(void)
     return 0;
 }
 
+int st_busy(void)                                          /* 1: something still to write (a dirty key, or a compaction / erase under way) */
+{
+    if (!S.loaded || S.foreign)
+        return 0;
+    if (S.phase != PH_IDLE)
+        return 1;
+    for (u32 i = 0; i < ST_KEYS; i++)
+        if (st_dirty[i]) return 1;
+    return 0;
+}
+
 /* stats for the host: [0] errors, [1] invalid records skipped, [2] compactions, [3] words written, [4] the active area, [5] its generation,
-   [6] the write position, [7] keys present, [8] keys waiting for MRAM */
+   [6] the write position, [7] keys present, [8] keys waiting for MRAM, [9] the region holds something else's data (nothing written),
+   [10] loaded */
 void st_stats(u32 *o)
 {
     u32 present = 0, waiting = 0;
     for (u32 i = 0; i < ST_KEYS; i++) { present += st_t[i].state == 1; waiting += st_dirty[i]; }
     o[0] = S.errors; o[1] = S.skipped; o[2] = S.compactions; o[3] = S.writes; o[4] = S.act; o[5] = S.gen; o[6] = S.wpos; o[7] = present; o[8] = waiting;
+    o[9] = S.foreign; o[10] = S.loaded;
 }
 
 #ifdef ST_HOST

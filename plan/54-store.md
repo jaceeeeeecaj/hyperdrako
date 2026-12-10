@@ -49,7 +49,7 @@ A small key-value store, one C engine (fw/common/store.c) built into the mouse a
 | Device | Region | Why |
 |---|---|---|
 | mouse | `0x0E1FB800..0x0E1FD7FF` (the last 8 KB of partition 0x0F, 0x1DB800 + 0x22000) | the vendor bootloader's table (0x0E060A00) lists partition 0x0F; no reference to it in stock's image; erased on the user's mouse (sampled every 512 bytes); outside the slots the bootloader copies (6 / 7) and stock's settings (0x0B). Partitions 0x0A, 0x0C..0x0E are stock's (written, or referenced by its code); 8 / 9 probably the bootloader's flags |
-| receiver | U: partition 13 (0x115800, 270 KB) or 14 (0x159000, 656 KB), the table in its boot selector (0x0E09772C) | to check as for the mouse: stock references, the dock engine's scene store (must not be inside it), erased on the user's receiver |
+| receiver | `0x0E1FB000..0x0E1FCFFF` (the last 8 KB of partition 14, 0x159000 + 0xA4000) | the table in its boot selector (0x0E09772C); stock's code addresses partitions 13 / 14 from their start (H: downloaded data); the dock scene store is the app core's (0x0E048000); the bootloader would not read it, so the engine's rule decides: written only when erased or already a store (else `foreign`, nothing written). On the user's receiver 2026-12-10: erased, formatted, 0 errors |
 
 Before the first write on a device: the region read whole and erased (0xFF), and a write / read-back / restore of one word at its end,
 over the debug channel (as plan/47's probe did).
@@ -70,3 +70,12 @@ over the debug channel (as plan/47's probe did).
 * The writer thread's priority and stack on each device (lowest that still runs; stack measured in the emulator).
 * What partition 0x0F is for on the mouse (U): the app core's? If something later writes there, the area header's CRC and generation make
   the store fall back to defaults rather than read garbage, but it should be known.
+
+## Status (2026-12-10)
+
+* Step 1 done: the engine and its power-cut fuzz test (cafcf0c), plus the foreign-region rule.
+* Receiver: in every source build (fw/dongle/store_rx.c; `KO1_DONGLE_STORE=0` leaves it out). The writer is the keep-alive thread's idle
+  loop (its `wait_us(10)` call, 0x0E0B42BE, redirected: one word per pass, else the wait). Group 6 cmd 0x7A, `ko1 store`. First keys:
+  SK_PLL_AUTO / SK_PLL_TARGET, set through `ko1 cfg pll --auto` / `--target`. Hardware: the region formatted at the first boot (257
+  words, 0 errors); target 104 -> restart -> 104 static; --auto on -> restart -> derived; --auto off -> restart -> the stored 104.
+* Next: the mouse (its region 0x0E1FB800, a writer thread or an idle hook as on the receiver), then build options moved to keys.

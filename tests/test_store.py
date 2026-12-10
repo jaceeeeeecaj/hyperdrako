@@ -74,7 +74,7 @@ class Store:
                     break
 
     def stats(self):
-        o = (ctypes.c_uint32 * 9)(); self.L.st_stats(o); return list(o)
+        o = (ctypes.c_uint32 * 11)(); self.L.st_stats(o); return list(o)
 
 
 def reader(region):
@@ -161,13 +161,20 @@ def test_power_cut_at_every_word(lib, seed):
     assert compactions >= 1, "the scenario never compacted: not testing compaction"
 
 
-def test_fresh_and_garbage_regions(lib):
-    for fill in (b"\xFF", None):
-        region = bytearray(b"\xFF" * (2 * AREA) if fill else random.Random(3).randbytes(2 * AREA))
-        st = Store(lib, region); st.boot()
-        assert st.get(1) is None
-        st.L.st_set(1, b"abc", 3); st.drain(); st.boot()
-        assert st.get(1) == b"abc"
+def test_fresh_and_foreign_regions(lib):
+    region = bytearray(b"\xFF" * (2 * AREA))                # (erased: formatted, then it keeps values)
+    st = Store(lib, region); st.boot()
+    assert st.get(1) is None
+    st.L.st_set(1, b"abc", 3); st.drain(); st.boot()
+    assert st.get(1) == b"abc"
+    foreign = random.Random(3).randbytes(2 * AREA)          # (someone else's data, no store header: never written over)
+    region = bytearray(foreign)
+    st = Store(lib, region); st.boot()
+    assert st.stats()[9] == 1
+    st.L.st_set(1, b"abc", 3)
+    assert st.get(1) == b"abc"                              # (works from RAM)
+    st.drain()
+    assert bytes(region) == foreign                         # (not one byte written)
 
 
 def test_set_is_ram_first_and_coalesces(lib):

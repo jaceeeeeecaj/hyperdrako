@@ -366,12 +366,45 @@ __attribute__((used)) void pq_sof(u32 en, u32 armed, u32 now)
     Q->pend = (u8)en;                                      /* (in the endpoint at this SOF: the next SOF judges it) */
 }
 
+/* plan/54: the target's mode and value kept in the store (fw/common/store_keys.h SK_PLL_AUTO / SK_PLL_TARGET; set by `ko1 cfg pll --auto` /
+   `--target`, through pl_cmd below, the keys' only setter). Applied when the loop boots and once the store has loaded (fw/dongle/store_rx.c);
+   nothing stored: the build's (PL_TARGET, and PL_STATIC's mode). auto: the derived target, no manual one; static: the stored target (0: the
+   build's PL_TARGET), no derived one. */
+#ifdef MOD_STORE
+int st_get(u16 key, void *buf, u32 n);
+int st_set(u16 key, const void *buf, u32 len);
+#include "../common/store_keys.h"
+static void pl_mode(u32 automatic, u32 target)             /* (interrupts off: the radio and USB interrupts read this state) */
+{
+    u32 pm;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+    if (Q->magic != PQ_MAGIC) pq_boot();
+    Q->manual_auto = !automatic;
+    P->tgt = automatic ? 0 : (u8)target;
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    if (automatic) pq_derive(1);
+}
+#endif
+__attribute__((used)) void pl_store_apply(void)
+{
+#ifdef MOD_STORE
+    if (!ok())
+        return;
+    u8 a = 0xFF, t = 0;
+    int ha = st_get(SK_PLL_AUTO, &a, 1), ht = st_get(SK_PLL_TARGET, &t, 1);
+    if (ha < 1 && ht < 1)
+        return;                                            /* (nothing stored: the build's) */
+    pl_mode(ha >= 1 ? a : 0, ht >= 1 ? t : 0);
+#endif
+}
+
 __attribute__((used)) void pl_boot(void)
 {
     volatile u8 *b = (volatile u8 *)P;
     for (u32 k = 0; k < sizeof(struct pl); k++) b[k] = 0;
     P->magic = PL_MAGIC;
     pq_boot();
+    pl_store_apply();
 }
 
 
@@ -667,8 +700,16 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
         return 0;
     if (!ok())
         pl_boot();
-    if (q[6] == 1)
+    if (q[6] == 1) {
+#ifdef MOD_STORE                                           /* (plan/54: the target kept, the mode static; a later --auto on keeps it for a later --auto off) */
+        u8 t = q[7], a = 0;
+        st_set(SK_PLL_TARGET, &t, 1);
+        st_set(SK_PLL_AUTO, &a, 1);
+        pl_mode(0, t);
+#else
         P->tgt = q[7];
+#endif
+    }
     if (q[6] == 2) {                                       /* (a thread: the radio interrupt uses the same state, so with interrupts off) */
         u32 on = q[7] && P->cap, pm;
         __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
@@ -681,7 +722,16 @@ int pl_cmd(void)                                           /* group 6 cmd 0x7D: 
     }
     if (q[6] == 3 || q[6] == 4 || q[6] == 5) {               /* plan/40: 3 the set point's measures, 4 the probe bins, 5 the derived target on ([7] 1) / off */
         if (Q->magic != PQ_MAGIC) pq_boot();
+#ifdef MOD_STORE
+        if (q[6] == 5) {                                   /* (plan/54: kept; static goes back to the stored target, or the build's) */
+            u8 a = q[7] ? 1 : 0, t = 0;
+            st_set(SK_PLL_AUTO, &a, 1);
+            st_get(SK_PLL_TARGET, &t, 1);
+            pl_mode(a, t);
+        }
+#else
         if (q[6] == 5) { Q->manual_auto = !q[7]; if (!Q->manual_auto) pq_derive(1); }
+#endif
         if (q[6] == 4) {                                   /* ([7] = 2 * delay (0, 1, 2) + half: 32 bins' counts from [8]) */
             u32 d = (q[7] >> 1) > 2 ? 2 : q[7] >> 1, h = q[7] & 1;
             volatile u8 *a = d == 0 ? Q->d0 : d == 1 ? Q->d1 : Q->d2;
