@@ -4645,7 +4645,7 @@ static u8 fl_n;
    steers a read the drift needs (Q16, signed: + = frames earlier), learned from the feedback's own steers (an integral: + FL_KI a steer earlier,
    - a steer later); every read without a feedback steer adds fl_r to fl_acc and steers one step when it reaches one (feed-forward): the phase held
    through pauses (no MOTION edges) by the learned rate. fl_moff bit 0 turns (2) off, bit 1 (1) (zero-init: both on; 'Q' [10]) */
-#define FL_MMAX 2                                          /* (P0 -/+ 2) */
+#define FL_MMAX 1                                          /* (P0 -/+ 1 near the target: 2 crossed the read at 12k, 2026-12-10) */
 #define FL_MFAR 4                                          /* (beyond FL_FAR: P 63..71 at 3 frames, 78.75..88.75 us, above the exposure's ~65 us floor) */
 #define FL_FAR 240                                         /* (ticks: 15 us) */
 #define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
