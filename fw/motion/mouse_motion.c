@@ -4624,42 +4624,75 @@ extern void ck_tail(void);                                 /* (fw/features/click
    end (the next read ~230 us away), polled, their END events and the NVIC pend cleared, the burst's TX bytes and DMA pointers put back after
    (spi_fast and the early start stay valid). Only with the link up, the SPI free, no sensor register command running; no edges (idle): no
    steering, P back to 50. */
-#define FL_T 1000                                          /* (read-timer ticks: 62.5 us at 16 MHz, --slot16) */
-#define FL_P0 50
+/* (2026-12-10, the Teensy's frxe: at P 50 the sensor's frames are 64.6..67.5 us, not 62.5: its shortest frame with the exposure it runs (P 60 gives
+   75.00 us exactly: its clock is right). 4 frames a read cannot be held at 16k-b there. fl_nf: frames a read, 0 = 4 (P 50, 62.5 us) or 3
+   (12k: 83.33 us = 1.25 us x 66.67: P 67 as the base, 1.25 us a read too long, the learned rate's steers to 66 make up the third) */
+#define FL_PB 50                                           /* (the build's P: 16k-b; what the sensor runs with the lock off) */
+#define FL_RD 4000                                         /* (read-timer ticks a read: 250 us at 16 MHz, --slot16) */
 #ifndef FL_DB
 #define FL_DB 40                                           /* (ticks: 2.5 us) */
 #endif
-__attribute__((used)) volatile u8 fl_on, fl_cur, fl_want;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, the build's 50)) */
-__attribute__((used)) volatile u16 fl_target;              /* (ticks; 0: FL_TARGET) */
-#define FL_TARGET 904                                      /* (ticks: 56.5 us after the read: the next data-ready 6 us before the following read) */
+#define FL_MARGIN 96                                       /* (ticks: the newest data ready 6 us before the next read) */
+__attribute__((used)) volatile u8 fl_on, fl_cur, fl_want, fl_nf;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, FL_PB); fl_nf: frames a read, 0 = 4) */
+__attribute__((used)) volatile u16 fl_target;              /* (ticks after the read, within the frame; 0: the frame - FL_MARGIN) */
 __attribute__((used)) volatile u32 fl_t, fl_seq, fl_seen, fl_steer, fl_writes, fl_skip;
 __attribute__((used)) volatile s32 fl_e;                   /* (the last phase error, ticks: the debug peek) */
 #define FL_NE 4                                            /* (edges a decision: their earliest is the phase) */
 static s32 fl_min;
 static u8 fl_n;
+/* v3 (2026-12-10): (1) proportional: one steering read moves the phase nf frames x 1.25 us x m; m = the error in steps, 1..FL_MMAX
+   (P0 -/+ m). (2) the rate: the base P0 is not the read's exact share (the sensor's frame, 12k's 66.67), so the phase drifts every read; fl_r, the
+   steers a read the drift needs (Q16, signed: + = frames earlier), learned from the feedback's own steers (an integral: + FL_KI a steer earlier,
+   - a steer later); every read without a feedback steer adds fl_r to fl_acc and steers one step when it reaches one (feed-forward): the phase held
+   through pauses (no MOTION edges) by the learned rate. fl_moff bit 0 turns (2) off, bit 1 (1) (zero-init: both on; 'Q' [10]) */
+#define FL_MMAX 2                                          /* (P0 -/+ 2) */
+#define FL_KI 1024                                         /* (Q16: a feedback steer moves the rate 1/64 step a read) */
+#define FL_RMAX 32768                                      /* (Q16: at most a step every 2 reads) */
+__attribute__((used)) volatile u8 fl_moff;
+__attribute__((used)) volatile s32 fl_r, fl_acc;
+__attribute__((used)) volatile u32 fl_ff;
+__attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
     R32(0x5F9A2048) = 1;                                   /* TIMER130 TASKS_CAPTURE[2] */
-    fl_t = R32(0x5F9A2548);
+    u32 t = R32(0x5F9A2548);
+    fl_t = t;
     fl_seq++;
+    u32 i = fl_li;
+    fl_log[i & 255] = rt_n << 16 | (t & 0xFFFF);
+    fl_li = i + 1;
+}
+static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learned rate: one read's share) */
+{
+    if (fl_moff & 1) return;
+    s32 a = fl_acc + fl_r;
+    if (a >= 65536) { a -= 65536; fl_want = (u8)(p0 - 1); fl_ff++; }
+    else if (a <= -65536) { a += 65536; fl_want = (u8)(p0 + 1); fl_ff++; }
+    fl_acc = a;
 }
 static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read tail, once a read) */
 {
+    u32 cur = fl_cur ? fl_cur : FL_PB;
     if (!fl_on) {
-        if (fl_cur && fl_cur != FL_P0) fl_want = FL_P0;
+        if (cur != FL_PB) fl_want = FL_PB;
         return;
     }
-    if (fl_cur && fl_cur != FL_P0) {                       /* (one read of steering done: back) */
-        fl_want = FL_P0;
+    u32 nf = fl_nf == 3 ? 3 : 4, p0 = nf == 3 ? 67 : 50, ft = FL_RD / nf;
+    if (cur != p0) {                                       /* (a steering read done, or the base just chosen: back to the base) */
+        fl_want = (u8)p0;
         return;
     }
+    if (fl_moff & 4)                                       /* (observe only: the base held, no steering; fl_log shows the raw drift) */
+        return;
     u32 q = fl_seq;
-    if (q == fl_seen)                                      /* (no new edge: no motion, nothing to track) */
+    if (q == fl_seen) {                                    /* (no new edge: no motion; v3 holds the phase by the learned rate) */
+        fl_ffw(p0);
         return;
+    }
     fl_seen = q;
-    s32 e = (s32)(fl_t % FL_T) - (s32)(fl_target ? fl_target : FL_TARGET);
-    if (e > FL_T / 2) e -= FL_T;
-    if (e < -FL_T / 2) e += FL_T;
+    s32 e = (s32)(((fl_t % FL_RD) * nf % FL_RD) / nf) - (s32)(fl_target ? fl_target : ft - FL_MARGIN);
+    if (e > (s32)ft / 2) e -= (s32)ft;
+    if (e < -(s32)ft / 2) e += (s32)ft;
     /* (2026-12-10, first run: steering on every edge chased the edge interrupt's own latency (level 4: held behind the read, the SPI end, the
        tick, USB, up to ~20 us), 5190 steers in 8536 edges. A latency only makes an edge look later: the phase is the earliest of FL_NE
        edges; one decision a window; a step starts a new window (the next edges come after it landed)) */
@@ -4669,8 +4702,23 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     e = fl_min;
     fl_n = 0;
     fl_e = e;
-    if (e > FL_DB) { fl_want = FL_P0 - 1; fl_steer++; }   /* (the data ready later than wanted: frames earlier) */
-    else if (e < -FL_DB) { fl_want = FL_P0 + 1; fl_steer++; }
+    s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the data ready later than wanted: frames earlier) */
+    if (!(fl_moff & 1)) {
+        s32 r = fl_r + sg * FL_KI;
+        fl_r = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r;
+    }
+    if (!sg) {                                             /* (in lock: the learned rate still runs) */
+        fl_ffw(p0);
+        return;
+    }
+    u32 m = 1;
+    if (!(fl_moff & 2)) {
+        u32 step = nf * 20, ae = (u32)(e < 0 ? -e : e);    /* (a step: nf frames x 1.25 us = nf x 20 ticks) */
+        m = (ae + step / 2) / step;
+        m = m < 1 ? 1 : m > FL_MMAX ? FL_MMAX : m;
+    }
+    fl_want = (u8)((s32)p0 - sg * (s32)m);
+    fl_steer++;
 }
 static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
 {
@@ -4688,7 +4736,7 @@ static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volati
 void fl_apply(u32 spim)
 {
     u32 w = fl_want;
-    if (!w || w == fl_cur || (!fl_cur && w == FL_P0)) { fl_want = 0; return; }
+    if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
     if (!a_load(0x230084CC) || R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);

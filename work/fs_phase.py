@@ -37,7 +37,7 @@ def parse_frxe(txt):
 
 def light_f0(t, v):
     x = v - v.mean(); t = t * 1e-6
-    fs = np.arange(12000, 21000, 1.0); f0 = fs[int(np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(fs, t)) @ x)))]
+    fs = np.arange(10000, 21000, 1.0); f0 = fs[int(np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(fs, t)) @ x)))]
     fs2 = np.arange(f0 - 2, f0 + 2, 0.05); return fs2[int(np.argmax(np.abs(np.exp(-2j * np.pi * np.outer(fs2, t)) @ x)))]
 
 
