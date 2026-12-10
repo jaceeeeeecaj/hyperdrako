@@ -61,6 +61,12 @@ static inline __attribute__((always_inline)) void report_retry(void)
 {
     if (R8(CK_TRANSPORT) != 1)                 /* wireless only (wired: the USB path) */
         return;
+#if CK_LINKUP
+    if (!R8(CK_LINKUP))                        /* no link: nothing can be sent, and the refresh's forget (below) would stay: 2026-12-10, its ~0x00 = 0xFF
+                                                  kept as "sent", the next mask built from it (0xFC: the bits we do not own all set) went out at the connect:
+                                                  middle + both side buttons pressed on the host, re-sent every refresh (the side-button storm) */
+        return;
+#endif
     /* The mask the host should have. Stock's pressed mask (A) gets a release only when button_main runs; starved during fast flicks (2026-11-19:
        746 ms), a release waits there and every press after it finds its bit still set, so nothing is sent: five clicks reach the host as one
        long press. For the buttons click-core owns the bit comes from click-core's own state instead (the bit stock uses: 1 << (function - 1)
@@ -76,7 +82,7 @@ static inline __attribute__((always_inline)) void report_retry(void)
     /* Only the owned buttons' bits are ours to correct; every other bit stays as stock last sent it. (Stock ORs its macro engine's virtual
        buttons, 0x23009C70, into press reports but not into releases: composing the whole mask from stock's words re-sent macro bits the
        release had dropped, phantom side / middle / extra presses, 2026-11-19.) */
-    uint8_t sent = R8(CK_SENT);
+    uint8_t sent = R8(CK_SENT), real = sent;
     uint8_t want = (uint8_t)((sent & ~own) | mine);
 #if CK_REFRESH
     /* The refresh: every CK_REFRESH ms the current mask goes out again even if nothing changed. The receiver keeps the last button message it
@@ -101,6 +107,8 @@ static inline __attribute__((always_inline)) void report_retry(void)
 #ifndef MUT_NORETRY
     uint8_t m[4] = {0, 0, want, 0};
     uint32_t r = stock_send(7, m);
+    if (r != 1 && R8(CK_SENT) != real && R8(CK_SENT) == (uint8_t)~real)
+        R8(CK_SENT) = real;                    /* (a refresh's forget that did not lead to a send is undone: the complement never becomes "sent") */
 #if CK_STATS
     R8(CK_STATS + 6) = (uint8_t)(R8(CK_STATS + 6) + 1);                /* re-sends tried */
     if (r == 6)

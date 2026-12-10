@@ -12,6 +12,19 @@ commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted cha
 
 ## Unreleased
 
+## 0.5.2-beta.5 (2026-12-10) - beta
+
+**0.5.2-alpha.5 with one fix, nothing else**: everything between alpha.5 and beta.4 (alpha.6 .. beta.4: HRT, the SOF split, the crash
+log, the reset log, OTA, the store, the middle / side button engine) is left out on purpose. The receiver's images are alpha.5's.
+- Mouse (fix): **the side-button storm at every connect.** click-core's report refresh "forgot" the radio's last-sent button mask by writing
+  its complement into it; with the link down the send failed, the complement stayed, and the next mask built from it (0xFC: every bit
+  click-core does not own) went out when the link came up: middle, back and forward pressed on the host, re-sent every refresh.
+  fw/features/click_glue.c: no retry / refresh while the link is down (the link-up byte, CK_LINKUP from src/mouse_build.py); a forget whose
+  send fails is undone. Found with the receiver's trace stopped on the phantom frame (dev, cce14d0); regression test
+  tests/test_click_retry.py (an outage with sends failing at random: no mask with bits click-core does not own; fails without the fix).
+- Tooling: out/chain2.py maps the core's cache controllers (from a6e870c), so the build's chain-simulator check runs on this tree again
+  (alpha.5's receiver code calls stock's cache clean; the check stopped there). No firmware change.
+
 ## 0.5.2-alpha.5 (2026-12-05) - alpha
 
 Absolute positions as a feature (off), the sensor read audited, the dock screen's inactivity timeout.

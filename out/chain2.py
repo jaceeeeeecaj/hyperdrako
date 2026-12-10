@@ -208,6 +208,8 @@ class Cpu(chain.Dev):
         self.uc.mem_write(TRAP, b"\x00\xbf\x00\xbf")
         from unicorn import UC_HOOK_MEM_WRITE
         self.uc.mem_map(0xE000E000, 0x1000); self.prio = {}; self.uc.hook_add(UC_HOOK_MEM_WRITE, self._scs, begin=0xE000E000, end=0xE000EFFF)
+        try: self.uc.mem_map(0xE0082000, 0x2000)          # (the core's cache controllers: zero = cache off, so stock's clean / invalidate (0x0E0B87DC / EC,
+        except Exception: pass  # noqa: BLE001             #  dongle_motion.c's act_pub, the dock's activity count) returns at once; unmapped, chain2 stopped there)
         lo_, gaps = 0x2F000000, []                                  # (the peripheral block, around what the base already mapped: the retained-RAM page)
         for b, e, _ in sorted(self.uc.mem_regions()):
             if e < 0x2F000000 or b >= 0x30000000: continue
