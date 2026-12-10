@@ -80,7 +80,7 @@ rules):
 
 | Area | Why suspect | Rule |
 |---|---|---|
-| click-core's report retry / refresh (fw/features/click_glue.c) | built the mask from `sent` (other owners' bits taken on trust); fixed in cce14d0 for the link-down case; queue-full during a forget still to test | R1 R2 R3 |
+| click-core's report retry / refresh (fw/features/click_glue.c) | built the mask from `sent` (other owners' bits taken on trust); fixed in cce14d0 (link down; a forget whose send fails is undone, sends failing at random in tests/test_click_retry.py) | R1 R2 R3 |
 | `0x2300B20A` writers in general | radio_send, click-core's forget, sbtn's resend: three writers / correctors of one byte | R1 |
 | the one-shot button byte `0x2300B20B` (send_now) | stays set when the radio is busy or the link is down, ORed into the next frame whenever that is | R3 R4 |
 | downlink coded items 0xAA..0xAE vs relayed message pieces | fixed only in `--ota` builds (length check); daily `--pll` builds still collide | R5 |
@@ -95,6 +95,6 @@ rules):
 
 | # | Date | Area | Finding | Severity | Status |
 |---|---|---|---|---|---|
-| 1 | 2026-12-10 | click-core refresh | complement left as the radio's mask with the link down -> middle + side buttons at every connect | user-visible | fixed cce14d0, regression test to add (R8) |
+| 1 | 2026-12-10 | click-core refresh | complement left as the radio's mask with the link down -> middle + side buttons at every connect | user-visible | fixed cce14d0; regression tests/test_click_retry.py (an outage with sends failing at random: no mask with foreign bits, nothing sent or changed while down; fails on the old code) |
 | 2 | 2026-12-09 | downlink codes | relayed message piece 10 with last bit = 0xAD, taken as the PLL trim | user-visible (link drops) | fixed in --ota builds; daily builds open |
 | 3 | 2026-12-10 | sbtn (ours, new) | reports made while booting / unlinked queued and sent at the connect | user-visible | fixed e496be1 |
