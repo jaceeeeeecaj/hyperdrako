@@ -528,7 +528,7 @@ SOURCE_DONGLE = ("sof", "servo", "layout", "linkstat", "chanset", "display", "xt
 
 # parts of a source build that are on by default and can be left out (ko1 install --no-reset-log), read by
 # src/mouse_build.py from these variables; ko1 sets them from its flags, and they are recorded in the build manifest ("off")
-OFF_ENV = {"mouse": {"reset-log": "KO1_MOUSE_BOOTLOG", "btn-net": "KO1_MOUSE_BTNNET", "idle-wfi": "KO1_MOUSE_IDLEWFI", "early-spi": "KO1_MOUSE_EARLYSPI"}}
+OFF_ENV = {"mouse": {"reset-log": "KO1_MOUSE_BOOTLOG", "btn-net": "KO1_MOUSE_BTNNET", "idle-wfi": "KO1_MOUSE_IDLEWFI", "early-spi": "KO1_MOUSE_EARLYSPI", "read-tail": "KO1_MOUSE_RTAIL"}}
 
 
 def off_parts(name):
@@ -1095,6 +1095,9 @@ def cmd_install(argv):
     ap.add_argument("--no-reset-log", action="store_true",
                     help="mouse: leave out the boot log and the reset info (retained RAM, from stock's 1 ms tick; on since 0.5.2-alpha.7 / beta.1). "
                          "The wheel-click / side-button release net stays")
+    ap.add_argument("--no-read-tail", action="store_true",
+                    help="mouse: click-core's steps, the wheel and the phase lock's step inside the read interrupt as before, instead of in a lower-level "
+                         "interrupt after it (plan/57: the SPI end not held behind them; on by default from 2026-12-10 with --phase-lock and --irq-level 3..6)")
     ap.add_argument("--no-early-spi", action="store_true",
                     help="mouse: the sensor's burst started where stock starts it (~8 us into the read interrupt) instead of at its first instructions "
                          "(plan/57: SPI end p99 17 -> 14 us, max 21 -> 17 us; on by default from 2026-12-10)")
@@ -1138,6 +1141,9 @@ def cmd_install(argv):
     if a.no_early_spi and a.target == "dongle":
         ap.error("--no-early-spi: the mouse's")
     if a.no_early_spi: os.environ["KO1_MOUSE_EARLYSPI"] = "0"   # (src/mouse_build.py; OFF_ENV)
+    if a.no_read_tail and a.target == "dongle":
+        ap.error("--no-read-tail: the mouse's")
+    if a.no_read_tail: os.environ["KO1_MOUSE_RTAIL"] = "0"   # (src/mouse_build.py; OFF_ENV)
     if a.no_reset_log: os.environ["KO1_MOUSE_BOOTLOG"] = "0"   # (read by src/mouse_build.py at build time; OFF_ENV)
     if a.from_source:
         if a.target is None:

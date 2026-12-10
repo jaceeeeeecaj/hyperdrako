@@ -20,6 +20,9 @@ dev carries everything from alpha.6 on (beta.4's line) plus beta.5's fix; `ko1 v
 - Mouse: **the sensor's burst started at the read interrupt's first instructions** (on by default; `--no-early-spi`): SPI end after the read
   event p99 17 -> 14 us, max 21 -> 17 us (plan/57). Mouse, trace builds: **irqscope v2** (every interrupt on the trace's timeline while
   armed; work/irqscope.py, Perfetto output) and the SPI-end-late trigger.
+- Mouse: **the read interrupt's tail one level lower** (click-core's steps, the wheel, the phase lock's step in IRQ 39 after the read; on by
+  default with --phase-lock and --irq-level 3..6, `--no-read-tail`): the SPI end not held behind them (plan/57). Fixed: a double scroll
+  step (the button thread's wheel count against the motion callback's clear: stock's race, plan/53).
 - Mouse, measurement builds: the read interrupt's latency histogram (`KO1_MOUSE_RDLAT=1`, work/rdlat.py); runtime switches on the debug
   channel: 'I' idle-WFI, 'K' the keep-awake spin, 'G' the phase lock's lead (plan/57 sweeps without a reflash).
 - Tools: work/pcscope.py (where the CPU spends its time, sampled over SWD, any image), work/rdlat.py; e2e_age's SOF fit robust to stale

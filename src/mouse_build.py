@@ -107,9 +107,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_IDLEWFI=1"]; mods["calls"][0x0E07AFEC] = "idle_pm"; mods["ptrs"][0x0E071D40] = "ka_on"   # (ka_on: the radio's keep-alive request, a runtime switch)
     if motion is True and os.environ.get("KO1_MOUSE_EARLYSPI", "1") != "0" and not onset:   # (plan/57: the sensor's burst started at the read interrupt's first instructions; on by default after its A / B, ko1 --no-early-spi off)
         tdefs += ["MOD_EARLYSPI=1"]
-    if motion is True and os.environ.get("KO1_MOUSE_RTAIL") == "1":   # (plan/57: the phase lock's step in a lower-level interrupt (IRQ 39) after the read; a hot-path change, off by default until its A / B)
-        if phase_lock is None: raise SystemExit("KO1_MOUSE_RTAIL: needs --phase-lock (the tail is its step)")
-        if not irq_level or not 3 <= irq_level <= 6: raise SystemExit("KO1_MOUSE_RTAIL: needs --irq-level 3..6 (the tail runs one level below the read)")
+    rtail = os.environ.get("KO1_MOUSE_RTAIL", "1")       # (plan/57: the read's tail (click-core, the wheel, the lock's step) in IRQ 39 one level below the read; on by
+    if motion is True and rtail != "0" and phase_lock is not None and irq_level and 3 <= irq_level <= 6:   #  default after its A / B and the user's click / scroll test; ko1 --no-read-tail off; needs the phase lock and --irq-level 3..6)
         tdefs += ["MOD_RTAIL=1", f"RT_LEVEL={irq_level + 1}"]; mods["ptrs"][0x0E067000 + 4 * (16 + 39)] = "rt_isr"
         mods["defines"] = mods["defines"] + ["MOD_RTAIL=1"]           # (click_glue.c's ck_poll defers its steps to the tail too)
     sbtn = motion is True and os.environ.get("KO1_MOUSE_SBTN", "1") != "0"   # (2026-12-10: our own engine for middle and the side buttons, fw/mouse/sbtn.c; stock's shut out)

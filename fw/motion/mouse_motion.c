@@ -4577,7 +4577,8 @@ static inline __attribute__((always_inline)) void es_try(void)
    the read timer's next period, needed before the next compare (a read period away). It runs in rt_isr instead: IRQ 39 (no peripheral of
    this core's raises it; the stock vector table sends it to Zephyr's spurious path), pended by read_isr, at hardware level RT_LEVEL (the
    read's + 1), so the SPI end preempts it. The flag and the level are set at the first read with the tail on (never at start-up). rt_off (the
-   debug channel's 'R'): 1 = pl_step inside read_isr as before. The rest of read_isr stays: the driver's flags (0x2300A8F8, the divider, the
+   debug channel's 'R'): 1 = pl_step inside read_isr as before. On by default (2026-12-10, after the A / B and the user's click / scroll
+   test); `ko1 install --no-read-tail` leaves it out. The rest of read_isr stays: the driver's flags (0x2300A8F8, the divider, the
    error counts) must be set before the SPI end runs, and the wheel and the click core share state with the motion path (to analyse first). */
 #define RT_IRQ 39u
 __attribute__((used)) volatile u8 rt_off;
