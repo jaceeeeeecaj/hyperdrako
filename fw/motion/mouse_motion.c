@@ -4863,8 +4863,13 @@ static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u)
 static inline __attribute__((always_inline)) void fl_us(u32 n) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < n) { } }   /* (GRTC, 1 us) */
 /* (the SPI from the tail (level 4): the burst's own transfer may still run (wait for it), its SPI-end interrupt (421, level 3) masked while ours
    run (their END would look like a burst's), the burst's TX bytes and DMA pointers put back after, 421's pend cleared, 421 back if it was on) */
-static u32 fl_take(void)                                   /* -> 421's enable bit (+ 1: taken), 0: not now */
+__attribute__((used)) volatile u32 fl_late;               /* (tail SPI work skipped: too close to the next read) */
+static u32 fl_take(u32 need)                               /* -> 421's enable bit (+ 1: taken), 0: not now. need: ticks of SPI work it may still do */
 {
+    /* (2026-12-10, the user: "works for some time then just stops". The tail runs at level 4 and can start late (USB, the system clock at the
+       same level); work running into the next read lets that read's burst start under it, its END pend masked and then cleared by fl_give:
+       the read chain waits for it forever. The read timer says how long since the read: no SPI work that could reach the next one) */
+    if (fl_now() + need + 480u > fl_rdc) { fl_late++; return 0; }
     if (!a_load(0x230084CC)) {
         u32 t0 = fl_now();
         while (!a_load(0x230084CC) && fl_now() - t0 < 480u) { }
@@ -4881,6 +4886,11 @@ static u32 fl_take(void)                                   /* -> 421's enable bi
 }
 static void fl_give(u32 h)
 {
+    if (R8(0x2300AAC7)) {                                  /* (a read started under us after all: its burst owns the SPI and its END pend; leave them) */
+        if (h & (1u << (421 % 32))) R32(0xE000E100u + 4 * (421 / 32)) = 1u << (421 % 32);
+        fl_late++;
+        return;
+    }
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4), bit = 1u << (421 % 32);
@@ -4892,13 +4902,30 @@ static void fl_give(u32 h)
     a_set(0x230084CC, 1);
 }
 __attribute__((used)) volatile u32 fl_twrites;
+__attribute__((used)) volatile u32 fl_wd;                 /* (the SPI watchdog's recoveries) */
+static u8 fl_wdn;
+static void fl_wdog(void)                                  /* (2026-12-10, caught on the mouse: the SPI-free flag (0x230084CC) stuck at 0 and the read-in-flight byte
+                                                              (0x2300AAC7) set, the reads firing on, no burst ever again: a burst whose END was lost. A burst takes
+                                                              ~11 us; 16 tails (4 ms at 4 kHz) without the SPI free: the flags released, the reads resume) */
+{
+    if (a_load(0x230084CC)) { fl_wdn = 0; return; }
+    if (++fl_wdn < 16) return;
+    fl_wdn = 0;
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+    sp[1] = 1;                                             /* (STOP whatever the SPIM holds) */
+    sp[0x108 / 4] = 0;
+    R32(0x5F938404) = 0x80;                                /* (chip select up) */
+    R8(0x2300AAC7) = 0;
+    a_set(0x230084CC, 1);
+    fl_wd++;
+}
 static void fl_apply_tail(void)                            /* (2026-12-10: in a pause no burst ends in the fast SPI-end path (it runs only while reports carry
                                                               motion: 0x2300B20E / F), so fl_apply never ran and nothing the lock decided reached the sensor; the
                                                               tail writes P itself then) */
 {
     u32 w = fl_want;
     if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
-    u32 h = fl_take();
+    u32 h = fl_take(400u);                                 /* (three 2-byte writes: ~25 us) */
     if (!h) return;                                        /* (kept for the next read) */
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
@@ -4913,7 +4940,7 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
 {
     fl_pd[0]++;                                            /* (diagnostics, 2026-12-10: [0] calls, [1..4] the guard's refusals (SPI busy, a read on, a command, no link),
                                                               [5] probes run, [6] samples in the last window, [7] the last value | the first << 8, [8] the window's start | end << 16) */
-    u32 h = fl_take();
+    u32 h = fl_take((we > ws ? we - ws : ft) + 400u);      /* (the window and the bank writes) */
     if (!h) return 0;
     fl_pd[5]++;
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
@@ -4922,10 +4949,11 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
     fl_wr(sp, tx, rx, 0x7F, 0x01);
     if (!we) { ws = fl_now(); we = ws + ft + 160u; if (we > rd - 700u) we = rd - 700u; }   /* (no reference: a frame and 10 us from now, or to the read's end) */
     u32 t = fl_now(), got = 0;
-    while (t + 40u < ws) t = fl_now();                     /* (wait for the window: ~2.5 us early, one read's length) */
+    while (t + 40u < ws && t < we) t = fl_now();           /* (wait for the window: ~2.5 us early, one read's length) */
     R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, 0x53); fl_us(2); u32 v0 = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
     u32 tp = fl_now(), ns = 1, vl = v0;
     fl_pd[8] = (ws & 0xFFFF) | we << 16;
+    if (we > fl_rdc - 700u) we = fl_rdc - 700u;
     while (tp < we) {
         fl_us(1);
         u32 tc = fl_now();
@@ -4967,6 +4995,7 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
     fl_decide();
     if (fl_want && !(R8(0x2300B20E) && R8(0x2300B20F)))   /* (no fast SPI end this read (no motion going out): the tail writes) */
         fl_apply_tail();
+    fl_wdog();
 #endif
 #ifdef MOD_CLICK
     if (rt_ck) { rt_ck = 0; ck_tail(); }
