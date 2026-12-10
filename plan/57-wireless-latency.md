@@ -142,3 +142,10 @@ starts at the read. The biggest unknown spread left is there: the read samples a
 * Wake (Teensy `wake`, work/wake.py; on battery needs Teensy GND -> TP6): on battery and on cable the reads keep running at 4 kHz through
   pauses up to 18 s: the first motion waits only for the next read, 43..240 us (0..250 by phase; 6 starts). No wake-up delay seen.
   Link mode while plugged in is different: its reads stop ~2 s after motion and motion does not bring the link back (test-only mode).
+* Option B prototype (mode bit 4, off by default; fw/motion/mouse_motion.c fl_pause / fl_probe): runs (~90 % of probes find the change,
+  no SPI refusals after waiting for the burst), but the phase does not settle: the error stays +6..+13 us late with the rate pinned at its
+  maximum. H: the probe's own bank switch and register reads delay the frames it measures. To decide with the light probe (cable + link
+  mode + synthetic motion, `work/flock_hold.py` probe on vs off).
+* Parked: reads at 20.0 ms seen twice on battery shortly after unplugging. pl_step rounds the read period to whole radio slots with a
+  minimum of one slot; a slow slot timer (H: the link's search after unplugging) would carry the reads with it. Not reproduced settled
+  (slot 125 us, reads 250 us, lens covered or not).

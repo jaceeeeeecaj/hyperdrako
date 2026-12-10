@@ -491,7 +491,7 @@ __attribute__((used)) void settings_command(void)
             if (PKT[8] < 2) { fl_on = PKT[8]; if (fl_on) on_enable(1); }
             { extern volatile u32 fl_oi, fl_ok; if (PKT[8] == 1) { fl_oi = 0; fl_ok = 64; } }   /* (on: the onset recorder starts over) */
             if (PKT[9]) fl_target = (u16)(PKT[9] * 16u);
-            { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u) | (8u ^ ((PKT[10] - 1u) & 8u))); }   /* (+ bit 2: observe only; bit 3: the edge's IRQ high (fl_moff bit 3 set: stock's level)) */
+            { extern volatile u8 fl_moff; if (PKT[10]) fl_moff = (u8)((3u ^ ((PKT[10] - 1u) & 3u)) | ((PKT[10] - 1u) & 4u) | (8u ^ ((PKT[10] - 1u) & 8u)) | ((PKT[10] - 1u) & 16u)); }   /* (bit 4: option B, the pause probe) */   /* (+ bit 2: observe only; bit 3: the edge's IRQ high (fl_moff bit 3 set: stock's level)) */
             { extern void fl_prio(void); extern volatile u8 fl_init; if (PKT[8] < 2) fl_init = 1; fl_prio(); }   /* (the edge's level (fw/motion/mouse_motion.c); an on / off before the first read: the build's auto start skipped) */
             { extern volatile s32 fl_r, fl_acc; if (PKT[12]) { fl_r = (s32)(s8)PKT[12] * 512; fl_acc = 0; } }   /* ([12] the rate's seed, s8 in 1/128 step a read; 0 keep) */
             extern volatile u8 fl_nf; if (PKT[11] == 3 || PKT[11] == 4) fl_nf = PKT[11] == 3 ? 3 : 0;   /* ([11] frames a read: 3 (12k, P 67/66) or 4 (16k-b, P 50); 0 keep) */

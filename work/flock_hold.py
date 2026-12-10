@@ -16,6 +16,11 @@ def hold(txt):
     tl, v, falls = parse_frxe(txt)
     r = fc.analyse(txt); T = r["T"]
     d = np.diff(falls); rs = falls[np.r_[True, d > 100]]
+    # (the reads only: on the 250 us grid; the pause probe's own register reads (2026-12-10) can come > 100 us after a read)
+    if len(rs) > 3:
+        ph = (rs - rs[0]) % 250.0; ph = np.where(ph > 125, ph - 250, ph)
+        base = np.median(ph[np.abs(ph) < 20]) if np.any(np.abs(ph) < 20) else 0.0
+        rs = rs[np.abs(ph - base) < 10]
     # the light's own onset (the folded profile at the mean frequency), then each read's age, unwrapped
     ph = (tl / T) % 1.0; nb = 64
     prof = np.array([v[(ph >= k / nb) & (ph < (k + 1) / nb)].mean() for k in range(nb)])
