@@ -107,6 +107,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if grid125:                                            # (plan/29: in our rate_set, fw/motion/mouse_motion.c)
         if motion is not True: raise SystemExit("--grid125: in fw/motion's rate_set: not with --stock-motion / --motion-c")
         tdefs += ["MOD_GRID125=1"]
+    if motion is True and (flock or os.environ.get("KO1_MOUSE_SPIOWN") == "1"):   # (plan/59 R1 / R2: one atomic SPI claim for every user, stock's register read / write replaced (the bank tracked); with the frame lock always)
+        tdefs += ["MOD_SPIOWN=1"]; mods["wraps"].update({0x0E06BDB8: "paw_wr", 0x0E06BE28: "paw_rd"})
     if motion is True and spi_fast:                        # (plan/39: the motion burst skips its unchanged set-up writes to the global domain; every other SPIM user clears it: fw/motion/mouse_motion.c spi_burst)
         tdefs += ["MOD_SPIFAST=1", "MOD_RXFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
     if ota or os.environ.get("KO1_MOUSE_OTA") == "1":      # (plan/47: the update over the air: staged in the bootloader's second slot, a RAM copier; fw/mouse/ota.c)

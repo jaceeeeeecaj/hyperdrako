@@ -185,6 +185,9 @@ static inline __attribute__((always_inline)) void spi_end_isr_body(void)
                 ((void (*)(u8 *, u32))(uintptr_t)op)((u8 *)(uintptr_t)(R32(0x230084C4) + 1), R8(0x2300AAC6));
             R8(0x2300AAC7) = 0;
             a_set(0x230084CC, 1);
+#ifdef MOD_FLOCK
+            fl_apply(spim);                                /* (plan/59 rule 2: the lock's writes in the read chain's own slot, every read, not the tail) */
+#endif
         } else {
             EXT(0x0E07B370, void (*)(u32))(0x23005C74);    /* k_sem_give: a blocking transfer's caller */
         }
@@ -3676,6 +3679,65 @@ __attribute__((used)) u32 sensor_init(u32 type)
     return 1;
 }
 
+#ifdef MOD_SPIOWN
+/* ---- plan/59 R1: the sensor SPI's one claim. Every user (the read start, the early start, the frame lock, stock's register read / write:
+   replaced below) takes the bus with one compare-and-swap on the free flag 0x230084CC (1 free): load-acquire exclusive, give up if taken,
+   store-release exclusive 0; an interrupt between the two clears the monitor and the store fails, so a claimant that preempts always wins
+   cleanly and the preempted one sees the bus taken. Was: a check, then a separate claim, in every user (stock's too): two owners when a
+   higher level ran in between (H1). Released by the owner with a store-release 1. */
+static inline __attribute__((always_inline)) u32 spi_take(void)
+{
+    volatile u32 *f = (volatile u32 *)0x230084CCu;
+    u32 v, x;
+    do {
+        __asm volatile ("ldaex %0, [%1]" : "=r"(v) : "r"(f) : "memory");
+        if (!v) { __asm volatile ("clrex" ::: "memory"); return 0; }
+        __asm volatile ("stlex %0, %2, [%1]" : "=&r"(x) : "r"(f), "r"(0u) : "memory");
+    } while (x);
+    return 1;
+}
+static inline __attribute__((always_inline)) void spi_give(void) { a_set(0x230084CC, 1); }
+/* plan/59 R2: the sensor's register bank as the last write to 0x7F left it (every register write goes through paw_wr). The frame lock writes
+   only while it is 0, so never inside a thread's bank sequence (a script's, a register command's) */
+__attribute__((used)) volatile u8 paw_bank;
+/* stock's register write 0x0E06BDB8 / read 0x0E06BE28 (wrapped: every caller, stock's 836 and ours), as stock does them (V, disassembly
+   2026-12-10: the SPI up (0x2300AAC8), the bus claimed, chip select P2.07 down, the bytes through the blocking transfer 0x0E06BD78 (a
+   semaphore given by the SPI end), chip select up, released; 1 ok, 0 not) with the claim atomic */
+__attribute__((used)) u32 paw_wr(u32 reg, u32 val)
+{
+    if (!R8(0x2300AAC8) || !spi_take()) return 0;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    R32(0x5F938408) = 0x80;                                /* chip select down */
+    tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
+    u32 ok = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32))((u32)(uintptr_t)tx, 2, rx, 2) ? 1u : 0u;
+    R32(0x5F938404) = 0x80;                                /* chip select up */
+    if ((reg & 0x7F) == 0x7F && ok) paw_bank = (u8)val;
+    spi_give();
+    return ok;
+}
+__attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
+{
+    if (!R8(0x2300AAC8) || !spi_take()) return 0;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    u32 (*xfer)(u32, u32, u32, u32) = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32));
+    R32(0x5F938408) = 0x80;
+    tx[0] = (u8)(reg & 0x7F);
+    u32 ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
+    if (ok) {
+        tx[0] = 0;
+        ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
+        if (ok) *out = R8(rx);
+    }
+    R32(0x5F938404) = 0x80;
+    spi_give();
+    return ok;
+}
+#define SPI_TAKE() spi_take()
+#else
+#define SPI_TAKE() (a_load(0x230084CC) ? (a_set(0x230084CC, 0), 1u) : 0u)
+#endif
 /* ---- 0x0E06BB0C: the sensor SPI's set-up (from the vendor's init): the DMA buffers in retained RAM (0x2FC0E800, + 0x14 at 0x230084C8 / C4),
    refused (0) when they are not where this instance (0x23003B4C: [0] its registers, [2] 0x8E or not) can reach; the pins (0x0E06BA58: 7 in,
    2 / 10 out with their levels, 0x47 out low; 0x0E07D83A / 0x0E07D852 / 0x0E07D86A), the SPIM's registers in stock's order (its frequency
@@ -4339,7 +4401,7 @@ TRB(int, spi_burst)(u32 reg, u32 n)
     }
 #endif
     TR(TR_STEP, 2);
-    if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !a_load(0x230084CC)) {
+    if (!R8(0x2300AAC8) || R8(0x2300AAC7) || !n || !SPI_TAKE()) {
 #ifdef MOD_LATREC
         if (reg == 0x16) { lr_skip++; if (++lr_skip_run > lr_skip_runmax) lr_skip_runmax = lr_skip_run; }
 #endif
@@ -4350,7 +4412,6 @@ TRB(int, spi_burst)(u32 reg, u32 n)
 #endif
     R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
     TR(TR_STEP, 3);
-    a_set(0x230084CC, 0);
     u32 k = irq_lock();
     R8(0x2300AAC7) = 1;
     R8(0x2300AAC6) = (u8)n;
@@ -4621,7 +4682,7 @@ __attribute__((used)) volatile u8 es_off;
 __attribute__((used)) volatile u32 es_n;                   /* (bursts started early: the debug peek) */
 static inline __attribute__((always_inline)) void es_try(void)
 {
-    if (es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || !a_load(0x230084CC) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
+    if (es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
         return;                                            /* (spi_burst's gates, and the set-up of a motion burst standing) */
     u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
     if ((op | 1u) != ((u32)(uintptr_t)paw_tick | 1u))
@@ -4631,9 +4692,10 @@ static inline __attribute__((always_inline)) void es_try(void)
         return;                                            /* (this tick reads: the divider) */
     if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C) || R8(0x2300BD23) == 1 || (R8(0x2300BD22) & 0xF7) != 0xB7)
         return;                                            /* (paw_tick's gates: the driver up, no register command, the last burst sound) */
+    if (!SPI_TAKE())
+        return;                                            /* (the bus taken: the read tick's own spi_burst tries again, or skips) */
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
     R32(0x5F938408) = 0x80;                                /* chip select (P2.07) down */
-    a_set(0x230084CC, 0);
     u32 k = irq_lock();
     R8(0x2300AAC7) = 1;
     R8(0x2300AAC6) = 6;
@@ -4759,6 +4821,7 @@ __attribute__((used)) volatile u8 fl_nfc, fl_p0c;
 __attribute__((used)) volatile u32 fl_pn, fl_pref, fl_pk, fl_pnone, fl_probes, fl_psteer;
 __attribute__((used)) volatile s32 fl_pe;                  /* (the last pause decision's error, ticks) */
 __attribute__((used)) volatile u32 fl_pd[9];
+#ifdef FL_TAILSPI
 static u32 fl_pv[FL_PM];
 static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd);
 static inline __attribute__((always_inline)) u32 fl_med3(u32 a, u32 b, u32 c) { return a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b)); }
@@ -4797,6 +4860,7 @@ static inline __attribute__((always_inline)) u32 fl_pause(u32 ft, u32 nf, u32 p0
     else fl_ffw(p0);
     return 1;
 }
+#endif
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
 void fl_prio(void)                                         /* (MOTION's IRQ 105 (shared with stock's button edges) at level 2 while the lock is on, unless 'Q' mode
                                                               bit 3 is off: the highest level the kernel's lock masks (0, 1: the radio's zero-latency ones); A/B
@@ -4814,6 +4878,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_init = 1;
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
+        fl_moff |= 8u;                                     /* (plan/59 R5: MOTION's IRQ 105 at stock's level: stock's button edges share it ('Q' mode bit 3 raises it)) */
 #if defined(FL_PAUSE) && FL_PAUSE == 2
         fl_moff |= 16u;                                    /* (ko1 --frame-lock-pause probe: 0x01:53 holds the phase in pauses) */
 #elif defined(FL_PAUSE) && FL_PAUSE == 0
@@ -4851,8 +4916,10 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     u32 q = fl_seq;
     if (q == fl_seen) {                                    /* (no new edge: no motion; v3 holds the phase by the learned rate) */
         fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;     /* (no stop at 0xFFFF: odd, fl_pause's every-second-read test never passed again; 2026-12-10) */
-        if ((fl_moff & 16u) && fl_pn >= FL_PSETTLE && fl_pause(ft, nf, p0, rd)) /* (option B: 0x01:53's change as the reference) */
+#ifdef FL_TAILSPI
+        if ((fl_moff & 16u) && fl_pn >= FL_PSETTLE && fl_pause(ft, nf, p0, rd)) /* (option B: 0x01:53's change as the reference; tail SPI work) */
             return;
+#endif
         fl_ffw(p0);
         return;
     }
@@ -4918,10 +4985,12 @@ static inline __attribute__((always_inline)) u32 fl_x1(volatile u32 *sp, volatil
 }
 static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u) = 1; return R32(0x5F9A2544u); }   /* (the read timer, CC1) */
 static inline __attribute__((always_inline)) void fl_us(u32 n) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < n) { } }   /* (GRTC, 1 us) */
+__attribute__((used)) volatile u32 fl_gl[8][4], fl_gln;   /* (the glitch recorder: spi_end_isr) */
+__attribute__((used)) volatile u32 fl_late, fl_tbus;      /* (tail SPI work skipped as late; the read the tail last used the SPI in: FL_TAILSPI only) */
+__attribute__((used)) volatile u32 fl_wd, fl_wdt;         /* (the SPI watchdog's recoveries; the read it last fired in: FL_TAILSPI only) */
+#ifdef FL_TAILSPI
 /* (the SPI from the tail (level 4): the burst's own transfer may still run (wait for it), its SPI-end interrupt (421, level 3) masked while ours
    run (their END would look like a burst's), the burst's TX bytes and DMA pointers put back after, 421's pend cleared, 421 back if it was on) */
-__attribute__((used)) volatile u32 fl_gl[8][4], fl_gln;   /* (the glitch recorder: spi_end_isr) */
-__attribute__((used)) volatile u32 fl_late, fl_tbus;      /* (fl_tbus: the read the tail last used the SPI in) */               /* (tail SPI work skipped: too close to the next read) */
 static u32 fl_take(u32 need)                               /* -> 421's enable bit (+ 1: taken), 0: not now. need: ticks of SPI work it may still do */
 {
     /* (2026-12-10, the user: "works for some time then just stops". The tail runs at level 4 and can start late (USB, the system clock at the
@@ -4960,7 +5029,6 @@ static void fl_give(u32 h)
     a_set(0x230084CC, 1);
 }
 __attribute__((used)) volatile u32 fl_twrites;
-__attribute__((used)) volatile u32 fl_wd, fl_wdt;         /* (the SPI watchdog's recoveries; the read it last fired in) */
 static u8 fl_wdn;
 static void fl_wdog(void)                                  /* (2026-12-10, caught on the mouse: the SPI-free flag (0x230084CC) stuck at 0 and the read-in-flight byte
                                                               (0x2300AAC7) set, the reads firing on, no burst ever again: a burst whose END was lost. A burst takes
@@ -5034,15 +5102,20 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
     fl_tbus = rt_n;
     return got ? got : 0;
 }
+#endif
 void fl_apply(u32 spim)
 {
     u32 w = fl_want;
     if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
-    if (!a_load(0x230084CC) || R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
+    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
+#ifdef MOD_SPIOWN
+    if (paw_bank) { fl_skip++; return; }                   /* (plan/59 R2: a thread's bank sequence is open: not inside it) */
+#endif
+    if (!SPI_TAKE()) { fl_skip++; return; }
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
-    a_set(0x230084CC, 0);                                  /* (the SPI ours: the sensor thread's writes wait) */
+                                                           /* (the SPI ours: the sensor thread's writes fail and retry) */
     fl_wr(sp, tx, rx, 0x7F, 0x07);
     fl_wr(sp, tx, rx, 0x42, w);
     fl_wr(sp, tx, rx, 0x7F, 0x00);
@@ -5060,9 +5133,11 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
 {
 #ifdef MOD_FLOCK
     fl_decide();
-    if (fl_want && !(fl_moff & 32u) && !(R8(0x2300B20E) && R8(0x2300B20F)))   /* (no fast SPI end this read: the tail writes; 'Q' mode bit 5 off) */
+#ifdef FL_TAILSPI                                          /* (plan/59 rule 2: no SPI work in the tail; kept only as an experiment's switch) */
+    if (fl_want && !(fl_moff & 32u) && !(R8(0x2300B20E) && R8(0x2300B20F)))
         fl_apply_tail();
     fl_wdog();
+#endif
 #endif
 #ifdef MOD_CLICK
     if (rt_ck) { rt_ck = 0; ck_tail(); }
