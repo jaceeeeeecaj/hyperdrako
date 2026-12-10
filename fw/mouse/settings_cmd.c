@@ -472,6 +472,17 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+        if (PKT[3] == 13 && PKT[7] == 0x4B) {                /* plan/56: the radio's keep-alive spin (KO1_MOUSE_IDLEWFI builds): [8] 1 = no spin (WFI), 0 = stock's spin, 2 ask; reply [6] 'K', [7] 1 / 0 / 0xEE */
+#ifdef MOD_IDLEWFI
+            extern volatile u8 ka_nospin;
+            if (PKT[8] == 1 && !ka_nospin) { ka_nospin = 1; EXT(0x0E06ACB4, u32 (*)(void))(); }   /* (a spin running now stopped: stock's keep-off) */
+            else if (PKT[8] == 0) ka_nospin = 0;           /* (the next request spins again) */
+            PKT[6] = 0x4B; PKT[7] = ka_nospin;
+#else
+            PKT[6] = 0x4B; PKT[7] = 0xEE;
+#endif
+            return reply(16);
+        }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
             return reply(16);

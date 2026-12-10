@@ -36,8 +36,16 @@ def fit_grid(pairs, mhz):
             us.append(us[-1] + d)
         else:
             us.append(0)
-        ts.append(((t - base_t) & 0xFFFFFFFF))
+        d = (t - base_t) & 0xFFFFFFFF
+        ts.append(d - 0x100000000 if d >= 0x80000000 else d)  # (signed: a stamp before the first one is not 134 s later)
         prev = (fn, t)
+    k0 = mhz * UF                                          # (2026-12-10: stale stamps (left in the ring from before the timer's restart at the arm)
+    r0 = sorted(t - k0 * u for u, t in zip(us, ts))        #  are off the line by far more than any interrupt delay: dropped before the fit)
+    med = r0[len(r0) // 2]
+    keep = [i for i, (u, t) in enumerate(zip(us, ts)) if abs(t - k0 * u - med) < 2000 * mhz]
+    if 3 <= len(keep) < len(us):
+        us = [us[i] for i in keep]; ts = [ts[i] for i in keep]; pairs = [pairs[i] for i in keep]
+        base_t = (base_t + ts[0]) & 0xFFFFFFFF; us = [u - us[0] for u in us]; ts = [t - ts[0] for t in ts]
     n = len(us)
     k = mhz * UF                                           # (stamps are late, never early: the least-late stamp in each half fixes the line;
     for _ in range(3):                                     #  their spread is the jitter's floor over hundreds of stamps, not its width)

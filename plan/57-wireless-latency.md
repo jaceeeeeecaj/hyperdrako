@@ -1,0 +1,52 @@
+# 57 -- the wireless path: every stage's latency and spread, explained and then removed (2026-12-10)
+
+The user, 2026-12-10: "I don't care about cable. What I need is to eliminate and understand all latency characteristics of the main path,
+which is wireless." This file is the budget: one row per stage from the sensor's photons to the host taking the report. For each stage:
+the mechanism, what sets its median, what sets its spread, the number (V measured / H / U), the instrument, and the lever. Rules:
+plan/53, plan/55 (each lever is a hot-path change: its own switch, interleaved A / B, one at a time), plan/56 (the processor model).
+
+Config under study: the user's daily config. Mouse: `--phase-lock 32 --grid125 --pll --slot16 --status-yield --fps 13.3k`, click-core
+fast 400/400, `--clock 128`, `--irq-level 3` (the panel's). Receiver: fixed channel 2478, `--clock 256`, PLL target 115, usb_direct.
+Measured in link mode: the radio carries the motion, the cable only powers and carries the debug channel. The battery case is checked
+separately: rdlat over the receiver; same code.
+
+## The stages
+
+| # | Stage | Mechanism | Median set by | Spread set by | Known | Instrument | Lever |
+|---|---|---|---|---|---|---|---|
+| 0 | motion -> sensor frame | the PAW3950 integrates over a frame (13.3k fps: 75 us) | half a frame | the frame clock | H: 0..75 us, uniform | plan/51 (LED probe: the frame clock) | fps, frame-synchronous reads |
+| 1 | frame ready -> read starts | the read timer (TIMER130) fires on its own period, locked to the radio slot, not to the sensor's frame | the phase of the read in the frame | the two clocks beat against each other: 0..75 us | U: the sensor's frame clock is not seen by the firmware | plan/51; trace TR_READ against the LED probe | read on the sensor's MOTION / frame edge (onset), or fps = an integer multiple of the read rate |
+| 2 | read event -> read_isr runs | interrupt latency at level 3: entry plus anything masking it | entry, ~0.75 us | the idle loop's policy under BASEPRI (fixed by idle-WFI), other kernel locks | V: p50 0.75, p99 2.25..3.0, >5 us 0.002..0.14 % (plan/56) | rdlat | idle-WFI (measured), find the rest (irqscope v2) |
+| 3 | read_isr -> burst -> SPI end -> decode | the SPI DMA (6 bytes), then the SPI-end interrupt | DMA time | SPI-end interrupt latency (same masking as 2) | V 2026-12-01: read -> queued 32 us | mouse trace | SPI clock, the burst's set-up (spi_fast) |
+| 4 | decode -> motion queued | path direct (no thread hop) | fixed code | preemption by the slot / radio interrupts (level 0 / 1) | in the 32 us above | mouse trace | |
+| 5 | queued -> frame built | waits for the slot's end (TIMER020, level 0, zero latency); phase lock 32 us lead | the lead | the lock's error, the read's position | V: built 4 us after the boundary, 20 us after queued (4 kHz) | mouse trace TR_FRAME, TR_PLPH | the lead (slack ~12 us) |
+| 6 | built -> on air -> received | radio ramp-up, the packet, the receiver's RX end | ramp-up mode, packet length | resends (link quality, 2478) | V: ramp ~19 us, air ~20 us; resends ~1 per 10 min (plan/50) | traces, link stats | fast ramp-up |
+| 7 | received -> report armed | receiver: radio IRQ -> EGU IRQ 37 (level 6) -> dispatcher; usb_direct arms in the interrupt | code | USB IRQ (level 4) above IRQ 37; kernel locks | V: 34 us stock, 2.5 us with usb_direct | receiver trace D_FRAME -> D_UDARM | |
+| 8 | armed -> taken | the host polls every microframe (125 us), 10.2 us after its SOF; the PLL places the frame before the poll | the PLL target (115 us after SOF) | the PLL's lock, the mouse clock vs the host's | V: 11 us at target 115 (4 kHz) | e2e_age | the target (120 missed polls once) |
+| 9 | the host | xHCI, the driver, the game | | interrupt moderation | out of scope; same for every build | usbmon (jitter_ab) | |
+
+Measured whole (plan/37, 4 kHz, PLL target 115): stages 2..8 = **116 us median, 112..117 us**. Stage 0 + 1 are not in it: the gauge
+starts at the read. The biggest unknown spread left is there: the read samples a sensor frame whose age is anywhere in 0..75 us.
+
+## Order
+
+1. **The baseline on today's config:** e2e_age (mouse `--trace --usb-isr-debug`, receiver `--trace`), plus rdlat and the idle-WFI switch
+   in the same mouse build, link mode, 8 kHz. Every stage's median and spread in one run, idle-WFI alternated. beta.5 against dev the same
+   way (the mouse only differs).
+2. **Stage 2's remaining tail:** irqscope v2 (all vectors), wireless only.
+3. **Stages 0 + 1:** the sensor's frame clock against the read (plan/51's probe, the LED on A0), then the lever: reads locked to the frame,
+   or the fps chosen so frames and reads do not beat.
+4. Each lever as its own switch, interleaved A / B on its stage and on the whole age.
+
+## Status
+
+* 2026-12-10: written. Step 1 started.
+* 2026-12-10: **the receiver's PLL had a static 98 us target** left in its store by the store test (pll_auto 0): 13 of 18 reports missed
+  the host's poll, age 217 us. Back on auto (target 100): age 127 us, no poll missed. e2e_age's SOF fit made robust to stale stamps.
+* 2026-12-10, quick e2e (3 captures each, a pulse every 8 reads): read -> SPI end 20.6 us median with stock's idle policy (130 of 211 reads
+  over 20 us: the SPI-end interrupt lands in the policy's masked window), 15.5 us with idle-WFI (p99 16.0). read -> frame p90 91.5 ->
+  85.5 us. One frame a slot late (read -> frame 207.6 us, a new frame not a resend): its SPI end held 31 us (46.3 vs 15.5), the motion
+  queued after the slot's build. 1 of 214 reads; cause U (USB at level 3 in the --usb-isr-debug build, a radio handler, a kernel lock).
+* **Default from 2026-12-10: idle-WFI on** (`ko1 install --no-idle-wfi` leaves it out), **the keep-awake spin kept** (runtime 'K'
+  removes it; to measure over many reads before it goes).
+* Next: the phase lock's lead (now ~15 us of slack between queued and the frame build) and the PLL target, each swept with e2e.

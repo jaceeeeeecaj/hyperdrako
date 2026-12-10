@@ -4474,7 +4474,7 @@ static inline __attribute__((always_inline)) void rl_take(void)
 }
 #endif
 #ifdef MOD_IDLEWFI
-/* ---- plan/56 (a hot-path change, plan/55 T3: its own switch, KO1_MOUSE_IDLEWFI=1, off by default): Zephyr's idle loop (0x0E07AFC8) runs the
+/* ---- plan/56 (a hot-path change, plan/55 T3: on by default after its A / B (plan/56), `ko1 install --no-idle-wfi` leaves it out): Zephyr's idle loop (0x0E07AFC8) runs the
    power policy (pm_system_suspend 0x0E072D64) with BASEPRI 0x60 raised, so the read chain (level 3..7) waits behind it on every idle entry. With
    stock's 1.024 ms tick pending the policy can never choose a state (residencies 5 ms / 200 ms, the image's table 0x0E085E30): its answer is
    always "none, WFI". While the radio is on or the cable is in, the call is skipped (0 = no state entered: the loop goes straight to WFI);
@@ -4485,6 +4485,18 @@ __attribute__((used)) u32 idle_pm(u32 ticks)
     if (!iw_off && (R8(0x2300B20E) || (R32(0x2302FF08u) & 1)))   /* (the radio on; USB present: fw/mouse/linkmode.c's last real post) */
         return 0;
     return EXT(0x0E072D64, u32 (*)(u32))(ticks);
+}
+/* The vendor radio's "keep the CPU awake" request (its config block's callbacks, filled by 0x0E071C9C: keep-on 0x0E06AC88, keep-off
+   0x0E06ACB4) makes the priority-14 thread spin on a RAM flag, so the idle loop never runs. Kept by default (the user, 2026-12-10: one
+   46 us SPI-end delay seen without it in 214 reads, one 28 us with it; H: in WFI the domain may let a clock or MRAM drop and wake slower
+   now and then; until measured over many reads the spin stays). ka_nospin (the debug channel's 'K'; zeroed at boot: stock's spin) answers
+   the request as granted without the spin, for A / B. */
+__attribute__((used)) volatile u8 ka_nospin;
+__attribute__((used)) u32 ka_on(void)
+{
+    if (ka_nospin)
+        return 1;                                          /* (stock's answer when the keep-alive is on) */
+    return EXT(0x0E06AC88, u32 (*)(void))();
 }
 #endif
 __attribute__((used)) void read_isr(void)

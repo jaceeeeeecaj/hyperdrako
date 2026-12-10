@@ -67,6 +67,18 @@ def wfi(link, target, v):
     raise SystemExit("no answer to 'I'")
 
 
+def spin(link, target, v):
+    """'K': 1 = the keep-alive spin off (WFI), 0 = stock's spin"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x4B, v), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x4B:
+            if r[7] == 0xEE: raise SystemExit("this build has no keep-alive switch")
+            return r[7]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'K'")
+
+
 def window(link, target, ad, seconds):
     h0 = snap(link, target, ad); time.sleep(seconds); h1 = snap(link, target, ad)
     return [(y - x) & 0xFFFFFFFF for x, y in zip(h0[:BINS + 1], h1[:BINS + 1])], h1
@@ -77,6 +89,7 @@ def main(argv=None):
     ap.add_argument("elf", nargs="?"); ap.add_argument("--seconds", type=float, default=30); ap.add_argument("--via", default="wired")
     ap.add_argument("--synth", type=int, default=0); ap.add_argument("--label", default=""); ap.add_argument("--json")
     ap.add_argument("--from-json", nargs="+"); ap.add_argument("--alternate", type=int, default=0)
+    ap.add_argument("--what", choices=("wfi", "spin"), default="wfi", help="--alternate: idle-WFI on / off, or the keep-alive spin off / on (idle-WFI on)")
     a = ap.parse_args(argv)
     if a.from_json:
         for f in a.from_json:
@@ -90,14 +103,18 @@ def main(argv=None):
         if a.synth: ea.synth(link, target, a.synth, a.alternate * 2 * (a.seconds + 1) + 10, 0); time.sleep(0.5)
         for k in range(a.alternate * 2):
             st = (k + (k // 2)) % 2                          # (on off off on on off ...: ABBA, so drift does not favour either)
-            wfi(link, target, st); time.sleep(0.3)
+            if a.what == "wfi": wfi(link, target, st)
+            else: wfi(link, target, 1); spin(link, target, st)   # (st 1 = no spin)
+            time.sleep(0.3)
             d, _ = window(link, target, ad, a.seconds)
             tot[st] = [x + y for x, y in zip(tot[st], d)]
             show(f"  {'on ' if st else 'off'} #{k}", summary(d, 16))
         if a.synth: ea.synth(link, target, 0, 0, 0)
         wfi(link, target, 1)
+        if a.what == "spin": spin(link, target, 0)          # (back to the build's default: stock's spin)
+        name = "idle-WFI" if a.what == "wfi" else "keep-alive spin removed"
         for st in (0, 1):
-            show(f"{a.label} idle-WFI {'on' if st else 'off'} (sum)", summary(tot[st], 16))
+            show(f"{a.label} {name} {'yes' if st else 'no'} (sum)", summary(tot[st], 16))
         if a.json: json.dump({"label": a.label, "on": tot[1], "off": tot[0]}, open(a.json, "w"))
         return
     if a.synth:
