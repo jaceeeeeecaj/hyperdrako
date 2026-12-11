@@ -5390,6 +5390,7 @@ __attribute__((used)) volatile u32 hw_on_n, hw_off_n, hw_watch_n, hw_link_n, hw_
 #define HW_SUP 2000u                                       /* (us: the supervisor's period) */
 #endif
 static u8 hw_div, hw_cnt;
+__attribute__((used)) volatile u32 hw_cap_late, hw_cap_wmax;   /* (edges whose capture was not there at the first read; the longest wait, reads) */
 static volatile u8 hw_live;                                /* (a compare has come since hw_on: TIMER021 runs on the frame builds' phase) */
 static u32 hw_p;                                           /* (the slot, ticks) */
 /* (plan/60 + plan/57: the frame lock's MOTION edge on the radio clock. TIMER021 counts from this slot's frame build; its COMPARE0 (CC0) is
@@ -5402,11 +5403,18 @@ static inline __attribute__((always_inline)) u32 hw_since_read(u32 *ok)
     u32 bp, m = (u32)HW_LEVEL << 5;
     __asm volatile ("mrs %0, basepri" : "=r"(bp));
     __asm volatile ("msr basepri_max, %0" :: "r"(m) : "memory");
+    t[0x548 / 4] = 0xFFFFFFFFu;                            /* (CC[2] preset: the capture's own value replaces it) */
+    (void)t[0x548 / 4];
     t[0x048 / 4] = 1;                                      /* CAPTURE[2] */
-    u32 c = t[0x548 / 4], k = hw_cnt, pend = t[0x140 / 4], live = hw_live;
+    u32 c = t[0x548 / 4], w = 0;
+    while (c == 0xFFFFFFFFu && w < 64u) { c = t[0x548 / 4]; w++; }   /* (2026-12-11, bench: the value read right after the task was
+                                                              the previous edge's (H: the task write still on its way); wait for this one) */
+    u32 k = hw_cnt, pend = t[0x140 / 4], live = hw_live;
     __asm volatile ("msr basepri, %0" :: "r"(bp) : "memory");
+    if (w) hw_cap_late++;
+    if (w > hw_cap_wmax) hw_cap_wmax = w;
     u32 r = t[0x540 / 4], p = hw_p;
-    *ok = live || pend;
+    *ok = (live || pend) && c != 0xFFFFFFFFu;
     if (pend && ++k >= hw_div) k = 0;                      /* (a compare not yet handled: counted; if it is a read, the time runs from it) */
     return c >= r ? k * p + (c - r) : (k + 1u) * p + c - r;
 }
@@ -5456,8 +5464,11 @@ static void hw_on(u32 p, u32 n, u32 lead)
     /* (the read's slot parity, from the slot timer itself (2026-12-11, simulated: assuming this slot's frame build still ahead put the reads one
        slot off whenever the step ran late, every read on the wrong parity, the 2 ms cycle's unsendable slots one report in 13 late): this read
        was this slot's (frame build - lead); if that frame build has passed, the first compare is already the next read's slot) */
+    R32(HW_T20 + 0x55C) = 0xFFFFFFFFu; (void)R32(HW_T20 + 0x55C);   /* (CC7 preset, then the capture: read until it is this one, as hw_since_read) */
     R32(HW_T20 + 0x05C) = 1;                               /* TIMER020 CAPTURE[7] (the lock has read this read's phase from it already) */
-    hw_cnt = R32(HW_T20 + 0x55C) >= R32(HW_T20 + 0x558) ? (u8)(n - 1) : 0;   /* (the count past CC6: n - 1 compares counted) */
+    u32 c7 = R32(HW_T20 + 0x55C);
+    for (u32 w = 0; c7 == 0xFFFFFFFFu && w < 64u; w++) c7 = R32(HW_T20 + 0x55C);
+    hw_cnt = c7 >= R32(HW_T20 + 0x558) ? (u8)(n - 1) : 0;   /* (the count past CC6: n - 1 compares counted) */
     t[0x000 / 4] = 1;                                      /* START (the next frame build clears it: from then on the radio's phase) */
     hw_on_n++;
 }

@@ -27,7 +27,7 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
 * Fix if real: the receiver measures the poll position once per connection and sets its PLL target from it (minus a margin from the
   measured jitter), instead of the stored 103.
 
-## 3. Step B -- the frame lock on the radio clock (IMPLEMENTED, simulated OK, bench NOT locking: A/B pending)
+## 3. Step B -- the frame lock on the radio clock (WORKS on the bench at 4 kHz since the capture fix; see below)
 * What changed (uncommitted at the time of writing): fw/motion/mouse_motion.c `fl_edge` -> in plan/60 state 1 (`hw_src`) the MOTION edge's
   time since the read comes from `hw_since_read()`: TIMER021's CAPTURE[2] (counts from this slot's frame build), CC0 (the read point), the
   compares counted since the last read (`hw_cnt`) and a still-pending COMPARE0, read under BASEPRI = IRQ 41's level; `hw_live` (a compare
@@ -47,6 +47,13 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   to TIMER021 and the CC[2] read right after it: the write still in flight, CC[2] holds the previous edge's capture (a stale, random time;
   chain2 does not model posted writes). Fix to try first: CC[2] preset to 0xFFFFFFFF, the capture, read until it changes (bounded);
   then the same A/B. hw_on's parity check reads TIMER020 CC7 the same way (check it too).
+* **Fixed (2026-12-11, same protocol, ~25 s of the user's motion, state 1 throughout: 1 handover, 0 fallbacks, 305k radio-clocked reads):**
+  217 of 256 edges within +-5 us of the target (p10..p90 -2.0..+7.6 us), steers per edge 0.05 (state 0: 245 / 256, -2.2..+3.2, 0.06).
+  The change: hw_since_read presets TIMER021 CC[2] to 0xFFFFFFFF and reads it back before the capture task, then reads until the capture
+  replaced it; hw_on's parity check does the same with TIMER020 CC7. The counter of late captures (hw_cap_late) stayed 0: the capture was
+  always there at the first read, so the stale-capture hypothesis is not confirmed. Which part fixed it (the read-back ordering the
+  accesses, or the parity check reading a stale CC7 and starting hw_cnt one slot off) is U: to pin down, revert one at a time.
+  Open: p90 +7.6 vs +3.2 us on state 0 (a wider late tail), and the 8 kHz / 1-frame regime (never tested on either clock).
 * (Before the A/B, the plan was:) The same measurement on the plain `--frame-lock` build (state 0, TIMER130), cable in for a 1 min flash, link mode
   radio, 4 kHz polling, ~25 s of the user's motion, then `python3 work/flock_edges.py ELF receiver` (edge phase in the frame vs target;
   the ELF: the newest /tmp/relink_*/a.elf right after the install). Clearly better on state 0 -> a bug in hw_since_read's timing (check: TIMER021's prescaler
