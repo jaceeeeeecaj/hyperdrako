@@ -170,6 +170,50 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
                                                               [64] beyond, [65] the longest in ticks; work/rdlat.py --spi) */
 #endif
 #ifdef MOD_FLOCK
+#ifdef MOD_SPILOG
+/* ---- plan/61 (2026-12-11, diagnostic builds only: KO1_MOUSE_SPILOG=1): every exchange with the sensor in a RAM ring, GRTC-stamped, to match
+   against the freezes timestamp by timestamp. Armed only by the debugger (SWD writes SL_ARMED into the header's magic): until then each hook
+   is one load, a compare and a branch. The block 0x23028000..0x2302FA00: above stock's RAM in these builds (its noinit ends at 0x23027A3C in
+   the flC build: check with work/stockaddr.py for another build), where the trace's ring and the boot recorder would be (neither in a
+   SPILOG build), below the fault stack (0x2302FE00). Entries: {GRTC us, kind << 28 | data}:
+     1 a motion burst   status byte << 20 | dx (s10, clamped) << 10 | dy (s10)
+     2 the frame lock's P write   old P << 8 | new P
+     3 a stock transfer  tx length << 24 | tx[0] << 16 | tx[1] << 8 | rx[1] (the byte a register read returns)
+   The trigger: after SL_RUN bursts with motion, SL_STILL bursts without it -> SL_AFTER more entries, then the ring stops (frozen) until the
+   debugger re-arms it (work/spilog.py). The lead-up to the stop stays in the ring. */
+#define SL_BASE   0x23028000u
+#define SL_END    0x2302FA00u
+#define SL_ARMED  0x474F4C53u                              /* "SLOG" */
+#define SL_RUN    200u
+#define SL_STILL  800u
+#define SL_AFTER  400u
+struct sl_hdr { volatile u32 magic, head, frozen, trig, run, still, left, ntrig; volatile u32 pad[8]; };
+#define SLH ((struct sl_hdr *)(uintptr_t)SL_BASE)
+#define SL_E ((volatile u32 *)(uintptr_t)(SL_BASE + 64u))
+#define SL_N ((SL_END - SL_BASE - 64u) / 8u)
+static __attribute__((noinline)) void sl_put(u32 d)
+{
+    if (SLH->frozen) return;
+    u32 h = SLH->head, i = 2u * (h % SL_N);
+    SL_E[i] = R32(0x5F99C770); SL_E[i + 1] = d;
+    SLH->head = h + 1;
+    if (SLH->left && !--SLH->left) SLH->frozen = 1;
+}
+static inline s32 sl_c10(s32 v) { return v > 511 ? 511 : v < -511 ? -511 : v; }
+static __attribute__((noinline)) void sl_burst(const volatile u8 *b, u32 n)
+{
+    if (!b || n < 6) { sl_put(1u << 28 | 0xFFu << 20); return; }
+    s32 dx = *(const volatile s16 *)(b + 2), dy = *(const volatile s16 *)(b + 4);
+    sl_put(1u << 28 | (u32)b[0] << 20 | ((u32)sl_c10(dx) & 0x3FFu) << 10 | ((u32)sl_c10(dy) & 0x3FFu));
+    if (dx || dy) {
+        if (SLH->run < 0xFFFFu) SLH->run++;
+        SLH->still = 0;
+    } else if (SLH->run >= SL_RUN && !SLH->left && !SLH->frozen && ++SLH->still >= SL_STILL) {
+        SLH->trig = SLH->head; SLH->left = SL_AFTER; SLH->ntrig++; SLH->run = 0; SLH->still = 0;
+    }
+}
+#define SL_ON (SLH->magic == SL_ARMED)
+#endif
 void fl_apply(u32 spim);                                   /* (plan/57 frame lock: the sensor's period register written after the burst; below) */
 #endif
 #ifdef MOD_PHASELOCK
@@ -285,6 +329,9 @@ static const s8 SYN_DX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, SYN_DY[8] = { 0, 1, 1
 /* 0x0E07CA04: decode the 6-byte burst into the motion sample, wake the sensor thread */
 __attribute__((used)) void paw_decode(const volatile u8 *b, u32 n)
 {
+#ifdef MOD_SPILOG
+    if (SL_ON) sl_burst(b, n);
+#endif
     if (b && n) {
         TR(TR_DECODE, b[0]);
 #ifdef MOD_TRACE
@@ -4391,7 +4438,20 @@ __attribute__((used)) void led_thread(void)
                                                               spi_init: each clears spi_fast, src/mouse_build.py wraps the two stock ones) */
 static volatile u32 spi_fast;                              /* (reg | n << 8 | 1 << 16 of the burst whose set-up stands; 0: none) */
 extern u32 orig_0e06bd78(u32, u32, u32, u32);
+#ifdef MOD_SPILOG
+__attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d)
+{
+    spi_fast = 0;
+    u32 r = orig_0e06bd78(a, b, c, d);
+    if (SL_ON) {                                           /* (a = tx, b = its length, c = rx, d = its length: stock's blocking transfer) */
+        const volatile u8 *tx = (const volatile u8 *)(uintptr_t)a, *rx = (const volatile u8 *)(uintptr_t)c;
+        sl_put(3u << 28 | (b & 0xFu) << 24 | (u32)(a && b ? tx[0] : 0) << 16 | (u32)(a && b > 1 ? tx[1] : 0) << 8 | (u32)(c && d > 1 ? rx[1] : 0));
+    }
+    return r;
+}
+#else
 __attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d) { spi_fast = 0; return orig_0e06bd78(a, b, c, d); }
+#endif
 extern u32 orig_0e06bcd4(void);
 __attribute__((used)) u32 spiw_off(void) { spi_fast = 0; return orig_0e06bcd4(); }
 #endif
@@ -5187,6 +5247,9 @@ void fl_apply(u32 spim)
     a_set(0x230084CC, 1);
 #ifdef MOD_LATREC
     { u32 d = lr_now() - fa_g0; fl_adur_sum += d; fl_adur_n++; if (d > fl_adur) { fl_adur = d; fl_adur_t = fa_g0; } }
+#endif
+#ifdef MOD_SPILOG
+    if (SL_ON) sl_put(2u << 28 | (u32)fl_cur << 8 | (w & 0xFFu));
 #endif
     fl_cur = (u8)w;
     fl_want = 0;

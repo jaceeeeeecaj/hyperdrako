@@ -113,6 +113,9 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_SPIFAST=1", "MOD_RXFAST=1"]; mods["wraps"].update({0x0E06BD78: "spiw_xfer", 0x0E06BCD4: "spiw_off"})
     if ota or os.environ.get("KO1_MOUSE_OTA") == "1":      # (plan/47: the update over the air: staged in the bootloader's second slot, a RAM copier; fw/mouse/ota.c)
         tdefs += ["MOD_OTA=1"]; more = more + [("fw/mouse/ota.c", {})]
+    if os.environ.get("KO1_MOUSE_SPILOG") == "1":        # (plan/61, diagnostic only: every exchange with the sensor in a RAM ring, armed by the debugger;
+        if trace: raise SystemExit("KO1_MOUSE_SPILOG: not with --trace (the ring's RAM is the trace's)")   #  fw/motion/mouse_motion.c sl_*, work/spilog.py)
+        tdefs += ["MOD_SPILOG=1"]
     if os.environ.get("KO1_MOUSE_OTAPROBE") == "1":     # (plan/47 P1 / P3, diagnostic only: the application region's write probe, fw/mouse/settings_cmd.c ota_probe)
         tdefs += ["MOD_OTAPROBE=1"]
     if motion is True and os.environ.get("KO1_MOUSE_RDLAT") == "1":   # (plan/56 irqscope v1: the read interrupt's latency histogram, measurement builds only; work/rdlat.py)

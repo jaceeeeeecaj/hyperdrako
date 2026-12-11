@@ -34,10 +34,18 @@ def words(elf):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("elf"); ap.add_argument("--sym", default="hw_slow_n"); ap.add_argument("--hits", type=int, default=0)
+    ap.add_argument("--stock", type=lambda v: int(v, 0), help="watch this STOCK RAM address instead (mapped into the build: work/stockaddr.py), "
+                    "with the USB status callback's words dumped (plan/61: the mouse's reboots, stock's reset request 0x230084B0)")
     ap.add_argument("--poll", type=int, default=20); ap.add_argument("--log"); ap.add_argument("--port", default="/dev/ttyACM0")
     a = ap.parse_args(argv)
     import serial
     S, w = words(a.elf)
+    if a.stock is not None:
+        import stockaddr as sa
+        mp = sa.Map(a.elf)
+        S = dict(S); a.sym = f"stock {a.stock:#x}"; S[a.sym] = mp(a.stock)
+        w = [("grtc_us", 0x5F99C770)] + [(f"stock {x:#010x}", mp(x)) for x in (0x2300AE70, 0x2300AE74, 0x2300473C, 0x230084A8, 0x230084AC, 0x230084B0,
+                                                                              0x230084B4, 0x230084B8, 0x23009D2C, 0x23009D30, 0x23009D34)]
     if a.sym not in S: raise SystemExit(f"{a.sym} is not in {a.elf}")
     names = {addr: n for n, addr in w}
     ser = serial.Serial(a.port, 115200, timeout=0.2)
