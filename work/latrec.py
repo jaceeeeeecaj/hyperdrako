@@ -32,6 +32,10 @@ def main(argv=None):
     print("   " + "  ".join(f"{16*k}-{16*k+15}:{c}" for k, c in enumerate(h[:16]) if c) + (f"  >=256:{h[16]}" if h[16] else ""))
     print(f"read handler worst {w('lr_rd_dur')} us ({ago(w('lr_rd_dur_t'))}); SPI-end handler worst {w('lr_se_dur')} us ({ago(w('lr_se_dur_t'))})")
     print(f"motion bursts refused (SPI busy): {w('lr_skip')}, longest run {w('lr_skip_runmax')} reads")
+    if "hw_src" in S:
+        src = (pk(S["hw_src"] & ~3)[0] >> (8 * (S["hw_src"] & 3))) & 0xFF
+        print(f"radio-clocked read (plan/60): state {'radio clock' if src else 'read timer'}; handovers {w('hw_on_n')}, back {w('hw_off_n')} "
+              f"(watchdog {w('hw_watch_n')}, link gone {w('hw_link_n')}, supervisor {w('hw_sup_n')}); reads by the radio clock {w('hw_reads')}")
     for n in ("rt_miss", "pl_lateapply", "fl_wd", "fl_gln"):
         if n in S: print(f"  {n}: {w(n)}")
 
