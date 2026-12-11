@@ -118,6 +118,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     if motion is True and os.environ.get("KO1_MOUSE_RDLAT") == "1":   # (plan/56 irqscope v1: the read interrupt's latency histogram, measurement builds only; work/rdlat.py)
         if onset: raise SystemExit("KO1_MOUSE_RDLAT: the onset read uses the read timer's CC3 too")
         tdefs += ["MOD_RDLAT=1"]
+    if motion is True and os.environ.get("KO1_MOUSE_HWREAD") == "1":   # (plan/60: the read clocked by the radio's timer in hardware (TIMER021, DPPIC020 ch 5, IRQ 41); off by default)
+        if phase_lock is None or not slot16 or not irq_level or onset or (os.environ.get("KO1_MOUSE_FLOCK") == "1" or opts.get("fps-fixed", "").endswith("-lock")):
+            raise SystemExit("KO1_MOUSE_HWREAD: needs --phase-lock, --slot16 and --irq-level; not with the frame lock or the onset read (their timing is the read timer's)")
+        tdefs += ["MOD_HWREAD=1", f"HW_LEVEL={irq_level}"]; mods["ptrs"][0x0E067000 + 4 * (16 + 41)] = "hw_isr"
     if motion is True and os.environ.get("KO1_MOUSE_LATREC") == "1":   # (plan/59: the lateness / freeze recorder, measurement builds only; work/latrec.py)
         tdefs += ["MOD_LATREC=1"]
     if motion is True and os.environ.get("KO1_MOUSE_IDLEWFI", "1") != "0":   # (plan/56: idle straight to WFI while the radio is on or the cable is in; the keep-awake spin kept, a runtime switch; on by default after its A / B, ko1 --no-idle-wfi off)

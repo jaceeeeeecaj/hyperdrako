@@ -498,6 +498,9 @@ class Sim2:
         # TIMER021 / 022 and GPIOTE130 (modules: click-irq, eager-wake, crashlog): vector, or the software ISR table's entry when the vector is the common wrapper
         for q, b in ((41, 0x53029000), (42, 0x5302A000)):
             m.timers[b] = Timer(m, b, 8, self.drift); m.timers[b].on = False
+            m.timers[b].presc = 32.0                       # (the radio domain's 32 MHz base, as TIMER020's: PRESCALER counts (chainprobe 2026-11: PRESCALER 5 = 0.999 MHz);
+                                                           #  was a fixed 1 us, which ran a TIMER021 set to TIMER020's tick 16x slow)
+            m.sub += [(b + o, b + 0x80 + o) for o in (0, 4, 0xC)]   # (its START / STOP / CLEAR by DPPI: plan/60's radio-clocked read)
             m.lines.append((f"irq{q}", None, *self.handler(m, vec(m, q), q), m.timers[b].line, T["irq_zephyr"]))
         m.lines.append(("irq105", None, *self.handler(m, vec(m, 105), 105), self.gpiote_line, T["irq_zephyr"]))
         if vec(m, 39) != vec(m, 38):                        # (2026-12-10, plan/57: the read's tail, rt_isr on IRQ 39: a direct vector, pended by software (ISPR) only, its level

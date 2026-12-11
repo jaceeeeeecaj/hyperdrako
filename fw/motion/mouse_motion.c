@@ -4545,6 +4545,17 @@ static int pl_trim, pl_run;                                /* (plan/50) the read
    sets, then verifies: the compare clears the count, so a count already past the new value means this read chain started that late; the next
    read is then due now (CC0 just ahead of the count). The one place CC0 is written by the lock */
 __attribute__((used)) volatile u32 pl_lateapply;           /* (writes that found the count already past: the next read made now) */
+#ifdef MOD_HWREAD
+static void hw_on(u32 p, u32 n, u32 lead);                 /* (plan/60: below, after read_isr) */
+static void hw_off(void);
+extern volatile u32 hw_reads, hw_sup_n;
+static u32 hw_sup_last;
+__attribute__((used)) volatile u8 hw_src;                  /* (plan/60: 0 the read timer TIMER130 (the lock servoes it), 1 the radio clock (TIMER021 in hardware)) */
+static u8 hw_run;                                          /* (reads in a row inside the lock's dead band: the handover's condition) */
+#ifndef HW_RUN
+#define HW_RUN 64
+#endif
+#endif
 static inline __attribute__((always_inline)) void pl_write(volatile u32 *rt, u32 v)
 {
     rt[0x540 / 4] = v;
@@ -4580,6 +4591,20 @@ static inline __attribute__((always_inline)) void pl_step(void)
     {
         int eu = e_meas / SLOT_TPU + 32;
         rl_p[eu >= 0 && eu < 64 ? eu : 64]++;
+    }
+#endif
+#ifdef MOD_HWREAD
+    if (hw_src)                                            /* (plan/60 state 1: the read is the radio clock's; the lock measures it (the histogram above), writes nothing) */
+        return;
+    {
+        int a = e < 0 ? -e : e;
+        hw_run = a <= (int)SU(PL_DB) ? (hw_run < 255 ? (u8)(hw_run + 1) : 255) : 0;
+        u32 n = (pl_nom + p / 2) / p;                      /* (slots a read: 2 at 4 kHz on 125 us slots) */
+        if (hw_run >= HW_RUN && n >= 1 && n <= 8) {        /* (locked: the hardware takes over the read's timing at the same phase) */
+            hw_run = 0;
+            hw_on(p, n, SU(lead ? lead : PL_LEAD));
+            return;
+        }
     }
 #endif
 #if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
@@ -5187,11 +5212,9 @@ static inline __attribute__((always_inline)) void rt_pend(void)
     R32(0xE000E200u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ISPR: pended; runs when read_isr (and anything at its level or above) is done */
 }
 #endif
-__attribute__((used)) void read_isr(void)
+/* the read prologue and tick, factored out of read_isr (plan/60: the radio-clocked read on IRQ 41 runs the same read) */
+static inline __attribute__((always_inline)) void read_pro(void)
 {
-#ifdef MOD_LATREC
-    u32 lr_g0 __attribute__((cleanup(lr_rd_end))) = lr_now();
-#endif
 #ifdef MOD_PHASELOCK
     R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
 #endif
@@ -5215,55 +5238,81 @@ __attribute__((used)) void read_isr(void)
     rl_take();
 #endif
     TR(TR_READ, 0);
-    if (R32(0x5F9A2140) == 1) {
-        R32(0x5F9A2140) = 0;
-        u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
-        if (op) {
-            u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
-            R8(0x2300AE8B) = (u8)c;
-            if (c >= d && d) {
-                R8(0x2300AE8B) = 0;
+}
+static inline __attribute__((always_inline)) void read_tick(void)
+{
+    u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
+    if (op) {
+        u32 c = (u8)(R8(0x2300AE8B) + 1), d = R8(0x2300AE8A);
+        R8(0x2300AE8B) = (u8)c;
+        if (c >= d && d) {
+            R8(0x2300AE8B) = 0;
 #ifdef MOD_ONSET
-                on_busy = 1;
+            on_busy = 1;
 #endif
-                ((void (*)(void))(uintptr_t)op)();
-            }
-        } else {
-            EXT(0x0E0709B4, void (*)(void))();
+            ((void (*)(void))(uintptr_t)op)();
         }
-        u32 w = (u8)(R8(0x2300AACC) + 1), lim = R8(0x2300AACB), go = 1;
-        R8(0x2300AACC) = (u8)w;
-        volatile u8 *prof = (volatile u8 *)0x230064F0;
-        BASE(prof);
-        u32 sub = prof[0xD6u * prof[4] + 0x17];
-        if (lim > w) {
-            go = sub == 0;
-        } else {
-            R8(0x2300AACC) = 0;
-            if (sub) {
-                u32 v = (u8)(R8(0x2300AAC9) + 1);
-                go = v >= sub;
-                R8(0x2300AAC9) = go ? 0 : (u8)v;
-            }
+    } else {
+        EXT(0x0E0709B4, void (*)(void))();
+    }
+    u32 w = (u8)(R8(0x2300AACC) + 1), lim = R8(0x2300AACB), go = 1;
+    R8(0x2300AACC) = (u8)w;
+    volatile u8 *prof = (volatile u8 *)0x230064F0;
+    BASE(prof);
+    u32 sub = prof[0xD6u * prof[4] + 0x17];
+    if (lim > w) {
+        go = sub == 0;
+    } else {
+        R8(0x2300AACC) = 0;
+        if (sub) {
+            u32 v = (u8)(R8(0x2300AAC9) + 1);
+            go = v >= sub;
+            R8(0x2300AAC9) = go ? 0 : (u8)v;
         }
-        if (go)
+    }
+    if (go)
 #if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
-        {
-            if (!rt_off) rt_wh = 1;                        /* (the tail runs it: rt_pend below) */
-            else EXT(0x0E06A9C4, void (*)(u32))(0);
-        }
+    {
+        if (!rt_off) rt_wh = 1;                        /* (the tail runs it: rt_pend below) */
+        else EXT(0x0E06A9C4, void (*)(u32))(0);
+    }
 #else
-            EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
+        EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
 #endif
 #if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
-        if (!rt_off) rt_pend();
+    if (!rt_off) rt_pend();
 #endif
 #ifdef MOD_PHASELOCK
-        pl_due = 1;                                        /* (the step runs at the end of the SPI end that finishes this read's burst: plan/59 R4) */
+    pl_due = 1;                                        /* (the step runs at the end of the SPI end that finishes this read's burst: plan/59 R4) */
 #endif
 #ifdef MOD_ONSET
-        on_req = 0;                                        /* (an edge's request met a regular read: this read takes the motion) */
+    on_req = 0;                                        /* (an edge's request met a regular read: this read takes the motion) */
 #endif
+}
+__attribute__((used)) void read_isr(void)
+{
+#ifdef MOD_LATREC
+    u32 lr_g0 __attribute__((cleanup(lr_rd_end))) = lr_now();
+#endif
+#ifdef MOD_HWREAD
+    if (hw_src) {                                          /* (plan/60 state 1: the radio clock reads; this timer only supervises it: no prologue (its early SPI start
+                                                              started a stray burst every supervisor period, the real read 12 us later found the SPI busy: simulated
+                                                              2026-12-11, one report in 13 a slot late)) */
+        if (R32(0x5F9A2140) == 1) {
+            R32(0x5F9A2140) = 0;
+            u32 r = hw_reads;
+            if (r == hw_sup_last) { hw_sup_n++; hw_off(); }   /* (no read for a whole period: IRQ 41 silent) */
+            hw_sup_last = r;
+        }
+        EXT(0x0E073844, void (*)(void))();
+        EXT(0x0E073384, void (*)(void))();
+        return;
+    }
+#endif
+    read_pro();
+    if (R32(0x5F9A2140) == 1) {
+        R32(0x5F9A2140) = 0;
+        read_tick();
     }
 #ifdef MOD_ONSET
     else if (on_req) {                                     /* pended by the MOTION edge (fw/motion/onset.c): one extra read, the tick op only; the grid, the divider,
@@ -5282,6 +5331,103 @@ __attribute__((used)) void read_isr(void)
     EXT(0x0E073384, void (*)(void))();
 }
 
+
+#ifdef MOD_HWREAD
+/* ---- plan/60: the read clocked by the radio's timer in hardware. TIMER020's frame-build compare (COMPARE6, CC6 = CC3 - 10) is published on
+   DPPIC020 channel 5 and clears TIMER021 (the radio domain: one clock with TIMER020, chainprobe 2026-11); TIMER021's COMPARE0 = one slot - the
+   lead - the interrupt's entry: IRQ 41 every slot, every nth one runs the read (read_pro / read_tick, as read_isr). COMPARE1 = two slots + 30 us:
+   no frame build for that long (the slot timer stopped: teardown, idle, a link set-up that wiped the publish) -> back to TIMER130. One read
+   source at a time; TIMER130 keeps running in both (only its compare interrupt switched): stock's read lifecycle untouched. */
+#define HW_T21  0x53029000u
+#define HW_T20  0x53028000u
+#define HW_DPPI 0x53022000u
+#define HW_CH   5u
+#define HW_IRQ  41u
+#ifndef HW_ENTRY
+#define HW_ENTRY 2u                                        /* (us: IRQ 41's entry, so the read's start lands at the frame build - the lead, as the lock's target) */
+#endif
+__attribute__((used)) volatile u32 hw_on_n, hw_off_n, hw_watch_n, hw_link_n, hw_sup_n, hw_reads;
+#ifndef HW_SUP
+#define HW_SUP 2000u                                       /* (us: the supervisor's period) */
+#endif
+static u8 hw_div, hw_cnt;
+static void hw_off(void)
+{
+    volatile u32 *t = (volatile u32 *)HW_T21;
+    t[0x308 / 4] = 0xFFFFFFFFu;                            /* INTENCLR */
+    t[0x004 / 4] = 1;                                      /* STOP */
+    t[0x08C / 4] = 0;                                      /* SUBSCRIBE_CLEAR off */
+    R32(HW_T20 + 0x1D8) = 0;                               /* TIMER020 PUBLISH_COMPARE[6] off (its set-up writes 0 too) */
+    R32(HW_DPPI + 0x508) = 1u << HW_CH;                    /* CHENCLR */
+    R32(0xE000E180u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ICER */
+    R32(0xE000E280u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ICPR */
+    t[0x140 / 4] = 0; t[0x144 / 4] = 0;
+    hw_src = 0; hw_run = 0;
+    pl_write((volatile u32 *)0x5F9A2000u, pl_nom);         /* (TIMER130 back to the read period, set-then-verify: its next compare reads; the lock re-acquires) */
+    hw_off_n++;
+}
+static void hw_on(u32 p, u32 n, u32 lead)
+{
+    volatile u32 *t = (volatile u32 *)HW_T21;
+    t[0x004 / 4] = 1;                                      /* STOP */
+    t[0x00C / 4] = 1;                                      /* CLEAR */
+    t[0x504 / 4] = 0;                                      /* MODE timer */
+    t[0x508 / 4] = 3;                                      /* BITMODE 32 */
+    t[0x510 / 4] = R32(HW_T20 + 0x510);                    /* PRESCALER: TIMER020's (the same tick) */
+    t[0x200 / 4] = 0;                                      /* SHORTS none (the frame build clears it) */
+    t[0x540 / 4] = p - lead - SU(HW_ENTRY);                /* CC0: the read */
+    t[0x544 / 4] = 2u * p + SU(30);                        /* CC1: the watchdog */
+    t[0x140 / 4] = 0; t[0x144 / 4] = 0;
+    t[0x08C / 4] = HW_CH | 0x80000000u;                    /* SUBSCRIBE_CLEAR <- channel 5 */
+    R32(HW_T20 + 0x1D8) = HW_CH | 0x80000000u;             /* TIMER020 PUBLISH_COMPARE[6] -> channel 5 */
+    R32(HW_DPPI + 0x504) = 1u << HW_CH;                    /* CHENSET */
+    R8(0xE000E400u + HW_IRQ) = (u8)(HW_LEVEL << 5);        /* IRQ 41 at the read chain's level */
+    R32(0xE000E280u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ICPR */
+    t[0x304 / 4] = 3u << 16;                               /* INTENSET COMPARE0, COMPARE1 */
+    R32(0xE000E100u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ISER */
+    hw_div = (u8)n;
+    /* TIMER130 from read source to supervisor: its period HW_SUP us (its count ~15 us now: the step runs just after the read), its interrupt
+       kept; read_isr in state 1 only checks that the radio clock's reads advanced (an independent clock: a silent IRQ 41 found within one
+       period, 2026-12-11's first simulation: the handover, then no read and no IRQ-41 watchdog either) */
+    R32(0x5F9A2140) = 0;                                   /* (its compare already pending: not a read at the handover) */
+    R32(0xE000E280u + 4 * (418 / 32)) = 1u << (418 % 32);  /* ICPR 418 */
+    R32(0x5F9A2540) = SU(HW_SUP); pl_set = SU(HW_SUP);     /* (pl_set: the lock does not take it as a new nominal) */
+    hw_sup_last = hw_reads;
+    hw_src = 1;
+    /* (the read's slot parity, from the slot timer itself (2026-12-11, simulated: assuming this slot's frame build still ahead put the reads one
+       slot off whenever the step ran late, every read on the wrong parity, the 2 ms cycle's unsendable slots one report in 13 late): this read
+       was this slot's (frame build - lead); if that frame build has passed, the first compare is already the next read's slot) */
+    R32(HW_T20 + 0x05C) = 1;                               /* TIMER020 CAPTURE[7] (the lock has read this read's phase from it already) */
+    hw_cnt = R32(HW_T20 + 0x55C) >= R32(HW_T20 + 0x558) ? (u8)(n - 1) : 0;   /* (the count past CC6: n - 1 compares counted) */
+    t[0x000 / 4] = 1;                                      /* START (the next frame build clears it: from then on the radio's phase) */
+    hw_on_n++;
+}
+__attribute__((used)) void hw_isr(void)                    /* IRQ 41, a direct vector */
+{
+    volatile u32 *t = (volatile u32 *)HW_T21;
+    if (t[0x144 / 4]) {                                    /* COMPARE1: no frame build for two slots: the radio's clock stopped */
+        t[0x144 / 4] = 0;
+        if (hw_src) { hw_watch_n++; hw_off(); }
+    } else if (t[0x140 / 4]) {
+        t[0x140 / 4] = 0;
+        if (hw_src) {
+            if (!R8(0x2300B20E) || !R8(0x2300B20F)) {      /* (the link gone: the read timer's job again) */
+                hw_link_n++; hw_off();
+            } else if (++hw_cnt >= hw_div) {
+                hw_cnt = 0;
+#ifdef MOD_LATREC
+                u32 lr_g0 __attribute__((cleanup(lr_rd_end))) = lr_now();
+#endif
+                read_pro();
+                read_tick();
+                hw_reads++;
+            }
+        }
+    }
+    EXT(0x0E073844, void (*)(void))();
+    EXT(0x0E073384, void (*)(void))();
+}
+#endif
 
 #ifdef MOD_TRACE                                           /* the traced entries of the functions above (plan/27) */
 __attribute__((used)) int q_put(u32 i, const u8 *d, u32 n) { int r = q_put_b(i, d, n); TR(TR_QPUT, i | (r ? 0x10 : 0)); return r; }

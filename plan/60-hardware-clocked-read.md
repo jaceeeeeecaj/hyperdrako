@@ -59,3 +59,15 @@ prescaler (the same tick), CC0 = slot - lead (the read `lead` before the next fr
   least as good, the read's phase steady, a link teardown and a pause handled (state 0 then back to 1).
 * Bench: the lock histogram in state 1 (hardware phase), hw_on / hw_off around the user's pauses, plugging and unplugging, a soak with the
   recorder; then the user's feel test.
+
+## 7. Added in the simulator (2026-12-11, out/chain2.py)
+* **A supervisor on an independent clock.** The first simulated run handed over and then had no read and no IRQ-41 watchdog either (a
+  silent IRQ 41 silences its own watchdog). In state 1 TIMER130 keeps its interrupt with a 2 ms period (HW_SUP); read_isr then only checks
+  that hw_reads advanced and falls back if not. It runs nothing else (its read prologue's early SPI start once started a stray burst every
+  2 ms: the real read 12 us late, a report in 13 one slot late, until removed).
+* **The slot parity from the slot timer**: hw_on captures TIMER020 and compares with CC6 (this slot's frame build passed or not), instead of
+  assuming the step runs before it.
+* Simulator: TIMER021 / 022 on the radio domain's 32 MHz base (were a fixed 1 us), and TIMER021's START / STOP / CLEAR subscribable.
+* Results: reads on target (2079 of 2080 at 0 us), the chain's age on par with the phase lock (early poller p50 117.7 vs 118.9, late 117.3
+  vs 116.5); fault injection (IRQ 41 cut, the frame build's publish cut): back to TIMER130 within the supervisor's or the watchdog's period,
+  the reads continuing, re-locked and handed over again by itself.
