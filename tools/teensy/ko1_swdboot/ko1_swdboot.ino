@@ -25,6 +25,7 @@
 //   rel           release all pins
 //   probe2 A B S  read-only: program starts from A to B (hex) in steps of S (hex), e.g.  probe2 E030000 E200000 800
 //   pcs N         no halt: N program-counter samples of the running radio core (DWT PCSR; DEMCR.TRCENA set and restored)
+//   watch A N [MS] X..  halt on the next write to A (DWT watchpoint), print registers and the words at X.., resume; N hits (0: until input)
 //   half N        SWD half clock period N us (2..200)
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
 //   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
@@ -42,7 +43,7 @@
 //   v / t1        SWDIO / TP1 voltage
 //
 // Never written: MRAM (flash), UICR, CTRL-AP. Writes only: debug-port registers, the AP's CSW (secure transfers),
-// core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB), and with 'boot yes' one retained-RAM word and AIRCR.
+// core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB, DWT COMP0 / FUNCTION0), and with 'boot yes' one retained-RAM word and AIRCR.
 
 const int CLK = 2, DIO_OUT = 3, DIO_A = 15, RST = 17;
 const int DIO_THRESH = 279;                        // 279/1023 * 3.3 V = 0.9 V
@@ -57,6 +58,8 @@ String buf;
 #define FP_CTRL 0xE0002000u
 #define FP_COMP0 0xE0002008u
 #define DWT_PCSR 0xE000101Cu
+#define DWT_COMP0 0xE0001020u
+#define DWT_FUNC0 0xE0001028u
 #define SEL_LO 0x0E048000u
 #define SEL_HI 0x0E053000u
 #define SEL_TO_BOOTLOADER 0x0E048982u              // the selector's own: ldr r0, =0x0E053000; bl boot
@@ -585,12 +588,59 @@ static void pcs(String args) {
   for (uint32_t k = 0; k < n; k++) {
     uint32_t p = 0;
     if (mem_read(ap, DWT_PCSR, &p) != 1) { bad++; p = 0; }
-    Serial.printf(k % 8 == 0 ? "P %08lX" : " %08lX", (unsigned long)p);
+    if (k % 8 == 0) Serial.printf("P %lu", millis());                      // (the Teensy's ms at each line's first sample: line them up with host logs)
+    Serial.printf(" %08lX", (unsigned long)p);
     if (k % 8 == 7) Serial.print("\r\n");
     if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("\r\npcs stopped\r\n"); break; }
   }
   mem_write(ap, DEMCR, dm);
   Serial.printf("\r\npcs done: %lu samples in %lu ms, %lu failed reads; DEMCR restored to 0x%08lX\r\n", (unsigned long)n, millis() - t0, (unsigned long)bad, (unsigned long)dm);
+}
+
+// 'watch A N [MS] X1 X2 ...' (plan/61, 2026-12-11): halt the radio core on its next WRITE to A (DWT comparator 0, a data-address
+// watchpoint, word), print the Teensy's millis, the core's registers and the words at X1.. while it is halted, resume, re-arm; N hits
+// (0: until any input). MS: the halt poll's period (default 20 ms: the debug traffic while waiting is one DHCSR read per period).
+// Writes only debug registers (DHCSR, DEMCR, DWT COMP0 / FUNCTION0); all of them put back at the end.
+static void watch(String args) {
+  args.trim();
+  String tok[40]; int nt = 0;
+  while (args.length() && nt < 40) { int sp = args.indexOf(' '); tok[nt++] = sp < 0 ? args : args.substring(0, sp); if (sp < 0) break; args = args.substring(sp + 1); args.trim(); }
+  if (nt < 2) { Serial.print("watch A N [MS] X1 X2 ... (hex A, decimal N and MS)\r\n"); return; }
+  uint32_t a = parse_hex(tok[0]), n = (uint32_t)strtoul(tok[1].c_str(), nullptr, 10), ms = 20; int first = 2;
+  if (nt > 2 && tok[2].length() <= 4) { ms = (uint32_t)strtoul(tok[2].c_str(), nullptr, 10); first = 3; if (!ms) ms = 20; }
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t dm = 0;
+  if (mem_read(1, DEMCR, &dm) != 1) { Serial.print("cannot read DEMCR: nothing armed\r\n"); return; }
+  mem_write(1, DHCSR, 0xA05F0001);                 // halting debug on, the core running
+  mem_write(1, DEMCR, dm | (1u << 24));            // TRCENA: the DWT
+  mem_write(1, DWT_COMP0, a);
+  mem_write(1, DWT_FUNC0, (2u << 10) | (1u << 4) | 0x5u);   // word, action: a debug event (halt), match: data address, write
+  uint32_t fn = 0; mem_read(1, DWT_FUNC0, &fn);
+  Serial.printf("armed: write to 0x%08lX, FUNCTION0 0x%08lX, poll %lu ms, %lu hits (0: until input)\r\n", (unsigned long)a, (unsigned long)fn, (unsigned long)ms, (unsigned long)n);
+  uint32_t hits = 0, polls = 0;
+  while (n == 0 || hits < n) {
+    if (Serial.available()) { while (Serial.available()) Serial.read(); Serial.print("watch stopped\r\n"); break; }
+    uint32_t d = 0;
+    if (mem_read(1, DHCSR, &d) != 1 || !(d & (1u << 17))) { polls++; delay(ms); continue; }
+    unsigned long t = millis();
+    uint32_t pc = 0, lr = 0, xpsr = 0;                // (three registers only: a hit holds the core for as long as the reads take, 2026-12-11)
+    reg_read(15, &pc); reg_read(14, &lr); reg_read(16, &xpsr);
+    Serial.printf("HIT %lu at %lu ms (after %lu polls): pc %08lX lr %08lX xpsr %08lX\r\n", (unsigned long)++hits, t, (unsigned long)polls,
+                  (unsigned long)pc, (unsigned long)lr, (unsigned long)xpsr);
+    Serial.print("W");
+    for (int k = first; k < nt; k++) { uint32_t x = parse_hex(tok[k]), v = 0; int ok = mem_read(1, x, &v); Serial.printf(ok == 1 ? " %08lX=%08lX" : " %08lX=ERR", (unsigned long)x, (unsigned long)v); }
+    Serial.printf("\r\nheld %lu ms\r\n", millis() - t);
+    mem_read(1, DWT_FUNC0, &fn);                    // (MATCHED clears on read)
+    mem_write(1, DHCSR, 0xA05F0001);               // resume, halting debug stays on (re-armed)
+    polls = 0;
+  }
+  mem_write(1, DWT_FUNC0, 0);
+  mem_write(1, DEMCR, dm);
+  uint32_t d = 0; mem_read(1, DHCSR, &d);
+  if (d & (1u << 17)) mem_write(1, DHCSR, 0xA05F0001);
+  mem_write(1, DHCSR, 0xA05F0000);                 // halting debug off
+  Serial.printf("watch done: %lu hits; FUNCTION0 off, DEMCR 0x%08lX, halting debug off\r\n", (unsigned long)hits, (unsigned long)dm);
 }
 
 // wake's edge state (cycle stamps; micros for the quiet, which can be longer than the cycle counter's 7 s wrap)
@@ -635,6 +685,7 @@ static void handle(String c) {
   else if (c == "probe") probe();
   else if (c.startsWith("probe2 ")) probe2(c.substring(7));
   else if (c.startsWith("pcs")) pcs(c.substring(3));
+  else if (c.startsWith("watch ")) watch(c.substring(6));
   else if (c.startsWith("poke ")) {                          // 'poke A V': one 32-bit write by the debugger to the radio core's address A (hex), read back
     String a = c.substring(5); a.trim(); int sp = a.indexOf(' ');
     if (sp < 0) { Serial.print("poke <hex addr> <hex value>\r\n"); return; }
@@ -861,6 +912,6 @@ void loop() {
   while (Serial.available()) {
     char ch = Serial.read();
     if (ch == '\r' || ch == '\n') { handle(buf); buf = ""; }
-    else if (buf.length() < 40) buf += ch;
+    else if (buf.length() < 600) buf += ch;         // (watch's address lists: 2026-12-11, was 40)
   }
 }

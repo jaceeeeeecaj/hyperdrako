@@ -167,3 +167,14 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   **DAUTHSTATUS read over SWD = 0xFF** (all debug implemented and enabled; the core's own read gave 0xAA, section 6): with a debugger
   attached the radio core is debuggable: halting, DWT watchpoints (plan/59's read_tick BusFault: a watchpoint on paw_drv_obj+4 armed by the
   debugger), non-halting PC samples (`pcs 20`: 20 in 414 ms at 10 kHz, mostly 0x0E079730 and RAM code).
+* **Correction (same evening):** idle, the mouse still sends ~130 keep-alive frames a second; only motion adds more. So "frames fell to
+  ~150..230/s" means the mouse stopped sending MOTION, the link stayed up: the freezes are in the read / motion pipeline, not the radio.
+* **The freezes caught live (2026-12-11 ~19:17..19:21, flC build, 4 kHz):** each multi-second freeze the user reported: reports armed fell
+  to the idle rate (~10/s) while keep-alives went on; the read supervisor's "too few reads" fell back only ~3.5 s into one (an SWD
+  watchpoint on hw_slow_n, work/swd_watch.py + the sketch's new `watch`: halted in TIMER130's read interrupt, IRQ 418). Continuous PC
+  samples over one SWD connection (`pcs`, ~50 / s, work/.. pcs_stream) through a freeze: the SAME profile as before it (idle ~40 %,
+  stock U_0e06abbc ~15 %, fl_apply ~10 %, slot_timer / spi_end_isr / hw_isr ~2..5 %): nothing stuck, the reads go on, they carry no motion.
+* **The frame lock's steering switched off live** (debug 'Q' mode 7: fl_moff 8 -> 12, observe only, the base P held; 19:21:09): no freeze
+  in the following minutes (the user: "not getting stalls anymore"); before it, one every 1..2 min. H (strong): the lock's P steering
+  (bank 7 0x42 rewritten on most reads) makes the sensor stop reporting motion for seconds. To confirm: A/B/A on the same boot (mode 3
+  back on, freezes return?), then the mechanism (which P values, how often; the daily build has no lock, consistent with "not seen there").
