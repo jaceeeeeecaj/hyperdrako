@@ -77,7 +77,7 @@ Thinking habits that paid off:
 ## 5. The project, as of 2026-12-05
 
 * Devices attached to the container: the mouse (373E:006A on its cable, bootloader B06A) and the receiver (006B, bootloader B06B), one cable
-  (ask the user to swap). A Teensy 4.1 on /dev/ttyACM0 for SWD (plan/33; build in tools/teensy, flash with /app/teensy_loader_cli).
+  (ask the user to swap). A Teensy 4.1 on /dev/ttyACM0 for SWD (plan/33; build in tools/teensy, flash with /app/teensy_loader_cli: tools/teensy/README.md).
 * Branch `dev` (tags v0.5.2-alpha.1 .. .5). `stock-remap`, `after-alpha3-wip` (the --spi-early attempt), `after-alpha3-irqtrace`: kept.
 * The user's mouse build: `ko1 install mouse --usb-isr-debug --grid125 --trace --pll --slot16 --phase-lock 40 --queue-depth 1 --status-yield
   --clock 128 --irq-level 4 --click-left fast --click-right fast --click-fast-us 400 --click-log --fps 13.3k --skip-tests --no-backup --fast --yes`.

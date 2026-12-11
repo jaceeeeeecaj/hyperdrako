@@ -81,12 +81,13 @@ on it into `backups/`, then flashes and verifies. Useful flags: `--dry-run` (tou
 ./ko1 cfg set polling 4000      # every write is read back: OK or MISMATCH
 ./ko1 cfg set lod-mm 1.5
 ./ko1 features installed        # what is on each device (build manifests)
+./ko1 features commands         # the `ko1 install` command each device's firmware was built with
 ./ko1 e2e smoke                 # a 10 s end-to-end check
 ```
 
 | Command | What it does |
 |---|---|
-| `ko1 install`, `ko1 restore` | Build, check, back up, flash; flash a backup back. |
+| `ko1 install`, `ko1 restore` | Build, check, back up, flash; flash a backup back. A mouse running an `--ota` build is updated over the air when it is not on the cable (`--use-ota` forces it, `--no-ota` never). |
 | `ko1 cfg` | Settings ([README_ko1_cfg.md](README_ko1_cfg.md)). |
 | `ko1 fw` | The flasher: `info`, `dump`, `flash`, `verify`, `enter-bl`, `exit-bl` (`--device receiver`; [README_ko1_flash.md](README_ko1_flash.md)). |
 | `ko1 features` | The receiver's selection, and `installed`: what each device runs. |

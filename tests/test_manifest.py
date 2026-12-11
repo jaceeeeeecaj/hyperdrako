@@ -92,3 +92,18 @@ def test_installed_end_to_end(mp):
         m = km.read_pages(fetch, page)
         assert m["features"] == INFO["features"] and m["ko1"] == INFO["ko1"] and m["dev"] == dev
         assert any("rlock" in line for line in km.lines(dev, m))
+
+
+def test_install_command_recorded(monkeypatch):
+    """The manifest carries the `ko1 install` line that built it, with the build switches from the environment (not the job count) in front."""
+    import ko1
+    import ko1_manifest
+    cmd = ko1.install_command(["mouse", "--frame-lock", "--click-left", "fast", "a b"],
+                              {"KO1_MOUSE_LATREC": "1", "HYPERDRAKO_JOBS": "4", "HOME": "/root"})
+    assert cmd == "KO1_MOUSE_LATREC=1 ko1 install mouse --frame-lock --click-left fast 'a b'"
+    monkeypatch.setattr(ko1, "INSTALL_CMD", cmd)
+    m = ko1.manifest_info("mouse", "source", {"on": None}, {"clock": 128})
+    assert m["command"] == cmd
+    assert any(line == "  install: " + cmd for line in ko1_manifest.lines("mouse", m))
+    monkeypatch.setattr(ko1, "INSTALL_CMD", None)
+    assert "command" not in ko1.manifest_info("mouse", "source", {"on": None}, {})

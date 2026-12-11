@@ -45,3 +45,6 @@ Live plans below; the patch era's plans (01-10, 13-18, 21, 22, 25), its task bri
 | 56 | [56-processor-model.md](56-processor-model.md) | how the two processors work: boot, the priority ladder (decoded), the eight ways background work reaches the hot path, the readout (irqscope timeline, pcscope SWD sampling, static), patterns for the nRF54H20 with sources, the bottom-up review of beta.5 (2026-12-10) |
 | 57 | [57-wireless-latency.md](57-wireless-latency.md) | the wireless path: every stage's latency and spread, the e2e gauge on today's config, idle-WFI, the phase-lock lead (26) (2026-12-10) |
 | 58 | [58-global-resources-uicr.md](58-global-resources-uicr.md) | the chip's UICR / PERIPHCONF read over SWD: DPPIC133 not the radio core's; what a hardware SPI start would take and how dangerous (2026-12-10) |
+| 59 | [59-shared-resources.md](59-shared-resources.md) | shared resources on the mouse's radio core: one owner each, the rules (2026-12-10) |
+| 60 | [60-hardware-clocked-read.md](60-hardware-clocked-read.md) | the sensor read clocked by the radio's timer in hardware, `--radio-read` (2026-12-11) |
+| 61 | [61-one-clock-pipeline.md](61-one-clock-pipeline.md) | **start here to resume (2026-12-11):** the one-clock pipeline, every stage's status, steps A (host poll position), B (frame lock on the radio clock: A/B pending), C (hardware SPI start) |

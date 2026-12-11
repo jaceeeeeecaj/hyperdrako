@@ -101,6 +101,13 @@ its own (`rdrift`); `work/readlock_drift.py`:
 | +600 | 7.75 | 0.06 |
 | +1000 | 7.00 | 0.06 |
 
+**Boot survey (2026-12-11, V; work/boot_ppm.py: memory reads only, the frame-lock build):** 20 soft boots on the cable (the link switched
+to radio: a radio-core reset each, the read counter restarting) and 5 power cycles on battery (through the receiver): every boot within
++-35 ppm of the slot timer (most +-5), pl_trim 0 on all 25. No slow boot; at the Dec 5 rate (1 in ~20) 25 boots miss it ~28 % of the time.
+Seen on the way: phase-lock jump corrections (a re-sync, 134..418 ticks = 8..26 us) on 3 of the 25 links within their first ~15 s; their
+cause is open. Fault resets through the receiver cannot be used for this: the receiver re-delivers the fault command after the reset
+(two early faults: the bootloader).
+
 ## The SOF timestamp: the USB interrupt in two passes (V)
 
 The PLL's SOF time was a TIMER021 capture in usbdirect's wrap of Zephyr's USB interrupt (0x80), behind irq_lock (BASEPRI 0x60) and every

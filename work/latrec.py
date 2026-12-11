@@ -36,6 +36,17 @@ def main(argv=None):
         src = (pk(S["hw_src"] & ~3)[0] >> (8 * (S["hw_src"] & 3))) & 0xFF
         print(f"radio-clocked read (plan/60): state {'radio clock' if src else 'read timer'}; handovers {w('hw_on_n')}, back {w('hw_off_n')} "
               f"(watchdog {w('hw_watch_n')}, link gone {w('hw_link_n')}, supervisor {w('hw_sup_n')}); reads by the radio clock {w('hw_reads')}")
+    if "fl_adur" in S:
+        n = w('fl_adur_n')
+        print(f"frame-lock P writes: {n}, mean {w('fl_adur_sum') / max(n, 1):.1f} us, worst {w('fl_adur')} us ({ago(w('fl_adur_t'))}); "
+              f"END wait worst {w('fl_pmax')} polls, timeouts {w('fl_to')}; skipped {w('fl_skip')}")
+    if "lr_ev" in S:
+        n = w('lr_evn'); ev = pk(S["lr_ev"], 64)
+        print(f"stalls logged: {n} (gap > 1 ms or entry > 64 us late); the last {min(n, 16)}, oldest first:")
+        for k in range(max(0, n - 16), n):
+            g, gl, cc0, cx = ev[4 * (k & 15):4 * (k & 15) + 4]
+            print(f"   {ago(g):>12}  gap {gl & 0xFFFF:5d} us  entry {(gl >> 16) / 16:6.1f} us late  CC0 {cc0:6d}  link {cx & 0xFF}/{cx >> 8 & 0xFF}"
+                  f"  P write since last read {cx >> 16 & 1}  SPI up {cx >> 24}")
     for n in ("rt_miss", "pl_lateapply", "fl_wd", "fl_gln"):
         if n in S: print(f"  {n}: {w(n)}")
 

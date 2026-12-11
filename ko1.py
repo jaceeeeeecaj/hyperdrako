@@ -637,8 +637,21 @@ def build_from_source(name, info, clock=DEFAULT_CLOCK, irq_level=None, channels=
     return out
 
 
+INSTALL_CMD = None   # the `ko1 install` command line being run (cmd_install), recorded in the manifest: `ko1 features commands` prints it back
+
+
+def install_command(argv, env=None):
+    """The command line as typed, with the build switches given in the environment (KO1_* / HYPERDRAKO_* other than the job count) in front."""
+    import shlex
+    env = os.environ if env is None else env
+    pre = [f"{k}={shlex.quote(v)}" for k, v in sorted(env.items())
+           if (k.startswith("KO1_") or k.startswith("HYPERDRAKO_")) and k != "HYPERDRAKO_JOBS"]
+    return " ".join(pre + ["ko1", "install"] + [shlex.quote(x) for x in argv])
+
+
 def manifest_info(dev, profile, selection, opts):
-    """What the manifest records: the hyperdrako version (release, or release + commit), the build time, the selection and every option given."""
+    """What the manifest records: the hyperdrako version (release, or release + commit), the build time, the selection and every option given,
+    and the install command line that built it."""
     import datetime
     import ko1_version
     on = sorted(selection["on"]) if selection and selection.get("on") is not None else []
@@ -646,8 +659,11 @@ def manifest_info(dev, profile, selection, opts):
     options = {k: v for k, v in opts.items() if v not in (None, False)}
     if gen.get("options"):
         options["modules"] = gen["options"]
-    return {"ko1": ko1_version.version(), "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "features": on, "base": profile, "options": options}
+    out = {"ko1": ko1_version.version(), "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "features": on, "base": profile, "options": options}
+    if INSTALL_CMD:
+        out["command"] = INSTALL_CMD
+    return out
 
 
 def build_display_relay(src, skip_tests=False):
@@ -778,8 +794,67 @@ def build_dongle_selection(plan, stocks, skip_tests=False):
     return rc, [app, rad]
 
 
+def _ota_route(use_ota):
+    """How `ko1 install mouse` reaches the mouse over the air, or None for the cable. use_ota True (--use-ota): the receiver, else the cable's
+    update channel; None (auto): the receiver only when the mouse is not on the cable and its running build answers the update (an --ota build)."""
+    import ko1_cfg as kc
+    import ko1_ota
+    wired = bool(kc.find_nodes(kc.PID_WIRED))
+    if use_ota is None and wired:
+        return None                                        # (on the cable: the normal flash)
+    for via in (("receiver", "wired") if use_ota else ("receiver",)):
+        if via == "receiver" and not kc.find_nodes(kc.PID_RECEIVER) or via == "wired" and not wired:
+            continue
+        try:
+            ko1_ota.Ota(via).status()
+            return via
+        except (SystemExit, Exception):                    # noqa: BLE001  (no answer: not an --ota build, asleep, out of range)
+            continue
+    return None
+
+
+def _receiver_bulk():
+    """True when the receiver's build has --ota (bulk mode's half: the fast transfer), from its manifest."""
+    try:
+        import ko1_cfg as kc
+        import ko1_manifest as km
+        dev, _ = kc.open_device("receiver")
+        m = km.read_pages(km.dongle_fetch(kc.Link(dev, 0.02)), km._mp().D_PAGE)
+        return bool(m and (m.get("options") or {}).get("ota"))
+    except Exception:                                      # noqa: BLE001  (no manifest / no answer: the settings relay, slower but always there)
+        return False
+
+
+def _install_ota(hexfile, via, new_has_ota, yes, ask):
+    """`ko1 install mouse` through `ko1 ota mouse` (plan/47): staged in the bootloader's second slot, checked whole, copied over the running
+    image from RAM; the running image untouched until then. No backup over the air."""
+    import ko1_ota
+    bulk = via == "receiver" and _receiver_bulk()
+    print(f"  the mouse answers the update over the air ({'through the receiver' if via == 'receiver' else 'on the cable'}"
+          f"{', bulk mode: the receiver has --ota' if bulk else ', the settings relay: slower; a receiver built with --ota takes bulk mode'})")
+    if not new_has_ota:
+        print("  WARNING: the new build has no --ota: after it, the next update needs the cable")
+    print("\nNext: stage the image in the mouse, check it there, then install it (the mouse restarts; under a second without power during "
+          "the copy needs the cable rescue). [4/5] backup: not over the air.")
+    if not yes and ask("Type YES to continue: ") != "YES":
+        print("aborted; nothing was changed.")
+        return False
+    print("[5/5] update over the air and verify")
+    try:
+        rc = ko1_ota.main(["mouse", hexfile, "--via", via, "--yes"] + (["--bulk"] if bulk else []))
+    except SystemExit as e:
+        print(e.code if isinstance(e.code, str) else f"ko1 ota exited with {e.code}", file=sys.stderr)
+        rc = 1
+    if rc:
+        print("\n!! the update over the air did not finish. The running image is untouched until the final copy: run the same "
+              "`ko1 install` again (it resumes).", file=sys.stderr)
+        return False
+    print("mouse: done (over the air).")
+    return True
+
+
 def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, skip_tests=False, build="main", screen_timeout=None, irq_level=None, servo="on", selection=None, screen_mode=None,
-                   scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False, click=None, abs_=False, ota=False, pll_target=None):
+                   scene=None, channels=None, fast=False, no_verify=False, source=False, source_selection="a", motion=True, motion_variant=0, trace=False, hot_ram=False, ram_shift=0, phase_lock=None, motion_queue=None, onset=False, grid125=False, fps=None, usb_direct=False, pll=False, without=(), usbdbg=False, status_yield=False, slot16=False, click=None, abs_=False, ota=False, pll_target=None, use_ota=None):
     ask = ask or input
     import time
     import ko1_flash
@@ -859,6 +934,18 @@ def install_target(name, dry_run, yes, backup, ask=None, clock=DEFAULT_CLOCK, sk
     if dry_run:
         print("  dry run: skipping the device")
         return _fw(dev + ["flash"] + outs + ["--dry-run"])
+    if mouse and use_ota is not False:
+        via = _ota_route(use_ota)
+        if via == "receiver" and use_ota is None and not _receiver_bulk():
+            print("  the mouse answers the update over the air, but the receiver has no --ota (bulk mode): through the settings relay a "
+                  "whole image takes ~40 min. Plug the cable in (or --use-ota to go the slow way anyway).")
+            via = None
+        if via:
+            return _install_ota(outs[0], via, ota, yes, ask)
+        if use_ota:
+            print("mouse: --use-ota, but the mouse does not answer the update over the air (not an --ota build, or asleep / out of range); "
+                  "nothing was changed.", file=sys.stderr)
+            return False
     if not _fw(dev + ["info"]):
         print(f"{name}: not found or not answering; nothing was changed.", file=sys.stderr)
         return False
@@ -912,10 +999,10 @@ def _resolve_selections(a, target):
 
 def cmd_features(argv):
     """`ko1 features`: the receiver's patch selection without touching a device; `ko1 features build dongle` builds and checks, never flashes;
-    `ko1 features installed` reads the build manifests from the devices."""
-    if argv and argv[0] == "installed":
+    `ko1 features installed` reads the build manifests from the devices; `ko1 features commands` the install command each one was built with."""
+    if argv and argv[0] in ("installed", "commands"):
         import ko1_manifest
-        return ko1_manifest.main(argv[1:])
+        return ko1_manifest.main(argv[1:] + (["--commands"] if argv[0] == "commands" else []))
     import argparse
     import ko1_features as kf
     ap = argparse.ArgumentParser(prog="ko1 features", description=kf.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -979,6 +1066,8 @@ def _click_opts(a):
 
 def cmd_install(argv):
     import argparse
+    global INSTALL_CMD
+    INSTALL_CMD = install_command(argv)                    # (before parsing: the options below set KO1_* themselves)
     ap = argparse.ArgumentParser(
         prog="ko1 install", formatter_class=argparse.RawDescriptionHelpFormatter,
         description=textwrap.fill("Guided update: fetches the official firmware, builds the mouse from source and the receiver (its radio core from source, its "
@@ -1044,7 +1133,7 @@ def cmd_install(argv):
     ap.add_argument("--radio-read", action="store_true",
                     help="with --from-source, mouse: the sensor read clocked by the radio's timer in hardware (plan/60, EXPERIMENTAL): TIMER021, "
                          "cleared by the slot timer's frame build through DPPI, raises the read at a fixed lead; the phase lock only locks once and "
-                         "hands over, the read timer supervises. Needs --phase-lock, --slot16, --irq-level; not with --frame-lock")
+                         "hands over, the read timer supervises. Needs --phase-lock, --slot16, --irq-level; with --frame-lock the lock times its edges on the same radio clock")
     ap.add_argument("--frame-lock", nargs="?", const="12k", choices=("12k", "8k", "4k"), default=None,
                     help="with --from-source, mouse: the frame lock (plan/57) at 12k (default; --fps 12k-lock, 83.33 us frames: 3 a 250 us read), 8k (125 us: 2 a read, 1 at 8 kHz polling) or 4k (250 us: 1 a read), held so "
                          "each read's data is ~18 us old instead of 0..75 us free-running (2026-12-10: wait mean 22 vs 37 us, p90 29 vs 67, max 46 vs 75). "
@@ -1091,6 +1180,10 @@ def cmd_install(argv):
                     help="with --from-source and --pll, dongle: the lock's target fixed at US us after the SOF (the frame's CRCOK; 100 is the build's default) "
                          "instead of the one derived from the host's polling (the default when this is not given). Built in: it survives restarts; "
                          "`ko1 cfg pll --auto on` switches to the derived target until the next restart")
+    ap.add_argument("--use-ota", dest="use_ota", action="store_const", const=True, default=None,
+                    help="mouse: install over the air (`ko1 ota`, through the receiver; the cable's update channel if the receiver does not reach it). "
+                         "Without it the install goes over the air by itself when the mouse is not on the cable, its running build has --ota and the receiver's too (bulk mode; the settings relay takes ~40 min)")
+    ap.add_argument("--no-ota", dest="use_ota", action="store_const", const=False, help="mouse: the cable only, never over the air")
     ap.add_argument("--ota", action="store_true",
                     help="with --from-source, mouse: the update over the air (`ko1 ota mouse FILE.hex`, through the receiver or the cable): the image staged in "
                          "the vendor bootloader's second slot, checked whole, then copied over the running one from RAM (plan/47, fw/mouse/ota.c). Receiver: bulk mode's "
@@ -1169,7 +1262,6 @@ def cmd_install(argv):
             os.environ["KO1_FL_MARGIN"] = str(a.frame_lock_margin)   # (src/mouse_build.py)
         if a.frame_lock_pause: os.environ["KO1_FL_PAUSE"] = a.frame_lock_pause
         if a.radio_read:
-            if a.frame_lock: ap.error("--radio-read: not with --frame-lock (its edge timing is the read timer's)")
             os.environ["KO1_MOUSE_HWREAD"] = "1"           # (src/mouse_build.py)
         if a.frame_lock:
             want = a.frame_lock + "-lock"
@@ -1252,7 +1344,7 @@ def cmd_install(argv):
                               screen_mode=a.screen_timeout_mode if name == "dongle" else None, irq_level=a.irq_level if name == "mouse" else None, servo=a.servo,
                               selection=sel.get(name),
                               scene=a.scene if name == "dongle" else None, channels=channels if name == "dongle" else None, fast=a.fast, no_verify=getattr(a, "no_verify", False), source=a.from_source, source_selection=a.source_selection,
-                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, usb_direct=a.usb_direct, pll=a.pll, usbdbg=a.usb_isr_debug, status_yield=a.status_yield, slot16=a.slot16, abs_=a.abs, ota=a.ota, pll_target=a.pll_target, without=tuple(dict.fromkeys([m for m in a.without.split(",") if m] + (a.toggles_off or []))), click=_click_opts(a), motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
+                              motion_variant=a.motion_variant, trace=a.trace, hot_ram=a.hot_ram, ram_shift=a.ram_shift, phase_lock=a.phase_lock or None, motion_queue=a.queue_depth, onset=a.onset_read, grid125=a.grid125, fps=a.fps, usb_direct=a.usb_direct, pll=a.pll, usbdbg=a.usb_isr_debug, status_yield=a.status_yield, slot16=a.slot16, abs_=a.abs, ota=a.ota, pll_target=a.pll_target, use_ota=a.use_ota if name == "mouse" else None, without=tuple(dict.fromkeys([m for m in a.without.split(",") if m] + (a.toggles_off or []))), click=_click_opts(a), motion=False if a.stock_motion else SOURCE_MOTION if a.motion_c is None else True if a.motion_c == "all" else tuple(g for g in a.motion_c.split(",") if g)):
             return 1
     if not a.dry_run:
         print("\nAll done. `ko1 cfg show` lists the mouse's settings; `ko1 cfg options` explains them.")

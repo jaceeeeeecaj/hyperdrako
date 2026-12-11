@@ -603,6 +603,28 @@ static void wk_mot() { uint32_t c = ARM_DWT_CYCCNT, u = micros(); if (wk_state =
 // frxe's edge log: cycle stamp with the tag in bit 0 (0 NCS falling, 1 MOTION falling)
 #define FE_MAX 6000
 static volatile uint32_t fe_t[FE_MAX]; static volatile int fe_n;
+// 'rgap' (2026-12-11): the sensor's reads watched from outside (no firmware on the mouse involved): NCS falls (pin 18) grouped into reads (a fall
+// more than RG_JOIN cycles after the last one starts a new read; the frame lock's P write is 3 more falls ~15 us after the burst), each read's
+// interval binned, every interval over the threshold queued with its time and the falls in the read before it; MOTION falls (pin 16) counted
+#define RG_JOIN 60000u                                       /* 100 us at 600 MHz */
+#define RG_Q 64
+static volatile uint32_t rg_last, rg_read, rg_n, rg_min, rg_h[34], rg_qt[RG_Q], rg_qg[RG_Q], rg_qf[RG_Q], rg_qn, rg_falls, rg_mot, rg_max;
+static volatile uint32_t rg_fpr[8];
+static void rg_ncs() {
+  uint32_t c = ARM_DWT_CYCCNT;
+  if (c - rg_last > RG_JOIN) {
+    if (rg_n) {
+      uint32_t g = c - rg_read, us = g / 600u;
+      rg_h[us / 50u < 33u ? us / 50u : 33u]++;
+      if (g > rg_max) rg_max = g;
+      if (us >= rg_min) { uint32_t k = rg_qn; if (k < RG_Q) { rg_qt[k] = millis(); rg_qg[k] = g; rg_qf[k] = rg_falls; } rg_qn = k + 1; }
+    }
+    rg_fpr[rg_falls < 7 ? rg_falls : 7]++;
+    rg_n++; rg_read = c; rg_falls = 0;
+  }
+  rg_falls++; rg_last = c;
+}
+static void rg_motf() { rg_mot++; }
 static void fe_ncs() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c & ~1u; fe_n = k + 1; }
 static void fe_mot() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c | 1u; fe_n = k + 1; }
 
@@ -678,6 +700,27 @@ static void handle(String c) {
     }
     detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
     Serial.print("WAKE done\r\n");
+  }
+  else if (c.startsWith("rgap")) {                         // 'rgap S MIN': for S seconds (0: until any input) every sensor read (NCS falls, pin 18) timed; each interval >= MIN us
+                                                              // printed as it happens (G ms_since_start gap_us falls_in_the_read_before), a summary at the end
+    int sp = c.indexOf(' ', 5); int secs = c.length() > 5 ? c.substring(5).toInt() : 60; int mn = sp > 0 ? c.substring(sp + 1).toInt() : 400;
+    if (secs < 0) secs = 60; if (mn < 50) mn = 400;
+    pinMode(18, INPUT); pinMode(16, INPUT); ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    noInterrupts(); rg_n = 0; rg_qn = 0; rg_falls = 0; rg_mot = 0; rg_max = 0; rg_min = mn; rg_last = ARM_DWT_CYCCNT;
+    for (int k = 0; k < 34; k++) rg_h[k] = 0; for (int k = 0; k < 8; k++) rg_fpr[k] = 0; interrupts();
+    uint32_t m0 = millis(), shown = 0, tick = m0;
+    attachInterrupt(digitalPinToInterrupt(18), rg_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), rg_motf, FALLING);
+    Serial.printf("RGAP %d s, gaps >= %d us (G ms gap_us falls_before)\r\n", secs, mn);
+    uint32_t lastn = 0, lastm = 0;
+    while (!Serial.available() && (secs == 0 || millis() - m0 < (uint32_t)secs * 1000u)) {
+      while (shown < rg_qn && shown < RG_Q) { Serial.printf("G %lu %.1f %lu\r\n", (unsigned long)(rg_qt[shown] - m0), rg_qg[shown] / 600.0, (unsigned long)rg_qf[shown]); shown++; }
+      if (millis() - tick >= 1000u) { tick += 1000u; uint32_t n = rg_n, m = rg_mot; Serial.printf("S %lu reads/s %lu motion/s %lu\r\n", (unsigned long)((tick - m0) / 1000u), (unsigned long)(n - lastn), (unsigned long)(m - lastm)); lastn = n; lastm = m; }
+    }
+    detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+    Serial.printf("H reads %lu gaps_logged %lu max_us %.1f; interval bins of 50 us:", (unsigned long)rg_n, (unsigned long)rg_qn, rg_max / 600.0);
+    for (int k = 0; k < 34; k++) if (rg_h[k]) Serial.printf(" %d:%lu", k * 50, (unsigned long)rg_h[k]);
+    Serial.print("\r\nF falls per read:"); for (int k = 1; k < 8; k++) if (rg_fpr[k]) Serial.printf(" %d:%lu", k, (unsigned long)rg_fpr[k]);
+    Serial.print("\r\nRGAP done\r\n");
   }
   else if (c.startsWith("frxe")) {                         // 'frxe N': N light samples (pin 14, 12 bit) each with its cycle stamp, plus every falling edge of pin 18 (NCS: a read's
                                                               // start) and pin 16 (MOTION) by interrupt, cycle-stamped (600 MHz: ~0.1 us + the IRQ entry). One clock for both (work/fs_phase.py)

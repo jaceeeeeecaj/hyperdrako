@@ -1,0 +1,79 @@
+# 61 -- the one-clock pipeline: where every stage stands, and the three open steps (2026-12-11)
+
+Why: the user's goal (2026-12-11): "a perfect pipeline ... everything clocked at 1 rate, then everything just nudged in time but perfectly
+synced ... low latency and synchronous". One master clock (the host's USB SOF, 125 us), every stage a fixed offset from it. This file is the
+hand-off: read it first to pick the work back up. Labels: V (code / measured), H (inferred), U (unknown).
+
+## 1. The chain, stage by stage
+
+| # | Stage | Clocked by | Tied to the previous stage | Status |
+|---|---|---|---|---|
+| 1 | Host polls the receiver | host USB controller | it is the master (SOF) | where in the microframe it polls: not measured per session (U) |
+| 2 | Receiver radio slot | receiver PLL (plan/31) | locked to SOF at a FIXED offset, `target 103` (plan/57 2026-12-10, in the receiver's store) | V locked; the offset a static guess |
+| 3 | Mouse slot timer | TIMER020 (radio domain) | follows the receiver every frame | V |
+| 4 | Sensor read | daily: TIMER130 (global domain) chased in software (phase lock, plan/50/59); `--radio-read`: TIMER021 cleared by the frame build in hardware (plan/60) | daily +-3 us, rare jump corrections; radio-read 98 % within 1 us | radio-read opt-in; ~9 % of reads 1..4 us late |
+| 5 | Sensor frame | the sensor's own oscillator | frame lock (plan/57) steers its period P (bank 7 0x42) to the reads | see step B below |
+| 6 | Report -> host | receiver arms on arrival | waits for stage 1's next poll | armed->taken median 51 / 74 / 121 us on three boots of 2026-12-11 (e2e_age): the largest session-to-session swing |
+
+Measured 2026-12-11 and not a cause of the swing: the read timer vs the slot timer per boot (work/boot_ppm.py): 25 boots (20 soft on the
+cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot survey").
+
+## 2. Step A -- the host's poll position, measured per connection (plan/31 step 4; NOT started)
+* H: the receiver's fixed `target 103` is right on some sessions and costs up to a whole poll (+125 us) on others, if the host controller
+  polls at a different point of the microframe after a receiver replug / host reboot. The "always slightly different feel" (user) fits.
+* Measure first: the receiver's poll probe (`ko1 cfg --via receiver usbdirect --probe on`, read `ko1 cfg --via receiver usbdirect`, then
+  `--probe off`; fw/dongle/usbdirect.c ~line 366: it busy-waits up to 120 us once per 16 arms, so on for ~5 s only). Repeat over ~4
+  receiver replugs (the user replugs on a READY cue). If "us after the SOF capture" moves between sessions: step A is real.
+* Fix if real: the receiver measures the poll position once per connection and sets its PLL target from it (minus a margin from the
+  measured jitter), instead of the stored 103.
+
+## 3. Step B -- the frame lock on the radio clock (IMPLEMENTED, simulated OK, bench NOT locking: A/B pending)
+* What changed (uncommitted at the time of writing): fw/motion/mouse_motion.c `fl_edge` -> in plan/60 state 1 (`hw_src`) the MOTION edge's
+  time since the read comes from `hw_since_read()`: TIMER021's CAPTURE[2] (counts from this slot's frame build), CC0 (the read point), the
+  compares counted since the last read (`hw_cnt`) and a still-pending COMPARE0, read under BASEPRI = IRQ 41's level; `hw_live` (a compare
+  seen since hw_on) else the edge is skipped; `hw_p` the slot. ko1.py / src/mouse_build.py no longer refuse `--radio-read` with
+  `--frame-lock`.
+* Simulator (V): work/flock_hw_sim.py (chain2, HWREAD + 12k-lock, lock in observe mode fl_moff = 4, sensor frames 83.0 us so the
+  edges sweep the read, sparse motion): 231 edges over all four quarters of the 250 us read, firmware - truth a constant 9.86 us (entry +
+  the read's start) within 2 us; no slot errors; 5 edges in the last 10 us before a read land after it (the compare is ~10 us before the
+  SPI start: the same reference as TIMER130's clear in state 0).
+* Bench (2026-12-11, build `--frame-lock --radio-read --phase-lock 26 ... --irq-level 3`): hw_src 1, 1 handover, no fallbacks. But the lock
+  does not hold: at 8 kHz polling (1 frame a read, P 100, target 107 us) edges cluster at ~77 us with a group at 7..36 us; at 4 kHz polling
+  (3 frames a read, P 67, target 65.3 us) the edge phase in the frame is spread over the whole frame, 23 of 256 within +-5 us; steers per
+  edge 0.34 (an earlier state-0 status read 0.18).
+* **A/B done (2026-12-11, 4 kHz polling, 3 frames a read, ~25 s of the user's motion each, work/flock_edges.py):** state 0 (TIMER130):
+  245 of 256 edges within +-5 us of the target, edge - target p10..p90 -2.2..+3.2 us, steers per edge 0.06. State 1 (radio clock): 23 of
+  256, -32..+31 us, 0.34. **The bug is in hw_since_read on the hardware** (the simulator passed). Lead suspect (H): the capture task write
+  to TIMER021 and the CC[2] read right after it: the write still in flight, CC[2] holds the previous edge's capture (a stale, random time;
+  chain2 does not model posted writes). Fix to try first: CC[2] preset to 0xFFFFFFFF, the capture, read until it changes (bounded);
+  then the same A/B. hw_on's parity check reads TIMER020 CC7 the same way (check it too).
+* (Before the A/B, the plan was:) The same measurement on the plain `--frame-lock` build (state 0, TIMER130), cable in for a 1 min flash, link mode
+  radio, 4 kHz polling, ~25 s of the user's motion, then `python3 work/flock_edges.py ELF receiver` (edge phase in the frame vs target;
+  the ELF: the newest /tmp/relink_*/a.elf right after the install). Clearly better on state 0 -> a bug in hw_since_read's timing (check: TIMER021's prescaler
+  vs TIMER130's tick, CC0 vs the read's start, the read in state 1 starting HW_ENTRY earlier). The same -> the lock itself is weaker than
+  the 2026-12-10 numbers suggested (they used a different metric: the Teensy's light probe, frame age at the read), and the radio clock is
+  not the problem.
+* Also open: the 8 kHz, 1-frame-a-read regime was never tested on either clock; the early edges (7..36 us after the read) look like MOTION
+  re-raised right after the burst (H), and the lock's "earliest of 4 edges" rule takes them as the phase.
+
+## 4. Step C -- the read's SPI burst started in hardware (NOT started)
+* TIMER021 COMPARE0 -> DPPI -> SPIM130 TASKS_START (and the chip select by a GPIOTE task) would take out the 1..4 us software tail of the
+  radio-clocked read. SPIM130 / GPIOTE130 are in the global domain, TIMER021 in the radio domain: the cross-domain event bridge (PPIB) must
+  be proven on the bench first (plan/17's chainprobe did radio-domain links only).
+
+## 5. State of the devices and the tree at the hand-off (2026-12-11)
+* Mouse: `ko1 install mouse --frame-lock --radio-read --phase-lock 26 --grid125 --pll --slot16 --status-yield --ota --click-left fast
+  --click-right fast --click-fast-us-left 400 --click-fast-us-right 400 --irq-level 3 --clock 128 ...` (EXPERIMENTAL: the lock not holding,
+  above). After the A/B: the plain `--frame-lock` build (state 0) is on the mouse, link mode auto, polling 4000; its polling set to 4000 for the test (was 8000: `ko1 cfg --via receiver set polling 8000` to restore). The user's daily: the
+  same without `--frame-lock --radio-read` and with `--fps 13.3k`.
+* Receiver: `ko1 install dongle --grid125 --pll --usb-direct --channels 2478 --clock 256` (no --ota: mouse updates over the air go through the
+  slow settings relay, ~40 min for a whole image; add --ota for bulk mode). PLL target 103 (stored).
+* `ko1 features commands` prints the install command each device was built with (new 2026-12-11).
+* New, uncommitted at the time of writing: plan/61 (this), work/boot_ppm.py, ko1 features commands (ko1.py, ko1_manifest.py,
+  tests/test_manifest.py), `ko1 install mouse` over the air (`--use-ota` / `--no-ota`, auto only with a bulk-capable receiver;
+  tests/test_install_ota.py), the frame lock on the radio clock (fw/motion/mouse_motion.c, ko1.py, src/mouse_build.py), the recorder's stall
+  log and fl_apply timing (MOD_LATREC only; work/latrec.py), the Teensy `rgap` read-gap monitor + tools/teensy/README.md, plan/50's boot
+  survey. work/ko1_dbg.py is changed too but never committed (standing rule).
+* Lessons of the day: measure from outside where possible (the user: no resident recorders that can nudge the pipeline); fault injection
+  through the receiver re-delivers the command after the reset (two early faults -> the bootloader; ko1_dbg help); `fl_apply`'s P write
+  costs 40 us at level 3 on ~60 % of reads (the lock dithers P between two values) and never stalls.

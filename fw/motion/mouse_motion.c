@@ -153,7 +153,13 @@ __attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
    since the last read, the read tail's start after its read (16 us bins), the read and SPI-end handlers' run times, the bursts refused for a
    busy SPI. Each worst with its GRTC time, to line up with what the user saw */
 __attribute__((used)) volatile u32 lr_ent_max, lr_ent_t, lr_ent_n64, lr_rd_g, lr_prev, lr_gap_max, lr_gap_t, lr_gap_n, lr_tail_h[17], lr_tail_max, lr_tail_t,
-    lr_rd_dur, lr_rd_dur_t, lr_se_dur, lr_se_dur_t, lr_skip, lr_skip_run, lr_skip_runmax;
+    lr_rd_dur, lr_rd_dur_t, lr_se_dur, lr_se_dur_t, lr_skip, lr_skip_run, lr_skip_runmax, lr_ev[16][4], lr_evn, lr_fw0;
+#ifdef MOD_FLOCK
+extern volatile u32 fl_writes;
+#define LR_FW fl_writes
+#else
+#define LR_FW 0u
+#endif
 static inline __attribute__((always_inline)) u32 lr_now(void) { return R32(0x5F99C770u); }
 static inline __attribute__((always_inline)) void lr_se_end(u32 *g0) { u32 d = lr_now() - *g0; if (d > lr_se_dur) { lr_se_dur = d; lr_se_dur_t = *g0; } }
 static inline __attribute__((always_inline)) void lr_rd_end(u32 *g0) { u32 d = lr_now() - *g0; if (d > lr_rd_dur) { lr_rd_dur = d; lr_rd_dur_t = *g0; } }
@@ -4547,6 +4553,7 @@ static int pl_trim, pl_run;                                /* (plan/50) the read
 __attribute__((used)) volatile u32 pl_lateapply;           /* (writes that found the count already past: the next read made now) */
 #ifdef MOD_HWREAD
 static void hw_on(u32 p, u32 n, u32 lead);                 /* (plan/60: below, after read_isr) */
+static inline __attribute__((always_inline)) u32 hw_since_read(u32 *ok);   /* (plan/60: the frame lock's edge time on the radio clock; below) */
 static void hw_off(void);
 extern volatile u32 hw_reads, hw_sup_n;
 static u32 hw_sup_last;
@@ -4813,8 +4820,19 @@ __attribute__((used)) volatile u32 fl_olog[8 * 64], fl_ogap[8], fl_oi, fl_ocur, 
 __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
-    R32(0x5F9A2048) = 1;                                   /* TIMER130 TASKS_CAPTURE[2] */
-    u32 t = R32(0x5F9A2548);
+    u32 t;
+#ifdef MOD_HWREAD
+    if (hw_src) {                                          /* (plan/60 state 1: the reads are the radio clock's; TIMER130 only supervises: the edge's
+                                                              time since the read from TIMER021 and the slots counted since it) */
+        u32 ok;
+        t = hw_since_read(&ok);
+        if (!ok) return;                                   /* (the handover's first slot: no read on the radio clock yet to time it from) */
+    } else
+#endif
+    {
+        R32(0x5F9A2048) = 1;                               /* TIMER130 TASKS_CAPTURE[2] */
+        t = R32(0x5F9A2548);
+    }
     fl_t = t;
     fl_seq++;
     u32 i = fl_li;
@@ -4995,7 +5013,11 @@ static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volati
     sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 2; sp[0x704 / 4] = rx; sp[0x708 / 4] = 2;
     sp[0x108 / 4] = 0;
     sp[0] = 1;                                             /* START */
-    for (u32 i = 0; i < 200 && !sp[0x108 / 4]; i++) { }    /* (END: 2 bytes at 8 MHz, ~2 us; each poll ~1 us, the global domain) */
+    u32 i = 0;
+    for (; i < 200 && !sp[0x108 / 4]; i++) { }             /* (END: 2 bytes at 8 MHz, ~2 us; each poll ~1 us, the global domain) */
+#ifdef MOD_LATREC
+    { extern volatile u32 fl_pmax, fl_to; if (i > fl_pmax) fl_pmax = i; if (i >= 200) fl_to++; }   /* (the END wait: worst polls, timeouts) */
+#endif
     sp[0x108 / 4] = 0; (void)sp[0x108 / 4];
     sp[1] = 1;                                             /* STOP */
     R32(0x5F938404) = 0x80;                                /* chip select up */
@@ -5132,6 +5154,10 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
     return got ? got : 0;
 }
 #endif
+#ifdef MOD_LATREC
+__attribute__((used)) volatile u32 fl_pmax, fl_to, fl_adur, fl_adur_t, fl_adur_sum, fl_adur_n;   /* (fl_apply's writes: the END wait's worst
+                                                              polls and timeouts; the run time's worst (us, GRTC) with its time, sum and count) */
+#endif
 void fl_apply(u32 spim)
 {
     u32 w = fl_want;
@@ -5141,6 +5167,9 @@ void fl_apply(u32 spim)
     if (paw_bank) { fl_skip++; return; }                   /* (plan/59 R2: a thread's bank sequence is open: not inside it) */
 #endif
     if (!SPI_TAKE()) { fl_skip++; return; }
+#ifdef MOD_LATREC
+    u32 fa_g0 = lr_now();
+#endif
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
@@ -5153,6 +5182,9 @@ void fl_apply(u32 spim)
     sp[0x108 / 4] = 0;
     R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);  /* (our transfers' END: no SPI-end interrupt for them) */
     a_set(0x230084CC, 1);
+#ifdef MOD_LATREC
+    { u32 d = lr_now() - fa_g0; fl_adur_sum += d; fl_adur_n++; if (d > fl_adur) { fl_adur = d; fl_adur_t = fa_g0; } }
+#endif
     fl_cur = (u8)w;
     fl_want = 0;
     fl_writes++;
@@ -5228,6 +5260,13 @@ static inline __attribute__((always_inline)) void read_pro(void)
             if (gap > lr_gap_max) { lr_gap_max = gap; lr_gap_t = g; }
             if (gap > 1000u) lr_gap_n++;
         }
+        if (lr_prev && (gap > 1000u || (l > SU(64) && l < 0x10000000u))) {   /* (the event log: the last 16 stalls with their context) */
+            u32 i = lr_evn++ & 15;
+            lr_ev[i][0] = g; lr_ev[i][1] = gap | l << 16;
+            lr_ev[i][2] = R32(0x5F9A2540u);                /* (the read period, CC0, as it stands) */
+            lr_ev[i][3] = (u32)R8(0x2300B20E) | (u32)R8(0x2300B20F) << 8 | (lr_fw0 != LR_FW) << 16 | (u32)R8(0x2300AAC8) << 24;
+        }
+        lr_fw0 = LR_FW;
         lr_prev = g; lr_rd_g = g;
     }
 #endif
@@ -5351,6 +5390,26 @@ __attribute__((used)) volatile u32 hw_on_n, hw_off_n, hw_watch_n, hw_link_n, hw_
 #define HW_SUP 2000u                                       /* (us: the supervisor's period) */
 #endif
 static u8 hw_div, hw_cnt;
+static volatile u8 hw_live;                                /* (a compare has come since hw_on: TIMER021 runs on the frame builds' phase) */
+static u32 hw_p;                                           /* (the slot, ticks) */
+/* (plan/60 + plan/57: the frame lock's MOTION edge on the radio clock. TIMER021 counts from this slot's frame build; its COMPARE0 (CC0) is
+   each slot's read point, every hw_div-th one a read; hw_cnt the compares since the last read. Captured with IRQ 41's level masked (BASEPRI:
+   the radio's zero-latency levels stay open) so the count and the capture agree; a compare whose interrupt is still pending is counted here.
+   -> ticks since the last read, as TIMER130's count would be in state 0 (it clears at each read)) */
+static inline __attribute__((always_inline)) u32 hw_since_read(u32 *ok)
+{
+    volatile u32 *t = (volatile u32 *)HW_T21;
+    u32 bp, m = (u32)HW_LEVEL << 5;
+    __asm volatile ("mrs %0, basepri" : "=r"(bp));
+    __asm volatile ("msr basepri_max, %0" :: "r"(m) : "memory");
+    t[0x048 / 4] = 1;                                      /* CAPTURE[2] */
+    u32 c = t[0x548 / 4], k = hw_cnt, pend = t[0x140 / 4], live = hw_live;
+    __asm volatile ("msr basepri, %0" :: "r"(bp) : "memory");
+    u32 r = t[0x540 / 4], p = hw_p;
+    *ok = live || pend;
+    if (pend && ++k >= hw_div) k = 0;                      /* (a compare not yet handled: counted; if it is a read, the time runs from it) */
+    return c >= r ? k * p + (c - r) : (k + 1u) * p + c - r;
+}
 static void hw_off(void)
 {
     volatile u32 *t = (volatile u32 *)HW_T21;
@@ -5385,7 +5444,7 @@ static void hw_on(u32 p, u32 n, u32 lead)
     R32(0xE000E280u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ICPR */
     t[0x304 / 4] = 3u << 16;                               /* INTENSET COMPARE0, COMPARE1 */
     R32(0xE000E100u + 4 * (HW_IRQ / 32)) = 1u << (HW_IRQ % 32);   /* ISER */
-    hw_div = (u8)n;
+    hw_div = (u8)n; hw_p = p; hw_live = 0;
     /* TIMER130 from read source to supervisor: its period HW_SUP us (its count ~15 us now: the step runs just after the read), its interrupt
        kept; read_isr in state 1 only checks that the radio clock's reads advanced (an independent clock: a silent IRQ 41 found within one
        period, 2026-12-11's first simulation: the handover, then no read and no IRQ-41 watchdog either) */
@@ -5410,6 +5469,7 @@ __attribute__((used)) void hw_isr(void)                    /* IRQ 41, a direct v
         if (hw_src) { hw_watch_n++; hw_off(); }
     } else if (t[0x140 / 4]) {
         t[0x140 / 4] = 0;
+        hw_live = 1;
         if (hw_src) {
             if (!R8(0x2300B20E) || !R8(0x2300B20F)) {      /* (the link gone: the read timer's job again) */
                 hw_link_n++; hw_off();

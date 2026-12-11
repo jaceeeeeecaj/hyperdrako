@@ -2,6 +2,7 @@
 """ko1_manifest.py -- what is installed: the build manifest each patched image carries (out/manifest_patch.py), read live from the devices.
 
     ko1 features installed [--json] [--via auto|receiver|wired] [--node /dev/hidrawN]
+    ko1 features commands                (the `ko1 install` command line each device's firmware was built with)
 
 The dongle answers group 6 cmd 0x79 itself; the mouse answers GET 0x96 (request length 9, 'M', page) through the dongle (or directly when wired),
 so the mouse must be awake for its half. Images built before manifests existed, stock firmware, and the `spaceprobe` / `rxspaceprobe` diagnostics
@@ -71,6 +72,7 @@ def lines(name, m, err=None):
     if m is None:
         return [f"{name}: no manifest (stock firmware, a build made before manifests, or a space-probe diagnostic)"]
     out = [f"{name}: hyperdrako {m.get('ko1', '?')}, built {m.get('built', '?')}" + (f", {m['base']}" if m.get("base") else "")]
+    out.append("  install: " + (m.get("command") or "(not recorded: built before install commands were kept, or not by `ko1 install`)"))
     feats = m.get("features") or []
     out.append("  features: " + (", ".join(feats) if feats else "(none listed)"))
     for k, v in sorted((m.get("options") or {}).items()):
@@ -88,6 +90,7 @@ def main(argv=None):
                     help="auto (default): the dongle through the receiver and the mouse on its cable when both are plugged in (on the cable it does "
                          "not answer over the radio), else whichever is there")
     ap.add_argument("--delay", type=float, default=0.02)
+    ap.add_argument("--commands", action="store_true", help="only the install command each device's firmware was built with (`ko1 features commands`)")
     a = ap.parse_args(argv)
     import ko1_cfg as kc
     links = {}                                                       # "receiver" / "wired" -> Link
@@ -118,6 +121,10 @@ def main(argv=None):
         res["mouse"] = (None, str(e) + ("" if wired else "; is the mouse on and awake?"))
     if a.json:
         print(json.dumps({k: {"manifest": m, "error": e} for k, (m, e) in res.items()}, indent=1))
+        return 0
+    if a.commands:
+        for k, (m, e) in res.items():
+            print(f"{k}: " + (f"(could not read: {e})" if e else "(no manifest)" if m is None else m.get("command") or "(not recorded)"))
         return 0
     for k, (m, e) in res.items():
         for line in lines(k, m, e):
