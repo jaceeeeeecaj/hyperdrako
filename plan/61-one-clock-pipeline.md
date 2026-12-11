@@ -4,6 +4,35 @@ Why: the user's goal (2026-12-11): "a perfect pipeline ... everything clocked at
 synced ... low latency and synchronous". One master clock (the host's USB SOF, 125 us), every stage a fixed offset from it. This file is the
 hand-off: read it first to pick the work back up. Labels: V (code / measured), H (inferred), U (unknown).
 
+## 0. RESUME HERE (state at the end of 2026-12-11)
+
+**On the devices**
+* Mouse: the frame-lock + radio-read build with the "too few reads" supervisor (`ko1 features commands` prints its install line: `--frame-lock
+  --radio-read --phase-lock 26 --grid125 --pll --slot16 --status-yield --ota --click-left fast --click-right fast --click-fast-us-left 400
+  --click-fast-us-right 400 --irq-level 3 --clock 128`). Its ELF (symbol addresses for peeks): builds/running/mouse_flock_radioread_flC.elf
+  (untracked; /tmp/relink_* and the scratchpad are cleared between sessions: copy the newest /tmp/relink_*/a.elf right after each install).
+  Polling 4000 (the user's usual 8000: `ko1 cfg --via receiver set polling 8000`). Link mode auto.
+* Receiver: `ko1 install dongle --grid125 --pll --usb-direct --channels 2478 --clock 256` (no --ota), PLL target 103.
+* The user's daily mouse build: the same as above without `--frame-lock --radio-read`, with `--fps 13.3k`.
+
+**Open issues, in priority order**
+1. **The ~1 s stalls (section 7).** Each one matched a "too few reads" fallback of the radio-clocked read (hw_slow_n). Cause upstream (H:
+   the link / the radio's slot schedule). Open question to the user: are they seen on the daily build too? Next: a rolling event log of
+   the last N slots (TIMER020 CC3 / CC6, link flags, read times) frozen at hw_slow_n's event (section 6 (a)); read the receiver's PLL
+   re-locks and `ko1 link once` right after a stall; `ko1 e2e trace` on the host to time the stop.
+2. **The read_tick BusFault (plan/59 end).** Once, on battery, plain frame-lock build: stock's sensor-driver ops pointer (paw_drv_obj+4)
+   read as 0x00070101. Stock never writes that; relocation checks and three traffic replays clean. Next: the crash log extended with the
+   memory around paw_drv_obj (the 51-byte USB control buffer below it) and the NVIC active / pending bits (section 6 (b)).
+3. **Step B leftovers (section 3).** The frame lock on the radio clock holds at 4 kHz (217/256 within +-5 us vs 245/256 on TIMER130); p90
+   +7.6 vs +3.2 us; the 8 kHz / 1-frame-a-read regime never tested on either clock; which of the two capture changes fixed it is open.
+4. **Step C (section 4)**, the hardware SPI start: not started.
+* Closed today: step A (the host's poll position is stable across receiver sessions), the boot ppm survey (no slow boot in 25).
+
+**How to read the mouse's state without SWD** (SWD does not answer on battery): `python3 work/ko1_dbg.py --via receiver peek ADDR [N]` with
+addresses from the ELF (`work/sensor_sample.py`'s syms(), stock RAM through work/stockaddr.py); the radio-read counters hw_on_n, hw_off_n,
+hw_watch_n, hw_link_n, hw_sup_n (no reads), hw_slow_n (too few), hw_reads, hw_src; the frame lock: `work/flock.py` / flock.q(link, target,
+2), work/flock_edges.py ELF receiver; the crash log: `ko1_dbg.py --via receiver crash`. Motion tests: ask the user, start on their "go".
+
 ## 1. The chain, stage by stage
 
 | # | Stage | Clocked by | Tied to the previous stage | Status |
@@ -76,7 +105,7 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   radio-clocked read. SPIM130 / GPIOTE130 are in the global domain, TIMER021 in the radio domain: the cross-domain event bridge (PPIB) must
   be proven on the bench first (plan/17's chainprobe did radio-domain links only).
 
-## 5. State of the devices and the tree at the hand-off (2026-12-11)
+## 5. State of the devices and the tree mid-day (2026-12-11; superseded by section 0)
 * Mouse: `ko1 install mouse --frame-lock --radio-read --phase-lock 26 --grid125 --pll --slot16 --status-yield --ota --click-left fast
   --click-right fast --click-fast-us-left 400 --click-fast-us-right 400 --irq-level 3 --clock 128 ...` (EXPERIMENTAL: the lock not holding,
   above). After the A/B: the plain `--frame-lock` build (state 0) is on the mouse, link mode auto, polling 4000; its polling set to 4000 for the test (was 8000: `ko1 cfg --via receiver set polling 8000` to restore). The user's daily: the
