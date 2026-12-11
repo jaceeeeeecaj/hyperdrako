@@ -18,7 +18,15 @@ hand-off: read it first to pick the work back up. Labels: V (code / measured), H
 Measured 2026-12-11 and not a cause of the swing: the read timer vs the slot timer per boot (work/boot_ppm.py): 25 boots (20 soft on the
 cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot survey").
 
-## 2. Step A -- the host's poll position, measured per connection (plan/31 step 4; NOT started)
+## 2. Step A -- the host's poll position, measured per connection (plan/31 step 4; MEASURED 2026-12-11: stable, not the swing)
+* **Result (V, 2026-12-11):** the receiver's poll probe, 5 s each with synthetic motion (ko1_dbg synth 2 8; the mouse on the radio, cable in),
+  over 4 receiver sessions (3 replugs, each a fresh receiver: its SOF count restarting): the host takes the report on average 14.2, 14.3,
+  10.9, 11.1 us after the receiver's SOF capture; the earliest 9.2..9.7 us every session; max 27..51 us. The poll position moves ~3.5 us
+  between sessions, not tens of us: the fixed target is not what makes sessions differ (H below falsified). The receiver's PLL error
+  over the same windows: min / max -62..+56 us in two sessions, -20..+4 in the others (since its last read): the next candidate for the
+  session-to-session swing is the share of reports that miss their poll (+125 us each), driven by those PLL excursions (to measure:
+  e2e_age's missed-poll share and `ko1 cfg --via receiver pll` re-locks / error range, per session).
+* (Before the measurement:)
 * H: the receiver's fixed `target 103` is right on some sessions and costs up to a whole poll (+125 us) on others, if the host controller
   polls at a different point of the microframe after a receiver replug / host reboot. The "always slightly different feel" (user) fits.
 * Measure first: the receiver's poll probe (`ko1 cfg --via receiver usbdirect --probe on`, read `ko1 cfg --via receiver usbdirect`, then
