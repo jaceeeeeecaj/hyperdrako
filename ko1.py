@@ -1041,6 +1041,10 @@ def cmd_install(argv):
     ap.add_argument("--onset-read", action="store_true",
                     help="with --from-source, mouse: after a pause the sensor's MOTION edge asks for one extra read now instead of at the next read tick "
                          "(fw/motion/onset.c, plan/29): the first count at 1, 2, 4 kHz as fast as at 8 kHz (chain simulator); the grid and the phase lock untouched")
+    ap.add_argument("--radio-read", action="store_true",
+                    help="with --from-source, mouse: the sensor read clocked by the radio's timer in hardware (plan/60, EXPERIMENTAL): TIMER021, "
+                         "cleared by the slot timer's frame build through DPPI, raises the read at a fixed lead; the phase lock only locks once and "
+                         "hands over, the read timer supervises. Needs --phase-lock, --slot16, --irq-level; not with --frame-lock")
     ap.add_argument("--frame-lock", nargs="?", const="12k", choices=("12k", "8k", "4k"), default=None,
                     help="with --from-source, mouse: the frame lock (plan/57) at 12k (default; --fps 12k-lock, 83.33 us frames: 3 a 250 us read), 8k (125 us: 2 a read, 1 at 8 kHz polling) or 4k (250 us: 1 a read), held so "
                          "each read's data is ~18 us old instead of 0..75 us free-running (2026-12-10: wait mean 22 vs 37 us, p90 29 vs 67, max 46 vs 75). "
@@ -1164,6 +1168,9 @@ def cmd_install(argv):
             if not 6 <= a.frame_lock_margin <= 40: ap.error("--frame-lock-margin: 6..40 us")
             os.environ["KO1_FL_MARGIN"] = str(a.frame_lock_margin)   # (src/mouse_build.py)
         if a.frame_lock_pause: os.environ["KO1_FL_PAUSE"] = a.frame_lock_pause
+        if a.radio_read:
+            if a.frame_lock: ap.error("--radio-read: not with --frame-lock (its edge timing is the read timer's)")
+            os.environ["KO1_MOUSE_HWREAD"] = "1"           # (src/mouse_build.py)
         if a.frame_lock:
             want = a.frame_lock + "-lock"
             if a.fps and a.fps != want:

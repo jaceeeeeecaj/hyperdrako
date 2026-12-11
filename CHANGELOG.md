@@ -10,9 +10,23 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased (dev, toward 0.5.2-beta.7; beta.6 is taken by an existing tag)
+## 0.5.2-alpha.8 (2026-12-11) - alpha
 
-dev carries everything from alpha.6 on (beta.4's line) plus beta.5's fix; `ko1 version` shows `0.5.2-beta.7+g<commit>` until it is released.
+dev's line (everything from alpha.6 on, beta.4's, plus beta.5's fix), released as an alpha: experimental parts behind flags, the daily
+build's defaults below. Since the last entries:
+- Mouse: **the sensor read clocked by the radio's timer in hardware** (`ko1 install mouse --radio-read`, EXPERIMENTAL, plan/60): TIMER021,
+  cleared by the slot timer's frame build through DPPIC020 channel 5, raises the read at a fixed lead before the next frame build (IRQ 41);
+  the phase lock locks once and hands over; back to the read timer on TIMER021's watchdog (no frame build for two slots), the link gone,
+  or the read timer as a 2 ms supervisor finding no read. Bench 2026-12-11: 4 048 reads / s from the radio clock, the read's phase 98 %
+  within 1 us, a 30 s pause, plugging in and out and ten minutes of use with no fallback but the expected one at plugging in.
+- Mouse: **the phase lock's step at the end of the SPI end** (after the decode) with **set-then-verify** on its period write: the read
+  tail had run it at level 4, where a late step wrote the period behind the timer's count and the reads stopped for minutes (the freezes
+  of 2026-12-10, plan/59). The tail keeps the click core and the wheel.
+- Mouse: `--frame-lock 12k|8k|4k` with `--frame-lock-margin` / `--frame-lock-pause` (EXPERIMENTAL, plan/57: the sensor's frames held to
+  the reads); with it, one atomic SPI claim for every user and stock's register read / write in C with the bank tracked (plan/59).
+- Measurement builds: the lateness / freeze recorder (`KO1_MOUSE_LATREC=1`, work/latrec.py), the glitch recorder (frame lock builds).
+- Tools: work/stockaddr.py and `ko1_dbg.py peek --elf` (stock RAM where a source build moved it), the Teensy's `frxe` / `wake`, fs_phase,
+  flock_* checkers. The simulator (chain2) pauses jobs only at safe points and models TIMER021. Plans: 58, 59 (shared resources), 60.
 - Mouse: **idle straight to WFI while the radio or the cable is active** (on by default; `ko1 install mouse --no-idle-wfi` leaves it out).
   Zephyr's idle loop ran its power policy with the interrupt mask raised on every idle entry; with stock's 1 ms tick pending it can never
   choose a sleep state, so it was pure delay: the read interrupt's reads over 5 us 27..67x fewer, the SPI-end interrupt ~5 us earlier on
