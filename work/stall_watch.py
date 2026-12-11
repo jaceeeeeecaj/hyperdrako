@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""stall_watch.py -- plan/61 section 7: catch the ~1 s motion stops live and say which side they are on, from outside the mouse.
+
+    sudo python3 work/stall_watch.py [--gap-ms 40] [--minutes 30] [--elf builds/running/X.elf] [--log FILE.jsonl]
+
+Nothing resident on the mouse, no new firmware. Three sources, each read where it already exists:
+  * the host: every motion report as the kernel timestamps it (the receiver's mouse input device, evdev; passive). A STALL is a gap of at
+    least --gap-ms between two motion reports with dense motion on both sides (the hand kept moving: not a stop of the user's own);
+  * the receiver, once a second over its configuration interface: its link counters (frames received good / CRC, empty slots), the PLL
+    (re-locks, frames used, its error range), the report endpoint (reports armed / collected by the host, microframes without a poll);
+  * the mouse, only after a stall and only with --elf: its read-source counters (hw_slow_n, hw_sup_n, hw_watch_n, hw_link_n, hw_on/off_n,
+    hw_reads), peeked through the receiver.
+For each stall: the receiver's counters over the seconds around it against the seconds before, and a verdict:
+  RADIO SILENT  the receiver got (almost) no frames during the stop: the mouse stopped sending, or the link dropped (upstream of the receiver);
+  NOT REPORTED  frames kept arriving but the receiver armed / the host collected no reports (the receiver's report path or USB);
+  HOST          reports were collected but the input device saw none (the host stack);
+  UNCLEAR       the 1 s counter windows cannot separate it (a short stall inside a busy second).
+Every snapshot and stall goes to --log (JSONL) for later. Ctrl-C ends it with a summary.
+"""
+import argparse, glob, json, os, select, struct, sys, threading, time
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+sys.path[:0] = [ROOT, HERE, os.path.join(ROOT, "out")]
+
+EV = struct.Struct("llHHi")                                 # (struct input_event on 64-bit Linux: timeval, type, code, value)
+EV_SYN, EV_REL, SYN_REPORT, REL_X, REL_Y = 0, 2, 0, 0, 1
+MOUSE_SYMS = ("hw_src", "hw_reads", "hw_on_n", "hw_off_n", "hw_slow_n", "hw_sup_n", "hw_watch_n", "hw_link_n")
+
+
+def find_event():
+    """the receiver's input device that carries relative motion"""
+    for d in sorted(glob.glob("/sys/class/input/event*")):
+        try:
+            name = open(d + "/device/name").read()
+            rel = int(open(d + "/device/capabilities/rel").read().split()[-1], 16)
+        except (OSError, ValueError):
+            continue
+        if "KO-ONE" in name and rel & 3:
+            return "/dev/input/" + os.path.basename(d)
+    raise SystemExit("no KO-ONE receiver input device with motion (is the receiver plugged in?)")
+
+
+class Receiver:
+    """the receiver's counters, one snapshot a second, in a thread (the input reader never waits on it)"""
+
+    def __init__(self, interval=1.0):
+        import ko1_linkview as lv, ko1_cfg as kc
+        self.r = lv.open_reader(); self.m = kc.Mouse(self.r.l, 0)
+        self.interval, self.snaps, self.lock, self.stop, self.err = interval, [], threading.Lock(), False, None
+
+    def snap(self):
+        t0 = time.time()
+        d = self.r.read(); p = self.m.pll(); u = self.m.usbdirect()
+        good = sum(c["good"] for c in d["buckets"]); crc = sum(c["crc"] for c in d["buckets"])   # (per channel; "table" is the channel list)
+        hp = u["host polls (empty endpoint, per microframe)"]
+        ph = d["phases"]                                    # (per slot phase mod 16: good / bad / empty slots)
+        return {"t": (t0 + time.time()) / 2, "slots": d["slots"], "good": good, "crc": crc, "b_good": sum(x["good"] for x in ph),
+                "b_bad": sum(x["bad"] for x in ph), "b_empty": sum(x["empty"] for x in ph), "run": d["run"], "hops": d["hops"],
+                "relocks": p["re-locks (after a pause or a jump)"], "pll_frames": p["frames"], "far": p["frames not used (far off)"],
+                "err_min": p["error_us"]["min"], "err_max": p["error_us"]["max"], "locked": p["locked"],
+                "armed": u["armed"], "collected": u["collected"], "nopoll": hp["without a poll"], "nopoll_run": hp["longest run without a poll"]}
+
+    def run(self):
+        while not self.stop:
+            t = time.time()
+            try:
+                s = self.snap()
+                with self.lock: self.snaps.append(s); del self.snaps[:-600]
+            except Exception as e:                       # (a busy or replugged receiver: keep going, say so once per error kind)
+                if str(e) != self.err: print(f"  [receiver read failed: {e}]", flush=True)
+                self.err = str(e)
+            time.sleep(max(0.05, self.interval - (time.time() - t)))
+
+    def around(self, t0, t1):
+        """the snapshot at or before t0 and the first at or after t1 (None until it exists)"""
+        with self.lock: s = list(self.snaps)
+        a = [x for x in s if x["t"] <= t0]; b = [x for x in s if x["t"] >= t1]
+        return (a[-1] if a else None), (b[0] if b else None), s
+
+
+def rates(a, b):
+    dt = b["t"] - a["t"]
+    return {k: (b[k] - a[k]) / dt for k in ("good", "crc", "b_empty", "armed", "collected", "nopoll", "relocks", "far", "slots")}, dt
+
+
+def verdict(during, before, host):
+    """rates per s over the receiver window around the stall against the window before it. A 1 s stop inside a ~1 s window shows as a
+    drop of most of the rate; a 40 ms one as a few percent: UNCLEAR, the stall's own length says how much drop to expect"""
+    if before["good"] <= 0 or before["collected"] <= 0: return "UNCLEAR"
+    f, r = during["good"] / before["good"], during["collected"] / before["collected"]
+    if f < 0.6: return "RADIO SILENT"
+    if r < 0.6: return "NOT REPORTED"
+    if host < 0.6 * during["collected"]: return "HOST"
+    return "UNCLEAR"
+
+
+def mouse_counters(elf):
+    import sensor_sample as ss, ko1_dbg as kd
+    S = ss.syms(elf); link, tg = kd.link_for("receiver")
+    out = {}
+    for n in MOUSE_SYMS:
+        if n in S:
+            v = kd.peek(link, tg, S[n] & ~3, 1)[0]
+            out[n] = (v >> 8 * (S[n] & 3) & 0xFF) if n == "hw_src" else v
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--gap-ms", type=float, default=40.0, help="a stall: at least this long between two motion reports (default 40)")
+    ap.add_argument("--dense", type=int, default=8, help="motion reports needed in the 20 ms before and after (default 8: the hand moving)")
+    ap.add_argument("--minutes", type=float, default=0, help="stop after this long (default: until Ctrl-C)")
+    ap.add_argument("--elf", help="the mouse's ELF: peek its read-source counters after each stall (through the receiver)")
+    ap.add_argument("--log", help="JSONL of every receiver snapshot and every stall")
+    ap.add_argument("--event", help="the input device (default: found by name)")
+    a = ap.parse_args(argv)
+    dev = a.event or find_event()
+    fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    rx = Receiver(); th = threading.Thread(target=rx.run, daemon=True); th.start()
+    log = open(a.log, "a") if a.log else None
+    t_end = time.time() + 60 * a.minutes if a.minutes else None
+    gap = a.gap_ms / 1000.0
+    import collections
+    recent, frame_rel, pending, stalls, n_reports, logged_t = [], False, [], [], 0, 0.0
+    hist = collections.deque(maxlen=200000)     # (report times, the last ~25 s at 8 kHz: the host's rate in a receiver window)
+    m0 = mouse_counters(a.elf) if a.elf else None
+    print(f"watching {dev} (stall: >= {a.gap_ms:g} ms between motion reports, {a.dense} reports in 20 ms on both sides); receiver counters 1/s"
+          + (f"; mouse counters now: {m0}" if m0 else ""), flush=True)
+    try:
+        while t_end is None or time.time() < t_end:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if r:
+                try: buf = os.read(fd, EV.size * 256)
+                except BlockingIOError: buf = b""
+                for i in range(0, len(buf) - EV.size + 1, EV.size):
+                    sec, usec, typ, code, val = EV.unpack_from(buf, i)
+                    if typ == EV_REL and code in (REL_X, REL_Y) and val: frame_rel = True
+                    elif typ == EV_SYN and code == SYN_REPORT:
+                        if frame_rel:
+                            t = sec + usec / 1e6; n_reports += 1
+                            if recent and t - recent[-1] >= gap:
+                                before = [x for x in recent if x >= recent[-1] - 0.020]
+                                pending.append({"t0": recent[-1], "t1": t, "n_before": len(before), "after": [t]})
+                            for p in pending:
+                                if len(p["after"]) < a.dense and t - p["t1"] <= 0.020 and t != p["after"][-1]: p["after"].append(t)
+                            recent.append(t); del recent[:-64]; hist.append(t)
+                        frame_rel = False
+            # judge pending gaps once the receiver has a snapshot past them
+            now = time.time()
+            for p in list(pending):
+                if now - p["t1"] < 0.03: continue
+                if p["n_before"] < a.dense or len(p["after"]) < a.dense:
+                    pending.remove(p); continue                # (the hand stopped or started: not a stall)
+                sa, sb, snaps = rx.around(p["t0"], p["t1"])
+                if sb is None:
+                    if now - p["t1"] > 5: pending.remove(p)
+                    continue
+                pending.remove(p)
+                prev = [x for x in snaps if x["t"] <= (sa["t"] if sa else p["t0"]) - 1.5]
+                st = {"t0": p["t0"], "t1": p["t1"], "ms": round(1000 * (p["t1"] - p["t0"]), 1), "when": time.strftime("%H:%M:%S", time.localtime(p["t0"]))}
+                if sa and prev:
+                    during, dt = rates(sa, sb); base, _ = rates(prev[-1], sa)
+                    host = sum(1 for x in hist if sa["t"] <= x <= sb["t"]) / dt if dt > 0 else 0.0
+                    during["host"] = host
+                    st.update(during={k: round(v, 1) for k, v in during.items()}, before={k: round(v, 1) for k, v in base.items()},
+                              window_s=round(dt, 2), relocks=sb["relocks"] - sa["relocks"], err=(sb["err_min"], sb["err_max"]),
+                              nopoll_run=sb["nopoll_run"], v=verdict(during, base, host))
+                else:
+                    st["v"] = "UNCLEAR (no receiver snapshot before it yet)"
+                if a.elf:
+                    try:
+                        m1 = mouse_counters(a.elf)
+                        st["mouse"] = {k: m1[k] - (m0 or {}).get(k, 0) if k not in ("hw_src",) else m1[k] for k in m1}; m0 = m1
+                    except SystemExit as e:
+                        st["mouse"] = f"no answer ({e})"
+                stalls.append(st)
+                print(f"{st['when']}  STALL {st['ms']:.0f} ms  -> {st['v']}", flush=True)
+                if "during" in st:
+                    d, b = st["during"], st["before"]
+                    print(f"    receiver, the {st['window_s']} s around it vs before (per s): frames good {d['good']:.0f} vs {b['good']:.0f}, CRC "
+                          f"{d['crc']:.0f} vs {b['crc']:.0f}, empty slots {d['b_empty']:.0f} vs {b['b_empty']:.0f}; reports armed {d['armed']:.0f} vs "
+                          f"{b['armed']:.0f}, collected {d['collected']:.0f} vs {b['collected']:.0f}, at the host {d['host']:.0f}; PLL re-locks +{st['relocks']}, error "
+                          f"{'none' if st['err'][0] is None else format(st['err'][0], '+.0f') + '..' + format(st['err'][1], '+.0f') + ' us'}; longest run without a host poll {st['nopoll_run']}", flush=True)
+                if "mouse" in st: print(f"    mouse counters since the last read: {st['mouse']}", flush=True)
+                if log: log.write(json.dumps({"stall": st}) + "\n"); log.flush()
+            if log:
+                with rx.lock: new = [x for x in rx.snaps if x["t"] > logged_t]
+                for s in new: log.write(json.dumps({"snap": s}) + "\n")
+                if new: logged_t = new[-1]["t"]
+    except KeyboardInterrupt:
+        pass
+    rx.stop = True
+    kinds = {}
+    for s in stalls: kinds[s["v"]] = kinds.get(s["v"], 0) + 1
+    print(f"\n{n_reports} motion reports, {len(stalls)} stalls" + (f": {kinds}" if kinds else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
