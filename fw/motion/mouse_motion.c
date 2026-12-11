@@ -166,6 +166,10 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
 #ifdef MOD_FLOCK
 void fl_apply(u32 spim);                                   /* (plan/57 frame lock: the sensor's period register written after the burst; below) */
 #endif
+#ifdef MOD_PHASELOCK
+static volatile u8 pl_due;                                 /* (plan/59 R4: the phase lock's step, due after this read's burst; below) */
+static inline __attribute__((always_inline)) void pl_step(void);
+#endif
 __attribute__((used)) void spi_end_isr(void)
 {
 #ifdef MOD_LATREC
@@ -218,6 +222,9 @@ __attribute__((used)) void spi_end_isr(void)
             R32(0x5F938404) = 0x80;
             R8(0x2300AAC7) = 0;
             a_set(0x230084CC, 1);
+#ifdef MOD_PHASELOCK
+            if (pl_due) { pl_due = 0; pl_step(); }         /* (plan/59 R4: this read's step, the next period set now) */
+#endif
 #ifdef MOD_FLOCK
             fl_apply(spim);                                /* (the burst done, the SPI free, the next read ~230 us away) */
 #endif
@@ -237,6 +244,9 @@ __attribute__((used)) void spi_end_isr(void)
                 ((void (*)(u8 *, u32))(uintptr_t)op)((u8 *)(uintptr_t)(R32(0x230084C4) + 1), R8(0x2300AAC6));
             R8(0x2300AAC7) = 0;
             a_set(0x230084CC, 1);
+#ifdef MOD_PHASELOCK
+            if (pl_due) { pl_due = 0; pl_step(); }         /* (plan/59 R4: this read's step, the next period set now) */
+#endif
 #ifdef MOD_FLOCK
             fl_apply(spim);                                /* (plan/59 rule 2: the lock's writes in the read chain's own slot, every read, not the tail) */
 #endif
@@ -4527,30 +4537,21 @@ __attribute__((used)) volatile u8 pl_half;                 /* (plan/57: the debu
 __attribute__((used)) volatile u32 rl_p[66];               /* (plan/57: the lock's error per read, us: [0..63] = -32..31, [64] beyond, [65] unused; work/rdlat.py --pl) */
 #endif
 static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
-/* plan/59 R4 (2026-12-11): the read period CC0 is written in one place, the read interrupt's start (pl_apply), where the timer has just cleared:
-   the count is the interrupt's entry latency (< ~30 us), the new period at least base - |e| (e wrapped to +-half a slot: >= ~187 us). Ahead of
-   the count by construction, whatever the tail's timing. The tail (pl_step) only computes it (pl_next). Was: the tail wrote CC0 and a late tail
-   wrote it behind the count: no compare, no read for minutes (caught 2026-12-10). A correction now acts one read later; pl_step predicts the
-   next read's error as this read's minus the phase correction running (pl_erun), so it never corrects twice (a Smith predictor) */
-static u32 pl_next;
-static int pl_enext, pl_erun;                              /* (the law's phase correction decided / running, ticks; the trim apart) */
-static u8 pl_have;
-__attribute__((used)) volatile u32 pl_lateapply;           /* (reads whose interrupt started past the new period: the next read made now) */
-static inline __attribute__((always_inline)) void pl_apply(void)
+/* plan/59 R4 (2026-12-11): the phase lock's step runs at the end of the SPI-end handler that finishes the read's burst (level 3, ~12..15 us after
+   the compare that started the read, after the decode: nothing on the motion path waits for it), measuring this read's phase (captured at the
+   read interrupt's start) and setting the next period at once. History: in read_isr it delayed the SPI end when the read interrupt ran long;
+   in the read tail (level 4) it could run late and write CC0 behind the count (no compare, no read for minutes, 2026-12-10); applied at the
+   next read's start it needed a predictor and still missed once when the read interrupt itself started 255 us late (2026-12-11). pl_write
+   sets, then verifies: the compare clears the count, so a count already past the new value means this read chain started that late; the next
+   read is then due now (CC0 just ahead of the count). The one place CC0 is written by the lock */
+__attribute__((used)) volatile u32 pl_lateapply;           /* (writes that found the count already past: the next read made now) */
+static inline __attribute__((always_inline)) void pl_write(volatile u32 *rt, u32 v)
 {
-    if (!pl_have) return;                                  /* (no new period this read (the tail late): the running one stays) */
-    if (R32(0x5F9A2540u) != pl_set) { pl_have = 0; return; }   /* (someone else set the period since (a report-rate change, rd_period): pl_next is stale;
-                                                              pl_step takes the new one as its nominal) */
-    u32 v = pl_next;
-    R32(0x5F9A2540u) = v;
-    /* (set, then verify (2026-12-11, caught on the mouse: CC0 4000 with the count at 947 M, the read interrupt once 255 us late): the compare
-       clears the count, so the count now is how late this interrupt started; a CC0 at or below it is never matched and the timer runs to its
-       wrap. Started that late, the next read is due now: CC0 just ahead of the count. The standard way to program a compare that can be
-       written late; the one place CC0 is written) */
-    R32(0x5F9A2044u) = 1;                                  /* TASKS_CAPTURE[1] (CC1: the read chain's clock; the sampler's in a register command) */
-    u32 now = R32(0x5F9A2544u);
-    if (now + SU(2) >= v) { v = now + SU(4); R32(0x5F9A2540u) = v; pl_lateapply++; }
-    pl_set = v; pl_erun = pl_enext; pl_have = 0;
+    rt[0x540 / 4] = v;
+    rt[0x44 / 4] = 1;                                      /* TASKS_CAPTURE[1] (CC1: the read chain's clock; the sampler's in a register command) */
+    u32 now = rt[0x544 / 4];
+    if (now + SU(2) >= v) { v = now + SU(4); rt[0x540 / 4] = v; pl_lateapply++; }
+    pl_set = v;
 }
 static inline __attribute__((always_inline)) void pl_step(void)
 {
@@ -4558,13 +4559,11 @@ static inline __attribute__((always_inline)) void pl_step(void)
     u32 cc = rt[0x540 / 4];
     if (cc != pl_set) {                                    /* (someone else set the period (a report-rate change): the new nominal, no correction running) */
         pl_nom = cc;
-        pl_erun = 0;
-        pl_set = cc;                                       /* (the period running now is the reference pl_apply checks against; was missing: the first
-                                                              computed period never applied, the lock never took hold (tests/test_setpoint.py, 2026-12-11)) */
     }
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
-        if (cc != pl_nom) { pl_next = pl_nom; pl_enext = 0; pl_have = 1; }   /* (the link went: the nominal period back, at the next read's start) */
-        pl_trim = pl_run = 0; pl_erun = 0;
+        if (cc != pl_nom) pl_write(rt, pl_nom);        /* (the link went: the nominal period back) */
+        pl_set = rt[0x540 / 4];
+        pl_trim = pl_run = 0;
         return;
     }
     u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
@@ -4576,9 +4575,6 @@ static inline __attribute__((always_inline)) void pl_step(void)
     if (e <= -(int)p / 2) e += (int)p;
     int e_meas = e;                                        /* (this read's error, for the histogram and the trace) */
     (void)e_meas;
-    e -= pl_erun;                                          /* (the next read's error: the correction running in this interval still to land) */
-    if (e > (int)p / 2) e -= (int)p;
-    if (e <= -(int)p / 2) e += (int)p;
     TR(TR_PLOCK, (u32)(e_meas / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */
 #ifdef MOD_RDLAT
     {
@@ -4589,7 +4585,6 @@ static inline __attribute__((always_inline)) void pl_step(void)
 #if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
     if (e > SU(PL_STEP)) e = SU(PL_STEP);
     if (e < -SU(PL_STEP)) e = -SU(PL_STEP);
-    pl_enext = e;
 #else                                                      /* the anchor (plan/34, 2026-11-30): a period changed each read moves counts per report
                                                               (the servo felt like acceleration); now: off by more than PL_JUMP (a re-sync, the start):
                                                               corrected at once, in one read; by more than PL_DB (the clocks' slow drift): 1 us per read;
@@ -4624,7 +4619,6 @@ static inline __attribute__((always_inline)) void pl_step(void)
         } else {
             pl_run = e > 0 ? 1 : e < 0 ? -1 : 0;
         }
-        pl_enext = e;                                      /* (the phase part: what the next read's prediction subtracts) */
         e += pl_trim;
     }
 #endif
@@ -4632,7 +4626,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
                                                               slot; from it the lock settled 10 us off. 125, 250, 500, 1000 at 8, 4, 2, 1 kHz) */
     if (base < p) base = p;
     u32 v = (u32)((int)base - e);                          /* (late: a shorter next period; early: a longer one) */
-    pl_next = v; pl_have = 1;                              /* (applied at the next read's start: pl_apply) */
+    pl_write(rt, v);
 }
 __attribute__((used)) void pl_capture(void) { R32(0x5302805C) = 1; }   /* TIMER020 TASKS_CAPTURE[7], first thing in a read interrupt */
 __attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
@@ -5153,7 +5147,7 @@ static inline __attribute__((always_inline)) void rt_work(void)   /* (the tail's
     if (rt_ck) { rt_ck = 0; ck_tail(); }
 #endif
     if (rt_wh) { rt_wh = 0; EXT(0x0E06A9C4, void (*)(u32))(0); }
-    if (rt_pl) { rt_pl = 0; pl_step(); }
+    rt_pl = 0;                                             /* (the phase lock's step is the SPI end's now: plan/59 R4) */
 }
 __attribute__((used)) void rt_isr(void)
 {
@@ -5185,7 +5179,6 @@ static inline __attribute__((always_inline)) void rt_pend(void)
         rt_miss++;
         rt_pl = 0;
         rt_work();
-        pl_step();
         return;
     }
     rt_pl = 1;
@@ -5217,9 +5210,6 @@ __attribute__((used)) void read_isr(void)
 #endif
 #if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
     es_try();
-#endif
-#ifdef MOD_PHASELOCK
-    pl_apply();                                            /* (plan/59 R4: the period for the interval starting now; the count ~0) */
 #endif
 #ifdef MOD_RDLAT
     rl_take();
@@ -5266,11 +5256,10 @@ __attribute__((used)) void read_isr(void)
             EXT(0x0E06A9C4, void (*)(u32))(0);             /* the wheel */
 #endif
 #if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
-        if (!rt_off) rt_pend(); else
+        if (!rt_off) rt_pend();
 #endif
 #ifdef MOD_PHASELOCK
-        pl_step();                                         /* (after the read is started: the lock only sets the next period; its accesses to the read and slot
-                                                              timers cost ~10 us, measured 2026-11-27, which delayed the burst when it ran first) */
+        pl_due = 1;                                        /* (the step runs at the end of the SPI end that finishes this read's burst: plan/59 R4) */
 #endif
 #ifdef MOD_ONSET
         on_req = 0;                                        /* (an edge's request met a regular read: this read takes the motion) */
