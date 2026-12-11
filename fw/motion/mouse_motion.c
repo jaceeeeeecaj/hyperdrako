@@ -4555,7 +4555,10 @@ __attribute__((used)) volatile u32 pl_lateapply;           /* (writes that found
 static void hw_on(u32 p, u32 n, u32 lead);                 /* (plan/60: below, after read_isr) */
 static inline __attribute__((always_inline)) u32 hw_since_read(u32 *ok);   /* (plan/60: the frame lock's edge time on the radio clock; below) */
 static void hw_off(void);
-extern volatile u32 hw_reads, hw_sup_n;
+extern volatile u32 hw_reads, hw_sup_n, hw_slow_n;
+#ifndef HW_SUP
+#define HW_SUP 2000u                                       /* (us: the supervisor's period) */
+#endif
 static u32 hw_sup_last;
 __attribute__((used)) volatile u8 hw_src;                  /* (plan/60: 0 the read timer TIMER130 (the lock servoes it), 1 the radio clock (TIMER021 in hardware)) */
 static u8 hw_run;                                          /* (reads in a row inside the lock's dead band: the handover's condition) */
@@ -5340,7 +5343,12 @@ __attribute__((used)) void read_isr(void)
         if (R32(0x5F9A2140) == 1) {
             R32(0x5F9A2140) = 0;
             u32 r = hw_reads;
-            if (r == hw_sup_last) { hw_sup_n++; hw_off(); }   /* (no read for a whole period: IRQ 41 silent) */
+            u32 want = pl_nom ? SU(HW_SUP) / pl_nom : 0;    /* (reads a supervisor period should hold: 8 at 4 kHz) */
+            if (r - hw_sup_last < want - want / 4u) {      /* (2026-12-11, the user's 1 s stops: reads trickling (the compare reached in a few slots only:
+                                                              the slot timer's period changed under it) passed "advanced"; now fewer than 3/4 of the nominal falls back) */
+                if (r == hw_sup_last) hw_sup_n++; else hw_slow_n++;
+                hw_off();
+            }
             hw_sup_last = r;
         }
         EXT(0x0E073844, void (*)(void))();
@@ -5385,10 +5393,7 @@ __attribute__((used)) void read_isr(void)
 #ifndef HW_ENTRY
 #define HW_ENTRY 2u                                        /* (us: IRQ 41's entry, so the read's start lands at the frame build - the lead, as the lock's target) */
 #endif
-__attribute__((used)) volatile u32 hw_on_n, hw_off_n, hw_watch_n, hw_link_n, hw_sup_n, hw_reads;
-#ifndef HW_SUP
-#define HW_SUP 2000u                                       /* (us: the supervisor's period) */
-#endif
+__attribute__((used)) volatile u32 hw_on_n, hw_off_n, hw_watch_n, hw_link_n, hw_sup_n, hw_reads, hw_slow_n;
 static u8 hw_div, hw_cnt;
 __attribute__((used)) volatile u32 hw_cap_late, hw_cap_wmax;   /* (edges whose capture was not there at the first read; the longest wait, reads) */
 static volatile u8 hw_live;                                /* (a compare has come since hw_on: TIMER021 runs on the frame builds' phase) */

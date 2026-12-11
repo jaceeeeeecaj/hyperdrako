@@ -35,7 +35,7 @@ def main(argv=None):
     if "hw_src" in S:
         src = (pk(S["hw_src"] & ~3)[0] >> (8 * (S["hw_src"] & 3))) & 0xFF
         print(f"radio-clocked read (plan/60): state {'radio clock' if src else 'read timer'}; handovers {w('hw_on_n')}, back {w('hw_off_n')} "
-              f"(watchdog {w('hw_watch_n')}, link gone {w('hw_link_n')}, supervisor {w('hw_sup_n')}); reads by the radio clock {w('hw_reads')}")
+              f"(watchdog {w('hw_watch_n')}, link gone {w('hw_link_n')}, supervisor: none {w('hw_sup_n')}, too few {w('hw_slow_n') if 'hw_slow_n' in S else '-'}); reads by the radio clock {w('hw_reads')}")
     if "fl_adur" in S:
         n = w('fl_adur_n')
         print(f"frame-lock P writes: {n}, mean {w('fl_adur_sum') / max(n, 1):.1f} us, worst {w('fl_adur')} us ({ago(w('fl_adur_t'))}); "

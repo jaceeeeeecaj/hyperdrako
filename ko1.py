@@ -1146,7 +1146,7 @@ def cmd_install(argv):
                          "sensor register 0x01:53 read in the read tail as the frame's reference), off (drifts; MOTION re-locks it)")
     ap.add_argument("--fps", metavar="PRESET", default=None,
                     help="with --from-source, mouse: the sensor's frame rate, a fps-fixed preset (default selection a's 13.3k-b, the 75 us frame): "
-                         "20k .. 4k, 13.3k, 13.3k-b, 12k-lock (--frame-lock), 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
+                         "20k .. 4k, 13.3k, 13.3k-b, 12k-lock / 8k-lock / 4k-lock (the frame lock: --frame-lock 12k / 8k / 4k), 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
     for m_, what_ in (("fix-a", "the DPI downshift fix A (the sensor scripts' downshift registers)"), ("fix-b", "the DPI downshift fix B (sensor register 0x0544)"),
                       ("sds", "the shorter set-down window"), ("ce-static", "Competition's sensor tuning without Competition mode")):
         ap.add_argument(f"--no-{m_}", action="append_const", const=m_, dest="toggles_off",

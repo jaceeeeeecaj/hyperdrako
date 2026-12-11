@@ -93,3 +93,28 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
 * Lessons of the day: measure from outside where possible (the user: no resident recorders that can nudge the pipeline); fault injection
   through the receiver re-delivers the command after the reset (two early faults -> the bootloader; ko1_dbg help); `fl_apply`'s P write
   costs 40 us at level 3 on ~60 % of reads (the lock dithers P between two values) and never stalls.
+
+## 6. Observability: what the radio core's debug hardware allows (2026-12-11, V)
+* Read over the wireless debug channel (`ko1_dbg peek` through the receiver: the core reads its own PPB; no SWD, which does not answer on
+  battery): the Cortex-M33 ROM table (0xE00FF000) lists SCS 0xE000E000, DWT 0xE0001000 (4 comparators, DWT_CTRL 0x48000000), FPB
+  0xE0002000, **ETM 0xE0041000** (devtype 0x13, devarch 0x47724A13: ETMv4) and CTI 0xE0042000 present; ITM, TPIU and the entry after CTI
+  not present. No trace sink in the core's own map (an ETM stream would need the chip-level one).
+* **DAUTHSTATUS = 0xAA: secure and non-secure, invasive and non-invasive debug all "implemented, disabled"** for the radio core (the secure
+  domain sets this at boot from its protection settings). Consequences: ETM will not trace; a self-armed DebugMonitor watchpoint (DWT
+  comparator + DEMCR.MON_EN) very likely will not fire either (to confirm with one test before relying on it); SWD cannot halt the core.
+  DEMCR 0, DHCSR 0x03000000 at the time.
+* Enabling debug means changing the protection settings (UICR / the secure domain): plan/58's "never without proven recovery". A separate
+  project with brick risk; not started.
+* So, without touching protection: event-time capture in software, never per function: (a) a rolling event log (the last N slots' TIMER020
+  CC3 / CC6, link flags, read times) frozen when the supervisor's "too few reads" (hw_slow_n) fires: the stall's lead-up; (b) the crash log
+  extended with the memory around paw_drv_obj (the 51-byte USB control buffer below it, the object) and the NVIC active / pending bits:
+  the BusFault's writer. Both cost nothing until their event, except (a)'s few stores a slot.
+
+## 7. The 1 s stalls (2026-12-11, open)
+* On the frame-lock + radio-read build (flC: the supervisor now also falls back on too few reads: fewer than 3/4 of the nominal in its 2 ms
+  period, hw_slow_n): each stall the user reported matched one fallback by "too few reads" (2 stalls -> hw_slow_n 2; hw_sup_n 0,
+  hw_watch_n 0, hw_link_n 0), the radio clock handing back after each. The fallback is within 2 ms, yet the user still felt ~1 s stops:
+  the slow reads are a second symptom of something upstream (H: the radio's slot timer / the link: a re-sync or a gap in the radio's
+  schedule), which would also stall the old read timer's builds (the first LATREC run of the day, a frame-lock build on TIMER130: 87 read
+  gaps > 1 ms in a minute). Asked the user: are the stops seen on the daily (no frame lock, no radio read)? Next: section 6 (a), and the
+  receiver's PLL re-locks / link empty runs read right after a stall.

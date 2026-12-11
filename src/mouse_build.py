@@ -91,7 +91,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
     flock = motion is True and (flock_fps or os.environ.get("KO1_MOUSE_FLOCK") == "1")   # (KO1_MOUSE_FLOCK=1: the 16k-b prototype, the lock off until 'Q')
     if flock:
         if opts.get("fps-fixed") not in ("16k-b", "12k-lock", "8k-lock", "4k-lock") or not slot16 or phase_lock is None or not irq_level or not 3 <= irq_level <= 6:
-            raise SystemExit("the frame lock: needs --fps 12k-lock (--frame-lock) or 16k-b, --slot16, --phase-lock and --irq-level 3..6 (the read tail)")
+            raise SystemExit("the frame lock: needs --fps 12k-lock, 8k-lock or 4k-lock (--frame-lock 12k / 8k / 4k) or 16k-b, --slot16, --phase-lock and --irq-level 3..6 (the read tail)")
         if {"buttons", "click-irq", "eager-wake"} & set(on):
             raise SystemExit("the frame lock: MOTION's interrupt (vector 105) is a module's (buttons, click-irq or eager-wake): not with those")
         tdefs += ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else [])
