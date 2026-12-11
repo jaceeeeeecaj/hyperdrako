@@ -152,7 +152,7 @@ __attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
 /* ---- plan/59 the lateness / freeze recorder (KO1_MOUSE_LATREC=1; work/latrec.py). The GRTC (1 us, ~1 us a read from here): per read the gap
    since the last read, the read tail's start after its read (16 us bins), the read and SPI-end handlers' run times, the bursts refused for a
    busy SPI. Each worst with its GRTC time, to line up with what the user saw */
-__attribute__((used)) volatile u32 lr_rd_g, lr_prev, lr_gap_max, lr_gap_t, lr_gap_n, lr_tail_h[17], lr_tail_max, lr_tail_t,
+__attribute__((used)) volatile u32 lr_ent_max, lr_ent_t, lr_ent_n64, lr_rd_g, lr_prev, lr_gap_max, lr_gap_t, lr_gap_n, lr_tail_h[17], lr_tail_max, lr_tail_t,
     lr_rd_dur, lr_rd_dur_t, lr_se_dur, lr_se_dur_t, lr_skip, lr_skip_run, lr_skip_runmax;
 static inline __attribute__((always_inline)) u32 lr_now(void) { return R32(0x5F99C770u); }
 static inline __attribute__((always_inline)) void lr_se_end(u32 *g0) { u32 d = lr_now() - *g0; if (d > lr_se_dur) { lr_se_dur = d; lr_se_dur_t = *g0; } }
@@ -4535,13 +4535,22 @@ static int pl_trim, pl_run;                                /* (plan/50) the read
 static u32 pl_next;
 static int pl_enext, pl_erun;                              /* (the law's phase correction decided / running, ticks; the trim apart) */
 static u8 pl_have;
+__attribute__((used)) volatile u32 pl_lateapply;           /* (reads whose interrupt started past the new period: the next read made now) */
 static inline __attribute__((always_inline)) void pl_apply(void)
 {
     if (!pl_have) return;                                  /* (no new period this read (the tail late): the running one stays) */
     if (R32(0x5F9A2540u) != pl_set) { pl_have = 0; return; }   /* (someone else set the period since (a report-rate change, rd_period): pl_next is stale;
                                                               pl_step takes the new one as its nominal) */
-    R32(0x5F9A2540u) = pl_next;
-    pl_set = pl_next; pl_erun = pl_enext; pl_have = 0;
+    u32 v = pl_next;
+    R32(0x5F9A2540u) = v;
+    /* (set, then verify (2026-12-11, caught on the mouse: CC0 4000 with the count at 947 M, the read interrupt once 255 us late): the compare
+       clears the count, so the count now is how late this interrupt started; a CC0 at or below it is never matched and the timer runs to its
+       wrap. Started that late, the next read is due now: CC0 just ahead of the count. The standard way to program a compare that can be
+       written late; the one place CC0 is written) */
+    R32(0x5F9A2044u) = 1;                                  /* TASKS_CAPTURE[1] (CC1: the read chain's clock; the sampler's in a register command) */
+    u32 now = R32(0x5F9A2544u);
+    if (now + SU(2) >= v) { v = now + SU(4); R32(0x5F9A2540u) = v; pl_lateapply++; }
+    pl_set = v; pl_erun = pl_enext; pl_have = 0;
 }
 static inline __attribute__((always_inline)) void pl_step(void)
 {
@@ -5195,7 +5204,10 @@ __attribute__((used)) void read_isr(void)
 #endif
 #ifdef MOD_LATREC
     {
-        u32 g = lr_now(), gap = g - lr_prev;
+        R32(0x5F9A2044u) = 1;                              /* (the count at entry: how late this read interrupt started; CC1) */
+        u32 l = R32(0x5F9A2544u), g = lr_now(), gap = g - lr_prev;
+        if (l > lr_ent_max && l < 0x10000000u) { lr_ent_max = l; lr_ent_t = g; }
+        if (l > SU(64) && l < 0x10000000u) lr_ent_n64++;
         if (lr_prev) {
             if (gap > lr_gap_max) { lr_gap_max = gap; lr_gap_t = g; }
             if (gap > 1000u) lr_gap_n++;

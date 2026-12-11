@@ -23,6 +23,8 @@ def main(argv=None):
     w = lambda n: pk(S[n])[0]
     now = pk(0x5F99C770)[0]
     ago = lambda t: f"{(now - t) / 1e6:.1f} s ago" if t else "never"
+    if "lr_ent_max" in S:
+        print(f"read interrupt entry: worst {w('lr_ent_max') / 16:.1f} us late ({ago(w('lr_ent_t'))}), entries > 64 us late: {w('lr_ent_n64')}")
     print(f"read gaps: longest {w('lr_gap_max')} us ({ago(w('lr_gap_t'))}), gaps > 1 ms: {w('lr_gap_n')}")
     h = pk(S["lr_tail_h"], 17)
     tot = sum(h) or 1
@@ -30,7 +32,7 @@ def main(argv=None):
     print("   " + "  ".join(f"{16*k}-{16*k+15}:{c}" for k, c in enumerate(h[:16]) if c) + (f"  >=256:{h[16]}" if h[16] else ""))
     print(f"read handler worst {w('lr_rd_dur')} us ({ago(w('lr_rd_dur_t'))}); SPI-end handler worst {w('lr_se_dur')} us ({ago(w('lr_se_dur_t'))})")
     print(f"motion bursts refused (SPI busy): {w('lr_skip')}, longest run {w('lr_skip_runmax')} reads")
-    for n in ("rt_miss", "fl_wd", "fl_gln"):
+    for n in ("rt_miss", "pl_lateapply", "fl_wd", "fl_gln"):
         if n in S: print(f"  {n}: {w(n)}")
 
 
