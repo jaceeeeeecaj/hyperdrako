@@ -116,3 +116,16 @@ read gives the sampler a wrong stamp (debug data only).
   between reads and between frames sent, and irqscope v2's interrupt timeline around the worst one (trace builds).
 * Each rule above lands alone, with its counter, and a bench soak (all safety counters 0, the recorder's worst within budget) before the
   user's mouse gets it.
+
+## 6. Corrections (2026-12-11)
+* **Stock RAM moves in source builds.** relink.py's linker script puts stock's data, bss and noinit behind the grown RAM code, each by its own
+  amount (the daily build: data and bss +0x1740, noinit +0x1A40). The relinker relocates our C's literals; tools reading a stock variable by
+  its stock address read other memory. work/stockaddr.py translates (ko1_dbg.py peek --elf). Readings on 2026-12-10 taken at stock addresses
+  are void: "SPI-free flag stuck 0 / read-in-flight set" (the first freeze, H2's evidence), "link flags 0x2300B20E/F = 0" (why the lock
+  "never wrote"), the macro mask and profile reads. Our own variables (fl_*, rt_n, lr_*) and peripheral registers (the CC0 / count capture,
+  H5) were read correctly. H2's mechanism stays plausible from the code; its evidence is gone: to be measured again.
+* **The ghost Forward button (U3, 2026-12-11)** reproduced on the daily build: stock's pressed mask (0x23009D40, real 0x2300B480) held 0x10
+  (Forward) with nothing pressed, so every left / right report from stock's click report carried it (0x11 then our retry's 0x01; 0x10 then
+  0x00 on release). A press and release of Forward cleared it: a lost release. Suspect: our C of stock's GPIO edge handler for the buttons
+  (0x23001208: SENSE flipped after each edge; an edge between the read and the flip is never seen). R8: the button state, shared between the
+  edge interrupt and stock's button thread; click-glue resends only the buttons it owns (left / right).

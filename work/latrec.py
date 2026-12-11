@@ -30,7 +30,7 @@ def main(argv=None):
     print("   " + "  ".join(f"{16*k}-{16*k+15}:{c}" for k, c in enumerate(h[:16]) if c) + (f"  >=256:{h[16]}" if h[16] else ""))
     print(f"read handler worst {w('lr_rd_dur')} us ({ago(w('lr_rd_dur_t'))}); SPI-end handler worst {w('lr_se_dur')} us ({ago(w('lr_se_dur_t'))})")
     print(f"motion bursts refused (SPI busy): {w('lr_skip')}, longest run {w('lr_skip_runmax')} reads")
-    for n in ("rt_miss", "pl_late", "pl_latemax", "fl_wd", "fl_tstall", "fl_gln"):
+    for n in ("rt_miss", "fl_wd", "fl_gln"):
         if n in S: print(f"  {n}: {w(n)}")
 
 

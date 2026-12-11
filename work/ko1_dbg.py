@@ -214,6 +214,7 @@ def main(argv=None):
     ap.add_argument("what", choices=("peek", "snap", "diff", "synth", "link", "crash", "dump"))
     ap.add_argument("args", nargs="*")
     ap.add_argument("--via", choices=("auto", "receiver", "wired"), default="auto")
+    ap.add_argument("--elf", help="peek: the running build's ELF; stock RAM addresses are translated to where that build moved them (work/stockaddr.py)")
     a = ap.parse_args(argv)
     if a.what == "diff": diff(a.args); return 0
     link, target = link_for(a.via)
@@ -228,6 +229,12 @@ def main(argv=None):
         print(f"synthetic motion: {left} reads left" if left else "synthetic motion off"); return 0
     if a.what == "peek":
         addr = int(a.args[0], 16) & ~3; n = min(64, int(a.args[1], 0)) if len(a.args) > 1 else 1
+        if a.elf:
+            import stockaddr
+            m = stockaddr.Map(a.elf); real = m(addr)
+            if real != addr: print(f"(stock {m.region(addr)} {addr:#010x} -> {real:#010x} in this build)"); addr = real & ~3
+        elif 0x23003820 <= addr < 0x23024000:
+            print("warning: a stock RAM address: in a source build it lives elsewhere (pass --elf the running build's ELF; work/stockaddr.py)", file=sys.stderr)
         for k, v in enumerate(peek(link, target, addr, n)): print(f"{addr + 4 * k:#010x}: {fmt(v) if v is None else f'{v:#010x}'}")
         return 0
     t = time.time(); vals = snap(link, target)
