@@ -89,6 +89,65 @@ __attribute__((used)) u32 q_count(u32 i)
     return (u8)((c + q[2] - q[3]) % c);
 }
 
+#ifdef MOD_SPIOWN
+/* ---- plan/59 R1: the sensor SPI's one claim. Every user (the read start, the early start, the frame lock, stock's register read / write:
+   replaced below) takes the bus with one compare-and-swap on the free flag 0x230084CC (1 free): load-acquire exclusive, give up if taken,
+   store-release exclusive 0; an interrupt between the two clears the monitor and the store fails, so a claimant that preempts always wins
+   cleanly and the preempted one sees the bus taken. Was: a check, then a separate claim, in every user (stock's too): two owners when a
+   higher level ran in between (H1). Released by the owner with a store-release 1. */
+static inline __attribute__((always_inline)) u32 spi_take(void)
+{
+    volatile u32 *f = (volatile u32 *)0x230084CCu;
+    u32 v, x;
+    do {
+        __asm volatile ("ldaex %0, [%1]" : "=r"(v) : "r"(f) : "memory");
+        if (!v) { __asm volatile ("clrex" ::: "memory"); return 0; }
+        __asm volatile ("stlex %0, %2, [%1]" : "=&r"(x) : "r"(f), "r"(0u) : "memory");
+    } while (x);
+    return 1;
+}
+static inline __attribute__((always_inline)) void spi_give(void) { a_set(0x230084CC, 1); }
+/* plan/59 R2: the sensor's register bank as the last write to 0x7F left it (every register write goes through paw_wr). The frame lock writes
+   only while it is 0, so never inside a thread's bank sequence (a script's, a register command's) */
+__attribute__((used)) volatile u8 paw_bank;
+/* stock's register write 0x0E06BDB8 / read 0x0E06BE28 (wrapped: every caller, stock's 836 and ours), as stock does them (V, disassembly
+   2026-12-10: the SPI up (0x2300AAC8), the bus claimed, chip select P2.07 down, the bytes through the blocking transfer 0x0E06BD78 (a
+   semaphore given by the SPI end), chip select up, released; 1 ok, 0 not) with the claim atomic */
+__attribute__((used)) u32 paw_wr(u32 reg, u32 val)
+{
+    if (!R8(0x2300AAC8) || !spi_take()) return 0;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    R32(0x5F938408) = 0x80;                                /* chip select down */
+    tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
+    u32 ok = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32))((u32)(uintptr_t)tx, 2, rx, 2) ? 1u : 0u;
+    R32(0x5F938404) = 0x80;                                /* chip select up */
+    if ((reg & 0x7F) == 0x7F && ok) paw_bank = (u8)val;
+    spi_give();
+    return ok;
+}
+__attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
+{
+    if (!R8(0x2300AAC8) || !spi_take()) return 0;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    u32 (*xfer)(u32, u32, u32, u32) = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32));
+    R32(0x5F938408) = 0x80;
+    tx[0] = (u8)(reg & 0x7F);
+    u32 ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
+    if (ok) {
+        tx[0] = 0;
+        ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
+        if (ok) *out = R8(rx);
+    }
+    R32(0x5F938404) = 0x80;
+    spi_give();
+    return ok;
+}
+#define SPI_TAKE() spi_take()
+#else
+#define SPI_TAKE() (a_load(0x230084CC) ? (a_set(0x230084CC, 0), 1u) : 0u)
+#endif
 #ifdef MOD_LATREC
 /* ---- plan/59 the lateness / freeze recorder (KO1_MOUSE_LATREC=1; work/latrec.py). The GRTC (1 us, ~1 us a read from here): per read the gap
    since the last read, the read tail's start after its read (16 us bins), the read and SPI-end handlers' run times, the bursts refused for a
@@ -96,6 +155,8 @@ __attribute__((used)) u32 q_count(u32 i)
 __attribute__((used)) volatile u32 lr_rd_g, lr_prev, lr_gap_max, lr_gap_t, lr_gap_n, lr_tail_h[17], lr_tail_max, lr_tail_t,
     lr_rd_dur, lr_rd_dur_t, lr_se_dur, lr_se_dur_t, lr_skip, lr_skip_run, lr_skip_runmax;
 static inline __attribute__((always_inline)) u32 lr_now(void) { return R32(0x5F99C770u); }
+static inline __attribute__((always_inline)) void lr_se_end(u32 *g0) { u32 d = lr_now() - *g0; if (d > lr_se_dur) { lr_se_dur = d; lr_se_dur_t = *g0; } }
+static inline __attribute__((always_inline)) void lr_rd_end(u32 *g0) { u32 d = lr_now() - *g0; if (d > lr_rd_dur) { lr_rd_dur = d; lr_rd_dur_t = *g0; } }
 #endif
 /* ---- 0x0E06BA8C: SPI end (vector 421) */
 #ifdef MOD_RDLAT
@@ -105,20 +166,11 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
 #ifdef MOD_FLOCK
 void fl_apply(u32 spim);                                   /* (plan/57 frame lock: the sensor's period register written after the burst; below) */
 #endif
-static inline __attribute__((always_inline)) void spi_end_isr_body(void);
 __attribute__((used)) void spi_end_isr(void)
 {
 #ifdef MOD_LATREC
-    u32 g0 = lr_now();
-    spi_end_isr_body();
-    u32 d = lr_now() - g0;
-    if (d > lr_se_dur) { lr_se_dur = d; lr_se_dur_t = g0; }
-#else
-    spi_end_isr_body();
+    u32 lr_g0 __attribute__((cleanup(lr_se_end))) = lr_now();   /* (the run time on every return path; the body untouched) */
 #endif
-}
-static inline __attribute__((always_inline)) void spi_end_isr_body(void)
-{
 #ifdef MOD_RDLAT
     {
         R32(0x5F9A204Cu) = 1;
@@ -3679,65 +3731,6 @@ __attribute__((used)) u32 sensor_init(u32 type)
     return 1;
 }
 
-#ifdef MOD_SPIOWN
-/* ---- plan/59 R1: the sensor SPI's one claim. Every user (the read start, the early start, the frame lock, stock's register read / write:
-   replaced below) takes the bus with one compare-and-swap on the free flag 0x230084CC (1 free): load-acquire exclusive, give up if taken,
-   store-release exclusive 0; an interrupt between the two clears the monitor and the store fails, so a claimant that preempts always wins
-   cleanly and the preempted one sees the bus taken. Was: a check, then a separate claim, in every user (stock's too): two owners when a
-   higher level ran in between (H1). Released by the owner with a store-release 1. */
-static inline __attribute__((always_inline)) u32 spi_take(void)
-{
-    volatile u32 *f = (volatile u32 *)0x230084CCu;
-    u32 v, x;
-    do {
-        __asm volatile ("ldaex %0, [%1]" : "=r"(v) : "r"(f) : "memory");
-        if (!v) { __asm volatile ("clrex" ::: "memory"); return 0; }
-        __asm volatile ("stlex %0, %2, [%1]" : "=&r"(x) : "r"(f), "r"(0u) : "memory");
-    } while (x);
-    return 1;
-}
-static inline __attribute__((always_inline)) void spi_give(void) { a_set(0x230084CC, 1); }
-/* plan/59 R2: the sensor's register bank as the last write to 0x7F left it (every register write goes through paw_wr). The frame lock writes
-   only while it is 0, so never inside a thread's bank sequence (a script's, a register command's) */
-__attribute__((used)) volatile u8 paw_bank;
-/* stock's register write 0x0E06BDB8 / read 0x0E06BE28 (wrapped: every caller, stock's 836 and ours), as stock does them (V, disassembly
-   2026-12-10: the SPI up (0x2300AAC8), the bus claimed, chip select P2.07 down, the bytes through the blocking transfer 0x0E06BD78 (a
-   semaphore given by the SPI end), chip select up, released; 1 ok, 0 not) with the claim atomic */
-__attribute__((used)) u32 paw_wr(u32 reg, u32 val)
-{
-    if (!R8(0x2300AAC8) || !spi_take()) return 0;
-    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
-    u32 rx = R32(0x230084C4);
-    R32(0x5F938408) = 0x80;                                /* chip select down */
-    tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
-    u32 ok = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32))((u32)(uintptr_t)tx, 2, rx, 2) ? 1u : 0u;
-    R32(0x5F938404) = 0x80;                                /* chip select up */
-    if ((reg & 0x7F) == 0x7F && ok) paw_bank = (u8)val;
-    spi_give();
-    return ok;
-}
-__attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
-{
-    if (!R8(0x2300AAC8) || !spi_take()) return 0;
-    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
-    u32 rx = R32(0x230084C4);
-    u32 (*xfer)(u32, u32, u32, u32) = EXT(0x0E06BD78, u32 (*)(u32, u32, u32, u32));
-    R32(0x5F938408) = 0x80;
-    tx[0] = (u8)(reg & 0x7F);
-    u32 ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
-    if (ok) {
-        tx[0] = 0;
-        ok = xfer((u32)(uintptr_t)tx, 1, rx, 1) ? 1u : 0u;
-        if (ok) *out = R8(rx);
-    }
-    R32(0x5F938404) = 0x80;
-    spi_give();
-    return ok;
-}
-#define SPI_TAKE() spi_take()
-#else
-#define SPI_TAKE() (a_load(0x230084CC) ? (a_set(0x230084CC, 0), 1u) : 0u)
-#endif
 /* ---- 0x0E06BB0C: the sensor SPI's set-up (from the vendor's init): the DMA buffers in retained RAM (0x2FC0E800, + 0x14 at 0x230084C8 / C4),
    refused (0) when they are not where this instance (0x23003B4C: [0] its registers, [2] 0x8E or not) can reach; the pins (0x0E06BA58: 7 in,
    2 / 10 out with their levels, 0x47 out low; 0x0E07D83A / 0x0E07D852 / 0x0E07D86A), the SPIM's registers in stock's order (its frequency
@@ -4534,27 +4527,35 @@ __attribute__((used)) volatile u8 pl_half;                 /* (plan/57: the debu
 __attribute__((used)) volatile u32 rl_p[66];               /* (plan/57: the lock's error per read, us: [0..63] = -32..31, [64] beyond, [65] unused; work/rdlat.py --pl) */
 #endif
 static int pl_trim, pl_run;                                /* (plan/50) the read period's trim against the slot clock (ticks), and the current run of same-way corrections */
-__attribute__((used)) volatile u32 pl_late, pl_latemax;    /* (CC0 writes that would have been at or below the count, and the worst, ticks) */
-static inline __attribute__((always_inline)) void pl_cc0(volatile u32 *rt, u32 v)   /* (2026-12-10, caught on the mouse: CC0 3213 with the count at
-                                                              34.6 M: a CC0 written below the count is never matched, the timer runs to its wrap
-                                                              (minutes at 16 MHz) and no read comes: the user's freezes. pl_step runs in the read tail since
-                                                              the tail change and can be late. Never at or below the count: then just ahead of it) */
+/* plan/59 R4 (2026-12-11): the read period CC0 is written in one place, the read interrupt's start (pl_apply), where the timer has just cleared:
+   the count is the interrupt's entry latency (< ~30 us), the new period at least base - |e| (e wrapped to +-half a slot: >= ~187 us). Ahead of
+   the count by construction, whatever the tail's timing. The tail (pl_step) only computes it (pl_next). Was: the tail wrote CC0 and a late tail
+   wrote it behind the count: no compare, no read for minutes (caught 2026-12-10). A correction now acts one read later; pl_step predicts the
+   next read's error as this read's minus the phase correction running (pl_erun), so it never corrects twice (a Smith predictor) */
+static u32 pl_next;
+static int pl_enext, pl_erun;                              /* (the law's phase correction decided / running, ticks; the trim apart) */
+static u8 pl_have;
+static inline __attribute__((always_inline)) void pl_apply(void)
 {
-    rt[0x44 / 4] = 1;                                      /* TASKS_CAPTURE[1] (CC1: the sampler's / the lock's clock) */
-    u32 now = rt[0x544 / 4], g = SU(4);
-    if (v <= now + g) { pl_late++; if (now + g - v > pl_latemax) pl_latemax = now + g - v; v = now + g; }
-    rt[0x540 / 4] = v;
+    if (!pl_have) return;                                  /* (no new period this read (the tail late): the running one stays) */
+    if (R32(0x5F9A2540u) != pl_set) { pl_have = 0; return; }   /* (someone else set the period since (a report-rate change, rd_period): pl_next is stale;
+                                                              pl_step takes the new one as its nominal) */
+    R32(0x5F9A2540u) = pl_next;
+    pl_set = pl_next; pl_erun = pl_enext; pl_have = 0;
 }
 static inline __attribute__((always_inline)) void pl_step(void)
 {
     volatile u32 *rt = (volatile u32 *)0x5F9A2000, *st = (volatile u32 *)0x53028000;
     u32 cc = rt[0x540 / 4];
-    if (cc != pl_set)
+    if (cc != pl_set) {                                    /* (someone else set the period (a report-rate change): the new nominal, no correction running) */
         pl_nom = cc;
+        pl_erun = 0;
+        pl_set = cc;                                       /* (the period running now is the reference pl_apply checks against; was missing: the first
+                                                              computed period never applied, the lock never took hold (tests/test_setpoint.py, 2026-12-11)) */
+    }
     if (!R8(0x2300B20E) || !pl_nom || !(R32(0x53028000 + 0x54C))) {   /* (the radio on and its slot timer set up: idle or not, so a read is in phase when motion starts) */
-        if (cc != pl_nom) pl_cc0(rt, pl_nom);          /* (the link went: the nominal period back) */
-        pl_set = pl_nom;
-        pl_trim = pl_run = 0;
+        if (cc != pl_nom) { pl_next = pl_nom; pl_enext = 0; pl_have = 1; }   /* (the link went: the nominal period back, at the next read's start) */
+        pl_trim = pl_run = 0; pl_erun = 0;
         return;
     }
     u32 ph = st[0x55C / 4]                                /* (captured at the read interrupt's entry: the read's own phase) */, p = st[0x54C / 4], fb = st[0x558 / 4];
@@ -4564,16 +4565,22 @@ static inline __attribute__((always_inline)) void pl_step(void)
     int e = (int)ph - ((int)fb - (int)SU(lead ? lead : PL_LEAD));
     if (e > (int)p / 2) e -= (int)p;
     if (e <= -(int)p / 2) e += (int)p;
-    TR(TR_PLOCK, (u32)(e / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */
+    int e_meas = e;                                        /* (this read's error, for the histogram and the trace) */
+    (void)e_meas;
+    e -= pl_erun;                                          /* (the next read's error: the correction running in this interval still to land) */
+    if (e > (int)p / 2) e -= (int)p;
+    if (e <= -(int)p / 2) e += (int)p;
+    TR(TR_PLOCK, (u32)(e_meas / SLOT_TPU + 128) & 0xFF);   /* (the trace in us) */
 #ifdef MOD_RDLAT
     {
-        int eu = e / SLOT_TPU + 32;
+        int eu = e_meas / SLOT_TPU + 32;
         rl_p[eu >= 0 && eu < 64 ? eu : 64]++;
     }
 #endif
 #if PL_SERVO                                               /* (the first lock: the next period corrected by the whole error each read, up to PL_STEP) */
     if (e > SU(PL_STEP)) e = SU(PL_STEP);
     if (e < -SU(PL_STEP)) e = -SU(PL_STEP);
+    pl_enext = e;
 #else                                                      /* the anchor (plan/34, 2026-11-30): a period changed each read moves counts per report
                                                               (the servo felt like acceleration); now: off by more than PL_JUMP (a re-sync, the start):
                                                               corrected at once, in one read; by more than PL_DB (the clocks' slow drift): 1 us per read;
@@ -4608,6 +4615,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
         } else {
             pl_run = e > 0 ? 1 : e < 0 ? -1 : 0;
         }
+        pl_enext = e;                                      /* (the phase part: what the next read's prediction subtracts) */
         e += pl_trim;
     }
 #endif
@@ -4615,8 +4623,7 @@ static inline __attribute__((always_inline)) void pl_step(void)
                                                               slot; from it the lock settled 10 us off. 125, 250, 500, 1000 at 8, 4, 2, 1 kHz) */
     if (base < p) base = p;
     u32 v = (u32)((int)base - e);                          /* (late: a shorter next period; early: a longer one) */
-    pl_cc0(rt, v);
-    pl_set = rt[0x540 / 4];
+    pl_next = v; pl_have = 1;                              /* (applied at the next read's start: pl_apply) */
 }
 __attribute__((used)) void pl_capture(void) { R32(0x5302805C) = 1; }   /* TIMER020 TASKS_CAPTURE[7], first thing in a read interrupt */
 __attribute__((used)) void pl_step_ext(void) { pl_step(); }   /* (for a read interrupt that is not ours: eager-wake's S-READ, fw/core/s_read.c) */
@@ -4775,17 +4782,11 @@ __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
 __attribute__((used)) volatile u32 fl_ff;
 __attribute__((used)) volatile u32 fl_olog[8 * 64], fl_ogap[8], fl_oi, fl_ocur, fl_ok, fl_ord, fl_elast;
-__attribute__((used)) volatile u32 fl_tstall;             /* (read-timer stalls recovered by a MOTION edge) */
 __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
     R32(0x5F9A2048) = 1;                                   /* TIMER130 TASKS_CAPTURE[2] */
     u32 t = R32(0x5F9A2548);
-    if (t > R32(0x5F9A2540) + 8000u) {                     /* (the count two reads past CC0: a missed compare (see pl_cc0); restart the timer, the reads resume) */
-        R32(0x5F9A200C) = 1;                               /* TASKS_CLEAR */
-        fl_tstall++;
-        return;
-    }
     fl_t = t;
     fl_seq++;
     u32 i = fl_li;
@@ -5184,20 +5185,11 @@ static inline __attribute__((always_inline)) void rt_pend(void)
     R32(0xE000E200u + 4 * (RT_IRQ / 32)) = 1u << (RT_IRQ % 32);   /* ISPR: pended; runs when read_isr (and anything at its level or above) is done */
 }
 #endif
-static inline __attribute__((always_inline)) void read_isr_body(void);
 __attribute__((used)) void read_isr(void)
 {
 #ifdef MOD_LATREC
-    u32 g0 = lr_now();
-    read_isr_body();
-    u32 d = lr_now() - g0;
-    if (d > lr_rd_dur) { lr_rd_dur = d; lr_rd_dur_t = g0; }
-#else
-    read_isr_body();
+    u32 lr_g0 __attribute__((cleanup(lr_rd_end))) = lr_now();
 #endif
-}
-static inline __attribute__((always_inline)) void read_isr_body(void)
-{
 #ifdef MOD_PHASELOCK
     R32(0x5302805C) = 1;                                   /* the slot timer's count at the read's start (TIMER020 CC7); the lock reads it at the end */
 #endif
@@ -5213,6 +5205,9 @@ static inline __attribute__((always_inline)) void read_isr_body(void)
 #endif
 #if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
     es_try();
+#endif
+#ifdef MOD_PHASELOCK
+    pl_apply();                                            /* (plan/59 R4: the period for the interval starting now; the count ~0) */
 #endif
 #ifdef MOD_RDLAT
     rl_take();

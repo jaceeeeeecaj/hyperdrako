@@ -321,6 +321,29 @@ class Cpu(chain.Dev):
         self.jobs.append(Job(n, level, entry, args, spin=ovh, line=n))
 
     # ---- execution
+    def _pausable(self, uc, a):
+        """A job is paused by moving the PC from this hook, its registers saved for later. Not safe (2026-12-11): (1) on an instruction that
+        sets the PC itself (it runs after the hook and wins over the move: the job ran on past its end into zeroed RAM), (2) inside an IT
+        block or on the IT (the IT state is in EPSR, which the save does not keep: resumed, the block's instructions ran unconditionally).
+        Then the pause waits for the next instruction."""
+        try:
+            it = uc.reg_read(self.C.UC_ARM_REG_EPSR)
+            if (it >> 25 & 3) or (it >> 10 & 0x3F): return False
+        except Exception:  # noqa: BLE001
+            pass
+        hw = int.from_bytes(bytes(uc.mem_read(a, 2)), "little")
+        if (hw & 0xFF00) == 0xBF00 and hw & 0xF: return False          # IT
+        if (hw & 0xFF00) in (0x4700, 0xBD00): return False             # BX / BLX reg, POP {.., pc}
+        if (hw & 0xF000) == 0xD000 or (hw & 0xF800) == 0xE000: return False   # B<cond>, B
+        if (hw & 0xF500) == 0xB100: return False                       # CBZ / CBNZ
+        if (hw & 0xFF87) == 0x4687: return False                       # MOV pc, Rm
+        if (hw & 0xE000) == 0xE000 and (hw & 0x1800):                  # 32-bit
+            hw2 = int.from_bytes(bytes(uc.mem_read(a + 2, 2)), "little")
+            if (hw & 0xF800) == 0xF000 and hw2 & 0x8000: return False  # B.W / BL / B<cond>.W
+            if (hw & 0xFFD0) == 0xE890 and hw2 & 0x8000: return False  # LDM / POP.W with pc
+            if (hw & 0xFF70) == 0xF850 and hw2 >> 12 == 0xF: return False   # LDR.W pc, [...]
+        return True
+
     def save(self, pc):
         rr = self.uc.reg_read
         return {**{k: rr(self.C_[k]) for k in REGS}, "PC": pc}
@@ -342,7 +365,7 @@ class Cpu(chain.Dev):
             lr = self.reg("lr")
             if v is not None: uc.reg_write(self.C.UC_ARM_REG_R0, v)
             uc.reg_write(self.C_["PC"], lr | 1); return
-        if (self.t >= self.limit or self.want) and a not in self.itset():
+        if (self.t >= self.limit or self.want) and a not in self.itset() and self._pausable(uc, a):
             if self.t >= self.limit or self.best():
                 self.out = ("stop", a); self.jobs[-1].regs = self.save(a); uc.reg_write(self.C_["PC"], TRAP | 1); return
             self.want = bool(self.pend)
