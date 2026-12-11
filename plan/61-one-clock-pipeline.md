@@ -147,3 +147,23 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   schedule), which would also stall the old read timer's builds (the first LATREC run of the day, a frame-lock build on TIMER130: 87 read
   gaps > 1 ms in a minute). Asked the user: are the stops seen on the daily (no frame lock, no radio read)? Next: section 6 (a), and the
   receiver's PLL re-locks / link empty runs read right after a stall.
+
+## 8. Session 2026-12-11 evening: stalls caught from outside, SWD on battery (V unless marked)
+* **work/stall_watch.py** (new, nothing on the mouse): host evdev gaps (a stall: >= 40 ms between motion reports with motion on both sides,
+  >= 8 reports and >= 40 counts in the 20 ms each side), the receiver's link / PLL / endpoint counters 1/s, the mouse's read-source
+  counters peeked after each stall; verdicts RADIO SILENT (frames from the mouse stop) / link up but no motion (frames go on, reports
+  armed drop: the mouse sends frames without motion; labelled NOT REPORTED in the first runs) / HOST. Logs: out/stalls/.
+* **Mouse restarts:** 19 warm starts since its last cold start, sessions 3..13 min, none with a crash, watchdog or stock-reset record (the
+  boot log): the pattern of the system-mode thread's inline reset (the wired / wireless switch), which follows "USB present". The cable
+  was not enumerating on the PC (last at 18:41). One at 18:53:39 during the session, cause U (asked the user: the cable, a charger?).
+* **Two kinds of stop** (flC build: frame lock + radio read):
+  - 60..150 ms, link up: frames keep arriving at the normal rate but reports armed drop by half (the mouse sends frames without motion);
+    "too few reads" fallbacks (hw_slow_n) around them, 9 in the first 11 min of uptime. These are the organic ones.
+  - ~3 s, RADIO SILENT (frames halve over the 4 s window, no CRC errors, no PLL re-lock), hw_link_n +1 once: at 19:03 (the user wiring
+    SWD) and 19:12:40 (during this session's SWD dumps, the user felt it). H: a debugger attach (the debug domain's power-up request, the
+    secure domain opening debug) pauses the radio core ~3 s; then these two are artefacts, not the user's stalls. Test: one SWD connection,
+    then continuous PC sampling: one stop only at the attach = the attach; stops throughout = SWD reads disturb the mouse.
+* **SWD answers on battery** (the user, 2026-12-11 evening): DPIDR 0x6BA02477; AP1 reads (VTOR 0x23000000, the app's vectors at 0x0E067000).
+  **DAUTHSTATUS read over SWD = 0xFF** (all debug implemented and enabled; the core's own read gave 0xAA, section 6): with a debugger
+  attached the radio core is debuggable: halting, DWT watchpoints (plan/59's read_tick BusFault: a watchpoint on paw_drv_obj+4 armed by the
+  debugger), non-halting PC samples (`pcs 20`: 20 in 414 ms at 10 kHz, mostly 0x0E079730 and RAM code).
