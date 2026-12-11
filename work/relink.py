@@ -406,6 +406,8 @@ def emit(s, us, pad=0, order=None, drop=(), objs=None, ramdelta=0, mods=None):
           "  .databss (__ramcode_lma + SIZEOF(.ramcode)) : AT(__ramcode_lma + SIZEOF(.ramcode)) { KEEP(*(.databss)) }",
           f"  .cdata (r_data + {sz['data']:#x}) : AT(LOADADDR(.databss) + SIZEOF(.databss)) {{ *(.data .data.*) . = ALIGN(8); }}", f"  .tail (LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) : AT(LOADADDR(.databss) + SIZEOF(.databss) + SIZEOF(.cdata)) {{ KEEP(*(.tail)) }}",
           "  .ext (ADDR(.tail) + SIZEOF(.tail)) : AT(ADDR(.tail) + SIZEOF(.tail)) {" + " ".join(f"{al(lo)}KEEP(*(.text.ext.{lo:08x}))" for lo, _ in ex) + (" . = ALIGN(4); *(.text.mod .text.mod.*) " if mods else "") + " }",
+          "  .cold (ADDR(.ext) + SIZEOF(.ext)) : AT(ADDR(.ext) + SIZEOF(.ext)) { . = ALIGN(4); *(.text.cold .text.cold.*) }",   # (tangential modules, after
+          # everything else and after the linker's veneers at the end of .ext: a build with them keeps every other address, plan/55 T6)
           f"  .cbss (r_bss + {sz['bss']:#x}) (NOLOAD) : {{ *(.bss .bss.*) . = ALIGN(8); }}", "}"]
     if mods is not None:                                   # (entries of `out` hold several lines)
         cnt, pos = 0, []
@@ -544,7 +546,7 @@ def build(s, pad=0, order=None, c=None, ramdelta=0, mods=None):
             red.append(f"--redefine-sym={n}=" + (f"orig_{a:08x}" if isinstance(v, tuple) else mods["wraps"].get(a) or nm or f"S_0x{a:08X}"))
         run(SDK + "objcopy", *red, o, f"{t}/m{k}.o"); objs.append(f"{t}/m{k}.o")
     run(SDK + "ld", "-T", f"{t}/l.ld", *(["--no-enum-size-warning", "--no-wchar-size-warning"] if mods else []), *(["--gc-sections", "-e", "0", *[f"--undefined={k}" for k in c.get("keep", ())]] if c else []), "-Map", f"{t}/a.map", "-o", f"{t}/a.elf", *objs)
-    run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", "-j", ".cdata", "-j", ".tail", "-j", ".ext", f"{t}/a.elf", f"{t}/a.bin")
+    run(SDK + "objcopy", "-O", "binary", "-j", ".flash", "-j", ".ramcode", "-j", ".databss", "-j", ".cdata", "-j", ".tail", "-j", ".ext", "-j", ".cold", f"{t}/a.elf", f"{t}/a.bin")
     return open(f"{t}/a.bin", "rb").read(), us, stat, miss, log, t
 
 

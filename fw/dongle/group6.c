@@ -35,9 +35,8 @@ int crash_cmd(void);                                       /* (cmd 0x7E: the cra
 void group6(u32 a, u32 b, u32 c, u32 d)
 {
     if (crash_cmd()) return;
-#ifdef MOD_OTA
-    if (bk_cmd()) return;
-#endif
+    if (bk_cmd()) return;                                  /* (always called: without --ota a stub that answers 0, linked last (fw/dongle/bulk.c), so
+                                                              this dispatcher is the same code in both builds and nothing after it moves) */
 #ifdef MOD_STORE
     if (st_cmd()) return;
 #endif

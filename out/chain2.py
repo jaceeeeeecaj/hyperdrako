@@ -298,7 +298,7 @@ class Cpu(chain.Dev):
         for name, level, entry, args, line, ovh in self.lines:
             q = IRQ[self.kind].get(name)
             if name not in self.pend and name not in self.active and (line() or f"soft{q}" in self.edge):
-                self.edge.discard(f"soft{q}"); self.pend[name] = (self.prio.get(q, 4) if level is None else level, entry, args, ovh)
+                self.edge.discard(f"soft{q}"); self.pend[name] = (self.prio.get(q, 4) if level is None else level, entry() if callable(entry) else entry, args, ovh)
         if self.running: self.want = True
 
     def best(self):
@@ -491,7 +491,12 @@ class Sim2:
         vec = lambda x, q: x.r32((0x0E067000 if x is m else 0x0E0B1000) + 4 * (16 + q)) & ~1      # the image's own vectors (a module's wrapper is in its place)
         m.lines = [("slot", 0, vec(m, 40), (), m.timers[TMR].line, T["irq"]), ("radio", 1, vec(m, 44), (), m.radio.line, T["irq"]),
                    ("read", read_level, vec(m, 418), (), m.timers[RDT].line, T["irq_zephyr"] if read_level > 4 else T["irq"]), ("spi", read_level, vec(m, 421), (), lambda: bool(m.r32(SPI + 0x108)), T["irq"])]
-        d.lines = [("slot", 0, vec(d, 40), (), d.timers[TMR].line, T["irq"]), ("radio", 1, vec(d, 44), (), d.radio.line, T["irq"]),
+        # (2026-12-11) the receiver's vector table in RAM, as stock's start-up leaves it (copied from flash, VTOR there): its radio and slot
+        # entries are read at each dispatch, so a module that takes an interrupt by its vector (bulk mode's START, fw/dongle/bulk.c) is modelled
+        VT = 0x23000000
+        d.w(VT, bytes(d.uc.mem_read(0x0E0B1000, 0x7A0))); d.w32(0xE000ED08, VT)
+        rvec = lambda q: (lambda: d.r32(VT + 4 * (16 + q)) & ~1)
+        d.lines = [("slot", 0, rvec(40), (), d.timers[TMR].line, T["irq"]), ("radio", 1, rvec(44), (), d.radio.line, T["irq"]),
                    ("sof", 4, d.A(0x23001908), (), lambda: "sof" in d.edge, T["irq_zephyr"]), ("usb", 4, None, (), lambda: "usb" in d.edge, T["usb_isr"]), ("egu", 6, d.A(0x23000E6C), (0,), lambda: "egu" in d.edge, T["irq_zephyr"])]
         self.direct = direct
         self.sofcap = None                                 # (the sof module's SOF capture in the USB interrupt is not modelled: the servo model is not faithful enough to add it, 2026-11-28)

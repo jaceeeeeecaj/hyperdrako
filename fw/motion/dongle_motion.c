@@ -876,20 +876,9 @@ static void rx_window(volatile u8 *h)
     }
 }
 
-#ifdef MOD_OTA
-extern volatile u8 bk_on;                                  /* plan/47 bulk mode (fw/dongle/bulk.c): the radio and the slot timer are its while it runs */
-extern void bk_radio(void) __attribute__((long_call));
-extern void bk_slot(void) __attribute__((long_call));
-#endif
 /* 0x230019D8: vector 44's body */
 __attribute__((used)) void radio_irq(void)
 {
-#ifdef MOD_OTA
-    if (bk_on) {
-        bk_radio();
-        return;
-    }
-#endif
     volatile u32 *r = (volatile u32 *)0x5302C000;
     volatile u8 *h = (volatile u8 *)HB;
     BASE(r);
@@ -1100,12 +1089,6 @@ __attribute__((used)) void slot_next(void)
 /* 0x230023B4: vector 40's body */
 __attribute__((used)) void slot_irq(void)
 {
-#ifdef MOD_OTA
-    if (bk_on) {
-        bk_slot();
-        return;
-    }
-#endif
     volatile u32 *t = (volatile u32 *)0x53028000;
     BASE(t);
     if (t[0x148 / 4]) {

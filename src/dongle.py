@@ -8,7 +8,7 @@ import ko1_flash, relink  # noqa: E402
 YOURS = ["sof", "servo", "linkstat", "chanset", "display", "xtal"]
 FILES = {"sof": ["fw/dongle/servo.c"], "servo": ["fw/dongle/servo.c"], "linkstat": ["fw/dongle/linkstat.c"], "chanset": ["fw/dongle/chanset.c"],
          "display": ["fw/dongle/relay.c"], "xtal": ["fw/dongle/xtal.c"], "usbdirect": ["fw/dongle/usbdirect.c"], "pll": ["fw/dongle/pll.c"],
-         "abs": [], "ota": ["fw/dongle/bulk.c"]}               # (ota: plan/47's bulk mode, the receiver's half; MOD_OTA in fw/motion/dongle_motion.c's two interrupts)                                        # (--abs, 2026-12-05: its code is in fw/motion/dongle_motion.c and fw/dongle/pll.c, MOD_ABS)
+         "abs": [], "ota": ["fw/dongle/bulk.c"]}               # (ota: plan/47's bulk mode, the receiver's half; it takes the radio and slot-timer vectors at its START)                                        # (--abs, 2026-12-05: its code is in fw/motion/dongle_motion.c and fw/dongle/pll.c, MOD_ABS)
 G6 = {"display", "chanset", "linkstat", "servo", "usbdirect", "pll"}
 SWISR41 = 0x0E0C6C9C + 8 * 41 + 4                         # the software-ISR table's IRQ 41 handler word (TIMER021; stock: z_irq_spurious)
 
@@ -35,7 +35,9 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
     if channels: defs.append("CHANSET_CONF=" + ",".join(map(str, [1 if channels != "auto" else 2] + ([c - 2400 if c > 80 else c for c in channels] if channels != "auto" else [0] * 5))))
     store = os.environ.get("KO1_DONGLE_STORE", "1") != "0"   # (plan/54: the store, in every source build; KO1_DONGLE_STORE=0 leaves it out)
     if store: defs.append("MOD_STORE=1")
-    files = sorted({f for m in on for f in FILES[m]}) + ["fw/dongle/group6.c", "fw/dongle/crashlog.c"] + (["fw/dongle/store_rx.c"] if store else []) + (["fw/dongle/dtrace.c"] if trace else [])   # (the crash log in every source build, as the mouse's: plan/48)
+    LAST = {"fw/dongle/bulk.c"}                            # (tangential code linked after everything else, plan/55 T6: a build with it keeps every other
+                                                           #  function and variable at the address it has without it; in every build, a stub without --ota)
+    files = sorted({f for m in on for f in FILES[m]} - LAST) + ["fw/dongle/group6.c", "fw/dongle/crashlog.c"] + (["fw/dongle/store_rx.c"] if store else []) + (["fw/dongle/dtrace.c"] if trace else []) + sorted(LAST)   # (the crash log in every source build, as the mouse's: plan/48)
     t = tempfile.mkdtemp(prefix="dongle_mods_"); objs = []
     open(os.path.join(t, "dongle.h"), "w").write(relink.ram_text("dongle", open(os.path.join(ROOT, "fw", "dongle", "dongle.h")).read()).replace('#include "../motion/m33.h"', f'#include "{os.path.join(ROOT, "fw", "motion", "m33.h")}"'))
     for f in files:
@@ -48,13 +50,15 @@ def mods(on, channels=None, manifest=None, trace=False, extra_defines=()):   # e
         p = os.path.join(t, "hooks.S"); open(p, "w").write(open(os.path.join(ROOT, "fw", "dongle", "hooks.S")).read())
         o = os.path.join(t, "hooks.o"); cbuild._run([cbuild.gcc(), "-mcpu=cortex-m33", "-mthumb", *[f"-D{d}" for d in defs], "-c", p, "-o", o]); objs.append(o)
     import subprocess
+    cold = {os.path.splitext(os.path.basename(f))[0] for f in LAST}   # (their objects' code goes to .cold, after the veneers: work/relink.py)
     for o in objs:
         sec = [x for x in cbuild.sections(o) if x.startswith(".text.") or x.startswith(".rodata")]
-        subprocess.run([relink.SDK + "objcopy", *[f"--rename-section={x}=.text.mod{x[5:] if x.startswith('.text') else '.' + x[1:]}" for x in sec], o], check=True)
+        kind = ".text.cold" if os.path.basename(o).split(".")[0] in cold else ".text.mod"   # (cbuild names them NAME.gcc.o)
+        subprocess.run([relink.SDK + "objcopy", *[f"--rename-section={x}={kind}{x[5:] if x.startswith('.text') else '.' + x[1:]}" for x in sec], o], check=True)
     M = dict(objs=[(o, {}) for o in objs], calls={}, wraps={}, sites={}, ptrs={}, defines=defs)
     if manifest:
         import manifest as mf_
-        p, _ = mf_.c_file(manifest, 32); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
+        p, _ = mf_.c_file(manifest, 32, reserve=1024); objs += cbuild.compile_gcc([p], defines=[]); M["objs"].append((objs[-1], {}))
     M["calls"][0x0E0B2E2A] = "group6"                     # (always: the crash log's cmd 0x7E)
     if store: M["calls"][0x0E0B42BE] = "st_idle"          # (plan/54: the keep-alive thread's wait_us(10): the store's writer in its idle time)
     M["ptrs"].update({0x0E0B1000 + 4 * v: "fl_vec" for v in range(3, 8)})   # (plan/48: the fault vectors, copied to the RAM table at 0x23000000 at start-up as stock's are;
