@@ -89,6 +89,7 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   tests/test_install_ota.py), the frame lock on the radio clock (fw/motion/mouse_motion.c, ko1.py, src/mouse_build.py), the recorder's stall
   log and fl_apply timing (MOD_LATREC only; work/latrec.py), the Teensy `rgap` read-gap monitor + tools/teensy/README.md, plan/50's boot
   survey. work/ko1_dbg.py is changed too but never committed (standing rule).
+* Open bug (plan/59 end): a BusFault in read_tick, stock's ops pointer read as 0x00070101 (plain frame-lock build, 2026-12-11).
 * Lessons of the day: measure from outside where possible (the user: no resident recorders that can nudge the pipeline); fault injection
   through the receiver re-delivers the command after the reset (two early faults -> the bootloader; ko1_dbg help); `fl_apply`'s P write
   costs 40 us at level 3 on ~60 % of reads (the lock dithers P between two values) and never stalls.

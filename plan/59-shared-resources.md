@@ -129,3 +129,9 @@ read gives the sampler a wrong stamp (debug data only).
   0x00 on release). A press and release of Forward cleared it: a lost release. Suspect: our C of stock's GPIO edge handler for the buttons
   (0x23001208: SENSE flipped after each edge; an edge between the read and the flip is never seen). R8: the button state, shared between the
   edge interrupt and stock's button thread; click-glue resends only the buttons it owns (left / right).
+* **A BusFault in the read tick (2026-12-11, captured in the crash log, not yet explained).** Build: the plain `--frame-lock` build (state 0;
+  on the mouse 17:24..17:56 and 18:04..18:10), 52.9 s after a boot, IRQ 418 (read_isr), PC = read_tick's `R32(ops + 0x40)` with ops (stock
+  0x23009D28, the motion driver's ops pointer, relocated in the source build) = 0x00070101: BFAR 0x00070141. One fault, the mouse reset.
+  R9: stock's driver structure read at level 3 by every read; who writes it and when (a wake / mode change re-initialising it, or a stray
+  write of ours) is U. To do: find stock's writers of 0x23009D28 (disassembly), check whether a source build's relocation leaves any write
+  to the old place, then guard the read (a range check costs one compare) only if a legitimate transient exists.
