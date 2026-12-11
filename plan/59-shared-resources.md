@@ -135,3 +135,10 @@ read gives the sampler a wrong stamp (debug data only).
   R9: stock's driver structure read at level 3 by every read; who writes it and when (a wake / mode change re-initialising it, or a stray
   write of ours) is U. To do: find stock's writers of 0x23009D28 (disassembly), check whether a source build's relocation leaves any write
   to the old place, then guard the read (a range check costs one compare) only if a legitimate transient exists.
+  Findings (2026-12-11, V): the pointer is paw_drv_obj+4 (stock 0x23009D24, an 8-byte object: mode byte, ops pointer), 0x2300BD68 in the
+  plain frame-lock build. Stock's only writers of +4 (fwir touch paw_drv_obj): 0e06b884 (0), 0e070808 (0x0E086454 or 0), 0e070944
+  (0x0E086454): never 0x00070101. So another writer hit it: H1 a stock access left at an original address that is now this one (a pointer
+  computed or handed to a peripheral (DMA) without relocation), H2 an overrun of a neighbour, H3 our C. The bytes 01 01 07 00 look like
+  data, not a pointer. Next: catch the writer in the act: a DWT data-address write watchpoint on that word over SWD (the Teensy), halting on a
+  write, then the PC (the mouse freezes until resumed: a debug session with the user); or a check in read_tick that logs the value and
+  the read count once (a measurement build only).
