@@ -142,3 +142,12 @@ read gives the sampler a wrong stamp (debug data only).
   data, not a pointer. Next: catch the writer in the act: a DWT data-address write watchpoint on that word over SWD (the Teensy), halting on a
   write, then the PC (the mouse freezes until resumed: a debug session with the user); or a check in read_tick that logs the value and
   the read count once (a measurement build only).
+  Static checks (2026-12-11, V): every pointer-sized RAM word is relocated by relink.emit (literal pools and data); stock builds no RAM
+  address with movw / movt; the 16 KB noinit area's descriptor (stock 0x0E08B9C0: 0x2300BD40, 0x4000) relocated in the build. Below
+  paw_drv_obj lies stock's USB control-transfer state (0x23009CE4..: state, wValue 0x300, wLength 0x20, ...) with a 51-byte data buffer at
+  0x23009CF1 ending at paw_drv_obj (copy routines 0e06d8c4 / 0e06d9d8): an overrun of it would write exactly here. Replays (V): 400 lock
+  queries over the cable, 300 rounds of lock query + 16-word peek in link mode radio with the cable in, 300 rounds of 1- and 16-word peeks +
+  lock queries through the receiver on battery: no fault. The user: the crash happened on battery (no USB host: the control buffer idle).
+  Not reproduced. Next: the watchpoint (a Teensy sketch command `watch ADDR`: DWT comparator 0 on the word, write match, halt; on each
+  halt read the PC (DCRSR) and the word; a legitimate value (0 or 0x0E086454, stock's writes at sensor init / wake) resumes at once, any
+  other is reported with its PC and the mouse left halted for inspection), then normal use on battery until it fires.
