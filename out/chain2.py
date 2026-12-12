@@ -495,7 +495,7 @@ class Sim2:
         # entries are read at each dispatch, so a module that takes an interrupt by its vector (bulk mode's START, fw/dongle/bulk.c) is modelled
         VT = 0x23000000
         d.w(VT, bytes(d.uc.mem_read(0x0E0B1000, 0x7A0))); d.w32(0xE000ED08, VT)
-        rvec = lambda q: (lambda: d.r32(VT + 4 * (16 + q)) & ~1)
+        rvec = lambda q: (lambda: d.r32(d.r32(0xE000ED08) + 4 * (16 + q)) & ~1)   # (through VTOR: bulk mode points it at its own copy)
         d.lines = [("slot", 0, rvec(40), (), d.timers[TMR].line, T["irq"]), ("radio", 1, rvec(44), (), d.radio.line, T["irq"]),
                    ("sof", 4, d.A(0x23001908), (), lambda: "sof" in d.edge, T["irq_zephyr"]), ("usb", 4, None, (), lambda: "usb" in d.edge, T["usb_isr"]), ("egu", 6, d.A(0x23000E6C), (0,), lambda: "egu" in d.edge, T["irq_zephyr"])]
         self.direct = direct

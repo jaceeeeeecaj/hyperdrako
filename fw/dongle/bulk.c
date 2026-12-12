@@ -3,14 +3,14 @@
    interrupts are this file's (their vectors swapped at START) until the host's EXIT resets the radio core.
 
    The host fills a ring of packets over USB (group 6 cmd 0x7F, the protocol thread); the radio interrupt sends the oldest, listens for its
-   ACK, and sends the next one when it has it. Bulk mode takes the two interrupts by their vectors (2026-12-11, plan/55 T1): START writes
-   bk_radio / bk_slot into the RAM vector table's entries for IRQ 44 (the radio) and IRQ 40 (the slot timer); EXIT resets the radio core,
-   whose start-up copies the table from flash again (so "bulk mode is on" is read from the vector, never a flag that could outlive the reset). So the receiver's hot path has no bulk-mode code in it at all: radio_irq and the slot
+   ACK, and sends the next one when it has it. Bulk mode takes the two interrupts by their vectors (2026-12-11, plan/55 T1): START copies the
+   vector table into its own block with bk_radio / bk_slot in the entries for IRQ 44 (the radio) and IRQ 40 (the slot timer) and points VTOR
+   there (stock's table is read-only after start-up); EXIT resets the radio core, whose start-up sets VTOR to its own table again (so "bulk mode is on" is read from the vector, never a flag that could outlive the reset). So the receiver's hot path has no bulk-mode code in it at all: radio_irq and the slot
    handler are the same instructions as in a build without --ota (work/hotdiff.py), not a flag checked at their top. A packet without its ACK after BK_TMO us is sent again (the slot timer's interrupt, which keeps
    ticking with its DPPI to the radio cut, and every host request, check it). USB, the report path and everything else run on.
 
    Group 6 cmd 0x7F: [6] op
-     1 START   [7] the channel (2400 + n MHz): the radio is bulk mode's from now on (result 3: refused, the vector table is not in RAM)
+     1 START   [7] the channel (2400 + n MHz): the radio is bulk mode's from now on (result 3: refused, VTOR not where stock puts it)
      2 PUT     [7] type, [8..] its bytes after the seq (DATA 51, BEGIN 8, INSTALL 4, VERIFY / PING 0): queued with the next seq
      3 STATUS  nothing queued
      4 EXIT    the radio core reset (USB comes back in ~2 s, the link as before)
@@ -34,13 +34,17 @@ struct bk {
     u8 ring[BK_N][64];
 };
 #define B ((struct bk *)(uintptr_t)BK_BASE)
-_Static_assert(BK_BASE + sizeof(struct bk) <= 0x23030000u, "bulk mode's block runs past the radio core's RAM");
-static u32 bk_live(void)                                   /* (bulk mode runs: the radio's vector is ours. The vector table is copied from flash at every
-                                                              start-up, so this cannot be stale after EXIT's reset, as a flag in RAM would be) */
+_Static_assert(BK_BASE + sizeof(struct bk) <= 0x2302D000u, "bulk mode's state runs into its vector table");
+/* (2026-12-11, on the hardware) stock's RAM vector table (0x23000000) is read-only after start-up (an MPU region: the first START's write to
+   it faulted, MemManage DACCVIOL at 0x230000F0). So START copies the table into this block, changes the two entries there and points VTOR at
+   the copy; EXIT's reset gives stock's start-up its own table back. Bulk mode runs exactly while VTOR points here. */
+#define BK_VT     0x2302D000u                              /* (aligned to 4 KB, above the table's size: VTOR's rule) */
+#define BK_VT_LEN (0x7A0u / 4u)                            /* (16 system vectors + the radio core's interrupts: stock's table, 0x0E0B1000..0x0E0B17A0) */
+_Static_assert(BK_VT + 4u * BK_VT_LEN <= 0x23030000u, "bulk mode's vector table runs past the radio core's RAM");
+static u32 bk_live(void)                                   /* (bulk mode runs: VTOR is ours. Stock's start-up sets it at every boot, so this cannot be stale
+                                                              after EXIT's reset, as a flag in RAM would be) */
 {
-    volatile u32 *vt = (volatile u32 *)(uintptr_t)R32(0xE000ED08u);
-    extern void bk_radio(void);
-    return ((u32)(uintptr_t)vt >> 24) == 0x23u && vt[16 + 44] == (u32)(uintptr_t)&bk_radio;
+    return R32(0xE000ED08u) == BK_VT;
 }
 
 static void bk_send(void)                                  /* the oldest packet out (the radio is disabled) */
@@ -116,13 +120,18 @@ int bk_cmd(void)
             B->seqn = 0;
             B->step = 0;
             for (u32 k = 0; k < 8; k++) B->last[k] = 0;
-            volatile u32 *vt = (volatile u32 *)(uintptr_t)R32(0xE000ED08u);   /* VTOR: stock's start-up copies the table to RAM (0x23000000) */
-            if (((u32)(uintptr_t)vt >> 24) != 0x23u) {
-                r = 3;                                      /* (a table in flash cannot be swapped: no bulk mode, nothing changed) */
+            const volatile u32 *vt = (const volatile u32 *)(uintptr_t)R32(0xE000ED08u);   /* VTOR: stock's table */
+            volatile u32 *nv = (volatile u32 *)(uintptr_t)BK_VT;
+            if (((u32)(uintptr_t)vt >> 24) != 0x23u && ((u32)(uintptr_t)vt >> 24) != 0x0Eu) {
+                r = 3;                                      /* (a table where it is not expected: no bulk mode, nothing changed) */
             } else {
+                for (u32 k = 0; k < BK_VT_LEN; k++)
+                    nv[k] = vt[k];
                 bk_radio_take(q[7] > 100 ? 78 : q[7]);
-                vt[16 + 44] = (u32)(uintptr_t)&bk_radio;    /* (the radio's interrupt is bulk mode's: stock's shim and radio_irq no longer run) */
-                vt[16 + 40] = (u32)(uintptr_t)&bk_slot;     /* (the slot timer's) */
+                nv[16 + 44] = (u32)(uintptr_t)&bk_radio;    /* (the radio's interrupt is bulk mode's: stock's shim and radio_irq no longer run) */
+                nv[16 + 40] = (u32)(uintptr_t)&bk_slot;     /* (the slot timer's) */
+                __asm__ volatile("dsb sy" ::: "memory");
+                R32(0xE000ED08u) = BK_VT;                   /* (VTOR: the copy) */
                 __asm__ volatile("dsb sy\n isb sy" ::: "memory");
                 R32(0x53028000u) = 1;                       /* the slot timer runs: the time-out's clock */
             }
