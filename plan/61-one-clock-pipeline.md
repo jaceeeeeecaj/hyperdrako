@@ -178,3 +178,31 @@ cable, 5 power cycles on battery) all within +-35 ppm, pl_trim 0 (plan/50 "Boot 
   in the following minutes (the user: "not getting stalls anymore"); before it, one every 1..2 min. H (strong): the lock's P steering
   (bank 7 0x42 rewritten on most reads) makes the sensor stop reporting motion for seconds. To confirm: A/B/A on the same boot (mode 3
   back on, freezes return?), then the mechanism (which P values, how often; the daily build has no lock, consistent with "not seen there").
+
+## 9. The freezes counted on a motion rig (2026-12-12, V)
+
+**Rig.** An SG90 on an Uno (`tools/uno_servo`, `loop 30 150 1500 0`: 30 -> 150 -> 30 deg at constant speed, 1.5 s a leg, each leg's end
+timed over serial) moves the mouse; `work/rig_watch.py` reads the host's motion reports (evdev) and calls any gap > 100 ms inside a leg
+(150 ms skipped at each end) a freeze. No human in the loop: known motion, so a gap is a freeze, not the user stopping. `--each` prints a
+line per leg for setting the mouse up (the sensor's height / the arm's contact decide whether both directions track: check for 10 clean legs
+in a row before counting). Logs: out/rig/.
+
+**A/B (both wireless, receiver beta.4 RXSOFSERVO, same rig; only the stable stretch counted):**
+
+| mouse build | stable legs | freezes |
+|---|---|---|
+| `--frame-lock --ota`, no `--radio-read` (F12k-lock) | 261 (11:34:24..11:40:55) | 3: 11:36:50 ~1.7 s, 11:38:14 ~2.5 s, 11:40:12 ~2.7 s (+ ~5 s at 11:34:02 just before) |
+| clean `--fps 13.3k --ota` | 323 (11:49:21..11:57:25) | 0 |
+
+The freeze looks the same as by hand: both directions, zero reports for 1.5..5 s, then back. At the lock build's rate 0 in 323 legs is
+~2.5 % by chance. **The frame lock causes the freezes; `--radio-read` is not needed for them.** With section 8 (steering off live, observe only: no freezes) the steering
+(P writes to bank 7 0x42) is the part; the lock's fps (12k-lock vs 13.3k) is a confound this A/B does not separate.
+Open: the lock build's 30->150 legs also ended with 100..150 ms gaps the clean run did not show (different mouse position: ~310 vs ~575
+reports a leg; rig or a smaller steering effect, unknown).
+
+**OTA over the beta.4 receiver failed safely** (11:41): ~1 KB/s, and each verify pass found new wrong 32-byte pieces (0x16380, 0x1fa20,
+0x23200..0x23320, 0x24d80) in different blocks; refused after 3 passes, the running image untouched. Not seen with yesterday's receiver
+(bulk path). Flashed over the cable instead.
+
+Next: the mechanism (which P values / how often before a freeze: SPILOG on the rig with steering on), and a fix the rig can verify
+(same count, 0 freezes).
