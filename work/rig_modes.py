@@ -3,7 +3,8 @@
 each block sets the lock's v3 mode over the receiver ('Q', work/flock.py: bit 0 the learned rate (the feed-forward steps: the 67 <-> 68
 dither), bit 1 proportional steps (the far jumps 63 / 71), bit 2 observe only (no writes)) and holds it --block minutes; the blocks in a
 random order, --rounds times. Afterwards (or with --count-only) each block's freezes are counted from work/rig_watch.py's text log
-(a FREEZE line >= --min-ms; the legs in the block's window, the first --settle s skipped). Log: out/rig/rig_modes_*.jsonl.
+(a FREEZE line >= --min-ms; the legs in the block's window, the first --settle s skipped; a block where the rig lost the mouse -- 5+ gappy
+legs in a row or > 20 % gappy, 2026-12-12 13:38 -- is INVALID, not counted). Log: out/rig/rig_modes_*.jsonl.
 
     python3 work/rig_modes.py out/rig/X_rig.txt [--modes 3,2,1,7] [--block 6] [--rounds 1] [--min-ms 400]
 """
@@ -13,16 +14,18 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path
 
 def count(rig_log, t0, t1, min_ms):
     """(legs, freezes): a freeze = a run of consecutive legs with a FREEZE line, at least one of them >= min_ms (one stop spans 2..3 legs)"""
-    legs = fr = 0; inrun = False; day = time.strftime("%Y-%m-%d ", time.localtime(t0))
+    legs = fr = 0; inrun = False; run = longest = gappy = 0; day = time.strftime("%Y-%m-%d ", time.localtime(t0))
     for line in open(rig_log):
         m = re.match(r"^(\d\d:\d\d:\d\d) (FREEZE )?leg \d+: (\d+)", line)
         if not m: continue
         t = time.mktime(time.strptime(day + m.group(1), "%Y-%m-%d %H:%M:%S"))
         if not t0 <= t < t1: continue
         legs += 1
+        gappy += bool(m.group(2)); run = run + 1 if m.group(2) else 0; longest = max(longest, run)
         big = bool(m.group(2)) and float(m.group(3)) >= min_ms
         if big and not inrun: fr += 1
         inrun = big
+    if legs and (longest >= 5 or gappy > 0.2 * legs): return legs, f"INVALID: the rig lost the mouse ({gappy} of {legs} legs with gaps, {longest} in a row)"
     return legs, fr
 
 
@@ -61,6 +64,7 @@ def main(argv=None):
     tot = {}
     for b in blocks:
         l, f = count(a.rig_log, b["t0"], b["t1"], a.min_ms)
+        if isinstance(f, str): print(f"  block mode {b['mode']} at {time.strftime('%H:%M:%S', time.localtime(b['t0']))}: {f}; not counted"); continue
         t = tot.setdefault(b["mode"], [0, 0, 0.0]); t[0] += l; t[1] += f; t[2] += (b["t1"] - b["t0"]) / 60
     for m, (l, f, mins) in sorted(tot.items()):
         print(f"mode {m}: {mins:.1f} min, {l} legs, {f} freezes (>= {a.min_ms:g} ms) -> {f / mins if mins else 0:.2f} a minute")

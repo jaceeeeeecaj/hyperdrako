@@ -5253,9 +5253,20 @@ static u32 fl_probe(u32 ft, u32 ws, u32 we, u32 rd)        /* -> the change's ti
 __attribute__((used)) volatile u32 fl_pmax, fl_to, fl_adur, fl_adur_t, fl_adur_sum, fl_adur_n;   /* (fl_apply's writes: the END wait's worst
                                                               polls and timeouts; the run time's worst (us, GRTC) with its time, sum and count) */
 #endif
+__attribute__((used)) volatile u32 fl_decoys;              /* (decoy writes made: fl_moff bit 7) */
+static u8 fl_dpend;
 void fl_apply(u32 spim)
 {
     u32 w = fl_want;
+    if ((fl_moff & 128u) && fl_cur) {                      /* (decoy, plan/61 s10, 2026-12-12: every write the lock would make goes out with P unchanged:
+                                                              0x7F = 7, 0x42 = fl_cur, 0x7F = 0 at the same moment; the excursion's return write
+                                                              (the next read's, back to the base) mimicked by fl_dpend. Is it the write or the P change
+                                                              that stalls the sensor? 'Q' mode bit 7; off by default) */
+        if (w && w != fl_cur) fl_dpend = 1;
+        else if (fl_dpend) fl_dpend = 0;
+        else { fl_want = 0; return; }
+        w = fl_cur; fl_decoys++;
+    } else
     if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
 #ifdef MOD_SPIOWN

@@ -23,7 +23,7 @@ def q(link, target, on, tgt_us=0, mode=None, nf=0, rate=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="status", choices=("on", "off", "status")); ap.add_argument("--target", type=int, default=0); ap.add_argument("--via", default="wired")
-    ap.add_argument("--mode", type=int, choices=range(128), help="v3: bit 0 the learned rate, bit 1 proportional steps (3 both, 0 = v2), bit 2 observe only (no steering), bit 3 the edge's IRQ at level 2, bit 4 the pause probe (0x01:53), bit 5 NO tail writes, bit 6 NO SPI watchdog")
+    ap.add_argument("--mode", type=int, choices=range(255), help="v3: bit 7 decoy writes (P rewritten unchanged), bit 0 the learned rate, bit 1 proportional steps (3 both, 0 = v2), bit 2 observe only (no steering), bit 3 the edge's IRQ at level 2, bit 4 the pause probe (0x01:53), bit 5 NO tail writes, bit 6 NO SPI watchdog")
     ap.add_argument("--nf", type=int, default=0, choices=(0, 1, 2, 3, 4, 255), help="frames a read 1..4, 255 automatic; 0 keep")
     ap.add_argument("--rate", type=float, help="seed the learned rate, steps a read (+ = frames earlier; 1/128 resolution)")
     a = ap.parse_args(argv)
