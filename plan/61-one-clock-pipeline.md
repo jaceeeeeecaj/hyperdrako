@@ -206,3 +206,41 @@ reports a leg; rig or a smaller steering effect, unknown).
 
 Next: the mechanism (which P values / how often before a freeze: SPILOG on the rig with steering on), and a fix the rig can verify
 (same count, 0 freezes).
+
+## 10. Inside the freeze: the sensor log on the rig, and the lock's modes A/B'd (2026-12-12 afternoon, V)
+
+**Set-up.** Receiver: beta.4 + `--ota` (bulk path; OTA over the radio works again, ~2.3 KB/s). Mouse: `--frame-lock --ota` + KO1_MOUSE_SPILOG
+(no `--radio-read`), installed over the air only (the cable is not available). SPILOG v3 (fw/motion/mouse_motion.c sl_*): flat bursts and
+the lock's 67 <-> 68 dither counted, not logged (the ring spans ~4 s); the trigger is the motion's return after >= 0.4 s without motion
+(GRTC), so one capture holds the lead-up, the whole stop and the recovery; byte 1 of the burst (the observation byte) logged. The arm clears
+the header with the hooks disarmed (v1's arm raced the hooks and false-triggered at once). Unattended: `work/spilog.py capture --count N`
+(arm, wait, read over SWD, re-arm), `work/spilog_freeze.py CAPTURE.json` (the summary). Captures: out/rig/spilog_capture_*.
+
+**What a freeze is (6 captures, 4 with the full stop, identical):**
+* the motion stops between two reads; nothing else changes: reads go on at ~4000/s, no short or failed burst, no stock transfer;
+* every read for the whole stop: status 0x34 (bit 7 no motion, bit 5 set), observation byte 0xBF (& 0xF7 = 0xB7: healthy). So stock's
+  sensor check (paw_tick: 4 reads in a row with bit 5 clear or a bad observation byte -> re-init) does NOT fire: the sensor says it is fine;
+* the lock keeps dithering 67 <-> 68 (its corrections stop: they need MOTION edges);
+* 2.43 .. 2.86 s in (2430, 2441, 2683, 2682, 2860, 2860 ms) the sensor starts answering all zeros (its own watchdog / reset); 4 such reads ->
+  stock's check writes 0x3A = 0x5A (the power-up reset) and the 376-transfer init script; the lock restarts from P 0 -> 68; motion back
+  ~45 ms after the reset. The rig's freeze lengths (~2.5 s, some 1.7 / 5) are this.
+* Status bit 4 (0x34 / 0xB4 vs 0x24 / 0xA4) follows the lock's writes (set while it steers, clear after the re-init until it writes again):
+  not the fault.
+So: the sensor's motion engine stalls while its SPI, status and observation logic look healthy, and only its own reset clears it.
+
+**The lock's modes A/B'd at run time, one boot, rig, random order, 2 x 6 min each (work/rig_modes.py; 'Q' mode bits):**
+
+| mode | P writes / s | steers / s | ff steps / s | freezes (11.7 min) | / min |
+|---|---|---|---|---|---|
+| 7 observe only | 0 | 0 | 0 | 0 | 0.00 |
+| 2 proportional, no learned rate | 366 | 183 | 0 | 6 | 0.51 |
+| 1 learned rate, steps of 1 | 2540 | 155 | 1118 | 7 | 0.60 |
+| 3 both (default) | 2545 | 87 | 1191 | 15 | 1.29 |
+
+(writes / s measured with work's peeks of fl_writes / fl_steer / fl_ff over 10 s each, rig moving.) **The P writes cause the freezes**
+(each write = 0x7F = 7, 0x42 = P, 0x7F = 0 right after the burst, fl_apply); no writes, no freezes. Not a fixed risk per write: mode 2
+writes 7x less than mode 1 and freezes as often; the counts (6..15) do not separate finer models.
+
+**Open / next.** Which part of a write stalls the sensor (the bank switch, the period write, its moment in the frame), and a lock that does
+not trigger it; or a lock that writes rarely enough (the rig: freezes a minute against writes). A product build without the lock (13.3k
+fixed) does not freeze (s9).

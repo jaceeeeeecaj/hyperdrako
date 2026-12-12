@@ -22,12 +22,15 @@ def find_dev():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dev", default="auto"); ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--dev", default="auto"); ap.add_argument("--port", help="default: the Uno found by its USB id")
     ap.add_argument("--minutes", type=float, default=30); ap.add_argument("--gap-ms", type=float, default=100)
     ap.add_argument("--edge-ms", type=float, default=150); ap.add_argument("--loop", default="30 150 1500 0")
     ap.add_argument("--every", type=float, default=60); ap.add_argument("--each", action="store_true", help="a line per leg (setup: is the sensor tracking?)"); ap.add_argument("--log")
     a = ap.parse_args(argv)
     import serial
+    from spilog import find_port
+    a.port = a.port or find_port("2341")
+    if not a.port: raise SystemExit("no Uno (USB 2341) on a ttyACM")
     dev = find_dev() if a.dev == "auto" else a.dev
     if not dev: raise SystemExit("no KO-ONE mouse node")
     leg_ms = float(a.loop.split()[2])

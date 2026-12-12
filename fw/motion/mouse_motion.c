@@ -176,40 +176,72 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
    is one load, a compare and a branch. The block 0x23028000..0x2302FA00: above stock's RAM in these builds (its noinit ends at 0x23027A3C in
    the flC build: check with work/stockaddr.py for another build), where the trace's ring and the boot recorder would be (neither in a
    SPILOG build), below the fault stack (0x2302FE00). Entries: {GRTC us, kind << 28 | data}:
-     1 a motion burst   status byte << 20 | dx (s10, clamped) << 10 | dy (s10)
+     1 a motion burst   status byte << 20 | byte 1 (the observation byte: stock's tick re-initialises the sensor after 4 reads whose
+                        byte & 0xF7 != 0xB7, plan/12; until 2026-12-12 byte 6, always 0xFF in the 6-byte burst) << 12 | dx (s6, clamped) << 6 | dy (s6)
      2 the frame lock's P write   old P << 8 | new P
      3 a stock transfer  tx length << 24 | tx[0] << 16 | tx[1] << 8 | rx[1] (the byte a register read returns)
-   The trigger: after SL_RUN bursts with motion, SL_STILL bursts without it -> SL_AFTER more entries, then the ring stops (frozen) until the
-   debugger re-arms it (work/spilog.py). The lead-up to the stop stays in the ring. */
+     4 flat bursts not logged   their count (a burst without motion whose status and observation bytes equal the previous burst's is only counted; the
+                                count goes in before the next logged burst)
+     5 dither P writes not logged   their count (a P write one step back to where the previous write came from: the lock's 67 <-> 68)
+   The trigger (2026-12-12, for the servo rig of plan/61 s9, whose turnarounds stop the motion for up to ~0.3 s): after SL_RUN bursts with
+   motion, no motion for SL_STILL_US of GRTC time marks a long stop (pad[3]); the first motion after it is the trigger -> SL_AFTER more
+   entries, then the ring stops (frozen) until the debugger re-arms it (work/spilog.py). The onset (the first flat burst: its GRTC us | 1, its
+   ring index) goes into pad[0] / pad[1], the motion's return (GRTC us | 1) into pad[2]. Flat bursts and the dither are counted, not logged,
+   so the ring holds the lead-up, the whole stop and the recovery (v2, 2026-12-12; v1 triggered 0.4 s in and lost the stop's end). */
 #define SL_BASE   0x23028000u
 #define SL_END    0x2302FA00u
 #define SL_ARMED  0x474F4C53u                              /* "SLOG" */
-#define SL_RUN    200u
-#define SL_STILL  800u
-#define SL_AFTER  400u
+#define SL_RUN       200u
+#define SL_STILL_US  400000u
+#define SL_AFTER     400u
 struct sl_hdr { volatile u32 magic, head, frozen, trig, run, still, left, ntrig; volatile u32 pad[8]; };
 #define SLH ((struct sl_hdr *)(uintptr_t)SL_BASE)
 #define SL_E ((volatile u32 *)(uintptr_t)(SL_BASE + 64u))
 #define SL_N ((SL_END - SL_BASE - 64u) / 8u)
-static __attribute__((noinline)) void sl_put(u32 d)
+static u32 sl_zskip, sl_last1, sl_dith, sl_pold, sl_pnew;   /* (flat bursts / dither writes counted since the last entry; the previous burst's status
+                                                              | observation << 8, + 1 (0: none); the previous P write) */
+static __attribute__((noinline)) void sl_raw(u32 d)
 {
-    if (SLH->frozen) return;
     u32 h = SLH->head, i = 2u * (h % SL_N);
     SL_E[i] = R32(0x5F99C770); SL_E[i + 1] = d;
     SLH->head = h + 1;
     if (SLH->left && !--SLH->left) SLH->frozen = 1;
 }
-static inline s32 sl_c10(s32 v) { return v > 511 ? 511 : v < -511 ? -511 : v; }
+static __attribute__((noinline)) void sl_put(u32 d)        /* (the counts pending go in first, so an entry's position keeps the order) */
+{
+    if (SLH->frozen) return;
+    if (sl_zskip) { sl_raw(4u << 28 | (sl_zskip > 0x0FFFFFFFu ? 0x0FFFFFFFu : sl_zskip)); sl_zskip = 0; }
+    if (sl_dith && !SLH->frozen) { sl_raw(5u << 28 | (sl_dith > 0x0FFFFFFFu ? 0x0FFFFFFFu : sl_dith)); sl_dith = 0; }
+    if (!SLH->frozen) sl_raw(d);
+}
+static __attribute__((noinline)) void sl_p(u32 old, u32 w)  /* (a P write: the dither (one step back to where the previous write came from) counted) */
+{
+    if (SLH->frozen) return;
+    u32 dif = old > w ? old - w : w - old;
+    if (dif == 1u && w == sl_pold && old == sl_pnew) sl_dith++;
+    else sl_put(2u << 28 | old << 8 | w);
+    sl_pold = old; sl_pnew = w;
+}
+static inline s32 sl_c6(s32 v) { return v > 31 ? 31 : v < -31 ? -31 : v; }
 static __attribute__((noinline)) void sl_burst(const volatile u8 *b, u32 n)
 {
+    if (SLH->frozen) return;
     if (!b || n < 6) { sl_put(1u << 28 | 0xFFu << 20); return; }
     s32 dx = *(const volatile s16 *)(b + 2), dy = *(const volatile s16 *)(b + 4);
-    sl_put(1u << 28 | (u32)b[0] << 20 | ((u32)sl_c10(dx) & 0x3FFu) << 10 | ((u32)sl_c10(dy) & 0x3FFu));
+    u32 st = b[0], key = (st | (u32)b[1] << 8) + 1u, now = R32(0x5F99C770);   /* (key: status and observation byte; 0: none) */
+    if ((dx || dy) && SLH->pad[3] && !SLH->left) {         /* (motion back after a long stop: the trigger; this burst is its entry) */
+        SLH->pad[2] = now | 1u; SLH->pad[3] = 0; SLH->ntrig++; SLH->left = SL_AFTER; SLH->trig = SLH->head + (sl_zskip ? 1u : 0u) + (sl_dith ? 1u : 0u);
+    }
+    if (dx || dy || key != sl_last1) sl_put(1u << 28 | st << 20 | (u32)b[1] << 12 | ((u32)sl_c6(dx) & 0x3Fu) << 6 | ((u32)sl_c6(dy) & 0x3Fu));
+    else sl_zskip++;
+    sl_last1 = key;
+    if (SLH->frozen) return;                               /* (this burst's entry stopped the ring: the onset words stay the stop's, 2026-12-12) */
     if (dx || dy) {
         if (SLH->run < 0xFFFFu) SLH->run++;
         SLH->still = 0;
-    } else if (SLH->run >= SL_RUN && !SLH->left && !SLH->frozen && ++SLH->still >= SL_STILL) {
-        SLH->trig = SLH->head; SLH->left = SL_AFTER; SLH->ntrig++; SLH->run = 0; SLH->still = 0;
+    } else if (SLH->run >= SL_RUN && !SLH->left && !SLH->pad[3]) {
+        if (!SLH->still++) { SLH->pad[0] = now | 1u; SLH->pad[1] = SLH->head; }
+        else if (now - SLH->pad[0] >= SL_STILL_US) SLH->pad[3] = 1u;   /* (a long stop: the trigger waits for the motion back) */
     }
 }
 #define SL_ON (SLH->magic == SL_ARMED)
@@ -5249,7 +5281,7 @@ void fl_apply(u32 spim)
     { u32 d = lr_now() - fa_g0; fl_adur_sum += d; fl_adur_n++; if (d > fl_adur) { fl_adur = d; fl_adur_t = fa_g0; } }
 #endif
 #ifdef MOD_SPILOG
-    if (SL_ON) sl_put(2u << 28 | (u32)fl_cur << 8 | (w & 0xFFu));
+    if (SL_ON) sl_p(fl_cur, w & 0xFFu);
 #endif
     fl_cur = (u8)w;
     fl_want = 0;
