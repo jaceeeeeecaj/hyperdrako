@@ -5233,6 +5233,16 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
     fl_elast = now;
     if (fl_ok < 64 && fl_oi) fl_olog[fl_ocur * 64 + fl_ok++] = (rd - fl_ord) << 16 | (t & 0xFFFF);
 }
+static inline __attribute__((always_inline)) void fl_facc(void)   /* (2026-12-13 plan/61 s13: the rate's share of a read that does not use it
+                                                              (the excursion's return, a proportional steer): accumulated all the same, so fl_r is a rate
+                                                              per read -- the nominal 1/3 at 12k is then right. Before, fl_ffw ran on ~2 reads in 3: the
+                                                              rate needed was 1/3 / (2/3) = 0.5, above the clamp (nominal + 1/8): fl_r pinned at the
+                                                              clamp on every boot, the proportional steer made up the rest with a standing 5..17 us error) */
+{
+    if (fl_moff & 1) return;
+    s32 a = fl_acc + fl_r;
+    fl_acc = a > 65535 ? 65535 : a < -65535 ? -65535 : a;
+}
 static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learned rate: one read's share) */
 {
     if (fl_moff & 1) return;
@@ -5349,6 +5359,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     fl_rdc = rd; fl_nfc = (u8)nf; fl_p0c = (u8)p0; fl_tgc = fl_target ? fl_target : ft - FL_MARGIN;
     if (cur != p0) {                                       /* (a steering read done, or the base just chosen: back to the base) */
         fl_want = (u8)p0;
+        fl_facc();
         return;
     }
     if (fl_moff & 4)                                       /* (observe only: the base held, no steering; fl_log shows the raw drift) */
@@ -5407,6 +5418,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     }
     fl_want = (u8)((s32)p0 - sg * (s32)m);
     fl_steer++;
+    fl_facc();
 }
 static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
 {
