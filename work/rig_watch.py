@@ -13,13 +13,16 @@ again if it goes (a receiver reset).
 import argparse, json, os, re, select, struct, sys, termios, time
 
 
-def find_dev():
+def find_dev(only=None):
+    """the wired KO-ONE's mouse node, else the receiver's; only: that device name and no other (a reopen: 2026-12-13, a reopen after the
+    cabled mouse re-enumerated fell back to the receiver's node and read nothing while the cable was in)"""
     blocks = open("/proc/bus/input/devices").read().split("\n\n")
     def node(want):
         for b in blocks:
             if f'Name="{want}"' in b and "mouse" in b:
                 m = re.search(r"\b(event\d+)", b)
                 if m: return "/dev/input/" + m.group(1)
+    if only: return node(only)
     return node("CRDRAKO CRDRAKO KO-ONE") or node("CRDRAKO CRDRAKO KO-ONE 8K RECEIVER")
 
 
@@ -40,9 +43,15 @@ def main(argv=None):
     leg_ms = float(a.loop.split()[2])
     import fcntl
     from input_quiet import EVIOCGRAB
+    want = None
+    if a.dev == "auto":
+        want = "CRDRAKO CRDRAKO KO-ONE" if find_dev("CRDRAKO CRDRAKO KO-ONE") == dev else "CRDRAKO CRDRAKO KO-ONE 8K RECEIVER"
     def open_dev():
         nonlocal dev
-        if a.dev == "auto": dev = find_dev() or dev                 # (a reset receiver can come back as another eventN)
+        if want:                                                    # (the same device, maybe as another eventN; never the other one)
+            d = find_dev(want)
+            if not d: raise OSError(f"{want} not present")
+            dev = d
         f = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
         if not a.no_grab:
             try: fcntl.ioctl(f, EVIOCGRAB, 1)
@@ -72,6 +81,7 @@ def main(argv=None):
                         try: fd = open_dev(); break
                         except OSError: pass
                     else: raise SystemExit(f"rig_watch: {dev} did not come back")
+                    print(time.strftime("%H:%M:%S ") + f"rig_watch: reopened {dev}", flush=True)
                 for k in range(0, len(buf), 24):
                     sec, us, ty, code, val = struct.unpack("llHHi", buf[k:k + 24])
                     if ty == 2 and code in (0, 1):

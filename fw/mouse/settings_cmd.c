@@ -488,9 +488,11 @@ __attribute__((used)) void settings_command(void)
 #ifdef MOD_FLOCK
         if (PKT[3] == 13 && PKT[7] == 0x41) {                /* plan/61 s11: the frame lock's write guard (fw/motion/mouse_motion.c fl_apply): [8] us before the
                                                               edge, [9] us after (both 0: off), [10] 1 every write / 0 shortening only, [11] the 0x42 write's offset in us,
-                                                              [12] 1 set / 0 ask; reply [6] 'A', [7..10] as set, [11..14] writes deferred, [15..18] checked */
+                                                              [12] 1 set / 0 ask / 2 the far step's cap from [8]; reply [6] 'A', [7..10] as set, [11..14] writes deferred, [15..18] checked */
             extern volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff; extern volatile u32 fl_gdef, fl_gchk;
             if (PKT[12] == 1) { fl_glo = PKT[8]; fl_ghi = PKT[9]; fl_gall = PKT[10]; fl_goff = PKT[11]; }
+            { extern volatile u8 fl_mfar; if (PKT[12] == 2 && PKT[8] <= 4) fl_mfar = PKT[8]; PKT[19] = fl_mfar; }
+            { extern volatile u8 fl_rclamp; if (PKT[12] == 3) { fl_rclamp = PKT[8]; } PKT[20] = fl_rclamp; }   /* ([12] 3: the learned rate's margin around the nominal from [8], 1/64 step, 0 off; reply [20]) */   /* ([12] 2: the far step's cap from [8] (0 = the build's 4); reply [19]) */
             u32 g = fl_gdef, c = fl_gchk;
             PKT[6] = 0x41; PKT[7] = fl_glo; PKT[8] = fl_ghi; PKT[9] = fl_gall; PKT[10] = fl_goff;
             PKT[11] = (u8)g; PKT[12] = (u8)(g >> 8); PKT[13] = (u8)(g >> 16); PKT[14] = (u8)(g >> 24);

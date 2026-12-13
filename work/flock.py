@@ -28,9 +28,29 @@ def guard(link, target, lo=None, hi=0, every=0, off=8):
         r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x41, lo or 0, hi, every, off, 0 if lo is None else 1), rounds=4, poll=30)
         if r[3] == 16 and r[6] == 0x41:
             b = bytes(r)
-            return dict(lo=b[7], hi=b[8], every=b[9], off=b[10], deferred=struct.unpack_from("<I", b, 11)[0], checked=struct.unpack_from("<I", b, 15)[0])
+            return dict(lo=b[7], hi=b[8], every=b[9], off=b[10], deferred=struct.unpack_from("<I", b, 11)[0], checked=struct.unpack_from("<I", b, 15)[0], mfar=b[19])
         time.sleep(0.05)
     raise SystemExit("no answer to 'A' (a build without the write guard?)")
+
+
+def far_cap(link, target, cap):
+    """the far step's cap (1..4, 0 = the build's 4; plan/61 s11, 'A' [12] = 2)"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x41, cap, 0, 0, 0, 2), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x41: return bytes(r)[19]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'A'")
+
+
+def rate_clamp(link, target, margin):
+    """the learned rate kept within margin / 64 step of the nominal (plan/61 s12, 'A' [12] = 3; 0 off) -> the margin now"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x41, margin, 0, 0, 0, 3), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x41: return bytes(r)[20]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'A'")
 
 
 def main(argv=None):

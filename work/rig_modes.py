@@ -7,6 +7,7 @@ random order, --rounds times. Afterwards (or with --count-only) each block's fre
 legs in a row or > 20 % gappy, 2026-12-12 13:38 -- is INVALID, not counted). Log: out/rig/rig_modes_*.jsonl.
 
     python3 work/rig_modes.py out/rig/X_rig.txt [--modes 3,2,1,7] [--block 6] [--rounds 1] [--min-ms 400]
+    --modes 11c2:65     c<N>: the frame lock's far step capped at N (1..4; plan/61 s11, 'A' [12] = 2); without it the build's 4
     --modes 3:65,3:30   a block's mode and the lock's target (us after the read, 'Q' [9]; 2026-12-13: where the frame edge sits against
                         the P write, ~60..65 us after the read); without ':' the target is left as it is
 """
@@ -52,13 +53,17 @@ def main(argv=None):
         print(f"schedule {sched}, {a.block} min a block -> {out}", flush=True)
         blocks = []
         for spec in sched:
-            mode, _, tg = spec.partition(":"); gd = mode.endswith("g"); mode = int(mode.rstrip("g")); tg = int(tg) if tg else 0
+            mode, _, tg = spec.partition(":"); tg = int(tg) if tg else 0
+            mm = re.match(r"^(\d+)(g?)(?:c(\d))?$", mode); mode, gd, cap = int(mm.group(1)), bool(mm.group(2)), int(mm.group(3) or 0)
             for k in range(5):
                 try:
                     link, target = mt.link_for(a.via); st = flock.q(link, target, 1, tg, mode)
                     try: st["guard"] = flock.guard(link, target, *([int(x) for x in a.guard.split(",")] if gd else [0, 0, 0, 0]))
                     except SystemExit:
                         if gd: raise
+                    try: st["far_cap"] = flock.far_cap(link, target, cap)   # (c<N>: the far step's cap; none: back to the build's 4)
+                    except SystemExit:
+                        if cap: raise
                     break
                 except SystemExit as e:
                     print("  set failed:", e, flush=True); time.sleep(3)

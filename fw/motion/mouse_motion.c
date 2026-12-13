@@ -4920,6 +4920,9 @@ static u8 fl_n;
 #define FL_MMAX 1                                          /* (P0 -/+ 1 near the target: 2 crossed the read at 12k, 2026-12-10) */
 #define FL_MFAR 4                                          /* (beyond FL_FAR: P 63..71 at 3 frames, 78.75..88.75 us, above the exposure's ~65 us floor) */
 #define FL_FAR 240                                         /* (ticks: 15 us) */
+__attribute__((used)) volatile u8 fl_rclamp;               /* (the learned rate's margin around the nominal, 1/64 step; 0: off; 'A' [12] = 3) */
+__attribute__((used)) volatile u8 fl_mfar;                 /* (plan/61 s11, 2026-12-13: the far step's cap (1..4) at run time; 0: FL_MFAR. The killing writes
+                                                              were often the return from a 4-step excursion (71 -> 67)) */
 #define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
 #define FL_RMAX 32768                                      /* (Q16: at most a step every 2 reads) */
 __attribute__((used)) volatile u8 fl_moff;
@@ -5037,7 +5040,10 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_init = 1;
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
-        fl_moff |= 8u;                                     /* (plan/59 R5: MOTION's IRQ 105 at stock's level: stock's button edges share it ('Q' mode bit 3 raises it)) */
+        /* (MOTION's IRQ 105 at level 2 from the start (fl_moff bit 3 clear: fl_prio), 2026-12-13 plan/61 s12: on the servo rig, interleaved on
+           one boot, the edge at stock's level froze the sensor 16 times in ~700 legs, at level 2 0 times; the read interrupt's latency the
+           same, the data's age at the read slightly better. Until then (plan/59 R5) it started at stock's level because stock's button edges
+           share the vector: those now run at level 2 too (to verify: work/clickwatch). 'Q' mode bit 3 (mode 3 instead of 11) lowers it again) */
 #if defined(FL_PAUSE) && FL_PAUSE == 2
         fl_moff |= 16u;                                    /* (ko1 --frame-lock-pause probe: 0x01:53 holds the phase in pauses) */
 #elif defined(FL_PAUSE) && FL_PAUSE == 0
@@ -5103,6 +5109,15 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (!(fl_moff & 1)) {
         s32 r = fl_r + sg * FL_KI;
         fl_r = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r;
+        if (fl_rclamp) {                                   /* (anti-windup, plan/61 s12, 2026-12-13: the rate the drift needs is known -- (P0 x 20 x nf - the
+                                                              read) / (20 x nf) steps a read, +1/3 at 12k (both clocks crystals) -- so the learned rate
+                                                              only trims within +-fl_rclamp / 64 step of it. Without it, a lock knocked out of phase
+                                                              fell into a runaway: the earliest of FL_NE edges wraps to the frame's early end while the
+                                                              phase sweeps, every decision says "early", the rate runs to -FL_RMAX (the wrong sign) and
+                                                              the sweep never ends. 'A' [12] = 3, [8] the margin; 0: off) */
+            s32 nom = (((s32)p0 * 20 * (s32)nf - (s32)rd) * 65536) / (20 * (s32)nf), d = (s32)fl_rclamp * 1024;
+            fl_r = fl_r > nom + d ? nom + d : fl_r < nom - d ? nom - d : fl_r;
+        }
     }
     if (!sg) {                                             /* (in lock: the learned rate still runs) */
         fl_ffw(p0);
@@ -5112,7 +5127,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (!(fl_moff & 2)) {
         u32 step = nf * 20, ae = (u32)(e < 0 ? -e : e);    /* (a step: nf frames x 1.25 us = nf x 20 ticks) */
         m = (ae + step / 2) / step;
-        u32 mx = ae > FL_FAR ? FL_MFAR : FL_MMAX;
+        u32 mx = ae > FL_FAR ? (fl_mfar ? fl_mfar : FL_MFAR) : FL_MMAX;   /* (fl_mfar: the far step's cap at run time, 'A' [12] = 2; 0 = FL_MFAR) */
         m = m < 1 ? 1 : m > mx ? mx : m;
     }
     fl_want = (u8)((s32)p0 - sg * (s32)m);
