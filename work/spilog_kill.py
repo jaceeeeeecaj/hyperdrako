@@ -18,16 +18,21 @@ def one(path, ft_us):
         if all(F[j][1]["val"] == v for j in range(k, k + 10)) and F[k - 1][1]["val"] != v if k else False:
             dead = k; break
     if dead is None: print(f"== {path}: no stuck frame register found"); return None
-    i_alive, i_dead = F[dead - 1][0], F[dead][0]
-    edge, pos_all, cands = None, [], []
+    i_alive = F[dead][0]                                    # (the run's first probe still saw a new value -- a frame ran just before it -- so the
+                                                            #  frames were alive there. In a stop the probe runs every read and logs only changes
+                                                            #  (and every 64th), so the next read's probe, 250 us later, saw the same value: the
+                                                            #  frames stopped within (alive, alive + 1 read]. 2026-12-13)
+    edge, pos_all, cands, last_before, rd_ms = None, [], [], None, 0.25
     for i, r in enumerate(rows):
         if r["kind"] == "E": edge = r["ticks"]
         if r["kind"] == "P" and r.get("tus"):
             pos = None if edge is None else ((r["tus"] * 16 - edge) % ft) / 16
             if pos is not None and i < i_alive: pos_all.append(pos)
-            if i_alive < i < i_dead: cands.append((rel(r), r["old"], r["new"], r["tus"], pos))
-    print(f"== {path}: frames alive at {rel(rows[i_alive]):+.3f} ms (0x01:53 = {rows[i_alive]['val']:#04x}), stuck from {rel(rows[i_dead]):+.3f} ms "
-          f"(= {rows[i_dead]['val']:#04x}); the writes between:")
+            if i > i_alive and rel(r) <= rel(rows[i_alive]) + rd_ms: cands.append((rel(r), r["old"], r["new"], r["tus"], pos))
+            if i < i_alive: last_before = (rel(r), r["old"], r["new"], r["tus"], pos)
+    print(f"== {path}: frames alive at {rel(rows[i_alive]):+.3f} ms (0x01:53 changed to {rows[i_alive]['val']:#04x}), stopped within the next read; "
+          + ("the write in it:" if cands else "no write in it; the last write before:"))
+    if not cands and last_before: cands = [last_before]
     for c in cands:
         print("    %+8.3f ms  P %d -> %d  (%s)  %4d us after the read, %s" % (c[0], c[1], c[2], "longer" if c[2] > c[1] else "shorter", c[3],
               "no edge yet" if c[4] is None else f"{c[4]:.1f} us after the last MOTION edge (mod {ft_us:.1f})"))
