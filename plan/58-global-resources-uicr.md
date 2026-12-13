@@ -78,3 +78,9 @@ the store past 0x0E1FDFFF.
   CPUWAIT 0, the mouse enumerated; AP1 reads the table's end unchanged. **The way back from a refused PERIPHCONF entry is proven.**
   TIMER130 registers are not on v22.2.0's allow list (refused). Type 4 / 0x68 / 0x2 not decoded (U: probably "PERIPHCONF", a reason
   code, and a sub-code).
+* **The real entry, applied (2026-12-13 ~13:05, V):** `debugwait yes` -> `pcadd dppi yes` (AP0: {0x5F9A0680, 0x00030100} at 0x0E1FE570,
+  entry 174: SPU133 FEATURE.DPPIC.CH[0] -> owner 3, the vendor's own value for SPU132 / SPU134) -> `ctrlreset yes`: **accepted**
+  (BOOTSTATUS 0x0C070000, BOOTERROR 0), the app core started, the mouse enumerated. Before / after, through AP1 (the radio core's
+  view): DPPIC133 (0x5F9A1000) CHENSET bit 0 **ignored before** (CHEN stays 0), **after: CHEN = 1**, CHENCLR clears it; bit 1
+  (channel 1, not granted) still ignored. **DPPIC133 channel 0 is the radio core's.** Way back: `debugwait yes` -> `pcdel yes` ->
+  `ctrlreset yes` (pcdel takes this entry too).

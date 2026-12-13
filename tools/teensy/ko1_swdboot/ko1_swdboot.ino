@@ -809,6 +809,9 @@ static void mramtest(int mode) {               // mode 0 the full test; 1 the pa
 #define PC_PREV 0x0E1FE568u
 #define PC_SLOT 0x0E1FE570u
 static const uint32_t PC_ENTRY[4] = {0x5F9A2510u, 0x00000004u, 0xFFFFFFFFu, 0xFFFFFFFFu};
+// The real one (plan/58): SPU133 FEATURE.DPPIC.CH[0] = 0x00030100 (DPPIC133 channel 0 to the radio core, owner 3), the vendor's own value
+// for SPU132 / SPU134 channels 0, 2, 3 (entries 145-147, 167-169).
+static const uint32_t PC_DPPI[4] = {0x5F9A0680u, 0x00030100u, 0xFFFFFFFFu, 0xFFFFFFFFu};
 static bool ap0_held() {
   want_secure = true;
   if (!connect_q(true)) return false;
@@ -817,19 +820,19 @@ static bool ap0_held() {
   if (k != 1 || cw != 1) { Serial.printf("refused: CPUWAIT %lu (%s): the app core is not held\r\n", (unsigned long)cw, ackname(k)); if (k != 1) dp_write(0x0, 0x1F); return false; }
   return true;
 }
-static void pcedit(bool add) {
+static void pcedit(bool add, const uint32_t *E = PC_ENTRY) {
   if (!ap0_held()) return;
   uint32_t p[2], w[4];
   for (int i = 0; i < 2; i++) { int k = ap0_rd1(PC_PREV + 4 * i, &p[i]); if (k != 1) { Serial.printf("read %s\r\n", ackname(k)); dp_write(0x0, 0x1F); return; } }
   if (p[0] != 0x5F9C0518u || p[1] != 0x00030130u) { Serial.printf("refused: last vendor entry reads %08lX %08lX, expected 5F9C0518 00030130\r\n", (unsigned long)p[0], (unsigned long)p[1]); return; }
   if (!mt_line(PC_SLOT, w, "slot before")) return;
-  bool ff = true, ent = true;
-  for (int i = 0; i < 4; i++) { if (w[i] != 0xFFFFFFFFu) ff = false; if (w[i] != PC_ENTRY[i]) ent = false; }
+  bool ff = true, ent = true, ent2 = true;
+  for (int i = 0; i < 4; i++) { if (w[i] != 0xFFFFFFFFu) ff = false; if (w[i] != PC_ENTRY[i]) ent = false; if (w[i] != PC_DPPI[i]) ent2 = false; }
   if (add) {
     if (!ff) { Serial.print("refused: slot line not erased\r\n"); return; }
-    Serial.printf("pcadd: %s\r\n", mt_write(PC_SLOT, PC_ENTRY, "slot written") ? "OK" : "FAILED");
+    Serial.printf("pcadd: %s\r\n", mt_write(PC_SLOT, E, "slot written") ? "OK" : "FAILED");
   } else {
-    if (!ff && !ent) { Serial.print("refused: slot holds something other than the rehearsal entry\r\n"); return; }
+    if (!ff && !ent && !ent2) { Serial.print("refused: slot holds something other than the rehearsal or the DPPI entry\r\n"); return; }
     const uint32_t FF[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
     Serial.printf("pcdel: %s\r\n", mt_write(PC_SLOT, FF, "slot erased") ? "OK" : "FAILED (!!)");
   }
@@ -1119,6 +1122,7 @@ static void handle(String c) {
   else if (c == "appgo yes") appgo();
   else if (c == "pcadd yes") pcedit(true);
   else if (c == "pcdel yes") pcedit(false);
+  else if (c == "pcadd dppi yes") pcedit(true, PC_DPPI);
   else if (c == "bootrep") bootrep();
   else if (c == "ctrlreset yes") ctrlreset();
   else if (c == "mramtest yes") mramtest(0);
