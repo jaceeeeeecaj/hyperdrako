@@ -52,3 +52,20 @@ its group. TIMER130 and SPI130 are on the same bus, so no bridge. Then a reset: 
 
 Store note (plan/54): the mouse's planned store region 0x0E1FB800..0x0E1FD7FF ends 0x800 below PERIPHCONF (0x0E1FE000). Never extend
 the store past 0x0E1FDFFF.
+
+## Recovery path, proven parts (2026-12-13, V unless marked; plan/61 s12)
+
+* **IronSide on the mouse: v22.2.0+14** (CTRL-AP BOOTSTATUS 0x0C070000: BOOTSTAGE 0xC, SEQNUM 14 = v22.2.0 in sdk-nrf's
+  `abi_compatibility.rst` changelog). Its documented behaviour (N): "enables the CPU in halted mode if ... boot errors occurred ... or the
+  DEBUGWAIT boot command was issued" (`ug_nrf54h20_ironside_boot.rst`); since v21.0.1 "the application core is now started in halted
+  mode when IronSide SE detects errors in the UICR or BICR ... recovery ... by writing correct values using a debugger". The radio core
+  is booted by the app core (CPUCONF service, v21.0.0): with the app core halted the mouse does not enumerate (seen) and AP1 is not usable.
+  No UICR.SECONDARY is configured (all BD2328A8), so a boot error falls to the halted app core, not a secondary image (H from the docs).
+* **AP0 in that halted state, emulated with DEBUGWAIT** (Teensy `debugwait yes`): MRAM_11 reads and **writes** at the table work,
+  plain stores, 16-byte lines, no fault, no WAIT:
+  * `mramtest yes`: pattern into the erased gap line 0x0E1FDFF0, read back, back to FFFFFFFF; FFFFFFFF written over the table's
+    erased tail line 0x0E1FE800 (same content) without a fault.
+  * Persistence: `mramtest set yes` -> full CTRL-AP reset (a second DEBUGWAIT) -> the line still holds the pattern -> `mramtest clr yes`
+    -> another reset -> reads FFFFFFFF. Each time `appgo yes` released the app core and the mouse enumerated.
+* Left: the real thing once -- a deliberately refused entry (step 4's rehearsal): BOOTSTATUS's BOOTERROR seen, the app core halted,
+  the entry reverted through AP0, the mouse back. IronSide v22.2.0's allow list is still not found (N: "documented with each release").

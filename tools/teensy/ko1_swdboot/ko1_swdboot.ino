@@ -42,7 +42,7 @@
 // reboot and bloop use the mouse's addresses ('bl yes' and 'rxbl yes' check the reset routine's bytes first and refuse on the wrong device).
 //   v / t1        SWDIO / TP1 voltage
 //
-// Never written: MRAM (flash), UICR; the CTRL-AP only by 'debugwait yes' / bmclear (BOOTMODE 0x4 or 0, RESET; plan/61 s12). Writes only: debug-port registers, the AP's CSW (secure transfers),
+// Never written: MRAM (flash), UICR; the CTRL-AP only by 'debugwait yes' / bmclear (BOOTMODE 0x4 or 0, RESET; plan/61 s12); MRAM only by 'mramtest yes' (one erased scratch line, restored; FFFFFFFF over an erased PERIPHCONF tail line). Writes only: debug-port registers, the AP's CSW (secure transfers),
 // core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB, DWT COMP0 / FUNCTION0), and with 'boot yes' one retained-RAM word and AIRCR.
 
 const int CLK = 2, DIO_OUT = 3, DIO_A = 15, RST = 17;
@@ -743,6 +743,64 @@ static void debugwait() {
   Serial.printf("AP0 IDR 0x%08lX (%s). Next: 'apread1 0 E000EDF0' (DHCSR), then 'appgo yes' to release the app core\r\n", (unsigned long)ida, ackname(ki));
 }
 
+// ---------------------------------------------------------------- 'mramtest yes' (plan/61 s12, plan/58 step 3): can AP0 write MRAM_11 at PERIPHCONF?
+// Only with the app core held (CPUWAIT 1, after 'debugwait yes'). Writes, each one TAR + DRW + RDBUFF, no retry, aborted on WAIT / FAULT:
+//   1. scratch line MT_SCRATCH (the erased gap between the store's end 0x0E1FD7FF and PERIPHCONF): must read all FFFFFFFF first;
+//      pattern written, read back, then FFFFFFFF written back and read back.
+//   2. MT_TAIL, a line in PERIPHCONF's erased tail (174 entries end at 0x0E1FE570): must read all FFFFFFFF; FFFFFFFF written over it
+//      (no change in content), read back.
+#define MT_SCRATCH 0x0E1FDFF0u
+#define MT_TAIL    0x0E1FE800u
+static int ap0_wr1(uint32_t addr, uint32_t v) {      // one AP0 word write; returns the first non-OK ack or 1
+  int k = dp_write(0x8, 0); if (k != 1) return k;
+  uint32_t a = addr; k = xfer1(1, 0, 0x4, &a); if (k != 1) return k;
+  k = xfer1(1, 0, 0xC, &v); if (k != 1) return k;
+  uint32_t r = 0; int n = 0; for (;;) { k = xfer1(0, 1, 0xC, &r); if (k != 2 || ++n >= 2000) break; }
+  return k;
+}
+static int ap0_rd1(uint32_t addr, uint32_t *v) {
+  int k = dp_write(0x8, 0); if (k != 1) return k;
+  uint32_t a = addr; k = xfer1(1, 0, 0x4, &a); if (k != 1) return k;
+  uint32_t d = 0; k = xfer1(1, 1, 0xC, &d); if (k != 1) return k;
+  int n = 0; for (;;) { k = xfer1(0, 1, 0xC, v); if (k != 2 || ++n >= 2000) break; }
+  return k;
+}
+static bool mt_line(uint32_t a, uint32_t w[4], const char *what) {   // read a 16-byte line
+  for (int i = 0; i < 4; i++) { int k = ap0_rd1(a + 4 * i, &w[i]); if (k != 1) { Serial.printf("%s: read 0x%08lX %s\r\n", what, (unsigned long)(a + 4 * i), ackname(k)); dp_write(0x0, 0x1F); return false; } }
+  Serial.printf("%s 0x%08lX: %08lX %08lX %08lX %08lX\r\n", what, (unsigned long)a, (unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3]);
+  return true;
+}
+static bool mt_write(uint32_t a, const uint32_t w[4], const char *what) {
+  for (int i = 0; i < 4; i++) { int k = ap0_wr1(a + 4 * i, w[i]); if (k != 1) { Serial.printf("%s: write 0x%08lX %s\r\n", what, (unsigned long)(a + 4 * i), ackname(k)); dp_write(0x0, 0x1F); return false; } }
+  uint32_t r[4]; if (!mt_line(a, r, what)) return false;
+  for (int i = 0; i < 4; i++) if (r[i] != w[i]) { Serial.printf("%s: read-back differs at word %d\r\n", what, i); return false; }
+  return true;
+}
+static void mramtest(int mode) {               // mode 0 the full test; 1 the pattern only (left in place); 2 the scratch line back to FFFFFFFF only
+  want_secure = true;
+  if (!connect_q(true)) return;
+  if (csw_apply(0) != 1) { Serial.print("AP0 CSW not applied\r\n"); return; }
+  uint32_t cw = 0; int k = ap0_rd1(APP_CPUWAIT, &cw);
+  if (k != 1 || cw != 1) { Serial.printf("refused: CPUWAIT %lu (%s): hold the app core first ('debugwait yes')\r\n", (unsigned long)cw, ackname(k)); if (k != 1) dp_write(0x0, 0x1F); return; }
+  const uint32_t FF[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+  const uint32_t PAT[4] = {0xA5A50001u, 0x5A5A0002u, 0xA5A50003u, 0x5A5A0004u};
+  uint32_t w[4];
+  if (!mt_line(MT_SCRATCH, w, "scratch before")) return;
+  if (mode == 2) {
+    for (int i = 0; i < 4; i++) if (w[i] != 0xFFFFFFFFu && w[i] != PAT[i]) { Serial.print("refused: scratch line holds neither the pattern nor FFFFFFFF\r\n"); return; }
+    Serial.printf("mramtest clr: %s\r\n", mt_write(MT_SCRATCH, FF, "scratch restored") ? "OK" : "FAILED (!!)"); return;
+  }
+  for (int i = 0; i < 4; i++) if (w[i] != 0xFFFFFFFFu) { Serial.print("refused: scratch line not erased\r\n"); return; }
+  if (mode == 1) { Serial.printf("mramtest set: %s\r\n", mt_write(MT_SCRATCH, PAT, "scratch pattern") ? "OK" : "FAILED"); return; }
+  if (!mt_line(MT_TAIL, w, "tail before")) return;
+  for (int i = 0; i < 4; i++) if (w[i] != 0xFFFFFFFFu) { Serial.print("refused: tail line not erased\r\n"); return; }
+  bool ok1 = mt_write(MT_SCRATCH, PAT, "scratch pattern");
+  bool ok2 = mt_write(MT_SCRATCH, FF, "scratch restored");
+  if (!ok2) { delay(5); ok2 = mt_write(MT_SCRATCH, FF, "scratch restored (retry)"); }
+  bool ok3 = ok1 ? mt_write(MT_TAIL, FF, "tail rewritten") : false;
+  Serial.printf("mramtest: scratch pattern %s, scratch restored %s, table tail %s\r\n", ok1 ? "OK" : "FAILED", ok2 ? "OK" : "FAILED (!!)", ok1 ? (ok3 ? "OK" : "FAILED") : "not tried");
+}
+
 static void appgo() {                              // CPUWAIT = 0 on the application core: one AP0 write, aborted on WAIT / FAULT
   want_secure = true;
   if (!connect_q(true)) return;
@@ -997,6 +1055,9 @@ static void handle(String c) {
   else if (c == "debugwait yes") debugwait();
   else if (c == "debugwait") Serial.print("type exactly: debugwait yes\r\n");
   else if (c == "appgo yes") appgo();
+  else if (c == "mramtest yes") mramtest(0);
+  else if (c == "mramtest set yes") mramtest(1);
+  else if (c == "mramtest clr yes") mramtest(2);
   else if (c == "bmclear") { want_secure = true; if (connect_q(true)) { int k = ap_reg_wr(4, CTRLAP_BOOTMODE, 0); uint32_t v = 9; int k2 = ap_reg_rd(4, CTRLAP_BOOTMODE, &v); Serial.printf("BOOTMODE <- 0 (%s), reads 0x%08lX (%s)\r\n", ackname(k), (unsigned long)v, ackname(k2)); } }
   else if (c.startsWith("bloop")) bloop(c.substring(5));
   else if (c.startsWith("bpower")) bpower(c.substring(6));
