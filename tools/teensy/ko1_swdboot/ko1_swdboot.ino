@@ -866,6 +866,35 @@ static void ctrlreset() {                          // a plain CTRL-AP reset (no 
   bootrep();
 }
 
+// 'apwr1 AP ADDR VAL yes' (plan/64 step 2): ONE write through an AP and its read-back, each transfer once, aborted on WAIT / FAULT. For AP0 only
+// with the app core held. Used by work/hw_survey.py --pins on disabled peripherals' PSEL registers (each restored by the tool).
+static int apX_wr1(int ap, uint32_t addr, uint32_t v) {
+  int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
+  uint32_t a = addr; k = xfer1(1, 0, 0x4, &a); if (k != 1) return k;
+  k = xfer1(1, 0, 0xC, &v); if (k != 1) return k;
+  uint32_t r = 0; int n = 0; for (;;) { k = xfer1(0, 1, 0xC, &r); if (k != 2 || ++n >= 2000) break; }
+  return k;
+}
+static int apX_rd1(int ap, uint32_t addr, uint32_t *v) {
+  int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
+  uint32_t a = addr; k = xfer1(1, 0, 0x4, &a); if (k != 1) return k;
+  uint32_t d = 0; k = xfer1(1, 1, 0xC, &d); if (k != 1) return k;
+  int n = 0; for (;;) { k = xfer1(0, 1, 0xC, v); if (k != 2 || ++n >= 2000) break; }
+  return k;
+}
+static void apwr1(String args) {
+  int s1 = args.indexOf(' '), s2 = s1 < 0 ? -1 : args.indexOf(' ', s1 + 1), s3 = s2 < 0 ? -1 : args.indexOf(' ', s2 + 1);
+  if (s1 < 0 || s2 < 0 || s3 < 0 || args.substring(s3 + 1) != "yes") { Serial.print("apwr1 <ap> <hex addr> <hex value> yes\r\n"); return; }
+  int ap = (int)parse_hex(args.substring(0, s1)); uint32_t addr = parse_hex(args.substring(s1 + 1, s2)), v = parse_hex(args.substring(s2 + 1, s3));
+  want_secure = true;
+  if (!connect_q(true)) return;
+  if (csw_apply(ap) != 1) { Serial.print("CSW not applied\r\n"); return; }
+  if (ap == 0) { uint32_t cw = 0; int k = apX_rd1(0, APP_CPUWAIT, &cw); if (k != 1 || cw != 1) { Serial.print("refused: the app core is not held\r\n"); if (k != 1) dp_write(0x0, 0x1F); return; } }
+  int kw = apX_wr1(ap, addr, v); uint32_t rb = 0; int kr = kw == 1 ? apX_rd1(ap, addr, &rb) : 0;
+  Serial.printf("APWR AP%d 0x%08lX <- 0x%08lX: write %s, read %s -> 0x%08lX\r\n", ap, (unsigned long)addr, (unsigned long)v, ackname(kw), kw == 1 ? ackname(kr) : "-", (unsigned long)rb);
+  if (kw != 1 || kr != 1) dp_write(0x0, 0x1F);
+}
+
 static void appgo() {                              // CPUWAIT = 0 on the application core: one AP0 write, aborted on WAIT / FAULT
   want_secure = true;
   if (!connect_q(true)) return;
@@ -1120,6 +1149,7 @@ static void handle(String c) {
   else if (c == "debugwait yes") debugwait();
   else if (c == "debugwait") Serial.print("type exactly: debugwait yes\r\n");
   else if (c == "appgo yes") appgo();
+  else if (c.startsWith("apwr1 ")) apwr1(c.substring(6));
   else if (c == "pcadd yes") pcedit(true);
   else if (c == "pcdel yes") pcedit(false);
   else if (c == "pcadd dppi yes") pcedit(true, PC_DPPI);

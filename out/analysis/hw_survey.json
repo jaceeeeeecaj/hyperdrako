@@ -762,5 +762,77 @@
    "0x00000000",
    "NFCT"
   ]
+ },
+ "pins": {
+  "0x5F9A6000": {
+   "name": "SPIM131 (bus 133, SPIM130's)",
+   "P0.00 radio-owned": "ACCEPTED",
+   "P0.07 radio-owned": "ACCEPTED",
+   "P1.00 radio-owned": "ACCEPTED",
+   "P1.08 app-owned?": "ACCEPTED",
+   "P2.07 radio-owned": "ACCEPTED",
+   "P2.12 app-owned?": "ACCEPTED",
+   "P6.00 radio-owned": "ACCEPTED",
+   "P6.02 app-owned?": "ACCEPTED",
+   "P7.00 app-owned?": "ACCEPTED",
+   "P9.00 app-owned?": "ACCEPTED",
+   "P9.01 radio-owned": "ACCEPTED"
+  },
+  "0x5F9B5000": {
+   "name": "SPIM132 (bus 134)",
+   "P0.00 radio-owned": "ACCEPTED",
+   "P0.07 radio-owned": "ACCEPTED",
+   "P1.00 radio-owned": "ACCEPTED",
+   "P1.08 app-owned?": "ACCEPTED",
+   "P2.07 radio-owned": "ACCEPTED",
+   "P2.12 app-owned?": "ACCEPTED",
+   "P6.00 radio-owned": "ACCEPTED",
+   "P6.02 app-owned?": "ACCEPTED",
+   "P7.00 app-owned?": "ACCEPTED",
+   "P9.00 app-owned?": "ACCEPTED",
+   "P9.01 radio-owned": "ACCEPTED"
+  },
+  "0x5F9C5000": {
+   "name": "SPIM134 (bus 135)",
+   "P0.00 radio-owned": "ACCEPTED",
+   "P0.07 radio-owned": "ACCEPTED",
+   "P1.00 radio-owned": "ACCEPTED",
+   "P1.08 app-owned?": "ACCEPTED",
+   "P2.07 radio-owned": "ACCEPTED",
+   "P2.12 app-owned?": "ACCEPTED",
+   "P6.00 radio-owned": "ACCEPTED",
+   "P6.02 app-owned?": "ACCEPTED",
+   "P7.00 app-owned?": "ACCEPTED",
+   "P9.00 app-owned?": "ACCEPTED",
+   "P9.01 radio-owned": "ACCEPTED"
+  },
+  "0x5F9D5000": {
+   "name": "SPIM136 (bus 136)",
+   "P0.00 radio-owned": "ACCEPTED",
+   "P0.07 radio-owned": "ACCEPTED",
+   "P1.00 radio-owned": "ACCEPTED",
+   "P1.08 app-owned?": "ACCEPTED",
+   "P2.07 radio-owned": "ACCEPTED",
+   "P2.12 app-owned?": "ACCEPTED",
+   "P6.00 radio-owned": "ACCEPTED",
+   "P6.02 app-owned?": "ACCEPTED",
+   "P7.00 app-owned?": "ACCEPTED",
+   "P9.00 app-owned?": "ACCEPTED",
+   "P9.01 radio-owned": "ACCEPTED"
+  },
+  "0x5F8E6000": {
+   "name": "SPIM120 (bus 122)",
+   "P0.00 radio-owned": "ACCEPTED",
+   "P0.07 radio-owned": "ACCEPTED",
+   "P1.00 radio-owned": "refused (reads 0x0)",
+   "P1.08 app-owned?": "refused (reads 0x8)",
+   "P2.07 radio-owned": "refused (reads 0x7)",
+   "P2.12 app-owned?": "refused (reads 0xC)",
+   "P6.00 radio-owned": "refused (reads 0x0)",
+   "P6.02 app-owned?": "refused (reads 0x2)",
+   "P7.00 app-owned?": "refused (reads 0x0)",
+   "P9.00 app-owned?": "refused (reads 0x0)",
+   "P9.01 radio-owned": "refused (reads 0x1)"
+  }
  }
 }

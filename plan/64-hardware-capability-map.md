@@ -134,8 +134,8 @@ IRQMAP (N, zephyr uicr.h): IRQ[n].SINK at 0x400 + 4n, PROCESSORID bits 8..11. IP
   PPIB entries (send 0, 2; receive 3).
 * Bus 133 (TIMER130, SPIM130, DPPIC133) has **no bridge**: its events stay on bus 133 (TIMER130 -> SPIM130 works, plan/63 s7; a MOTION
   edge from GPIOTE130 (bus 130) cannot reach TIMER130 without a PPIB entry for bus 133).
-* SPIM130 cannot use P2.07 as its hardware chip select (PSEL.CSN reads 0x1FF: refused; plan/63 s7). Pin-to-peripheral reach: step 2
-  (pending).
+* SPIM130 drives P2.07 as its hardware chip select when PSEL.CSN is written with the SPIM **disabled** (plan/63 s9, A / B on the wire);
+  the earlier 0x1FF was a write while enabled.
 
 ## 4. Register maps found or derived this session
 
@@ -190,8 +190,16 @@ UICR 0x0FFF8000 (+0x68: PERIPHCONF enable, +0x6C address 0x0E1FE000, +0x70 max e
 PERIPHCONF table 0x0E1FE000 (MRAM_11, plain stores in 16-byte lines, writable through AP0 with the app core held); the store 0x0E1FB000..;
 OTA staging 0x0E106000; the app-core image 0x0E030000 (vector 0x2F002B40 ...). Factory backups: out/analysis/factory/ (not committed).
 
-## 5. Pending
+## 5. Pin reach (step 2, V: PSEL.SCK write / read-back on disabled instances through AP0, restored; `hw_survey.py --pins`)
 
-* Step 2: pin reach per peripheral (PSEL write / read-back on disabled instances, restored).
+| instance | P0 | P1 | P2 | P6 | P7 | P9 |
+|---|---|---|---|---|---|---|
+| SPIM131 (bus 133), SPIM132 (134), SPIM134 (135), SPIM136 (136) | yes | yes | yes | yes | yes | yes |
+| SPIM120 (bus 122, high speed) | yes | no (port dropped) | no | no | no | no |
+
+Pin ownership (radio / app) made no difference to the register. Write PSEL only with the peripheral disabled (plan/63 s9).
+
+## 6. Pending
+
 * Step 4: IronSide v22.2.0's allow list by experiment (one entry per class, the cook-and-revert loop).
 * Decode IRQMAP's other sinks and the IPCMAP channels; the GRTC / IPCT owner bits' exact meaning (bit 4 / bit 8).

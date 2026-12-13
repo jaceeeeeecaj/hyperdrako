@@ -105,3 +105,18 @@ clock is idle; the burst's snapshot is taken at the address byte). Optionally la
 keep that window short. Invariant 1 becomes: armed => P2.07 low, SUBSCRIBE_START and the publish enabled, the SPI taken; invariant 2:
 no other transaction runs while armed (all users disarm: section 3 unchanged); invariant 4 dropped. All-hardware chip select would need
 GPIOTE130 over a PPIB bridge (more PERIPHCONF entries): not now.
+
+## 9. Correction (2026-12-13 ~15:10, V): SPIM130 CAN drive chip select on P2.07 -- section 2 stands, section 8 withdrawn
+
+Section 7's "refused" was a write to PSEL.CSN **while SPIM130 was enabled** (PSEL must only be written disabled; the 0x1FF was that, not a
+routing limit). plan/64 step 2: disabled SPIM131..136 accept every port's pins in PSEL (SPIM120 only port 0). The A / B on the mouse
+(`work/hs_csn_bench.py`; radio core halted, TIMER130 -> DPPIC133 ch 0 -> SPIM130 START every 250 us, one session):
+* **A, PSEL.CSN disconnected:** STARTED / END set (bursts run), **0 NCS falls** on the Teensy, RX all 0xFF (the sensor not selected).
+* **B, PSEL.CSN = 0x47 written with ENABLE 0, then ENABLE 7:** reads back 0x47; **89 NCS falls in 22 ms, interval 249.97 / 250.00 / 250.03 us
+  (min / p50 / max)**; RX `00 BF 34 FF 00 00 00 9B`: the sensor answered the burst (0xBF the healthy observation byte, plan/61).
+* Restored in order (DPPI off, publish / subscription off, ENABLE 0, PSEL.CSN off, ENABLE 7), CTRL-AP reset: clean boot, the mouse on USB.
+
+So the whole burst -- chip select down, CSNDUR, 7 bytes, chip select up -- runs in hardware from the read timer's compare, with +-30 ns
+spacing (the Teensy's resolution). The design is section 2's again, with one rule from this: **PSEL.CSN is only ever changed with SPIM130
+disabled** (ENABLE 0 -> PSEL.CSN -> ENABLE 7, ~3 global-domain writes, ~3 us), in hs_arm() / hs_disarm(). The GPIO chip select (P2.07 OUT)
+stays high under it (invariant 4).

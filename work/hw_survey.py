@@ -57,10 +57,13 @@ def main():
     ap.add_argument("--ap", type=int, required=True, choices=(0, 1))
     ap.add_argument("--mdk", default="/tmp/claude-0/-app/e165dd48-3613-56b4-a45b-430293da1dd1/scratchpad/hal_nordic_src/nrfx/bsp/stable/mdk/nrf54h/nrf54h20")
     ap.add_argument("--limit", type=int, default=0, help="at most this many new reads")
+    ap.add_argument("--pins", action="store_true", help="step 2: pin reach (AP0, the app core held)")
     a = ap.parse_args()
     st = json.load(open(STATE)) if os.path.exists(STATE) else {}
     res = st.setdefault(f"ap{a.ap}", {})
     t = Teensy()
+    if a.pins:
+        pins(t, st); return 0
     if a.ap == 0:
         o = t.cmd("apread1 0 5201150C", end="apread1 done")
         m = LINE.search(o)
@@ -86,6 +89,41 @@ def main():
             return 2
     print(f"done: {n} new reads, {len(res)} recorded for AP{a.ap}")
     return 0
+
+
+# ---- step 2 (--pins): pin reach. For each DISABLED serial instance the app core owns (AP0, app core held), PSEL.SCK (+0x600) written with
+# one pin per case, read back (accepted = reads as written), then the original value written back. ENABLE (+0x500) must read 0 first.
+PIN_INST = [(0x5F9A6000, "SPIM131 (bus 133, SPIM130's)"), (0x5F9B5000, "SPIM132 (bus 134)"), (0x5F9C5000, "SPIM134 (bus 135)"),
+            (0x5F9D5000, "SPIM136 (bus 136)"), (0x5F8E6000, "SPIM120 (bus 122)")]
+PINS = [(0x00, "P0.00 radio-owned"), (0x07, "P0.07 radio-owned"), (0x20, "P1.00 radio-owned"), (0x28, "P1.08 app-owned?"),
+        (0x47, "P2.07 radio-owned"), (0x4C, "P2.12 app-owned?"), (0xC0, "P6.00 radio-owned"), (0xC2, "P6.02 app-owned?"),
+        (0xE0, "P7.00 app-owned?"), (0x120, "P9.00 app-owned?"), (0x121, "P9.01 radio-owned")]
+WR = re.compile(r"APWR AP\d 0x([0-9A-F]{8}) <- 0x([0-9A-F]{8}): write (\w+), read ([\w-]+) -> 0x([0-9A-F]{8})")
+
+
+def pins(t, st):
+    res = st.setdefault("pins", {})
+    o = t.cmd("apread1 0 5201150C", end="apread1 done"); m = LINE.search(o)
+    if not m or m.group(4) != "OK" or int(m.group(6), 16) != 1: sys.exit("refused: the app core is not held")
+    def rd(a):
+        m = LINE.search(t.cmd(f"apread1 0 {a:08X}", end="apread1 done"))
+        return int(m.group(6), 16) if m and m.group(4) == "OK" else None
+    def wr(a, v):
+        m = WR.search(t.cmd(f"apwr1 0 {a:08X} {v:X} yes", end="APWR"))
+        return (m.group(3), m.group(4), int(m.group(5), 16)) if m else None
+    for base, name in PIN_INST:
+        en, orig = rd(base + 0x500), rd(base + 0x600)
+        print(f"{name}: ENABLE {en}, PSEL.SCK {orig if orig is None else hex(orig)}", flush=True)
+        if en != 0 or orig is None: print("  skipped (enabled or unreadable)", flush=True); continue
+        row = res.setdefault(f"0x{base:08X}", {"name": name})
+        for psel, pname in PINS:
+            w = wr(base + 0x600, psel)
+            row[pname] = "no reply" if not w else ("ACCEPTED" if w[2] == psel else f"refused (reads 0x{w[2]:X})") if w[0] == "OK" and w[1] == "OK" else f"{w[0]}/{w[1]}"
+            print(f"  {pname:20s} {row[pname]}", flush=True)
+        back = wr(base + 0x600, orig)
+        print(f"  restored to 0x{orig:X}: {back}", flush=True)
+        if not back or back[2] != orig: print("  !! restore not confirmed: stopping", flush=True); break
+        json.dump(st, open(STATE + ".tmp", "w"), indent=1); os.replace(STATE + ".tmp", STATE)
 
 
 if __name__ == "__main__":
