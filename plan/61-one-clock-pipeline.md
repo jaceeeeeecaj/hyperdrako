@@ -309,3 +309,15 @@ killing write's position with the edge at level 2; a lock that changes P rarely 
   BOOTERROR 0); BOOTMODE cleared (reads 0). Then through AP0, no WAITs: DHCSR 0x02100000, CPUWAIT (0x5201150C) 1, PERIPHCONF word 0
   0x5F080518 (= the old dump), app vector 0x0E030000 = 0x2F002B40, app RAM readable. The mouse did not enumerate while the app core was
   held (the radio core's start-up waits on it); `appgo yes` (CPUWAIT 0) -> the mouse enumerated within 4 s.
+
+## 13. The lock's per-boot spread was its learned rate, not the boot (2026-12-13 evening, V)
+
+work/flock_diag.py (CTRL-AP reset per boot, servo, Teensy truth + an SWD snapshot of fl_*): on v4, **fl_r = 30037 on every boot** = the
+nominal 1/3 step a read (21845) + the clamp's 1/8 (8192): pinned. The rate ran through fl_ffw only on reads that reached it -- not the
+excursion's return, not proportional-steer reads, and **not edge reads that did not decide yet (most reads in motion)** -- so it needed far
+more than 1/3 and the proportional steer held a standing 5..17 us error whose resting phase differed per boot: age 9..23 us mean, p90 14..79
+over 8 boots (two earlier boots never locked: 81.8 us frames). Fixes (fw/motion/mouse_motion.c): fl_facc accumulates the rate on the return
+and steer reads (v5), the surplus carried up to 3 steps (v6), and edge reads that do not decide run fl_ffw (v7). v7, 4 boots: **fl_r 21845
+(the nominal) on all, e within +-4 us, all locked, age 20.0..21.2 us mean, p90 24..27 us** (the target: data ready 18 us before the read).
+v5 (first fix only), 8 boots: all locked, 17..20 / 21..24. These runs are with the hardware start off (its boot default).
+Next: the margin (18 us) now that the read start is fixed in hardware (plan/63); and freezes re-measured (P writes on ~70 % of reads).

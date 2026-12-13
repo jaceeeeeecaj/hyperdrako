@@ -5241,7 +5241,8 @@ static inline __attribute__((always_inline)) void fl_facc(void)   /* (2026-12-13
 {
     if (fl_moff & 1) return;
     s32 a = fl_acc + fl_r;
-    fl_acc = a > 65535 ? 65535 : a < -65535 ? -65535 : a;
+    fl_acc = a > 3 * 65536 ? 3 * 65536 : a < -3 * 65536 ? -3 * 65536 : a;   /* (a surplus carried to the next read that can use it (fl_ffw takes one step
+                                                              a read): capped at one step, it was lost and the rate still pinned at its clamp, 2026-12-13) */
 }
 static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learned rate: one read's share) */
 {
@@ -5386,8 +5387,11 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     ++fl_n;
     /* (acquisition, 2026-12-10 onset recorder: 4 edges a decision and 2 steps at most re-locked at ~0.4 us a read with sparse edges (47 ms
        from 32 us off). A latency only makes an edge late: an early one beyond FL_FAR is real, acted on at once; a late one beyond it after 2) */
-    if (!(fl_min < -FL_FAR || (fl_min > FL_FAR && fl_n >= 2) || fl_n >= FL_NE))
+    if (!(fl_min < -FL_FAR || (fl_min > FL_FAR && fl_n >= 2) || fl_n >= FL_NE)) {
+        fl_ffw(p0);                                        /* (2026-12-13: an edge read that does not decide yet still runs the rate -- most reads in motion;
+                                                              they returned without it, and the rate only ran on decision and idle reads) */
         return;
+    }
     e = fl_min;
     fl_n = 0;
     fl_e = e;
