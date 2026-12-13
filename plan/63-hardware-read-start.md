@@ -161,3 +161,16 @@ Verified (V, emulation):
 * Regression (chain2's change): 76 passed, 6 failed -- the same 5 fail with the sources before this change (test_usbdirect age bound,
   test_relink x3, test_trace [ours]); test_reproduces_chainstat was UC_ERR_NOMEM in the long run and passes alone (old and new chain2).
 * Flash image: builds/hs/mouse_flock_hs_v2.hex (ELF next to it): the running image's command + KO1_MOUSE_HWSTART=1.
+
+## 11. On the mouse (2026-12-13 ~16:00, V): builds/running/mouse_flock_hs_v2.hex, cable flash, verified
+
+* Boot: enumerates; hs_on 0, state 0, PSEL.CSN disconnected, no subscription (SWD). `work/hwstart.py on|off|status` ('H').
+* On: late starts 0 throughout; ~300k bursts started by the compare; no forced stop; 4 disarms undone (register traffic).
+* **Churn:** arms ~= releases (~167k of ~298k reads): fl_apply releases before each frame-lock P write (the lock writes P on ~60 % of reads
+  once its rate is learned, idle too: three 2-byte transfers at +16 / +28 / +40 us after the read -- **the same with the switch off**,
+  Teensy) and the next SPI end re-arms; the writes start ~4 us later with it on. Correct, but ~8 global writes per write-read: next, keep
+  PSEL.CSN for the lock's single-transaction writes (each a whole SPIM transaction: the hardware chip select frames it).
+* Servo A/B, quick_cmp (Teensy data age; host intervals), interleaved off / on twice, same boot:
+  off: age mean 14.3 / 20.9 us, p90 36.1 / 55.2 us; on: mean 12.4 / 14.2 us, p90 17.3 / 40.4 us; host report interval unchanged
+  (median ~1.18 ms both). On is better in both pairs; small sample, one boot (the per-boot bimodality needs several boots).
+* Left off (the boot default); servo off.
