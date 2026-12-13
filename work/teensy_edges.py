@@ -28,7 +28,27 @@ def capture(t, n=8000):
     return sorted(ev)
 
 
-def analyse(caps):
+def frame_period(caps, lo=55.0, hi=95.0):
+    """the sensor's frame period from the MOTION falls (they land on frame ends): the period whose phase grid they fit best (circular
+    coherence, 0.01 us steps), per capture (a period over the whole set would need one clock across captures), the coherence-weighted median"""
+    best = []
+    for ev in caps:
+        mot = [t for t, g in ev if g == 1]
+        if len(mot) < 20: continue
+        b = (0, None)
+        for k in range(int(lo * 100), int(hi * 100) + 1, 2):
+            T = k / 100; c = sum(math.cos(2 * math.pi * x / T) for x in mot); s = sum(math.sin(2 * math.pi * x / T) for x in mot)
+            R = math.hypot(c, s) / len(mot)
+            if R > b[0]: b = (R, T)
+        best.append(b)
+    if not best: return FT
+    best.sort(key=lambda x: x[1]); return best[len(best) // 2][1]
+
+
+def analyse(caps, ft=None):
+    """-> (ages, groups, writes_pos): the age of the newest frame at each read after a MOTION fall = (that read - the fall) mod the frame
+    period (measured: frame_period; 2026-12-13, the 13.3k build's 75 us frames are not the lock's 83.3)"""
+    ft = ft or frame_period(caps)
     ages, groups, writes_pos = [], {}, []
     for ev in caps:
         ncs = [t for t, g in ev if g == 0]; mot = [t for t, g in ev if g == 1]
@@ -41,7 +61,7 @@ def analyse(caps):
         j = 0
         for m in mot:
             while j < len(starts) and starts[j] <= m: j += 1
-            if j > 0: ages.append(FT - (m - starts[j - 1]) % FT)
+            if j < len(starts): ages.append((starts[j] - m) % ft)
         for r in reads:
             if len(r) == 4: writes_pos.append(r[2] - r[0])
     return ages, groups, writes_pos

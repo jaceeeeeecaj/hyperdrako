@@ -5040,6 +5040,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_init = 1;
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
+        fl_rclamp = 8u;                                    /* (the learned rate within +-1/8 step of the nominal from the start, plan/61 s12: a wrong-signed
+                                                              rate made the lock fight itself (more and larger P changes) and freeze; 'A' [12] = 3 changes it) */
         /* (MOTION's IRQ 105 at level 2 from the start (fl_moff bit 3 clear: fl_prio), 2026-12-13 plan/61 s12: on the servo rig, interleaved on
            one boot, the edge at stock's level froze the sensor 16 times in ~700 legs, at level 2 0 times; the read interrupt's latency the
            same, the data's age at the read slightly better. Until then (plan/59 R5) it started at stock's level because stock's button edges
