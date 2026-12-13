@@ -174,3 +174,15 @@ Verified (V, emulation):
   off: age mean 14.3 / 20.9 us, p90 36.1 / 55.2 us; on: mean 12.4 / 14.2 us, p90 17.3 / 40.4 us; host report interval unchanged
   (median ~1.18 ms both). On is better in both pairs; small sample, one boot (the per-boot bimodality needs several boots).
 * Left off (the boot default); servo off.
+
+## 12. v3: armed through the frame lock's writes (2026-12-13 ~16:30, V)
+
+fl_apply no longer releases before the lock's P writes: each is one whole SPIM transaction (2 bytes, START .. END), framed by the hardware
+chip select while PSEL.CSN stays connected (fl_wr's GPIO writes do not reach the pin and leave the GPIO high); released only if the
+writes could still run at the next compare (fl_now() + 40 us > the read period). On the mouse (builds/running/mouse_flock_hs_v3.hex): arms
+only at each switch-on (1, 3, 7 over three), releases 0 / 1 / 4, every read re-armed the cheap way, late 0.
+
+Same boot, interleaved (quick_cmp): off 46.1 / 45.4 / 46.0 us mean age, on 44.8 / 45.3 / **16.3** us -- the frame period 81.8..81.9 us
+(the lock drifting, not locked: a uniform age, mean ~half a frame) until the last run (83.3 us, locked). **The per-boot "bimodality" is the
+frame lock converging or not**, with the switch off and on alike; the hardware start does not decide it. Multi-boot A/B (CTRL-AP reset per
+boot): s13.

@@ -5581,7 +5581,11 @@ void fl_apply(u32 spim)
     if (paw_bank) { fl_skip++; return; }                   /* (plan/59 R2: a thread's bank sequence is open: not inside it) */
 #endif
 #ifdef MOD_HWSTART
-    hs_release();                                          /* (plan/63: in the SPI end, the bus free: chip select back to the GPIO for these transfers) */
+    /* (plan/63 s12: the three writes are each one whole SPIM transaction (START .. END, 2 bytes): with the hardware chip select still
+       connected the SPIM frames each one itself (fl_wr's GPIO chip-select writes do not reach the pin while PSEL.CSN holds it, and leave the
+       GPIO high), so armed stays armed -- no release / re-arm (~8 global writes) on the ~60 % of reads the lock writes. Unless the writes
+       (~25 us) could still run at the next compare: a hardware START must never land on one; then released as before) */
+    if (hs_state && fl_now() + 640u > fl_rdc) hs_release();
 #endif
     if (!SPI_TAKE()) { fl_skip++; return; }
 #ifdef MOD_LATREC
