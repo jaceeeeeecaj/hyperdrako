@@ -42,7 +42,7 @@
 // reboot and bloop use the mouse's addresses ('bl yes' and 'rxbl yes' check the reset routine's bytes first and refuse on the wrong device).
 //   v / t1        SWDIO / TP1 voltage
 //
-// Never written: MRAM (flash), UICR, CTRL-AP. Writes only: debug-port registers, the AP's CSW (secure transfers),
+// Never written: MRAM (flash), UICR; the CTRL-AP only by 'debugwait yes' / bmclear (BOOTMODE 0x4 or 0, RESET; plan/61 s12). Writes only: debug-port registers, the AP's CSW (secure transfers),
 // core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB, DWT COMP0 / FUNCTION0), and with 'boot yes' one retained-RAM word and AIRCR.
 
 const int CLK = 2, DIO_OUT = 3, DIO_A = 15, RST = 17;
@@ -112,6 +112,19 @@ static int ap_rd(int ap, int a, uint32_t *v) {
   int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
   uint32_t dummy; k = xfer(1, 1, a, &dummy); if (k != 1) return k;
   return dp_read(0xC, v);
+}
+static int ap_reg_rd(int ap, int reg, uint32_t *v) {    // (2026-12-13, plan/63: an AP's own register, any bank -- IDR at 0xFC -- not memory behind it)
+  int k = dp_write(0x8, ((uint32_t)ap << 24) | (uint32_t)(reg & 0xF0)); if (k != 1) return k;
+  uint32_t dummy; k = xfer(1, 1, reg & 0xC, &dummy); if (k != 1) return k;
+  k = dp_read(0xC, v);
+  dp_write(0x8, (uint32_t)ap << 24);                        // (bank 0 again: mem_read's TAR / DRW)
+  return k;
+}
+static int ap_reg_wr(int ap, int reg, uint32_t v) {     // (plan/61 s12: an AP's own register, any bank; used only by 'debugwait yes' on the CTRL-AP)
+  int k = dp_write(0x8, ((uint32_t)ap << 24) | (uint32_t)(reg & 0xF0)); if (k != 1) return k;
+  k = xfer(1, 0, reg & 0xC, &v);
+  dp_write(0x8, (uint32_t)ap << 24);
+  return k;
 }
 static int ap_wr(int ap, int a, uint32_t v) {
   int k = dp_write(0x8, (uint32_t)ap << 24); if (k != 1) return k;
@@ -678,6 +691,72 @@ static void rg_motf() { rg_mot++; }
 static void fe_ncs() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c & ~1u; fe_n = k + 1; }
 static void fe_mot() { uint32_t c = ARM_DWT_CYCCNT; int k = fe_n; if (k < FE_MAX) fe_t[k] = c | 1u; fe_n = k + 1; }
 
+// ---------------------------------------------------------------- DEBUGWAIT (plan/61 s12): the application core held halted from boot
+// CTRL-AP (AP4, rev 2) offsets from Nordic's nrfutil-device 2.24.0; BOOTMODE format from sdk-nrf ug_nrf54h20_ironside_boot.rst:
+// bits 3-1 OPCODE (ERASEALL = 1, DEBUGWAIT = 2). The ONLY value ever written to BOOTMODE here is 0x4 (DEBUGWAIT) or 0 (clear):
+// 0x2 would be ERASEALL. BOOTMODE is retained across resets: every exit path below clears it.
+#define CTRLAP_RESET 0x00
+#define CTRLAP_BOOTMODE 0x20
+#define CTRLAP_BOOTSTATUS 0x38
+static const uint32_t BOOTMODE_DEBUGWAIT = 2u << 1;
+static_assert(BOOTMODE_DEBUGWAIT == 0x4u, "DEBUGWAIT must be OPCODE 2 in bits 3-1; 0x2 would be ERASEALL");
+#define APP_CPUWAIT 0x5201150Cu                    // application CPUCONF (secure) + 0x50C
+
+static bool bm_clear() {
+  for (int t = 0; t < 5; t++) {
+    if (t) { connect_q(false); delay(20); }
+    uint32_t v = 0xFFFFFFFFu;
+    if (ap_reg_wr(4, CTRLAP_BOOTMODE, 0) == 1 && ap_reg_rd(4, CTRLAP_BOOTMODE, &v) == 1 && v == 0) { Serial.print("BOOTMODE cleared (reads 0)\r\n"); return true; }
+  }
+  Serial.print("!! BOOTMODE NOT confirmed clear: run 'bmclear' (it is retained across resets)\r\n");
+  return false;
+}
+
+static void debugwait() {
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t bm = 0xFFFFFFFFu, bs = 0;
+  int k1 = ap_reg_rd(4, CTRLAP_BOOTMODE, &bm), k2 = ap_reg_rd(4, CTRLAP_BOOTSTATUS, &bs);
+  Serial.printf("before: BOOTMODE 0x%08lX (%s), BOOTSTATUS 0x%08lX (%s)\r\n", (unsigned long)bm, ackname(k1), (unsigned long)bs, ackname(k2));
+  if (k1 != 1 || k2 != 1 || bm != 0 || ((bs >> 24) & 0xF) != 0xC) { Serial.print("refused: expected BOOTMODE 0 and BOOTSTAGE 0xC (IronSide SE >= 20)\r\n"); return; }
+  int kw = ap_reg_wr(4, CTRLAP_BOOTMODE, BOOTMODE_DEBUGWAIT);
+  uint32_t rb = 0; int kr = ap_reg_rd(4, CTRLAP_BOOTMODE, &rb);
+  Serial.printf("BOOTMODE <- 0x%lX (%s), reads 0x%08lX (%s)\r\n", (unsigned long)BOOTMODE_DEBUGWAIT, ackname(kw), (unsigned long)rb, ackname(kr));
+  if (kw != 1 || kr != 1 || rb != BOOTMODE_DEBUGWAIT) { Serial.print("refused: read-back differs; clearing\r\n"); bm_clear(); return; }
+  int ka = ap_reg_wr(4, CTRLAP_RESET, 1); delay(5); int kb = ap_reg_wr(4, CTRLAP_RESET, 0);
+  Serial.printf("CTRL-AP RESET 1 (%s), 0 (%s)\r\n", ackname(ka), ackname(kb));
+  unsigned long t0 = millis(); uint32_t last = 0xFFFFFFFFu; bool done = false;
+  while (millis() - t0 < 5000) {
+    uint32_t s = 0; int k = ap_reg_rd(4, CTRLAP_BOOTSTATUS, &s);
+    if (k != 1) { connect_q(false); delay(10); continue; }
+    if (s != last) { Serial.printf("%5lu ms BOOTSTATUS 0x%08lX\r\n", millis() - t0, (unsigned long)s); last = s; }
+    if (((s >> 24) & 0xF) == 0xC && ((s >> 12) & 7) != 0) {
+      Serial.printf("command done: CMDOPCODE %lu, CMDERROR %lu, BOOTERROR 0x%02lX, SECONDARYMODE %lu\r\n", (unsigned long)((s >> 12) & 7),
+                    (unsigned long)((s >> 9) & 7), (unsigned long)(s & 0xFF), (unsigned long)((s >> 8) & 1));
+      done = true; break;
+    }
+    delay(10);
+  }
+  if (!done) Serial.print("no command status within 5 s\r\n");
+  bm_clear();
+  uint32_t ida = 0; int ki = ap_reg_rd(0, 0xFC, &ida);
+  Serial.printf("AP0 IDR 0x%08lX (%s). Next: 'apread1 0 E000EDF0' (DHCSR), then 'appgo yes' to release the app core\r\n", (unsigned long)ida, ackname(ki));
+}
+
+static void appgo() {                              // CPUWAIT = 0 on the application core: one AP0 write, aborted on WAIT / FAULT
+  want_secure = true;
+  if (!connect_q(true)) return;
+  int kc = csw_apply(0);
+  int k0 = dp_write(0x8, 0);
+  uint32_t a = APP_CPUWAIT; int k1 = xfer1(1, 0, 0x4, &a);
+  uint32_t z = 0; int k2 = (k1 == 1) ? xfer1(1, 0, 0xC, &z) : 0;
+  uint32_t v = 0; int k3 = 0, nwait = 0;
+  if (k2 == 1) { for (;;) { k3 = xfer1(0, 1, 0xC, &v); if (k3 != 2 || ++nwait >= 2000) break; } }   // RDBUFF: the posted write's completion
+  Serial.printf("CPUWAIT <- 0: CSW %s, select %s, TAR %s, DRW %s, RDBUFF %s (%d WAITs)\r\n", ackname(kc), ackname(k0), ackname(k1),
+                k1 == 1 ? ackname(k2) : "-", k2 == 1 ? ackname(k3) : "-", nwait);
+  if (k1 != 1 || k2 != 1 || k3 != 1) { int ka = dp_write(0x0, 0x1F); Serial.printf("aborted (%s)\r\n", ackname(ka)); }
+}
+
 static void handle(String c) {
   c.trim();
   if (!c.length()) return;
@@ -880,6 +959,45 @@ static void handle(String c) {
     int sp2 = c.indexOf(' ', sp + 1);                         // (2026-12-10: [ap], default 1 the radio core; 0 the application core, plan/58)
     dump(parse_hex(c.substring(5, sp)), parse_hex(sp2 < 0 ? c.substring(sp + 1) : c.substring(sp + 1, sp2)), sp2 < 0 ? 1 : (int)parse_hex(c.substring(sp2 + 1)));
   }
+  else if (c == "apregs") {                                // 'apregs' (plan/63): each AP's IDR and CSW, the CTRL-AP's (AP4) first 16 registers. Read only: AP
+                                                              // registers, never memory behind an AP (a sleeping domain's bus can hang the port: 2026-12-13)
+    want_secure = true;
+    if (!connect_q(true)) return;
+    for (int ap = 0; ap < 5; ap++) {
+      uint32_t idr = 0, csw = 0; int k1 = ap_reg_rd(ap, 0xFC, &idr); int k2 = ap_reg_rd(ap, 0x00, &csw);
+      Serial.printf("AP%d IDR 0x%08lX (%s)  CSW 0x%08lX (%s)\r\n", ap, (unsigned long)idr, ackname(k1), (unsigned long)csw, ackname(k2));
+    }
+    for (int r = 0; r < 0x40; r += 4) { uint32_t v = 0; int k = ap_reg_rd(4, r, &v); Serial.printf("CTRL-AP +0x%02X 0x%08lX (%s)\r\n", r, (unsigned long)v, ackname(k)); }
+    Serial.print("apregs done (read only)\r\n");
+  }
+  else if (c.startsWith("apread1 ")) {                     // 'apread1 AP ADDR' (plan/63): ONE memory read through an AP, no retries. Each SWD transfer once
+                                                              // (xfer1: a WAIT is reported, not retried); on WAIT / FAULT the access is cancelled
+                                                              // (DP ABORT: DAPABORT + the sticky clears) and CTRL/STAT shown. Read only
+    int sp = c.indexOf(' ', 8);
+    if (sp < 0) { Serial.print("apread1 <ap> <hex addr>\r\n"); return; }
+    int ap = (int)parse_hex(c.substring(8, sp)); uint32_t addr = parse_hex(c.substring(sp + 1));
+    want_secure = true;
+    if (!connect_q(true)) return;
+    int kc0 = csw_apply(ap);                                  // (the AP's CSW for secure transfers, as dump / mem_read have it)
+    int k0 = dp_write(0x8, (uint32_t)ap << 24);
+    uint32_t a = addr; int k1 = xfer1(1, 0, 0x4, &a);           // TAR
+    if (kc0 != 1) Serial.printf("CSW not applied (%s)\r\n", ackname(kc0));
+    uint32_t dummy = 0; int k2 = (k1 == 1) ? xfer1(1, 1, 0xC, &dummy) : 0;   // DRW (posted)
+    uint32_t v = 0; int k3 = 0, nwait = 0;                     // RDBUFF: a WAIT is "not done yet" (a slow access), retried up to 2000 times, then aborted
+    if (k2 == 1) { for (;;) { k3 = xfer1(0, 1, 0xC, &v); if (k3 != 2 || ++nwait >= 2000) break; } }
+    Serial.printf("AP%d 0x%08lX: select %s, TAR %s, DRW %s, RDBUFF %s (%d WAITs) -> 0x%08lX\r\n", ap, (unsigned long)addr, ackname(k0), ackname(k1),
+                  k1 == 1 ? ackname(k2) : "-", k2 == 1 ? ackname(k3) : "-", nwait, (unsigned long)v);
+    if (k1 != 1 || k2 != 1 || k3 != 1) {
+      int ka = dp_write(0x0, 0x1F);                           // ABORT: DAPABORT | STKCMPCLR | STKERRCLR | WDERRCLR | ORUNERRCLR
+      uint32_t cs = 0; int kc = dp_read(0x4, &cs);
+      Serial.printf("aborted (%s); CTRL/STAT 0x%08lX (%s)\r\n", ackname(ka), (unsigned long)cs, ackname(kc));
+    }
+    Serial.print("apread1 done\r\n");
+  }
+  else if (c == "debugwait yes") debugwait();
+  else if (c == "debugwait") Serial.print("type exactly: debugwait yes\r\n");
+  else if (c == "appgo yes") appgo();
+  else if (c == "bmclear") { want_secure = true; if (connect_q(true)) { int k = ap_reg_wr(4, CTRLAP_BOOTMODE, 0); uint32_t v = 9; int k2 = ap_reg_rd(4, CTRLAP_BOOTMODE, &v); Serial.printf("BOOTMODE <- 0 (%s), reads 0x%08lX (%s)\r\n", ackname(k), (unsigned long)v, ackname(k2)); } }
   else if (c.startsWith("bloop")) bloop(c.substring(5));
   else if (c.startsWith("bpower")) bpower(c.substring(6));
   else if (c == "bl yes") bl_enter(BL_SYSRESET);
