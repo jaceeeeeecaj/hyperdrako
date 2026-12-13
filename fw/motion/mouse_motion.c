@@ -97,6 +97,7 @@ static void hs_disarm(void);
 static void hs_disarm_wait(void);
 static void hs_release(void);
 static void hs_after_end(void);
+static void hs_init_tick(void);                            /* (plan/65: the grant checked, and written once on the proven IronSide; bn_tick) */
 #define HS_DISARM() hs_disarm()
 #else
 #define HS_DISARM() ((void)0)
@@ -3147,6 +3148,9 @@ extern void orig_0e06bffc(void);
 __attribute__((used)) void bn_tick(void)                   /* stock's 1.024 ms tick (0x0E06BFFC), wrapped: the button net, the boot log */
 {
     orig_0e06bffc();
+#ifdef MOD_HWSTART
+    hs_init_tick();
+#endif
 #ifdef MOD_BOOTLOG
     if (!bn_up) {
         bn_up = 1;
@@ -4895,6 +4899,9 @@ static inline __attribute__((always_inline)) void es_try(void)
 }
 #endif
 #ifdef MOD_HWSTART
+#if !defined(MOD_BTNNET) && !defined(MOD_BOOTLOG) && !defined(MOD_SBTN)
+#error "MOD_HWSTART needs bn_tick (MOD_SBTN, the default): plan/65's check runs there"
+#endif
 #if !defined(MOD_EARLYSPI) || !defined(MOD_SPIFAST) || !defined(MOD_SPIOWN) || defined(MOD_ONSET) || defined(MOD_HWREAD)
 #error "MOD_HWSTART needs MOD_EARLYSPI, MOD_SPIFAST and MOD_SPIOWN, and not MOD_ONSET or MOD_HWREAD (plan/63 s4)"
 #endif
@@ -4916,7 +4923,11 @@ static inline __attribute__((always_inline)) void es_try(void)
 #define HS_D    0x5F9A1000u                                /* DPPIC133 */
 #define HS_CH   0u
 #define HS_CSN  0x47u                                      /* P2.07 */
-__attribute__((used)) volatile u8 hs_on, hs_state, hs_go;   /* (hs_on: 0 at boot -- the first boot runs as the build without it; the debug channel's 'H' turns it on) */
+__attribute__((used)) volatile u8 hs_on, hs_state, hs_go;
+__attribute__((used)) volatile u8 hs_init;                 /* (plan/65: 0 not run yet, 1 the grant live (the hardware start may arm), 2 written (resetting), 3 another
+                                                              IronSide, 4 UICR's PERIPHCONF elsewhere, 5 the vendor table differs, 6 the slot not empty, 7 the write failed
+                                                              (the line erased again), 8 the entry in the table but not live, 9 not live (a build without the write)) */
+__attribute__((used)) volatile u32 hs_isver;               /* (the IronSide version word the check saw) */   /* (hs_on: 0 at boot -- the first boot runs as the build without it; the debug channel's 'H' turns it on) */
 static u8 hs_wired;
 __attribute__((used)) volatile u32 hs_n[8];                /* [0] arms (from off), [1] re-arms (steady state), [2] bursts the compare started, [3] started late by
                                                               hs_check, [4] disarms that undid an arming, [5] disarms that waited for a running burst, [6] releases,
@@ -4930,7 +4941,7 @@ static inline __attribute__((always_inline)) void hs_csn(u32 v)   /* PSEL.CSN, t
 }
 static inline __attribute__((always_inline)) u32 hs_gates(void)   /* (the next read's tick will burst: es_try's conditions, from local RAM) */
 {
-    if (!hs_on || es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
+    if (!hs_on || hs_init != 1u || es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
         return 0;
     u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
     if ((op | 1u) != ((u32)(uintptr_t)paw_tick | 1u))
@@ -5043,6 +5054,71 @@ static void hs_disarm_wait(void)                           /* (callers that must
         hs_n[7]++;
         irq_unlock(k);
     }
+}
+/* ---- plan/65: the DPPIC133 channel-0 grant (PERIPHCONF entry 174, plan/58) checked ~3 s after boot and, only on the IronSide release it was
+   proven on, with the vendor's table exactly as known and the slot after it empty, written once (one 16-byte MRAM word: the controller
+   commits it whole -- V 2026-12-13, the line read back unchanged until its fourth word) and the core reset so IronSide applies it. Every
+   other case: nothing written, the hardware start stays off. KO1_MOUSE_HSINIT=0 (HS_NOINIT): the check only. */
+#define HS_BOOTREP  0x2F88F980u                            /* the radio core's IronSide boot report */
+#define HS_IS_OK    0x1602000Eu                            /* 22.2.0+14: entry 174 accepted (V) */
+#define HS_PC       0x0E1FE000u
+#define HS_PC_N     174u
+#define HS_PC_FNV   0x1745A771u                            /* (FNV-1a over the 348 words of the vendor's entries 0..173: out/analysis/factory, plan/64 s2) */
+#define HS_SLOT     (HS_PC + 8u * HS_PC_N)
+static u16 hs_itick;
+static u32 hs_grant_live(void)                             /* (DPPIC133 CHENSET bit 0 sticks: the channel is the radio core's) */
+{
+    R32(HS_D + 0x504) = 1u << HS_CH;
+    u32 v = R32(HS_D + 0x500) >> HS_CH & 1u;
+    R32(HS_D + 0x508) = 1u << HS_CH;
+    return v;
+}
+__attribute__((used, noinline)) u32 hs_init_run(void)   /* (its own function: tests/test_hwstart.py runs it) */
+{
+    if (hs_grant_live()) return 1;
+    hs_isver = R32(HS_BOOTREP + 4);
+    if (R32(HS_BOOTREP) != 0x4D69546Fu || hs_isver != HS_IS_OK) return 3;
+    if (R32(0x0FFF8068u) != 0xFFFFFFFFu || R32(0x0FFF806Cu) != HS_PC || R32(0x0FFF8070u) != 0x200u) return 4;
+    u32 h = 0x811C9DC5u;
+    for (u32 i = 0; i < 2u * HS_PC_N; i++) { h ^= R32(HS_PC + 4u * i); h *= 0x01000193u; }
+    if (h != HS_PC_FNV) return 5;
+    static const u32 want[4] = { 0x5F9A0680u, 0x00030100u, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    u32 same = 1, erased = 1;
+    for (u32 i = 0; i < 4; i++) {
+        u32 v = R32(HS_SLOT + 4u * i);
+        if (v != want[i]) same = 0;
+        if (v != 0xFFFFFFFFu || R32(HS_SLOT + 16u + 4u * i) != 0xFFFFFFFFu) erased = 0;
+    }
+    if (same) return 8;                                    /* (in the table already, but not live: not written again, no reset loop) */
+    if (!erased) return 6;
+#ifdef HS_NOINIT
+    return 9;
+#else
+    __asm__ volatile("cpsid i" ::: "memory");              /* (the four words of one MRAM word back to back) */
+    for (u32 i = 0; i < 4; i++) R32(HS_SLOT + 4u * i) = want[i];
+    __asm__ volatile("dsb sy\n isb" ::: "memory");
+    u32 ok = 1;
+    for (u32 i = 0; i < 4; i++) if (R32(HS_SLOT + 4u * i) != want[i]) ok = 0;
+    if (!ok) {                                             /* (back to erased; checked) */
+        for (u32 i = 0; i < 4; i++) R32(HS_SLOT + 4u * i) = 0xFFFFFFFFu;
+        __asm__ volatile("dsb sy\n isb" ::: "memory");
+        __asm__ volatile("cpsie i" ::: "memory");
+        return 7;
+    }
+    hs_init = 2;
+    R32(0x53013000u + 0x328) = 1;                          /* (the watchdog's NMI off, then the reset: as the OTA's; IronSide applies the table at this boot) */
+    __asm__ volatile("dsb sy" ::: "memory");
+    R32(0xE000ED0Cu) = 0x05FA0004u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (;;) { }
+#endif
+}
+static void hs_init_tick(void)                             /* (bn_tick, every 1.024 ms: one check ~3 s after boot, then nothing) */
+{
+    if (hs_init || ++hs_itick < 3000u)
+        return;
+    if (hs_wired) { hs_init = 1; return; }                 /* (armed already: the grant was live) */
+    hs_init = (u8)hs_init_run();
 }
 extern u32 orig_0e06bc70(void);
 extern u32 orig_0e06beb0(u32, u32, u32);

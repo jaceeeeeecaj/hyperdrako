@@ -558,8 +558,13 @@ __attribute__((used)) void settings_command(void)
 #ifdef MOD_HWSTART
         if (PKT[3] == 13 && PKT[7] == 0x48) {                /* plan/63: the hardware read start (KO1_MOUSE_HWSTART builds): [8] 1 on, 0 off, 2 ask; reply [6] 'H', [7] 1 on / 0 off,
                                                               [8] the state, [9..14] hs_n[0..2] (arms, re-arms, bursts the compare started) low 16 bits each, [15] hs_n[3] (late starts) low 8 */
-            extern volatile u8 hs_on, hs_state;
-            extern volatile u32 hs_n[8];
+            extern volatile u8 hs_on, hs_state, hs_init;
+            extern volatile u32 hs_n[8], hs_isver;
+            if (PKT[8] == 3) {                               /* (plan/65: [7] the grant's status, [8..11] the IronSide version word seen) */
+                PKT[6] = 0x48; PKT[7] = hs_init; u32 v = hs_isver;
+                PKT[8] = (u8)v; PKT[9] = (u8)(v >> 8); PKT[10] = (u8)(v >> 16); PKT[11] = (u8)(v >> 24);
+                return reply(16);
+            }
             if (PKT[8] < 2) hs_on = PKT[8];
             PKT[6] = 0x48; PKT[7] = hs_on; PKT[8] = hs_state;
             for (int i = 0; i < 3; i++) { PKT[9 + 2 * i] = (u8)hs_n[i]; PKT[10 + 2 * i] = (u8)(hs_n[i] >> 8); }

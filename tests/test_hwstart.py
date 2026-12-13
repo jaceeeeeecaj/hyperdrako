@@ -34,7 +34,8 @@ def run(hw, us=120000, toggles=(), enable=True):
     y = relink_boot.sym(M) if hw else {}
     if hw and enable: toggles = ((0.0, 0),) + tuple(toggles)           # (off at boot: on at the start, as the debug channel's 'H' would)
     for t, off in toggles:                                  # (the debug channel's 'H': hs_on written at time t)
-        s.at(t, lambda off=off: s.m.w(s.m.R(y["hs_on"]), bytes([0 if off else 1])))
+        s.at(t, lambda off=off: (s.m.w(s.m.R(y["hs_init"]), b"\1"), s.m.w(s.m.R(y["hs_on"]), bytes([0 if off else 1]))))   # (hs_init 1: plan/65's
+                                                            #  check, ~3 s after boot on the mouse, found the grant live)
     s.run(us)
     r = s.result()
     n = struct.unpack("<8I", bytes(s.m.uc.mem_read(s.m.R(y["hs_n"]), 32))) if hw else None
@@ -89,7 +90,7 @@ def _fn(name, state, started, extra=()):
     def grtc(uc, acc, a, size, v, _):                      # (the GRTC counts: the 3 us wait ends)
         tick[0] += 1; uc.mem_write(GRTC, struct.pack("<I", tick[0]))
     h = m.uc.hook_add(UC_HOOK_MEM_READ, grtc, begin=GRTC, end=GRTC + 3)
-    mem = [(y["hs_on"], b"\1"), (y["hs_state"], bytes([state])), (FLAG, struct.pack("<I", 0 if state else 1)), (AAC7, bytes([1 if state else 0])),
+    mem = [(y["hs_on"], b"\1"), (y["hs_init"], b"\1"), (y["hs_state"], bytes([state])), (FLAG, struct.pack("<I", 0 if state else 1)), (AAC7, bytes([1 if state else 0])),
            (SP_ + 0x100, struct.pack("<I", started)), (SP_ + 0x500, struct.pack("<I", 7)), (SP_ + 0x610, struct.pack("<I", 0x47 if state else 0xFFFFFFFF)),
            (SP_ + 0x080, struct.pack("<I", 0x80000000 if state else 0))] + list(extra)
     try:
@@ -127,3 +128,49 @@ def test_spi_end_after_a_pending_disarm_releases():
     assert X["fault"] is None, X["fault"]
     assert ram(y["hs_state"])[0] == 0 and rd(SP_ + 0x610) == 0xFFFFFFFF and rd(SP_ + 0x080) == 0
     assert struct.unpack("<I", ram(FLAG, 4))[0] == 1         # (not taken again)
+
+
+# ---- plan/65: the one-time grant write (hs_init_run), function level: the table / UICR / boot report preset from the factory dump
+def _init(version=0x1602000E, table_ok=True, slot="erased"):
+    import native_check as nc, relink_boot
+    N = build(True, moved=False) if not hasattr(_fn, "N") else _fn.N
+    _fn.N = N
+    y0 = relink_boot.sym(N); m = nc.M(N, N.A)
+    for base, size in ((0x0E1F0000, 0x10000), (0x0FFF8000, 0x1000), (0x2F88F000, 0x1000)):
+        try: m.uc.mem_map(base, size)
+        except Exception: pass  # noqa: BLE001
+    lo = 0x0E08C000; dump = open(os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin"), "rb").read()
+    table = bytearray(dump[0x0E1FE000 - lo:0x0E1FE000 - lo + 0x1000])
+    if not table_ok: table[8] ^= 1
+    if slot == "ours": table[0x570:0x580] = struct.pack("<4I", 0x5F9A0680, 0x00030100, 0xFFFFFFFF, 0xFFFFFFFF)
+    elif slot == "other": table[0x570:0x578] = struct.pack("<2I", 0x5F9A0684, 0x00030100)
+    m.uc.mem_write(0x0E1FE000, bytes(table))
+    m.uc.mem_write(0x0FFF8068, struct.pack("<3I", 0xFFFFFFFF, 0x0E1FE000, 0x200))
+    m.uc.mem_write(0x2F88F980, struct.pack("<2I", 0x4D69546F, version))
+    from unicorn import UC_HOOK_MEM_WRITE
+    aircr = []
+    h = m.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a, n, v, _: aircr.append(v), begin=0xE000ED0C, end=0xE000ED0F)
+    try:
+        X = m.run(y0["hs_init_run"] & ~1, 0, [], [(0x5F9A1500, b"\0" * 4)])   # (CHEN reads 0: not live)
+    finally:
+        m.uc.hook_del(h)
+    X["aircr"] = aircr
+    w = [(a, r[1]) for k, a, *r in X["log"] if k == "w" for _ in [0]]
+    slotw = bytes(m.uc.mem_read(0x0E1FE570, 16))
+    return X, slotw, w
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin")), reason="no factory dump")
+def test_init_writes_once_on_the_proven_ironside_and_resets():
+    X, slotw, w = _init()
+    assert slotw == struct.pack("<4I", 0x5F9A0680, 0x00030100, 0xFFFFFFFF, 0xFFFFFFFF)
+    assert X["aircr"] == [0x05FA0004], X["aircr"]             # (the reset requested, once, after the write)
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin")), reason="no factory dump")
+@pytest.mark.parametrize("kw, code", [(dict(version=0x1702000F), 3), (dict(table_ok=False), 5), (dict(slot="other"), 6), (dict(slot="ours"), 8)])
+def test_init_changes_nothing_otherwise(kw, code):
+    X, slotw, w = _init(**kw)
+    assert X["fault"] is None and X["r0"] == code, (X["fault"], X["r0"])
+    assert not any(0x0E1FE000 <= a < 0x0E200000 for a, v in w)   # (no MRAM write)
+    assert X["aircr"] == []                                   # (no reset)
