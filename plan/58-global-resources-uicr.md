@@ -69,3 +69,12 @@ the store past 0x0E1FDFFF.
     -> another reset -> reads FFFFFFFF. Each time `appgo yes` released the app core and the mouse enumerated.
 * Left: the real thing once -- a deliberately refused entry (step 4's rehearsal): BOOTSTATUS's BOOTERROR seen, the app core halted,
   the entry reverted through AP0, the mouse back. IronSide v22.2.0's allow list is still not found (N: "documented with each release").
+* **The rehearsal, done (2026-12-13 ~12:50, V):** backup first (`mouse_upper_0e08c000.bin`, 0x0E08C000..0x0E200000, sha256 47680e4a..,
+  0 unreadable; the PERIPHCONF part equal to the old dump). Then with the Teensy (`ko1_swdboot`): `debugwait yes` -> `pcadd yes` (AP0
+  wrote {0x5F9A2510 TIMER130.PRESCALER, 4, FF, FF} at 0x0E1FE570, after the vendor's 174 entries) -> `ctrlreset yes` (no command):
+  **BOOTSTATUS 0x0C07000A (BOOTERROR 0x0A), the app core held by IronSide itself (CPUWAIT 1), the mouse off USB**; the app boot report
+  (0x2F88FD00, read through AP0) magic 4D69546F, IronSide 22.2.0+14 "live", **uicr_error type 4, description 0x68, 0x2, 0xAE (= 174, the
+  refused entry's index)**. Then `pcdel yes` (AP0 wrote the line back to FF) -> `ctrlreset yes`: BOOTSTATUS 0x0C070000 (no error),
+  CPUWAIT 0, the mouse enumerated; AP1 reads the table's end unchanged. **The way back from a refused PERIPHCONF entry is proven.**
+  TIMER130 registers are not on v22.2.0's allow list (refused). Type 4 / 0x68 / 0x2 not decoded (U: probably "PERIPHCONF", a reason
+  code, and a sub-code).

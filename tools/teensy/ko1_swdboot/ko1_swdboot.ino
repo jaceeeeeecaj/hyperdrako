@@ -42,7 +42,7 @@
 // reboot and bloop use the mouse's addresses ('bl yes' and 'rxbl yes' check the reset routine's bytes first and refuse on the wrong device).
 //   v / t1        SWDIO / TP1 voltage
 //
-// Never written: MRAM (flash), UICR; the CTRL-AP only by 'debugwait yes' / bmclear (BOOTMODE 0x4 or 0, RESET; plan/61 s12); MRAM only by 'mramtest yes' (one erased scratch line, restored; FFFFFFFF over an erased PERIPHCONF tail line). Writes only: debug-port registers, the AP's CSW (secure transfers),
+// Never written: MRAM (flash), UICR; the CTRL-AP only by 'debugwait yes' / bmclear (BOOTMODE 0x4 or 0, RESET; plan/61 s12); MRAM only by 'mramtest' (one erased scratch line, restored; FFFFFFFF over an erased PERIPHCONF tail line) and pcadd / pcdel (the one rehearsal line after the vendor's PERIPHCONF entries), app core held. Writes only: debug-port registers, the AP's CSW (secure transfers),
 // core debug registers (DHCSR, DEMCR, DCRSR/DCRDR, FPB, DWT COMP0 / FUNCTION0), and with 'boot yes' one retained-RAM word and AIRCR.
 
 const int CLK = 2, DIO_OUT = 3, DIO_A = 15, RST = 17;
@@ -801,6 +801,68 @@ static void mramtest(int mode) {               // mode 0 the full test; 1 the pa
   Serial.printf("mramtest: scratch pattern %s, scratch restored %s, table tail %s\r\n", ok1 ? "OK" : "FAILED", ok2 ? "OK" : "FAILED (!!)", ok1 ? (ok3 ? "OK" : "FAILED") : "not tried");
 }
 
+// ---------------------------------------------------------------- PERIPHCONF rehearsal (plan/58 step 4): one entry IronSide should refuse
+// The vendor's 174 entries end at 0x0E1FE570 (last pair 5F9C0518 00030130 at 0x0E1FE568). The rehearsal entry goes in the next line:
+// {TIMER130.PRESCALER (0x5F9A2510), 4 (its reset value), FFFFFFFF, FFFFFFFF}: not an SPU / PPIB / CTRLSEL / map register, so refused
+// (expected); if IronSide accepted it anyway it writes the prescaler's reset value before the radio core (which sets TIMER130 itself) runs.
+// pcadd / pcdel only with the app core held (CPUWAIT 1), through AP0; pcdel only clears that line (rehearsal entry or already erased).
+#define PC_PREV 0x0E1FE568u
+#define PC_SLOT 0x0E1FE570u
+static const uint32_t PC_ENTRY[4] = {0x5F9A2510u, 0x00000004u, 0xFFFFFFFFu, 0xFFFFFFFFu};
+static bool ap0_held() {
+  want_secure = true;
+  if (!connect_q(true)) return false;
+  if (csw_apply(0) != 1) { Serial.print("AP0 CSW not applied\r\n"); return false; }
+  uint32_t cw = 0; int k = ap0_rd1(APP_CPUWAIT, &cw);
+  if (k != 1 || cw != 1) { Serial.printf("refused: CPUWAIT %lu (%s): the app core is not held\r\n", (unsigned long)cw, ackname(k)); if (k != 1) dp_write(0x0, 0x1F); return false; }
+  return true;
+}
+static void pcedit(bool add) {
+  if (!ap0_held()) return;
+  uint32_t p[2], w[4];
+  for (int i = 0; i < 2; i++) { int k = ap0_rd1(PC_PREV + 4 * i, &p[i]); if (k != 1) { Serial.printf("read %s\r\n", ackname(k)); dp_write(0x0, 0x1F); return; } }
+  if (p[0] != 0x5F9C0518u || p[1] != 0x00030130u) { Serial.printf("refused: last vendor entry reads %08lX %08lX, expected 5F9C0518 00030130\r\n", (unsigned long)p[0], (unsigned long)p[1]); return; }
+  if (!mt_line(PC_SLOT, w, "slot before")) return;
+  bool ff = true, ent = true;
+  for (int i = 0; i < 4; i++) { if (w[i] != 0xFFFFFFFFu) ff = false; if (w[i] != PC_ENTRY[i]) ent = false; }
+  if (add) {
+    if (!ff) { Serial.print("refused: slot line not erased\r\n"); return; }
+    Serial.printf("pcadd: %s\r\n", mt_write(PC_SLOT, PC_ENTRY, "slot written") ? "OK" : "FAILED");
+  } else {
+    if (!ff && !ent) { Serial.print("refused: slot holds something other than the rehearsal entry\r\n"); return; }
+    const uint32_t FF[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    Serial.printf("pcdel: %s\r\n", mt_write(PC_SLOT, FF, "slot erased") ? "OK" : "FAILED (!!)");
+  }
+}
+static void bootrep() {                            // BOOTSTATUS (CTRL-AP) and, if the app core is held, the app's boot report (RAM20 0x2F88FD00)
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t s = 0; int k = ap_reg_rd(4, CTRLAP_BOOTSTATUS, &s);
+  Serial.printf("BOOTSTATUS 0x%08lX (%s): stage 0x%lX seq %lu cmd %lu cmderr %lu secondary %lu BOOTERROR 0x%02lX\r\n", (unsigned long)s, ackname(k),
+                (unsigned long)((s >> 24) & 0xF), (unsigned long)((s >> 15) & 0x7F), (unsigned long)((s >> 12) & 7), (unsigned long)((s >> 9) & 7),
+                (unsigned long)((s >> 8) & 1), (unsigned long)(s & 0xFF));
+  if (csw_apply(0) != 1) return;
+  uint32_t cw = 0; k = ap0_rd1(APP_CPUWAIT, &cw);
+  if (k != 1) { dp_write(0x0, 0x1F); Serial.print("app core not reachable (not held?): report skipped\r\n"); return; }
+  Serial.printf("app CPUWAIT %lu\r\n", (unsigned long)cw);
+  if (cw != 1) { Serial.print("app core running: report skipped (AP0 on a running app core can hang the port)\r\n"); return; }
+  for (int i = 0; i < 16; i++) {
+    uint32_t v = 0; k = ap0_rd1(0x2F88FD00u + 4 * i, &v);
+    if (k != 1) { Serial.printf("report +0x%02X %s\r\n", 4 * i, ackname(k)); dp_write(0x0, 0x1F); return; }
+    Serial.printf("report +0x%02X 0x%08lX\r\n", 4 * i, (unsigned long)v);
+  }
+}
+static void ctrlreset() {                          // a plain CTRL-AP reset (no boot command): BOOTMODE must read 0
+  want_secure = true;
+  if (!connect_q(true)) return;
+  uint32_t bm = 0xFFFFFFFFu; int k = ap_reg_rd(4, CTRLAP_BOOTMODE, &bm);
+  if (k != 1 || bm != 0) { Serial.printf("refused: BOOTMODE 0x%08lX (%s)\r\n", (unsigned long)bm, ackname(k)); return; }
+  int ka = ap_reg_wr(4, CTRLAP_RESET, 1); delay(5); int kb = ap_reg_wr(4, CTRLAP_RESET, 0);
+  Serial.printf("CTRL-AP RESET 1 (%s), 0 (%s); waiting 1 s\r\n", ackname(ka), ackname(kb));
+  delay(1000);
+  bootrep();
+}
+
 static void appgo() {                              // CPUWAIT = 0 on the application core: one AP0 write, aborted on WAIT / FAULT
   want_secure = true;
   if (!connect_q(true)) return;
@@ -1055,6 +1117,10 @@ static void handle(String c) {
   else if (c == "debugwait yes") debugwait();
   else if (c == "debugwait") Serial.print("type exactly: debugwait yes\r\n");
   else if (c == "appgo yes") appgo();
+  else if (c == "pcadd yes") pcedit(true);
+  else if (c == "pcdel yes") pcedit(false);
+  else if (c == "bootrep") bootrep();
+  else if (c == "ctrlreset yes") ctrlreset();
   else if (c == "mramtest yes") mramtest(0);
   else if (c == "mramtest set yes") mramtest(1);
   else if (c == "mramtest clr yes") mramtest(2);
