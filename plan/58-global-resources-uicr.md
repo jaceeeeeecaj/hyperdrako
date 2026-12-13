@@ -15,7 +15,8 @@ reads below are read-only, over the Teensy (radio core's AP1), 2026-12-10, on th
   * SPU130 (0x5F920000) features: 60 entries `0x0003011x` / `0x0003010x` (owner field 3 = the radio core, N: Zephyr's owner IDs):
     DPPIC130 channels, groups, IPCT / GPIOTE130 channels and more.
   * PPIB / bridge wiring 0x5F923000 (32), 0x5F924000 (7), 0x5F925000 (6), 0x5F99D000 / 0x5F9BD000 (3 + 3).
-  * GPIO 0x5F938000 / 0x5F939000: 38 pins' control select = 2.
+  * GPIO 0x5F938000 / 0x5F939000: 38 pins' PIN_CNF = 0x2 (corrected 2026-12-13, plan/63: the reset value, input disconnected, CTRLSEL 0 =
+    GPIO; not "control select 2").
   * **SPU133 (0x5F9A0000, the bus of TIMER130 and SPI130): only three PERIPH permissions** (0x508 = TIMER130, 0x510, 0x514 = SPI130,
     owner 3) and **no FEATURE.DPPIC entry**: no DPPIC133 channel is the radio core's. SPU132 and SPU134 (the neighbour buses) do give it
     DPPI channels 0, 2, 3 (`0x5F990680/688/68C`, `0x5F9B0680/688/68C` = `0x00030100`) and their bridges.

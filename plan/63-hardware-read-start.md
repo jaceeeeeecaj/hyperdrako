@@ -1,0 +1,88 @@
+# 63 -- the motion burst started by the read timer in hardware (plan, 2026-12-13; nothing built yet)
+
+**Goal.** The sensor's motion burst starts at a fixed, hardware-determined time after the read timer's compare -- no interrupt entry, no
+code path, no per-boot variation between the compare and the first SPI clock. Today: TIMER130 COMPARE0 -> IRQ -> read_isr -> read_pro ->
+es_try -> chip select down -> SPIM START, ~1..20 us later depending on what the core was doing (plan/61 s11: the frame lock's bimodal
+per-boot phase, hypothesis "the read timer -> SPI start delay differs per boot"). Labels: V (measured / read on the mouse), H, U.
+
+## 1. What is in place (V, 2026-12-13)
+
+* **DPPIC133 channel 0 is the radio core's** (PERIPHCONF entry 174, plan/58): CHENSET bit 0 sticks from AP1, bit 1 does not.
+* TIMER130 (0x5F9A2000): SHORTS = 1 (COMPARE0 -> CLEAR), CC0 = 4000 (250 us at 16 MHz), PUBLISH_COMPARE[0..7] = 0 (nothing published).
+  Same bus as SPIM130 and DPPIC133: no bridge.
+* SPIM130 (0x5F9A5000): SUBSCRIBE_START (0x080) = 0; PSEL.SCK 0x02, MOSI 0x0A, MISO 0x07 (P0.02 / P0.10 / P0.07), **PSEL.CSN
+  disconnected**, CSNPOL (0x5B8) 0 (active low), IFTIMING.CSNDUR (0x5B0) 2. Chip select today: P2.07 (PSEL form 0x47), GPIO, by software
+  (0x5F938408 OUTCLR down, 0x5F938404 OUTSET up). The P0 / P2 pins' CTRLSEL is 0 (GPIO) and SPIM130 drives SCK / MOSI with it: the vendor's
+  PERIPHCONF GPIO entries (value 0x2) are PIN_CNF reset values with CTRLSEL 0, not "control select 2" (plan/58's reading corrected).
+* The motion burst is one SPIM transaction: TX {0x16, 0 x6}, RX 7, the set-up left standing between bursts (spi_fast, plan/39).
+
+## 2. The design: the whole burst in hardware while armed
+
+Wiring (armed): TIMER130 PUBLISH_COMPARE[0] = ch 0 | EN; SPIM130 SUBSCRIBE_START = ch 0 | EN; DPPIC133 CHEN bit 0; **SPIM130 PSEL.CSN =
+0x47** (the SPIM drives chip select for the transaction: down, CSNDUR, 7 bytes, up). The compare that starts the read interrupt starts the
+burst in the same clock: the burst no longer depends on the core.
+
+* **Why hardware chip select:** a software chip select would have to be put down before the compare (up to a read period early) and would
+  hold the sensor's port selected across anything else. With PSEL.CSN the chip select is exactly the transaction.
+* **Why it must be disconnected for every other transfer:** stock's register accesses (0x0E06BD78) are address, delay, data with chip select
+  held across, by GPIO. With PSEL.CSN connected the SPIM would raise it between the two. So PSEL.CSN is connected only while armed, and
+  every other SPIM user disarms first.
+
+**Arm / disarm** (one owner: `hs_arm()` / `hs_disarm()`, the only writers of the four registers above and of PSEL.CSN):
+* `hs_arm()` at the end of a read's SPI end (the same place es_try's gates are known, ~15 us after the read, ~230 us before the next
+  compare), only if the next tick reads (the divider) and es_try's gates hold. It takes the SPI (SPI_TAKE, 0x2300AAC7 = 1, AAC6 = 6:
+  everything else sees the bus busy, as during a burst), clears EVENTS_END, then PSEL.CSN, then SUBSCRIBE_START, then the publish.
+* `hs_disarm()`: publish off, SUBSCRIBE_START off (from here no new start), then: if a burst started (EVENTS_STARTED) wait for its END
+  (<= 12 us, bounded: 40 us, then STOP and count), then PSEL.CSN disconnected (chip select back to the GPIO, which is high), the SPI given
+  back. Race-free: after SUBSCRIBE_START is off, the only burst possible is one already started, and it is waited for.
+* The read interrupt runs as today; read_tick's spi_burst finds the burst started (es_started's path) and the SPI end decodes it. With the
+  burst from hardware es_try does nothing.
+
+## 3. Lifecycle (the user's 2026-12-13 condition: every state change bigger than the hot path stays correct)
+
+Every path that uses the SPIM or changes what the sensor does disarms first, and nothing re-arms until a read's SPI end with all gates true:
+
+| event | path | what happens |
+|---|---|---|
+| boot, sensor init, script loads | stock's transfers via spiw_xfer (wrapped) | never armed before the first sound read; spiw_xfer disarms anyway |
+| a register command (DPI, rate, lift, P writes by the host) | spiw_xfer | disarm, the command, the next SPI end re-arms |
+| the frame lock's P write (fl_wr), fl_apply_tail | our code | disarm first (the tail runs after the burst: no wait) |
+| fl_wdog (stuck flags) | our code | disarm first, then its STOP / chip select up |
+| the sensor's self-reset / stock's re-init (paw_tick, 0x3A = 0x5A) | stock transfers | disarm via spiw_xfer; gates false until sound again |
+| SPI off (0x0E06BCD4, sleep / deep sleep) and spi_init | spiw_off / spi_init | disarm |
+| divider says the next tick does not read, a pause, idle | the SPI end | not re-armed (no stray bursts) |
+| link changes, wired <-> wireless, OTA bulk mode | they stop reads or use other paths | any SPIM use disarms; reads stopping just leaves it armed for a compare that does not come (the next user disarms) |
+| SPILOG probes (sl_probe, sl_dump7) | our code | disarm first |
+
+Invariants (plan/53):
+1. Armed => PSEL.CSN = 0x47, SUBSCRIBE_START enabled, the publish enabled, the SPI taken; disarmed => all four off, PSEL.CSN disconnected.
+2. No SPIM transaction other than the motion burst ever runs with PSEL.CSN connected.
+3. At most one burst per compare; a compare while disarmed starts nothing.
+4. The GPIO chip select (P2.07 OUT) is high whenever PSEL.CSN is connected (so disconnecting it never drops chip select).
+
+## 4. Scope, switch, measurement
+
+* `KO1_MOUSE_HWSTART=1` (MOD_HWSTART), off by default (plan/55); needs MOD_EARLYSPI / MOD_SPIFAST; not with MOD_HWREAD (plan/60's other
+  read source) or MOD_ONSET (its extra reads start bursts from the edge) until handled. A runtime off switch (debug channel) for A / B.
+* Counters: hs_arm_n, hs_disarm_n, hs_wait_n (disarm waited for a burst), hs_stop_n (bounded wait expired), hs_hw_n (bursts the read
+  found started by hardware).
+* Measurement: the Teensy's frxe (NCS falling vs the read grid): today's start jitter vs hardware's (expected: a constant offset, sub-us);
+  the frame lock's per-boot bimodality across several boots (plan/61 s11): gone if the hypothesis holds.
+
+## 5. Steps
+
+1. **Bench check of the hardware chain alone, no firmware change** (proves the PERIPHCONF grant, PSEL.CSN on P2.07 with CTRLSEL 0, and the
+   DPPI wiring before any code depends on them): over SWD, the radio core halted (DHCSR: no read code runs, the burst's set-up stands, the
+   link drops -- the cable keeps the mouse powered), PSEL.CSN = 0x47, SUBSCRIBE_START and the publish on, CHEN bit 0. TIMER130 keeps
+   running: a burst every 250 us. The Teensy (frxe) sees NCS fall at the read grid; SPIM130 RX holds fresh bytes (0x16's reply). Then
+   everything back as it was read (the four registers, PSEL.CSN, CHEN), EVENTS_END cleared, the core resumed (or reset if anything is in
+   doubt). Without the PERIPHCONF entry the DPPI channel would not enable (the 2026-12-13 baseline).
+2. Emulator (chain2): TIMER PUBLISH_COMPARE -> DPPIC -> SPIM SUBSCRIBE_START, PSEL.CSN framing; the read path with MOD_HWSTART;
+   lifecycle tests: a register command mid-stream, a P write, a pause and resume, SPI off / on, the sensor re-init.
+3. Build isolation T6 (work/elf_isolation.py): only the declared hooks change.
+4. On the mouse (cable, OTA-capable build kept): the off switch first, then on; the counters; frxe; the rig for freezes; the user's feel.
+
+## 6. Start-up path
+
+Nothing here runs before the first sound read (arming is from the SPI end of a read); spi_init / spiw_xfer / spiw_off get a disarm call
+that is a no-op while never armed. Not start-up-path code in the brick rule's sense; the emulated boot still runs as part of step 2.
