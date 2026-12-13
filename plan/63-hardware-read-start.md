@@ -120,3 +120,44 @@ So the whole burst -- chip select down, CSNDUR, 7 bytes, chip select up -- runs 
 spacing (the Teensy's resolution). The design is section 2's again, with one rule from this: **PSEL.CSN is only ever changed with SPIM130
 disabled** (ENABLE 0 -> PSEL.CSN -> ENABLE 7, ~3 global-domain writes, ~3 us), in hs_arm() / hs_disarm(). The GPIO chip select (P2.07 OUT)
 stays high under it (invariant 4).
+
+## 10. Built (2026-12-13 evening): `KO1_MOUSE_HWSTART=1` (MOD_HWSTART), off by default
+
+Code: fw/motion/mouse_motion.c (`hs_*`, after es_try), fw/mouse/settings_cmd.c ('H' 0x48, only in HWSTART builds), src/mouse_build.py
+(the switch; needs the early SPI start, the SPI fast path and the one SPI claim; not with onset / HWREAD; wraps stock's 0x0E06BC70 (SPI
+abort: the driver's callback + one direct call) and 0x0E06BEB0 (n-byte register read, 0x0E083344's call), the two stock users of the bus
+flag outside our wrappers (found by literal scan of the stock image)).
+
+* **States** 0 off / 1 armed / 2 disarm asked while the hardware's burst runs. hs_arm (from 0: the SPI end, or a read interrupt whose tick
+  did not read): the gates (es_try's), the bus taken (0x230084CC = 0, AAC7 = 1, AAC6 = 6), once: TIMER130 PUBLISH_COMPARE[0] = ch 0, DPPIC133
+  CHENSET; then STARTED / END cleared, PSEL.CSN = 0x47 with the SPIM disabled around it, SUBSCRIBE_START = ch 0. **Steady state** (the SPI
+  end, state 1, gates true): only the bus retaken and STARTED cleared -- the subscription and the chip select stand.
+* **The read**: hs_check (read_pro, before es_try): the compare's burst counted, or started now if the arming came after the compare
+  (TASKS_START, chip select still the SPIM's); spi_burst returns "started" (hs_go). The SPI end decodes as before (AAC7 set).
+* **Every other SPI user disarms first**: paw_wr / paw_rd (HS_DISARM), spiw_xfer (defensive), spiw_off / stock's SPI abort (hs_disarm_wait:
+  waits <= 60 us for a running burst's SPI end, else STOP, STOPPED, END and the SPI-end pend cleared, released), spi_init, fl_take
+  (HS_DISARM), fl_apply / sl_probe in the SPI end (hs_release: the bus is free there), fl_wdog (armed and waiting = not stuck; its forced
+  reset releases first). hs_disarm: subscription off, read back, 3 us, then STARTED: 0 -> undo (chip select back, bus given), 1 -> state 2.
+* **Counters** hs_n[8]: arms, re-arms, compare-started bursts, late starts, undone disarms, waiting disarms, releases, forced stops.
+
+Verified (V, emulation):
+* chain2 (out/chain2.py, now models DPPIC133, SPIM130 SUBSCRIBE_START, EVENTS_STARTED, and counts START-on-a-running-transaction; fixed:
+  DPPI channel numbers matched across controllers -- SPIM130's ch-0 subscription had fired on DPPIC020's ch 0): tests/test_hwstart.py --
+  every count delivered; 119 of 120 bursts the hardware's (the first before arming); 0 overlaps; switched off and on mid-stream: released,
+  software bursts while off, re-armed after, 0 overlaps.
+* Function level (native_check): hs_disarm before the compare gives the bus back, subscription off first, PSEL.CSN only between ENABLE 0 and
+  7; during a running burst -> state 2, the SPIM never disabled; the SPI end after a pending disarm releases.
+* plan/55 T6: the build **without** the switch is byte-identical to the image on the mouse (pre-manifest sha256 d2567fd500d855dd, the same as
+  before the change); with it: only hs_* / the wrappers new, the read / SPI-end path, paw_wr / rd, the SPI wrappers, fl_apply, sensor_init,
+  spi_init changed, the rest of the RAM code moved (this release's one hot-path change).
+* Start-up path: sensor_init (the abort callback through hs_w_abort) and spi_init (a disarm no-op at boot) are start-up code: the build's
+  independent checks (the emulated boot) before it goes on the mouse.
+* **Off at boot** (2026-12-13 15:30): `hs_on` (zero-init) -- the first boot runs as the build without the switch (only moved in RAM);
+  the debug channel's 'H' ([8] = 1) turns it on, 0 off (tests/test_hwstart.py test_boot_default_is_off).
+* **ko1's own checks:** the start-up copies (relink_boot.image_check) pass for the flash image; its chain simulation of the RAM-moved twin
+  faults in the MOTION interrupt (on_gpiote -> stock's GPIOTE handler -> pc 0, 1.2 ms in) for the frame-lock configuration **with or
+  without this switch** (the image on the mouse faults there identically): a simulator gap for ON_WRAP builds, not this change. The
+  hardware start is covered by tests/test_hwstart.py's chain runs in the standard configuration.
+* Regression (chain2's change): 76 passed, 6 failed -- the same 5 fail with the sources before this change (test_usbdirect age bound,
+  test_relink x3, test_trace [ours]); test_reproduces_chainstat was UC_ERR_NOMEM in the long run and passes alone (old and new chain2).
+* Flash image: builds/hs/mouse_flock_hs_v2.hex (ELF next to it): the running image's command + KO1_MOUSE_HWSTART=1.

@@ -492,7 +492,8 @@ __attribute__((used)) void settings_command(void)
             extern volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff; extern volatile u32 fl_gdef, fl_gchk;
             if (PKT[12] == 1) { fl_glo = PKT[8]; fl_ghi = PKT[9]; fl_gall = PKT[10]; fl_goff = PKT[11]; }
             { extern volatile u8 fl_mfar; if (PKT[12] == 2 && PKT[8] <= 4) fl_mfar = PKT[8]; PKT[19] = fl_mfar; }
-            { extern volatile u8 fl_rclamp; if (PKT[12] == 3) { fl_rclamp = PKT[8]; } PKT[20] = fl_rclamp; }   /* ([12] 3: the learned rate's margin around the nominal from [8], 1/64 step, 0 off; reply [20]) */   /* ([12] 2: the far step's cap from [8] (0 = the build's 4); reply [19]) */
+            { extern volatile u8 fl_rclamp; if (PKT[12] == 3) { fl_rclamp = PKT[8]; } PKT[20] = fl_rclamp; }
+            { extern volatile u8 fl_vcap; if (PKT[12] == 4) fl_vcap = PKT[8] <= 3u ? PKT[8] : 0u; PKT[21] = fl_vcap; }   /* ([12] 4: MOTION's time from the vector's entry capture, [8] 1 on; reply [21]) */   /* ([12] 3: the learned rate's margin around the nominal from [8], 1/64 step, 0 off; reply [20]) */   /* ([12] 2: the far step's cap from [8] (0 = the build's 4); reply [19]) */
             u32 g = fl_gdef, c = fl_gchk;
             PKT[6] = 0x41; PKT[7] = fl_glo; PKT[8] = fl_ghi; PKT[9] = fl_gall; PKT[10] = fl_goff;
             PKT[11] = (u8)g; PKT[12] = (u8)(g >> 8); PKT[13] = (u8)(g >> 16); PKT[14] = (u8)(g >> 24);
@@ -554,6 +555,18 @@ __attribute__((used)) void settings_command(void)
 #endif
             return reply(16);
         }
+#ifdef MOD_HWSTART
+        if (PKT[3] == 13 && PKT[7] == 0x48) {                /* plan/63: the hardware read start (KO1_MOUSE_HWSTART builds): [8] 1 on, 0 off, 2 ask; reply [6] 'H', [7] 1 on / 0 off,
+                                                              [8] the state, [9..14] hs_n[0..2] (arms, re-arms, bursts the compare started) low 16 bits each, [15] hs_n[3] (late starts) low 8 */
+            extern volatile u8 hs_on, hs_state;
+            extern volatile u32 hs_n[8];
+            if (PKT[8] < 2) hs_on = PKT[8];
+            PKT[6] = 0x48; PKT[7] = hs_on; PKT[8] = hs_state;
+            for (int i = 0; i < 3; i++) { PKT[9 + 2 * i] = (u8)hs_n[i]; PKT[10 + 2 * i] = (u8)(hs_n[i] >> 8); }
+            PKT[15] = (u8)hs_n[3];
+            return reply(16);
+        }
+#endif                                                     /* (only in KO1_MOUSE_HWSTART builds: the others keep plan/55 T6, byte for byte) */
         if (PKT[3] == 13 && PKT[7] == 0x47) {                /* plan/57: the phase lock's lead (MOD_PHASELOCK builds): [8] 0xFF ask, else the lead in us (0 = the build's); reply [6] 'G', [7] the override (0: the build's) */
 #ifdef MOD_PHASELOCK
             extern volatile u32 pl_lead_us;

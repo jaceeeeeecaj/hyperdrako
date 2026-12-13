@@ -89,6 +89,18 @@ __attribute__((used)) u32 q_count(u32 i)
     return (u8)((c + q[2] - q[3]) % c);
 }
 
+#ifdef MOD_HWSTART
+/* plan/63: the motion burst started by the read timer in hardware (below, after es_try). Every other user of the sensor's SPI calls hs_disarm()
+   first; the SPI end calls hs_after_end() last; fl_apply / sl_probe (in the SPI end, the bus free) hs_release() before their transfers */
+extern volatile u8 hs_state, hs_go;
+static void hs_disarm(void);
+static void hs_disarm_wait(void);
+static void hs_release(void);
+static void hs_after_end(void);
+#define HS_DISARM() hs_disarm()
+#else
+#define HS_DISARM() ((void)0)
+#endif
 #ifdef MOD_SPIOWN
 /* ---- plan/59 R1: the sensor SPI's one claim. Every user (the read start, the early start, the frame lock, stock's register read / write:
    replaced below) takes the bus with one compare-and-swap on the free flag 0x230084CC (1 free): load-acquire exclusive, give up if taken,
@@ -115,6 +127,7 @@ __attribute__((used)) volatile u8 paw_bank;
    semaphore given by the SPI end), chip select up, released; 1 ok, 0 not) with the claim atomic */
 __attribute__((used)) u32 paw_wr(u32 reg, u32 val)
 {
+    HS_DISARM();                                           /* (plan/63: the bus back from the hardware start, or busy if its burst runs) */
     if (!R8(0x2300AAC8) || !spi_take()) return 0;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
@@ -128,6 +141,7 @@ __attribute__((used)) u32 paw_wr(u32 reg, u32 val)
 }
 __attribute__((used)) u32 paw_rd(u32 reg, u8 *out)
 {
+    HS_DISARM();
     if (!R8(0x2300AAC8) || !spi_take()) return 0;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
@@ -324,6 +338,9 @@ __attribute__((used)) void spi_end_isr(void)
 #ifdef MOD_FLOCK
             fl_apply(spim);                                /* (the burst done, the SPI free, the next read ~230 us away) */
 #endif
+#ifdef MOD_HWSTART
+            hs_after_end();                                /* (plan/63: the next read's burst armed in hardware, or released) */
+#endif
             EXT(0x0E073844, void (*)(void))();
             EXT(0x0E073384, void (*)(void))();
             return;
@@ -345,6 +362,9 @@ __attribute__((used)) void spi_end_isr(void)
 #endif
 #ifdef MOD_FLOCK
             fl_apply(spim);                                /* (plan/59 rule 2: the lock's writes in the read chain's own slot, every read, not the tail) */
+#endif
+#ifdef MOD_HWSTART
+            hs_after_end();
 #endif
         } else {
             EXT(0x0E07B370, void (*)(u32))(0x23005C74);    /* k_sem_give: a blocking transfer's caller */
@@ -3823,7 +3843,11 @@ __attribute__((used)) u32 sensor_init(u32 type)
     if (!init) { R32(0x23009D28) = 0; return 0; }
     volatile u32 ctx[4];
     ctx[1] = (u32)(uintptr_t)EXT(0x0E0705F8, void (*)(void));
+#ifdef MOD_HWSTART
+    { extern u32 hs_w_abort(void); ctx[2] = (u32)(uintptr_t)hs_w_abort; }   /* (plan/63: stock's SPI abort 0x0E06BC70 frees the bus: disarm first) */
+#else
     ctx[2] = (u32)(uintptr_t)EXT(0x0E06BC70, void (*)(void));
+#endif
     ctx[3] = (u32)(uintptr_t)EXT(0x0E06CC88, void (*)(void));
     if (((u32 (*)(volatile u32 *))(uintptr_t)init)(ctx) != 1)
         return 1;
@@ -3850,6 +3874,7 @@ static volatile u32 spi_fast;                              /* (spi_burst's, belo
 #endif
 __attribute__((used)) u32 spi_init(void)
 {
+    HS_DISARM();                                           /* (plan/63: a no-op at boot; a re-init never runs under the hardware start) */
     const u32 buf = 0x2FC0E800u, b2 = buf + 0x14;
 #ifdef MOD_SPIFAST
     spi_fast = 0;
@@ -4487,6 +4512,7 @@ extern u32 orig_0e06bd78(u32, u32, u32, u32);
 #ifdef MOD_SPILOG
 __attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d)
 {
+    HS_DISARM();                                           /* (plan/63: defensive; its callers disarmed before taking the bus) */
     spi_fast = 0;
     u32 r = orig_0e06bd78(a, b, c, d);
     if (SL_ON) {                                           /* (a = tx, b = its length, c = rx, d = its length: stock's blocking transfer) */
@@ -4496,10 +4522,14 @@ __attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 #else
-__attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d) { spi_fast = 0; return orig_0e06bd78(a, b, c, d); }
+__attribute__((used)) u32 spiw_xfer(u32 a, u32 b, u32 c, u32 d) { HS_DISARM(); spi_fast = 0; return orig_0e06bd78(a, b, c, d); }
 #endif
 extern u32 orig_0e06bcd4(void);
+#ifdef MOD_HWSTART
+__attribute__((used)) u32 spiw_off(void) { hs_disarm_wait(); spi_fast = 0; return orig_0e06bcd4(); }   /* (plan/63: the SPI off: never armed under it) */
+#else
 __attribute__((used)) u32 spiw_off(void) { spi_fast = 0; return orig_0e06bcd4(); }
+#endif
 #endif
 #if defined(MOD_EARLYSPI) && !defined(MOD_SPIFAST)
 #error "MOD_EARLYSPI needs MOD_SPIFAST (the motion burst's set-up left standing)"
@@ -4509,6 +4539,13 @@ static volatile u8 es_started;                             /* (read_isr's early 
 #endif
 TRB(int, spi_burst)(u32 reg, u32 n)
 {
+#ifdef MOD_HWSTART
+    if (hs_go && reg == 0x16 && n == 6) {                  /* (plan/63: this read's motion burst started by the read timer's compare (or by hs_check when the
+                                                              arming came late): nothing to do) */
+        hs_go = 0;
+        return 1;
+    }
+#endif
 #ifdef MOD_EARLYSPI
     if (es_started && reg == 0x16 && n == 6) {             /* (the read tick's motion burst, started at the read interrupt's first instructions: nothing to do) */
         es_started = 0;
@@ -4857,6 +4894,161 @@ static inline __attribute__((always_inline)) void es_try(void)
     es_n++;
 }
 #endif
+#ifdef MOD_HWSTART
+#if !defined(MOD_EARLYSPI) || !defined(MOD_SPIFAST) || !defined(MOD_SPIOWN) || defined(MOD_ONSET) || defined(MOD_HWREAD)
+#error "MOD_HWSTART needs MOD_EARLYSPI, MOD_SPIFAST and MOD_SPIOWN, and not MOD_ONSET or MOD_HWREAD (plan/63 s4)"
+#endif
+/* ---- plan/63: the motion burst started by the read timer in hardware. TIMER130's COMPARE0 (the read) is published on DPPIC133 channel 0 (the
+   radio core's since PERIPHCONF entry 174, plan/58); SPIM130 subscribes its START to it while armed, with its own chip select on P2.07 (PSEL.CSN
+   0x47, written only with the SPIM disabled: plan/63 s9): chip select down, CSNDUR, the 7 bytes, chip select up, END -- at the compare, ~+-30 ns
+   (V on the wire). Nothing of the core runs between the compare and the burst.
+   States (hs_state, one owner: these functions): 0 off (PSEL.CSN disconnected, no subscription: every transfer as before, GPIO chip select);
+   1 armed (the subscription and PSEL.CSN on, the bus taken for the burst: 0x230084CC = 0, 0x2300AAC7 = 1, AAC6 = 6, EVENTS_STARTED cleared);
+   2 a disarm asked while the hardware's burst ran (its SPI end releases).
+   Invariants: armed => the subscription and PSEL.CSN on and the bus taken; off => neither; no other transaction with PSEL.CSN on (every other
+   user: hs_disarm / hs_release first); the GPIO chip select (P2.07 OUT) stays high throughout (nothing here pulls it).
+   Arming: the SPI end of a read (hs_after_end) or a read interrupt whose tick did not read (the divider), when the next tick reads and es_try's
+   gates hold. Steady state: the SPI end only takes the bus again and clears STARTED (the subscription and PSEL.CSN stay). The read interrupt
+   (hs_check) sees whether the compare started the burst; if the arming came after the compare, it starts it (TASKS_START, the chip select still
+   the SPIM's); spi_burst then reports the burst started (hs_go). hs_on (the debug channel's 'H'): 0 (the boot's) = never arm (es_try as before), 1 = on. */
+#define HS_SP   0x5F9A5000u                                /* SPIM130 */
+#define HS_T    0x5F9A2000u                                /* TIMER130 */
+#define HS_D    0x5F9A1000u                                /* DPPIC133 */
+#define HS_CH   0u
+#define HS_CSN  0x47u                                      /* P2.07 */
+__attribute__((used)) volatile u8 hs_on, hs_state, hs_go;   /* (hs_on: 0 at boot -- the first boot runs as the build without it; the debug channel's 'H' turns it on) */
+static u8 hs_wired;
+__attribute__((used)) volatile u32 hs_n[8];                /* [0] arms (from off), [1] re-arms (steady state), [2] bursts the compare started, [3] started late by
+                                                              hs_check, [4] disarms that undid an arming, [5] disarms that waited for a running burst, [6] releases,
+                                                              [7] forced stops (hs_disarm_wait's bounded wait expired) */
+static inline __attribute__((always_inline)) void hs_csn(u32 v)   /* PSEL.CSN, the SPIM disabled around it; ENABLE as it was (0 stays 0: the SPI off) */
+{
+    u32 en = R32(HS_SP + 0x500);
+    R32(HS_SP + 0x500) = 0;
+    R32(HS_SP + 0x610) = v;
+    if (en) R32(HS_SP + 0x500) = en;
+}
+static inline __attribute__((always_inline)) u32 hs_gates(void)   /* (the next read's tick will burst: es_try's conditions, from local RAM) */
+{
+    if (!hs_on || es_off || !R8(0x2300AAC8) || R8(0x2300AAC7) || spi_fast != (0x16u | 6u << 8 | 1u << 16))
+        return 0;
+    u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
+    if ((op | 1u) != ((u32)(uintptr_t)paw_tick | 1u))
+        return 0;
+    u32 d = R8(0x2300AE8A);
+    if (!d || (u8)(R8(0x2300AE8B) + 1) < d)
+        return 0;
+    if (!R8(0x2300BD2D) || a_load(0x2300A8F4) == 1 || R8(0x2300BD2C) || R8(0x2300BD23) == 1 || (R8(0x2300BD22) & 0xF7) != 0xB7)
+        return 0;
+    return 1;
+}
+static void hs_arm(void)                                   /* (level 3: the SPI end or the read interrupt; from state 0) */
+{
+    if (hs_state || !hs_gates() || !SPI_TAKE())
+        return;
+    R8(0x2300AAC7) = 1;
+    R8(0x2300AAC6) = 6;
+    if (!hs_wired) {                                       /* (once: the compare published, the channel on; neither does anything without the subscription) */
+        R32(HS_T + 0x1C0) = 0x80000000u | HS_CH;
+        R32(HS_D + 0x504) = 1u << HS_CH;
+        hs_wired = 1;
+    }
+    R32(HS_SP + 0x100) = 0;                                /* EVENTS_STARTED: from here, set only by this arming's burst */
+    R32(HS_SP + 0x108) = 0;
+    hs_csn(HS_CSN);
+    R32(HS_SP + 0x080) = 0x80000000u | HS_CH;              /* SUBSCRIBE_START */
+    hs_go = 0;
+    hs_state = 1;
+    hs_n[0]++;
+}
+static void hs_release(void)                               /* (level 3, no burst running: the SPI end, fl_apply, sl_probe; the bus flags are the caller's) */
+{
+    if (!hs_state)
+        return;
+    R32(HS_SP + 0x080) = 0;
+    hs_csn(0xFFFFFFFFu);
+    hs_state = 0;
+    hs_go = 0;
+    hs_n[6]++;
+}
+static void hs_after_end(void)                             /* (the SPI end of a burst, its decode done, the bus given back, fl_apply run) */
+{
+    hs_go = 0;
+    if (hs_state == 2) { hs_release(); return; }           /* (a disarm was asked while this burst ran) */
+    if (hs_state == 1) {
+        if (hs_gates() && SPI_TAKE()) {                    /* (steady state: the subscription and the chip select stand) */
+            R8(0x2300AAC7) = 1;
+            R8(0x2300AAC6) = 6;
+            R32(HS_SP + 0x100) = 0;
+            hs_n[1]++;
+        } else
+            hs_release();
+        return;
+    }
+    hs_arm();
+}
+static inline __attribute__((always_inline)) void hs_check(void)   /* (the read interrupt's first instructions) */
+{
+    if (!hs_state || R32(HS_T + 0x140) != 1)               /* (armed, and this is the read compare) */
+        return;
+    if (hs_state == 1 && !R32(HS_SP + 0x100)) {            /* (armed after the compare: start it now, the chip select still the SPIM's) */
+        R32(HS_SP) = 1;
+        hs_n[3]++;
+    } else
+        hs_n[2]++;
+    hs_go = 1;
+}
+static void hs_disarm(void)                                /* (any context below or at the read's level that wants the bus: the bus back if the hardware did not start;
+                                                              else state 2: the caller finds the bus busy, as during any burst, and the burst's SPI end releases) */
+{
+    if (!hs_state)
+        return;
+    u32 k = irq_lock();
+    if (hs_state == 1) {
+        R32(HS_SP + 0x080) = 0;                            /* (no start from here on) */
+        (void)R32(HS_SP + 0x080);                          /* (the write landed: reads wait for the posted writes before them) */
+        u32 g = R32(0x5F99C770u);
+        while (R32(0x5F99C770u) - g < 3u) { }              /* (a START the compare gave just before: its STARTED set by now) */
+        if (!R32(HS_SP + 0x100)) {
+            hs_csn(0xFFFFFFFFu);
+            hs_state = 0;
+            hs_go = 0;
+            R8(0x2300AAC7) = 0;
+            a_set(0x230084CC, 1);
+            hs_n[4]++;
+        } else {
+            hs_state = 2;
+            hs_n[5]++;
+        }
+    }
+    irq_unlock(k);
+}
+static void hs_disarm_wait(void)                           /* (callers that must have the hardware start fully gone: the SPI off, stock's SPI abort) */
+{
+    hs_disarm();
+    if (hs_state != 2)
+        return;
+    u32 g = R32(0x5F99C770u);
+    while (hs_state == 2 && R32(0x5F99C770u) - g < 60u) { }   /* (the burst's SPI end releases, if it can preempt us) */
+    if (hs_state == 2) {                                   /* (it cannot (same level) or the END was lost: stop it, release here) */
+        u32 k = irq_lock();
+        R32(HS_SP + 4) = 1;                                /* STOP, then STOPPED (bounded), then no END and no SPI-end pend left behind: a late one would */
+        u32 g2 = R32(0x5F99C770u);                         /*  look like a blocking transfer's end (its semaphore given for nothing) */
+        while (!R32(HS_SP + 0x104) && R32(0x5F99C770u) - g2 < 20u) { }
+        R32(HS_SP + 0x108) = 0;
+        R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+        hs_release();
+        R8(0x2300AAC7) = 0;
+        a_set(0x230084CC, 1);
+        hs_n[7]++;
+        irq_unlock(k);
+    }
+}
+extern u32 orig_0e06bc70(void);
+extern u32 orig_0e06beb0(u32, u32, u32);
+__attribute__((used)) u32 hs_w_abort(void) { hs_disarm_wait(); return orig_0e06bc70(); }   /* stock's SPI abort (the driver's callback, one direct call) */
+__attribute__((used)) u32 hs_w_readn(u32 r, u32 out, u32 n) { hs_disarm(); return orig_0e06beb0(r, out, n); }   /* stock's n-byte register read (0x0E083344's) */
+#endif
 #if defined(MOD_RTAIL) && defined(MOD_PHASELOCK)
 /* ---- plan/57: the read interrupt's tail at a lower level. irqscope v2 (2026-12-10) showed the SPI-end interrupt (the read's level) waiting for
    read_isr to finish when the radio's interrupts (levels 0..1) stretched it, although the early start had the data in long before. The phase
@@ -4920,6 +5112,7 @@ static u8 fl_n;
 #define FL_MMAX 1                                          /* (P0 -/+ 1 near the target: 2 crossed the read at 12k, 2026-12-10) */
 #define FL_MFAR 4                                          /* (beyond FL_FAR: P 63..71 at 3 frames, 78.75..88.75 us, above the exposure's ~65 us floor) */
 #define FL_FAR 240                                         /* (ticks: 15 us) */
+__attribute__((used)) volatile u8 fl_vcap;                 /* (MOTION's time from on_vec's capture at the interrupt's entry; 'A' [12] = 4) */
 __attribute__((used)) volatile u8 fl_rclamp;               /* (the learned rate's margin around the nominal, 1/64 step; 0: off; 'A' [12] = 3) */
 __attribute__((used)) volatile u8 fl_mfar;                 /* (plan/61 s11, 2026-12-13: the far step's cap (1..4) at run time; 0: FL_MFAR. The killing writes
                                                               were often the return from a 4-step excursion (71 -> 67)) */
@@ -4942,7 +5135,11 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
     } else
 #endif
     {
-        R32(0x5F9A2048) = 1;                               /* TIMER130 TASKS_CAPTURE[2] */
+        if (fl_vcap != 1u) R32(0x5F9A2048) = 1;            /* TIMER130 TASKS_CAPTURE[2] (fl_vcap 1: on_vec captured it at the interrupt's entry, onset.c) */
+        if (fl_vcap == 2u) (void)R32(0x5F9A2504);          /* (2, plan/61 s12 check: a read of the same peripheral first -- the posted capture write lands
+                                                              before it -- so CC2 below is this capture, not the one before. Measured: no effect) */
+        if (fl_vcap == 3u) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < 3u) { } }   /* (3: ~3 us before the read: a capture write that
+                                                              lands late, vs a capture that is itself late (the dispatch before fl_edge)) */
         t = R32(0x5F9A2548);
     }
     fl_t = t;
@@ -5177,6 +5374,7 @@ static u32 fl_take(u32 need)                               /* -> 421's enable bi
        same level); work running into the next read lets that read's burst start under it, its END pend masked and then cleared by fl_give:
        the read chain waits for it forever. The read timer says how long since the read: no SPI work that could reach the next one) */
     if (fl_now() + need + 480u > fl_rdc) { fl_late++; return 0; }
+    HS_DISARM();                                           /* (plan/63: the bus back from the hardware start (or its burst finishing: waited for below)) */
     if (!a_load(0x230084CC)) {
         u32 t0 = fl_now();
         while (!a_load(0x230084CC) && fl_now() - t0 < 480u) { }
@@ -5218,6 +5416,9 @@ static void fl_wdog(void)                                  /* (2026-12-10, caugh
        in a row happened by chance, the watchdog stopped a live burst and the decode got half a burst: the user's teleports. Now: busy only if
        still busy after waiting for the burst (up to ~30 us), late enough in the read for any burst to be done) */
     if (fl_moff & 64u) return;                             /* ('Q' mode bit 6: the watchdog off) */
+#ifdef MOD_HWSTART
+    if (hs_state == 1 && !R32(0x5F9A5100u)) { fl_wdn = 0; return; }   /* (plan/63: armed, waiting for the compare: the bus is held by design) */
+#endif
     if (a_load(0x230084CC)) { fl_wdn = 0; return; }
     u32 t0 = fl_now();
     while (!a_load(0x230084CC) && fl_now() - t0 < 480u) { }
@@ -5225,6 +5426,9 @@ static void fl_wdog(void)                                  /* (2026-12-10, caugh
     if (++fl_wdn < 16) return;
     fl_wdn = 0;
     volatile u32 *sp = (volatile u32 *)(uintptr_t)R32(0x23003B4C);
+#ifdef MOD_HWSTART
+    { u32 k = irq_lock(); sp[1] = 1; hs_release(); irq_unlock(k); }   /* (plan/63: no hardware start, chip select back to the GPIO) */
+#endif
     sp[1] = 1;                                             /* (STOP whatever the SPIM holds) */
     sp[0x108 / 4] = 0;
     R32(0x5F938404) = 0x80;                                /* (chip select up) */
@@ -5320,6 +5524,9 @@ static void sl_probe(u32 spim)
 #ifdef MOD_SPIOWN
     if (paw_bank) return;
 #endif
+#ifdef MOD_HWSTART
+    hs_release();
+#endif
     if (!SPI_TAKE()) return;
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
@@ -5372,6 +5579,9 @@ void fl_apply(u32 spim)
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
 #ifdef MOD_SPIOWN
     if (paw_bank) { fl_skip++; return; }                   /* (plan/59 R2: a thread's bank sequence is open: not inside it) */
+#endif
+#ifdef MOD_HWSTART
+    hs_release();                                          /* (plan/63: in the SPI end, the bus free: chip select back to the GPIO for these transfers) */
 #endif
     if (!SPI_TAKE()) { fl_skip++; return; }
 #ifdef MOD_LATREC
@@ -5480,6 +5690,9 @@ static inline __attribute__((always_inline)) void read_pro(void)
         lr_prev = g; lr_rd_g = g;
     }
 #endif
+#ifdef MOD_HWSTART
+    hs_check();                                            /* (plan/63: the compare's burst, or its late start) */
+#endif
 #if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
     es_try();
 #endif
@@ -5567,6 +5780,10 @@ __attribute__((used)) void read_isr(void)
     if (R32(0x5F9A2140) == 1) {
         R32(0x5F9A2140) = 0;
         read_tick();
+#ifdef MOD_HWSTART
+        if (!hs_state) hs_arm();                           /* (plan/63: a tick that did not read (the divider): the next one's burst armed here; a reading tick's
+                                                              burst is running (0x2300AAC7): no-op, its SPI end arms) */
+#endif
     }
 #ifdef MOD_ONSET
     else if (on_req) {                                     /* pended by the MOTION edge (fw/motion/onset.c): one extra read, the tick op only; the grid, the divider,

@@ -1,0 +1,129 @@
+"""plan/63: the motion burst started by the read timer in hardware (KO1_MOUSE_HWSTART, fw/motion/mouse_motion.c hs_*) in the chain simulator
+(out/chain2.py models TIMER130 -> DPPIC133 -> SPIM130 START and EVENTS_STARTED). Every count sensed reaches the host; the bursts are the
+hardware's; no START ever lands on a running transaction (invariant 3); switching it off and on mid-stream releases and re-arms cleanly."""
+import os, struct, sys
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, d) for d in ("src", "out", "work")] + [ROOT]
+pytestmark = pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "official-firmware")), reason="no stock firmware")
+
+
+def build(hw, moved=True):
+    import mouse_build as sb, selections
+    keep = {k: os.environ.get(k) for k in ("KO1_MOUSE_HWSTART", "KO1_MOUSE_SPIOWN")}
+    os.environ["KO1_MOUSE_SPIOWN"] = "1"
+    if hw: os.environ["KO1_MOUSE_HWSTART"] = "1"
+    else: os.environ.pop("KO1_MOUSE_HWSTART", None)
+    try:
+        on, opts = selections.SELECTIONS["a"]
+        more = dict(to_ram=sb.HOT_RAM, ramdelta=0x100000) if moved else {}   # (the function runner (native_check) takes stock's RAM layout)
+        return sb.moved(on, dict(opts, **{"motion-queue": "1"}), irq_level=3, clock=128, motion=True, phase_lock=40, slot16=True, pll=True, **more)
+    finally:
+        for k, v in keep.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+
+
+def run(hw, us=120000, toggles=(), enable=True):
+    import chain2, dongle, relink_boot
+    M = build(hw)
+    D = dongle.moved(dongle.YOURS, channels=(78,))
+    hand = lambda t: (t * 0.03, t * 0.01)
+    s = chain2.Sim2(M, D, period=250, radio=125, motion=hand, seed=2, hops=[78] * 5, slot16=True)
+    y = relink_boot.sym(M) if hw else {}
+    if hw and enable: toggles = ((0.0, 0),) + tuple(toggles)           # (off at boot: on at the start, as the debug channel's 'H' would)
+    for t, off in toggles:                                  # (the debug channel's 'H': hs_on written at time t)
+        s.at(t, lambda off=off: s.m.w(s.m.R(y["hs_on"]), bytes([0 if off else 1])))
+    s.run(us)
+    r = s.result()
+    n = struct.unpack("<8I", bytes(s.m.uc.mem_read(s.m.R(y["hs_n"]), 32))) if hw else None
+    st = s.m.uc.mem_read(s.m.R(y["hs_state"]), 1)[0] if hw else None
+    return s, r, n, st
+
+
+def test_hwstart_reads_and_delivers():
+    s, r, n, st = run(True)
+    assert r["sensed"] == r["delivered"], r
+    assert s.spi_overlap == 0
+    total = s.spi_hw + s.spi_sw
+    assert total > 300 and s.spi_hw > 0.9 * total, (s.spi_hw, s.spi_sw, n)
+    assert n[0] >= 1 and n[1] > 300 and n[2] > 300, n        # (armed once, then re-armed by each SPI end; the compare started the bursts)
+    assert n[7] == 0, n                                      # (no forced stop)
+
+
+def test_off_build_unchanged():
+    s, r, _, _ = run(False)
+    assert r["sensed"] == r["delivered"], r
+    assert s.spi_overlap == 0 and s.spi_hw == 0 and s.spi_sw > 300
+
+
+def test_boot_default_is_off():
+    s, r, n, st = run(True, us=40000, enable=False)          # (hs_on 0 at boot: the build behaves as the one without the switch)
+    assert r["sensed"] == r["delivered"], r
+    assert s.spi_hw == 0 and s.spi_overlap == 0 and s.spi_sw > 100 and n[0] == 0 and st == 0, (s.spi_hw, n, st)
+
+
+def test_switch_off_and_on_midstream():
+    s, r, n, st = run(True, us=150000, toggles=((50000.0, 1), (100000.0, 0)))
+    assert r["sensed"] == r["delivered"], r
+    assert s.spi_overlap == 0
+    assert n[6] >= 1 and n[0] >= 2, n                        # (released when switched off, armed again after)
+    assert s.spi_sw > 100 and s.spi_hw > 100, (s.spi_hw, s.spi_sw)   # (software bursts while off, hardware ones around it)
+
+
+# ---- function level (work/native_check's runner, the peripherals logged): hs_disarm / hs_after_end / hs_arm from preset states
+SP_, T_, D_, GRTC = 0x5F9A5000, 0x5F9A2000, 0x5F9A1000, 0x5F99C770
+FLAG, AAC7, AAC6 = 0x230084CC, 0x2300AAC7, 0x2300AAC6
+
+
+def _fn(name, state, started, extra=()):
+    import native_check as nc, relink_boot
+    N = build(True, moved=False) if not hasattr(_fn, "N") else _fn.N
+    _fn.N = N
+    y0 = relink_boot.sym(N); m = nc.M(N, N.A)
+    D = getattr(m, "D", 0) or 0                           # (the runner takes RAM in stock's coordinates and moves [MLO, MHI) by D: our own symbols back by D)
+    y = {k: (v - D if D and m.MLO <= v - D < m.MHI else v) for k, v in y0.items()}
+    from unicorn import UC_HOOK_MEM_READ
+    tick = [1000]
+    def grtc(uc, acc, a, size, v, _):                      # (the GRTC counts: the 3 us wait ends)
+        tick[0] += 1; uc.mem_write(GRTC, struct.pack("<I", tick[0]))
+    h = m.uc.hook_add(UC_HOOK_MEM_READ, grtc, begin=GRTC, end=GRTC + 3)
+    mem = [(y["hs_on"], b"\1"), (y["hs_state"], bytes([state])), (FLAG, struct.pack("<I", 0 if state else 1)), (AAC7, bytes([1 if state else 0])),
+           (SP_ + 0x100, struct.pack("<I", started)), (SP_ + 0x500, struct.pack("<I", 7)), (SP_ + 0x610, struct.pack("<I", 0x47 if state else 0xFFFFFFFF)),
+           (SP_ + 0x080, struct.pack("<I", 0x80000000 if state else 0))] + list(extra)
+    try:
+        X = m.run(y0[name] & ~1, 0, [], mem)
+    finally:
+        m.uc.hook_del(h)
+    ram = lambda a, n=1: X["ram"][a - 0x23000000:a - 0x23000000 + n]
+    w = [(a, v) for k, a, *r in X["log"] if k == "w" for v in [r[1]]]
+    rd = lambda a: struct.unpack("<I", bytes(m.uc.mem_read(a, 4)))[0]
+    return X, y, ram, w, rd
+
+
+def test_disarm_before_the_compare_gives_the_bus_back():
+    X, y, ram, w, rd = _fn("hs_disarm", 1, 0)
+    assert X["fault"] is None, X["fault"]
+    assert ram(y["hs_state"])[0] == 0 and ram(AAC7)[0] == 0 and struct.unpack("<I", ram(FLAG, 4))[0] == 1
+    assert rd(SP_ + 0x080) == 0 and rd(SP_ + 0x610) == 0xFFFFFFFF and rd(SP_ + 0x500) == 7
+    seq = [a for a, v in w if a in (SP_ + 0x080, SP_ + 0x500, SP_ + 0x610)]
+    assert seq[0] == SP_ + 0x080                             # (the subscription off first)
+    i = seq.index(SP_ + 0x610)
+    assert seq[i - 1] == SP_ + 0x500 and seq[i + 1] == SP_ + 0x500   # (PSEL.CSN only with the SPIM disabled around it)
+    assert [v for a, v in w if a == SP_ + 0x500] == [0, 7]
+
+
+def test_disarm_while_the_burst_runs_leaves_it_to_the_spi_end():
+    X, y, ram, w, rd = _fn("hs_disarm", 1, 1)
+    assert X["fault"] is None, X["fault"]
+    assert ram(y["hs_state"])[0] == 2 and ram(AAC7)[0] == 1 and struct.unpack("<I", ram(FLAG, 4))[0] == 0   # (the bus stays the burst's)
+    assert rd(SP_ + 0x080) == 0 and rd(SP_ + 0x610) == 0x47  # (no new start; the chip select stays the SPIM's until the burst ends)
+    assert not any(a == SP_ + 0x500 for a, v in w)          # (the SPIM never disabled under a running burst)
+
+
+def test_spi_end_after_a_pending_disarm_releases():
+    X, y, ram, w, rd = _fn("hs_after_end", 2, 1, extra=[(FLAG, struct.pack("<I", 1)), (AAC7, b"\0")])
+    assert X["fault"] is None, X["fault"]
+    assert ram(y["hs_state"])[0] == 0 and rd(SP_ + 0x610) == 0xFFFFFFFF and rd(SP_ + 0x080) == 0
+    assert struct.unpack("<I", ram(FLAG, 4))[0] == 1         # (not taken again)

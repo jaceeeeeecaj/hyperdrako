@@ -239,17 +239,22 @@ class Cpu(chain.Dev):
     # ---- peripherals
     def mark(self, what, t): pass
 
+    chen133 = 0                                            # (DPPIC133, the global bus of TIMER130 / SPIM130: plan/63's hardware read start)
+
     def publish(self, reg, t):
         v = self.r32(reg)
-        if not v & 0x80000000 or not self.chen >> (v & 31) & 1: return
+        g133 = lambda a: RDT <= a < RDT + 0x1000 or SPI <= a < SPI + 0x1000   # (bus 133: TIMER130, SPIM130 on DPPIC133; everything else here on DPPIC020)
+        chen = self.chen133 if g133(reg) else self.chen
+        if not v & 0x80000000 or not chen >> (v & 31) & 1: return
         for task, sreg in self.sub:
             s = self.r32(sreg)
-            if s == v: self.task(task, t)
+            if s == v and g133(task) == g133(reg): self.task(task, t)   # (a channel number is per DPPI controller: no match across them)
 
     def task(self, a, t):
         for b, tm in self.timers.items():
             if b <= a < b + 0x80: tm.task(a - b, t); return
         if RAD <= a < RAD + 0x80 and self.radio: self.radio.task(a - RAD, t)
+        if a == SPI and self.kind == "mouse": self.sim.spi_start(self, t, hw=True)   # (SPIM130 START by DPPI: plan/63)
 
     def _mem(self, uc, acc, a, size, v, _):
         from unicorn import UC_MEM_WRITE
@@ -274,6 +279,9 @@ class Cpu(chain.Dev):
         elif page == DPPI:
             if o == 0x504: self.chen |= v
             elif o == 0x508: self.chen &= ~v
+        elif page == 0x5F9A1000:                            # DPPIC133 (plan/63)
+            if o == 0x504: self.chen133 |= v
+            elif o == 0x508: self.chen133 &= ~v
         elif a == 0x53025000 and v and self.kind == "dongle": self.edge.add("egu"); self.irq_soon()
         elif page == 0x5F934000 and 0x300 <= o < 0x380 and self.kind == "mouse":      # GPIOTE INTENSETn / INTENCLRn
             if o & 0xF == 4: self.sim.gint |= v
@@ -507,6 +515,7 @@ class Sim2:
                                                            #  was a fixed 1 us, which ran a TIMER021 set to TIMER020's tick 16x slow)
             m.sub += [(b + o, b + 0x80 + o) for o in (0, 4, 0xC)]   # (its START / STOP / CLEAR by DPPI: plan/60's radio-clocked read)
             m.lines.append((f"irq{q}", None, *self.handler(m, vec(m, q), q), m.timers[b].line, T["irq_zephyr"]))
+        m.sub += [(SPI, SPI + 0x80)]                       # (SPIM130's START by DPPI: plan/63's hardware read start)
         m.lines.append(("irq105", None, *self.handler(m, vec(m, 105), 105), self.gpiote_line, T["irq_zephyr"]))
         if vec(m, 39) != vec(m, 38):                        # (2026-12-10, plan/57: the read's tail, rt_isr on IRQ 39: a direct vector, pended by software (ISPR) only, its level
             m.lines.append(("irq39", None, vec(m, 39), (), lambda: False, T["irq"]))   #  from its IPR write; the image's line 38 still has the common one)
@@ -625,7 +634,14 @@ class Sim2:
         if self.fcount != self.taken and t <= self.quiet: self.motion_pin(True)
         self.at(t + self.fper, self.sensor_frame)
 
-    def spi_start(self, d, t):
+    spi_busy_to, spi_overlap, spi_hw, spi_sw = -1.0, 0, 0, 0
+
+    def spi_start(self, d, t, hw=False):
+        if t < self.spi_busy_to: self.spi_overlap += 1          # (a START while a transaction runs: never allowed (plan/63 invariant 3))
+        self.spi_busy_to = t + self.spi_us
+        if hw: self.spi_hw += 1
+        else: self.spi_sw += 1
+        self.m.w32(SPI + 0x100, 1)                         # EVENTS_STARTED (plan/63: hs_check / hs_disarm read it)
         dx, dy = self.fcount[0] - self.taken[0], self.fcount[1] - self.taken[1]; self.taken = self.fcount
         if t > self.quiet: dx = dy = 0
         rec = [t, getattr(self, "fcount_t", 0.0), dx, dy, None]

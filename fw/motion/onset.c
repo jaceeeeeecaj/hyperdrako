@@ -84,6 +84,24 @@ static u32 edge(void)
 }
 #endif
 
+#ifdef MOD_FLOCK
+/* on_vec (plan/61 s12, 2026-12-13): vector 105 (GPIOTE130: MOTION and stock's button edges) in place of _isr_wrapper. Its first act is
+   TIMER130's TASKS_CAPTURE[2]: the read timer's count at the interrupt's entry, before the wrapper's dispatch and stock's handler run in
+   front of fl_edge (which takes CC2 from here when fl_vcap is set). Then _isr_wrapper unchanged (it dispatches by IPSR: the vector number is
+   kept). Naked: nothing pushed, LR is still EXC_RETURN; r0, r1 are in the exception frame already. Every GPIOTE130 interrupt (buttons too)
+   captures; only MOTION's reads it. */
+extern void S_0x0E073960(void);
+__attribute__((naked, used)) void on_vec(void)
+{
+    __asm__ volatile(
+        "ldr r0, =0x5F9A2048\n"
+        "movs r1, #1\n"
+        "str r1, [r0]\n"
+        "b.w S_0x0E073960\n"
+        ".ltorg\n");
+}
+#endif
+
 extern void orig_0e078c58(void);
 __attribute__((used)) void on_gpiote(void)
 {

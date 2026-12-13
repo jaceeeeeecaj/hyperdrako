@@ -94,6 +94,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
             raise SystemExit("the frame lock: needs --fps 12k-lock, 8k-lock or 4k-lock (--frame-lock 12k / 8k / 4k) or 16k-b, --slot16, --phase-lock and --irq-level 3..6 (the read tail)")
         if {"buttons", "click-irq", "eager-wake"} & set(on):
             raise SystemExit("the frame lock: MOTION's interrupt (vector 105) is a module's (buttons, click-irq or eager-wake): not with those")
+        if os.environ.get("KO1_FL_NOVEC") != "1":              # (KO1_FL_NOVEC=1: the vector left to _isr_wrapper -- the stale-capture check build)
+            mods["ptrs"][0x0E067000 + 4 * (16 + 105)] = "on_vec"   # (plan/61 s12: MOTION's time captured at the vector's entry: fw/motion/onset.c)
         tdefs += ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else [])
         fl_m = os.environ.get("KO1_FL_MARGIN"); fl_p = os.environ.get("KO1_FL_PAUSE")   # (ko1 --frame-lock-margin / --frame-lock-pause)
         if fl_m: tdefs += [f"FL_MARGIN_US={int(fl_m)}"]
@@ -131,6 +133,13 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_IDLEWFI=1"]; mods["calls"][0x0E07AFEC] = "idle_pm"; mods["ptrs"][0x0E071D40] = "ka_on"   # (ka_on: the radio's keep-alive request, a runtime switch)
     if motion is True and os.environ.get("KO1_MOUSE_EARLYSPI", "1") != "0" and not onset:   # (plan/57: the sensor's burst started at the read interrupt's first instructions; on by default after its A / B, ko1 --no-early-spi off)
         tdefs += ["MOD_EARLYSPI=1"]
+    if motion is True and os.environ.get("KO1_MOUSE_HWSTART") == "1":   # (plan/63: the motion burst started by the read timer in hardware: TIMER130 COMPARE0 -> DPPIC133 ch 0
+        if "MOD_EARLYSPI=1" not in tdefs or "MOD_SPIFAST=1" not in tdefs or "MOD_SPIOWN=1" not in tdefs or onset or "MOD_HWREAD=1" in tdefs:   #  (PERIPHCONF entry 174) -> SPIM130 START, its own chip select;
+            raise SystemExit("KO1_MOUSE_HWSTART: needs the early SPI start, the SPI fast path and the one SPI claim (the frame lock or KO1_MOUSE_SPIOWN=1); not with onset or KO1_MOUSE_HWREAD")   #  off by default)
+        for a_, n_ in ((0x0E06BC70, "hs_w_abort"), (0x0E06BEB0, "hs_w_readn")):   # (stock's SPI abort and n-byte register read: the two stock users of the bus flag outside our wrappers)
+            if a_ in mods["wraps"]: raise SystemExit(f"KO1_MOUSE_HWSTART: {a_:#x} is wrapped already ({mods['wraps'][a_]})")
+            mods["wraps"][a_] = n_
+        tdefs += ["MOD_HWSTART=1"]
     rtail = os.environ.get("KO1_MOUSE_RTAIL", "1")       # (plan/57: the read's tail (click-core, the wheel, the lock's step) in IRQ 39 one level below the read; on by
     if motion is True and rtail != "0" and phase_lock is not None and irq_level and 3 <= irq_level <= 6:   #  default after its A / B and the user's click / scroll test; ko1 --no-read-tail off; needs the phase lock and --irq-level 3..6)
         tdefs += ["MOD_RTAIL=1", f"RT_LEVEL={irq_level + 1}"]; mods["ptrs"][0x0E067000 + 4 * (16 + 39)] = "rt_isr"
