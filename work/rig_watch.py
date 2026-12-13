@@ -6,6 +6,9 @@ stopping. Prints a line per leg with a freeze plus a summary every --every s; --
 
     python3 work/rig_watch.py [--dev auto|/dev/input/eventN] [--minutes 30] [--gap-ms 100] [--loop "30 150 1500 0"] [--log F.jsonl]
 --dev auto: the wired KO-ONE's mouse node if present, else the receiver's (from /proc/bus/input/devices).
+The node is grabbed (EVIOCGRAB, work/input_quiet.py's): the rig's motion reaches this process only, not the desktop's cursor (--no-grab:
+shared). Permissive: if another program holds the grab, the node is read shared (a warning, no stop). The node is reopened and grabbed
+again if it goes (a receiver reset).
 """
 import argparse, json, os, re, select, struct, sys, termios, time
 
@@ -25,6 +28,7 @@ def main(argv=None):
     ap.add_argument("--dev", default="auto"); ap.add_argument("--port", help="default: the Uno found by its USB id")
     ap.add_argument("--minutes", type=float, default=30); ap.add_argument("--gap-ms", type=float, default=100)
     ap.add_argument("--edge-ms", type=float, default=150); ap.add_argument("--loop", default="30 150 1500 0")
+    ap.add_argument("--no-grab", action="store_true", help="share the node (the cursor moves with the rig)")
     ap.add_argument("--every", type=float, default=60); ap.add_argument("--each", action="store_true", help="a line per leg (setup: is the sensor tracking?)"); ap.add_argument("--log")
     a = ap.parse_args(argv)
     import serial
@@ -34,7 +38,17 @@ def main(argv=None):
     dev = find_dev() if a.dev == "auto" else a.dev
     if not dev: raise SystemExit("no KO-ONE mouse node")
     leg_ms = float(a.loop.split()[2])
-    fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    import fcntl
+    from input_quiet import EVIOCGRAB
+    def open_dev():
+        nonlocal dev
+        if a.dev == "auto": dev = find_dev() or dev                 # (a reset receiver can come back as another eventN)
+        f = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+        if not a.no_grab:
+            try: fcntl.ioctl(f, EVIOCGRAB, 1)
+            except OSError as e: print(f"rig_watch: {dev} not grabbed ({e}): reading it shared", flush=True)   # (permissive: grab if we can)
+        return f
+    fd = open_dev()
     s = serial.Serial(a.port, 115200, timeout=0.05)
     at = termios.tcgetattr(s.fd); at[2] &= ~termios.HUPCL; termios.tcsetattr(s.fd, termios.TCSANOW, at)
     time.sleep(2.5); s.read(4096); s.write(b"x\r"); time.sleep(0.5); s.read(4096)          # stop whatever runs (boot loop), then ours
@@ -51,6 +65,13 @@ def main(argv=None):
             if fd in r:
                 try: buf = os.read(fd, 24 * 512)
                 except BlockingIOError: buf = b""
+                except OSError:                            # (ENODEV: the receiver reset; its node comes back)
+                    os.close(fd); buf = b""
+                    for _ in range(60):
+                        time.sleep(0.5)
+                        try: fd = open_dev(); break
+                        except OSError: pass
+                    else: raise SystemExit(f"rig_watch: {dev} did not come back")
                 for k in range(0, len(buf), 24):
                     sec, us, ty, code, val = struct.unpack("llHHi", buf[k:k + 24])
                     if ty == 2 and code in (0, 1):

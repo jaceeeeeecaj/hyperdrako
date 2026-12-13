@@ -182,6 +182,9 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
      3 a stock transfer  tx length << 24 | tx[0] << 16 | tx[1] << 8 | rx[1] (the byte a register read returns)
      4 flat bursts not logged   their count (a burst without motion whose status and observation bytes equal the previous burst's is only counted; the
                                 count goes in before the next logged burst)
+     8 bank 7 read back (flags bit 3)  tag (1 normal, 2 the frame register stuck 8 reads) << 20 | 7 << 16 | reg << 8 | value
+     7 the frame register (flags bit 2)   its read's time after the read in us << 16 | in a stop 0x8000 | 0x53 << 8 | the value
+     6 a MOTION edge (flags bit 0)   its time after the read, ticks (1/16 us); 2's bits 16..27 then the write's time after the read, us
      5 dither P writes not logged   their count (a P write one step back to where the previous write came from: the lock's 67 <-> 68)
    The trigger (2026-12-12, for the servo rig of plan/61 s9, whose turnarounds stop the motion for up to ~0.3 s): after SL_RUN bursts with
    motion, no motion for SL_STILL_US of GRTC time marks a long stop (pad[3]); the first motion after it is the trigger -> SL_AFTER more
@@ -193,7 +196,8 @@ __attribute__((used)) volatile u32 rl_s[66];               /* (plan/57: the SPI 
 #define SL_ARMED  0x474F4C53u                              /* "SLOG" */
 #define SL_RUN       200u
 #define SL_STILL_US  400000u
-#define SL_AFTER     400u
+#define SL_AFTER     400u                                  /* (header pad[4], the flags (set by the arm): bit 0 every P write + MOTION edges with
+                                                              their times; bit 1 the trigger 0.4 s into the stop, not at its end) */
 struct sl_hdr { volatile u32 magic, head, frozen, trig, run, still, left, ntrig; volatile u32 pad[8]; };
 #define SLH ((struct sl_hdr *)(uintptr_t)SL_BASE)
 #define SL_E ((volatile u32 *)(uintptr_t)(SL_BASE + 64u))
@@ -218,6 +222,12 @@ static __attribute__((noinline)) void sl_p(u32 old, u32 w)  /* (a P write: the d
 {
     if (SLH->frozen) return;
     u32 dif = old > w ? old - w : w - old;
+    if (SLH->pad[4] & 1u) {                                /* (flags bit 0, 2026-12-13: every write, the read timer's time since the read in us (taken
+                                                              after the three writes) in bits 16..27: each write's place in the sensor's frame) */
+        R32(0x5F9A2044u) = 1;                              /* TIMER130 TASKS_CAPTURE[1] (fl_now's) */
+        u32 us = R32(0x5F9A2544u) / 16u;
+        sl_put(2u << 28 | (us > 0xFFFu ? 0xFFFu : us) << 16 | old << 8 | w);
+    } else
     if (dif == 1u && w == sl_pold && old == sl_pnew) sl_dith++;
     else sl_put(2u << 28 | old << 8 | w);
     sl_pold = old; sl_pnew = w;
@@ -241,7 +251,11 @@ static __attribute__((noinline)) void sl_burst(const volatile u8 *b, u32 n)
         SLH->still = 0;
     } else if (SLH->run >= SL_RUN && !SLH->left && !SLH->pad[3]) {
         if (!SLH->still++) { SLH->pad[0] = now | 1u; SLH->pad[1] = SLH->head; }
-        else if (now - SLH->pad[0] >= SL_STILL_US) SLH->pad[3] = 1u;   /* (a long stop: the trigger waits for the motion back) */
+        else if (now - SLH->pad[0] >= SL_STILL_US) {
+            SLH->pad[3] = 1u;                              /* (a long stop: the trigger waits for the motion back) */
+            if (SLH->pad[4] & 2u) { SLH->pad[3] = 0; SLH->ntrig++; SLH->left = SL_AFTER; SLH->trig = SLH->head; }   /* (flags bit 1: the trigger
+                                                              here, 0.4 s into the stop: the ring keeps the lead-up at full detail, not the end) */
+        }
     }
 }
 #define SL_ON (SLH->magic == SL_ARMED)
@@ -4930,6 +4944,9 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
     }
     fl_t = t;
     fl_seq++;
+#ifdef MOD_SPILOG
+    if (SL_ON && (SLH->pad[4] & 1u)) sl_put(6u << 28 | (t & 0x0FFFFFFFu));   /* (flags bit 0: the MOTION edge, its time after the read in ticks) */
+#endif
     u32 i = fl_li;
     fl_log[i & 255] = rt_n << 16 | (t & 0xFFFF);
     fl_li = i + 1;
@@ -5254,9 +5271,68 @@ __attribute__((used)) volatile u32 fl_pmax, fl_to, fl_adur, fl_adur_t, fl_adur_s
                                                               polls and timeouts; the run time's worst (us, GRTC) with its time, sum and count) */
 #endif
 __attribute__((used)) volatile u32 fl_decoys;              /* (decoy writes made: fl_moff bit 7) */
+/* (the write guard, plan/61 s11, 2026-12-13: the sensor stalls for ~2.5 s on a P change; the captures (spilog --flags 3) put the last writes
+   before each stall within ~10 us of a frame edge (MOTION). A write predicted to land within [-fl_glo, +fl_ghi] us of the edge's phase (the last
+   MOTION edge, fl_t, modulo the frame; + fl_goff us for the 0x42 write's own place in fl_apply) waits for the next read. Shortening writes
+   only, or every write (fl_gall). 'A' op (fw/mouse/settings_cmd.c); 0 / 0 = off (zero-init)) */
+__attribute__((used)) volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff;
+__attribute__((used)) volatile u32 fl_gdef, fl_gchk;
 static u8 fl_dpend;
+#ifdef MOD_SPILOG
+/* (plan/61 s11, 2026-12-13, SPILOG flags bit 2: the frame register 0x01:53 -- it takes a new value once a frame (plan/57 option B) -- read in the
+   lock's own SPI slot after the burst: every read while the motion has stopped (SLH->still), every 32nd otherwise; logged (kind 7) when it
+   changes and every 64th sample. In a stall: still changing = the frames run, the motion engine is stuck; constant = the frame timer stopped) */
+static u32 sl_pk, sl_pv1, sl_same;
+static void sl_dump7(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 tag)   /* (flags bit 3: bank 7's 0x40..0x53 read back, kind 8: the frame
+                                                              timing block stock's init writes (0x42 = P); tag 1 normal motion, 2 in a stall) */
+{
+    fl_wr(sp, tx, rx, 0x7F, 0x07);
+    for (u32 r = 0x40u; r <= 0x53u; r++) {
+        R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, r); fl_us(2); u32 v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
+        fl_us(1);
+        sl_put(8u << 28 | tag << 20 | 7u << 16 | r << 8 | v);
+    }
+    fl_wr(sp, tx, rx, 0x7F, 0x00);
+}
+static void sl_probe(u32 spim)
+{
+    if (!SL_ON || !(SLH->pad[4] & 4u) || SLH->frozen) return;
+    u32 k = ++sl_pk;
+    if (!SLH->still && (k & 31u)) return;
+    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) return;
+#ifdef MOD_SPIOWN
+    if (paw_bank) return;
+#endif
+    if (!SPI_TAKE()) return;
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    fl_wr(sp, tx, rx, 0x7F, 0x01);
+    u32 t = fl_now();
+    R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, 0x53); fl_us(2); u32 v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
+    fl_wr(sp, tx, rx, 0x7F, 0x00);
+    sl_same = (v + 1u == sl_pv1 && SLH->still) ? sl_same + 1u : 0u;
+    if (SLH->pad[4] & 8u) {
+        if (!(SLH->pad[5] & 1u) && !SLH->still && k > 4096u) { SLH->pad[5] |= 1u; sl_dump7(sp, tx, rx, 1u); }   /* (the baseline, once) */
+        else if (!(SLH->pad[5] & 2u) && sl_same == 8u) { SLH->pad[5] |= 2u; sl_dump7(sp, tx, rx, 2u); }        /* (in the stall, once) */
+    }
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the burst's TX bytes and pointers as fl_apply leaves them) */
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+    a_set(0x230084CC, 1);
+    if (v + 1u != sl_pv1 || !(k & 63u)) {
+        u32 us = t / 16u;
+        sl_put(7u << 28 | (us > 0xFFFu ? 0xFFFu : us) << 16 | (SLH->still ? 0x8000u : 0u) | 0x53u << 8 | v);
+    }
+    sl_pv1 = v + 1u;
+}
+#endif
 void fl_apply(u32 spim)
 {
+#ifdef MOD_SPILOG
+    sl_probe(spim);
+#endif
     u32 w = fl_want;
     if ((fl_moff & 128u) && fl_cur) {                      /* (decoy, plan/61 s10, 2026-12-12: every write the lock would make goes out with P unchanged:
                                                               0x7F = 7, 0x42 = fl_cur, 0x7F = 0 at the same moment; the excursion's return write
@@ -5268,6 +5344,14 @@ void fl_apply(u32 spim)
         w = fl_cur; fl_decoys++;
     } else
     if (!w || w == fl_cur || (!fl_cur && w == FL_PB)) { fl_want = 0; return; }
+    if ((fl_glo || fl_ghi) && fl_cur && fl_nfc && fl_rdc && (fl_gall || w < fl_cur) && !(fl_moff & 128u)) {
+        u32 ft = fl_rdc / fl_nfc;
+        u32 now = fl_now() + (u32)fl_goff * 16u;
+        s32 d = (s32)((now + 8u * ft - (fl_t % ft)) % ft); /* (ticks after the edge's phase) */
+        if (d > (s32)ft / 2) d -= (s32)ft;
+        fl_gchk++;
+        if (d >= -(s32)fl_glo * 16 && d <= (s32)fl_ghi * 16) { fl_gdef++; return; }   /* (fl_want kept: the next read) */
+    }
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
 #ifdef MOD_SPIOWN
     if (paw_bank) { fl_skip++; return; }                   /* (plan/59 R2: a thread's bank sequence is open: not inside it) */

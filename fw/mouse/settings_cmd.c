@@ -485,6 +485,19 @@ __attribute__((used)) void settings_command(void)
 #else
 #define FL_PB_Q 50
 #endif
+#ifdef MOD_FLOCK
+        if (PKT[3] == 13 && PKT[7] == 0x41) {                /* plan/61 s11: the frame lock's write guard (fw/motion/mouse_motion.c fl_apply): [8] us before the
+                                                              edge, [9] us after (both 0: off), [10] 1 every write / 0 shortening only, [11] the 0x42 write's offset in us,
+                                                              [12] 1 set / 0 ask; reply [6] 'A', [7..10] as set, [11..14] writes deferred, [15..18] checked */
+            extern volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff; extern volatile u32 fl_gdef, fl_gchk;
+            if (PKT[12] == 1) { fl_glo = PKT[8]; fl_ghi = PKT[9]; fl_gall = PKT[10]; fl_goff = PKT[11]; }
+            u32 g = fl_gdef, c = fl_gchk;
+            PKT[6] = 0x41; PKT[7] = fl_glo; PKT[8] = fl_ghi; PKT[9] = fl_gall; PKT[10] = fl_goff;
+            PKT[11] = (u8)g; PKT[12] = (u8)(g >> 8); PKT[13] = (u8)(g >> 16); PKT[14] = (u8)(g >> 24);
+            PKT[15] = (u8)c; PKT[16] = (u8)(c >> 8); PKT[17] = (u8)(c >> 16); PKT[18] = (u8)(c >> 24);
+            return reply(16);
+        }
+#endif
         if (PKT[3] == 13 && PKT[7] == 0x51) {                /* plan/57: the frame lock (KO1_MOUSE_FLOCK builds): [8] 1 on, 0 off, 2 ask; [9] the target in us after the read
                                                               (0: keep); [10] v3 mode + 1 (0 keep; bit 0 the learned rate, bit 1 proportional steps); [11] frames a read (3, 4; 0 keep); reply [6] 'Q', [7] on (0xEE not built), [8] P now, [9..10] target ticks, [11..14] edges, [15..18] steers, [19..20] last error (s16 ticks) */
 #ifdef MOD_FLOCK

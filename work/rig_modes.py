@@ -7,6 +7,8 @@ random order, --rounds times. Afterwards (or with --count-only) each block's fre
 legs in a row or > 20 % gappy, 2026-12-12 13:38 -- is INVALID, not counted). Log: out/rig/rig_modes_*.jsonl.
 
     python3 work/rig_modes.py out/rig/X_rig.txt [--modes 3,2,1,7] [--block 6] [--rounds 1] [--min-ms 400]
+    --modes 3:65,3:30   a block's mode and the lock's target (us after the read, 'Q' [9]; 2026-12-13: where the frame edge sits against
+                        the P write, ~60..65 us after the read); without ':' the target is left as it is
 """
 import argparse, json, os, random, re, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -33,6 +35,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rig_log"); ap.add_argument("--modes", default="3,2,1,7"); ap.add_argument("--block", type=float, default=6)
     ap.add_argument("--rounds", type=int, default=1); ap.add_argument("--min-ms", type=float, default=400); ap.add_argument("--settle", type=float, default=10)
+    ap.add_argument("--guard", default="14,12,0,20", help="a 'g' after a block's mode (3g, 3g:65): the lock's write guard on with lo,hi,every,off "
+                    "(us before / after the edge, every write 1 / shortening 0, the write's offset; plan/61 s11); a block without 'g' turns it off")
+    ap.add_argument("--via", default="receiver", help="receiver / auto (the cable when it is in)")
     ap.add_argument("--seed", type=int); ap.add_argument("--count-only", help="a JSONL from an earlier run: recount it")
     a = ap.parse_args(argv)
     if a.count_only:
@@ -42,31 +47,39 @@ def main(argv=None):
         rnd = random.Random(a.seed)
         sched = []
         for _ in range(a.rounds):
-            m = [int(x) for x in a.modes.split(",")]; rnd.shuffle(m); sched += m
+            m = [x for x in a.modes.split(",")]; rnd.shuffle(m); sched += m
         out = os.path.join(os.path.dirname(HERE), "out", "rig", f"rig_modes_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
         print(f"schedule {sched}, {a.block} min a block -> {out}", flush=True)
         blocks = []
-        for mode in sched:
+        for spec in sched:
+            mode, _, tg = spec.partition(":"); gd = mode.endswith("g"); mode = int(mode.rstrip("g")); tg = int(tg) if tg else 0
             for k in range(5):
                 try:
-                    link, target = mt.link_for("receiver"); st = flock.q(link, target, 1, 0, mode); break
+                    link, target = mt.link_for(a.via); st = flock.q(link, target, 1, tg, mode)
+                    try: st["guard"] = flock.guard(link, target, *([int(x) for x in a.guard.split(",")] if gd else [0, 0, 0, 0]))
+                    except SystemExit:
+                        if gd: raise
+                    break
                 except SystemExit as e:
                     print("  set failed:", e, flush=True); time.sleep(3)
             else:
                 raise SystemExit("could not set the mode")
             t0 = time.time()
-            print(f"{time.strftime('%H:%M:%S')} mode {mode}: {st}", flush=True)
+            print(f"{time.strftime('%H:%M:%S')} mode {spec}: {st}", flush=True)
             time.sleep(a.block * 60)
-            b = dict(mode=mode, t0=t0 + a.settle, t1=time.time(), state=st); blocks.append(b)
+            try: link, target = mt.link_for(a.via); st["guard_end"] = flock.guard(link, target)
+            except SystemExit: pass
+            b = dict(mode=spec, t0=t0 + a.settle, t1=time.time(), state=st); blocks.append(b)
             open(out, "a").write(json.dumps(b) + "\n")
-            print(f"{time.strftime('%H:%M:%S')}   block done: legs / freezes {count(a.rig_log, b['t0'], b['t1'], a.min_ms)}", flush=True)
-        link, target = mt.link_for("receiver"); print("back to mode 3:", flock.q(link, target, 1, 0, 3), flush=True)
+            print(f"{time.strftime('%H:%M:%S')}   block done: legs / freezes {count(a.rig_log, b['t0'], b['t1'], a.min_ms)}"
+                  + (f"; guard {st['guard_end']}" if st.get("guard_end") else ""), flush=True)
+        link, target = mt.link_for(a.via); print("back to mode 3, target 65:", flock.q(link, target, 1, 65, 3), flush=True)
     tot = {}
     for b in blocks:
         l, f = count(a.rig_log, b["t0"], b["t1"], a.min_ms)
         if isinstance(f, str): print(f"  block mode {b['mode']} at {time.strftime('%H:%M:%S', time.localtime(b['t0']))}: {f}; not counted"); continue
         t = tot.setdefault(b["mode"], [0, 0, 0.0]); t[0] += l; t[1] += f; t[2] += (b["t1"] - b["t0"]) / 60
-    for m, (l, f, mins) in sorted(tot.items()):
+    for m, (l, f, mins) in sorted(tot.items(), key=lambda kv: str(kv[0])):
         print(f"mode {m}: {mins:.1f} min, {l} legs, {f} freezes (>= {a.min_ms:g} ms) -> {f / mins if mins else 0:.2f} a minute")
     return 0
 

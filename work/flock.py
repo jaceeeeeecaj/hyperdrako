@@ -20,6 +20,19 @@ def q(link, target, on, tgt_us=0, mode=None, nf=0, rate=None):
     raise SystemExit("no answer to 'Q'")
 
 
+def guard(link, target, lo=None, hi=0, every=0, off=8):
+    """the write guard (plan/61 s11, 'A'): lo / hi us around the frame edge (None: only ask; 0 / 0: off), every: 1 all writes / 0 shortening
+    only, off: the 0x42 write's offset in us -> dict(lo, hi, every, off, deferred, checked)"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x41, lo or 0, hi, every, off, 0 if lo is None else 1), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x41:
+            b = bytes(r)
+            return dict(lo=b[7], hi=b[8], every=b[9], off=b[10], deferred=struct.unpack_from("<I", b, 11)[0], checked=struct.unpack_from("<I", b, 15)[0])
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'A' (a build without the write guard?)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="status", choices=("on", "off", "status")); ap.add_argument("--target", type=int, default=0); ap.add_argument("--via", default="wired")

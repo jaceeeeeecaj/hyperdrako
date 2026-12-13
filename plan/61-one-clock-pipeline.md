@@ -244,3 +244,45 @@ writes 7x less than mode 1 and freezes as often; the counts (6..15) do not separ
 **Open / next.** Which part of a write stalls the sensor (the bank switch, the period write, its moment in the frame), and a lock that does
 not trigger it; or a lock that writes rarely enough (the rig: freezes a minute against writes). A product build without the lock (13.3k
 fixed) does not freeze (s9).
+
+## 11. The stall from inside, continued: the frames stop (2026-12-13, V unless marked)
+
+**Decoy, round 2** (after the rig's mouse was reseated): observe-only 0 / 233, decoy (writes, P unchanged) 0 / 232, steering 1 / 233.
+With s10: decoy 0 / 465 vs steering 7 / 465 in the same sessions. **The P change is the hazard, not the access.**
+
+**On the cable too** (USB powered, wired reports): steering froze 5 times in 4.2 min. Not the radio, not the battery.
+
+**Lower frame rate is not the strategy** (user): 8k-lock (P 100, an exact share, no learned-rate dither) still froze (1 / 233); abandoned.
+**The lock's target moved** (65 vs 30 us after the read, 'Q' [9]): 5 vs 5 freezes / 466 legs: no effect at the scale the lock can place it.
+
+**The write guard** (fw/motion/mouse_motion.c fl_apply, 'A' op; a shortening write predicted within -14..+12 us of the edge's phase waits a
+read): 3 freezes vs 1 unguarded / 466 legs each (cable): no benefit. The rate itself varies a lot between sessions (cable 1.2 / min at
+04:38, 0.1 / min at 05:00): every A/B needs its arms interleaved on one boot.
+
+**The timing benefit any fix must keep** (work/flock_age.py: the data's age at the read from the lock's edge log):
+
+| | mean | median | p90 | p99 |
+|---|---|---|---|---|
+| steering (mode 3) | 16.9 us | 17.0 | 22.8 | 30.1 |
+| no steering (mode 7 = no frame lock) | 41.2 us | 41.5 | 72.6 | 81.7 |
+
+**The frames stop.** SPILOG flags (`spilog.py capture --flags N`, set at the arm in the header's pad[4]): bit 0 every P write with its time
+after the read + every MOTION edge; bit 1 the trigger 0.4 s into the stop; bit 2 the frame register 0x01:53 polled in the lock's SPI slot
+(every read in a stop, every 32nd otherwise); bit 3 bank 7 0x40..0x53 read back once in normal motion and once in a stall. Tools:
+work/spilog_writes.py, work/spilog_kill.py.
+* 0x01:53 changes at every read while the frames run; at the stall it changes for a few more reads, then **sticks** (0x12, 0x8f, 0x2c in
+  three captures) for the whole stall, until the sensor's own reset. The frame engine stops, not only the motion.
+* The write between the last probe that saw it change and the first that saw it stuck (the killing write): 67 -> 68 (longer, 1 step),
+  71 -> 67 (shorter, 4), 67 -> 68 (longer, 1). **Both directions.** Their positions (edge times by software interrupt): ~77 and ~79 us after
+  the last MOTION edge, ~5 us before the next -- but a third of all writes land in that band harmlessly.
+* Bank 7 0x40..0x53 read back: **identical** normally and in a stall (0x40 = 0x40, 0x41 = 0x0F, 0x42 = P, 0x43 = 0, 0x49 = 0x10, 0x4A = 8,
+  0x4B = 0x82, 0x4D = 0x4E, 0x4E = 0x34, 0x50 = 0x0A, 0x51 = 0x16, 0x52 = 0x50, 0x53 = 4; init writes 0x40 = 0x41: bit 0 self-clearing).
+  The stalled state is not visible there.
+
+**The edge's timestamp.** Hardware capture (GPIOTE130 -> DPPI -> TIMER130 CAPTURE) is not possible from the radio core (DPPIC133 not its,
+plan/58). The edge's IRQ at level 2 ('Q' mode bit 3, mode 11) instead, A/B on one boot (KO1_MOUSE_RDLAT, work/rdlat.py): the read
+interrupt's latency unchanged (p50 2.75, p99 4.5..4.75, p99.9 8.0..8.25 us; > 5 us 0.86 -> 0.93 %), the data's age slightly better
+(mean 16.5 / 15.6 vs 16.7 / 16.9 us). Buttons at that level not tested (none pressed on the rig).
+
+Open: when a write to 0x42 takes effect (the next frame, or the one in progress), and what else of the frame state a change upsets; the
+killing write's position with the edge at level 2; a lock that changes P rarely or only where the sensor tolerates it.

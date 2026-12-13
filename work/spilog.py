@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path
 
 BASE, END, ARMED = 0x23028000, 0x2302FA00, 0x474F4C53
 N = (END - BASE - 64) // 8
-HDR = ("magic", "head", "frozen", "trig", "run", "still", "left", "ntrig", "onset_us", "onset_head", "end_us", "long")   # (onset: the first flat burst of the
+HDR = ("magic", "head", "frozen", "trig", "run", "still", "left", "ntrig", "onset_us", "onset_head", "end_us", "long", "flags", "done")   # (onset: the first flat burst of the
                                                                        #  stop that triggered: GRTC us | 1, ring index; end_us: the motion's
                                                                        #  return, the trigger since v2; long: a long stop seen, waiting for it)
 
@@ -93,7 +93,10 @@ def decode(d):
         return "B", dict(status=st, obs=d >> 12 & 0xFF, dx=sx(d >> 6 & 0x3F), dy=sx(d & 0x3F))
     if k == 4: return "Z", dict(n=d & 0x0FFFFFFF)
     if k == 5: return "D", dict(n=d & 0x0FFFFFFF)
-    if k == 2: return "P", dict(old=d >> 8 & 0xFF, new=d & 0xFF)
+    if k == 2: return "P", dict(old=d >> 8 & 0xFF, new=d & 0xFF, tus=(d >> 16 & 0xFFF) or None)   # (tus: flags bit 0, us after the read)
+    if k == 6: return "E", dict(ticks=d & 0x0FFFFFFF)
+    if k == 8: return "R", dict(tag=d >> 20 & 0xF, bank=d >> 16 & 0xF, reg=d >> 8 & 0xFF, val=d & 0xFF)
+    if k == 7: return "F", dict(tus=d >> 16 & 0xFFF, still=bool(d & 0x8000), reg=d >> 8 & 0x7F, val=d & 0xFF)
     if k == 3: return "X", dict(txlen=d >> 24 & 0xF, tx0=d >> 16 & 0xFF, tx1=d >> 8 & 0xFF, rx1=d & 0xFF)
     return "?", dict(raw=d)
 
@@ -101,7 +104,10 @@ def decode(d):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=("arm", "status", "read", "capture")); ap.add_argument("--count", type=int, default=0)
-    ap.add_argument("--outdir", default=os.path.join(os.path.dirname(HERE), "out", "rig")); ap.add_argument("--out"); ap.add_argument("--around", type=float, default=10000.0)
+    ap.add_argument("--outdir", default=os.path.join(os.path.dirname(HERE), "out", "rig"))
+    ap.add_argument("--flags", type=int, default=0, help="arm / capture: bit 0 every P write and MOTION edge with their times, bit 1 the trigger "
+                    "0.4 s into the stop, bit 2 the frame register 0x01:53 polled, bit 3 bank 7 0x40..0x53 read back once normal, once in a "
+                    "stall (2026-12-13)"); ap.add_argument("--out"); ap.add_argument("--around", type=float, default=10000.0)
     ap.add_argument("--port", help="default: the Teensy found by its USB id")
     a = ap.parse_args(argv)
     if a.cmd == "capture":
@@ -110,6 +116,7 @@ def main(argv=None):
             t = Teensy(a.port)
             t.poke(BASE, 0)
             for i in range(1, len(HDR)): t.poke(BASE + 4 * i, 0)
+            t.poke(BASE + 4 * HDR.index("flags"), a.flags)
             t.poke(BASE, ARMED)
             print(time.strftime("%H:%M:%S"), "armed", flush=True)
             while True:
@@ -134,6 +141,7 @@ def main(argv=None):
         t.poke(BASE, 0)                                    # disarmed first: the hooks stop while the header is cleared word by word (2026-12-12:
         for i, n in enumerate(HDR[1:], 1): t.poke(BASE + 4 * i, 0)    #  armed meanwhile, an onset word cleared after it was set read as a
                                                                        #  stop 0.4 s long -> a false trigger at once); onset words too
+        t.poke(BASE + 4 * HDR.index("flags"), a.flags)
         t.poke(BASE, ARMED)
         print("armed:", header(t)); return 0
     h = header(t)
@@ -159,7 +167,10 @@ def main(argv=None):
         if r["kind"] == "B": what = f"burst status {r['status']:#04x} obs {r['obs']:#04x} dx {r['dx']:+4d} dy {r['dy']:+4d}"
         elif r["kind"] == "Z": what = f"  ({r['n']} flat bursts)"
         elif r["kind"] == "D": what = f"  ({r['n']} dither P writes)"
-        elif r["kind"] == "P": what = f"LOCK P {r['old']} -> {r['new']}"
+        elif r["kind"] == "P": what = f"LOCK P {r['old']} -> {r['new']}" + (f"  at {r['tus']} us after the read" if r.get("tus") else "")
+        elif r["kind"] == "R": what = f"  readback {'NORMAL' if r['tag'] == 1 else 'STALL'} {r['bank']}:{r['reg']:#04x} = {r['val']:#04x}"
+        elif r["kind"] == "F": what = f"  frame reg 0x01:{r['reg']:02x} = {r['val']:#04x} at {r['tus']} us{' (stop)' if r['still'] else ''}"
+        elif r["kind"] == "E": what = f"  MOTION edge {r['ticks'] / 16:.1f} us after the read"
         elif r["kind"] == "X":
             w = r["tx0"] & 0x80
             what = f"stock {'WRITE' if w else 'read '} reg {r['tx0'] & 0x7F:#04x} " + (f"= {r['tx1']:#04x}" if w else f"-> {r['rx1']:#04x}") + f" (tx {r['txlen']} B)"
