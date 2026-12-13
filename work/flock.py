@@ -53,6 +53,16 @@ def rate_clamp(link, target, margin):
     raise SystemExit("no answer to 'A'")
 
 
+def vec_capture(link, target, on):
+    """MOTION's time from on_vec's capture at the interrupt's entry (1) or fl_edge's own (0) (plan/61 s12, 'A' [12] = 4) -> the state"""
+    import ko1_cfg as kc
+    for _ in range(8):
+        r = link.xfer(kc.pkt(target, 13, 1, 0x96, 1, 0x41, int(on), 0, 0, 0, 4), rounds=4, poll=30)
+        if r[3] == 16 and r[6] == 0x41: return bytes(r)[21]
+        time.sleep(0.05)
+    raise SystemExit("no answer to 'A'")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="status", choices=("on", "off", "status")); ap.add_argument("--target", type=int, default=0); ap.add_argument("--via", default="wired")

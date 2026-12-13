@@ -96,6 +96,41 @@ def verdict(during, before, host):
     return "UNCLEAR"
 
 
+def live_words(elf):
+    """(name, address) of the read / link state worth reading mid-freeze (work/freeze_snap.py's list)"""
+    import sensor_sample as ss, stockaddr as sa
+    S = _SYMS.setdefault(elf, ss.syms(elf)); mp = sa.Map(elf)
+    W = [(n, S[n]) for n in ("hw_reads", "hw_on_n", "hw_off_n", "hw_link_n", "hw_slow_n", "hw_sup_n", "hw_watch_n", "fl_writes") if n in S]
+    if "hw_src" in S: W.append(("hw_src(word)", S["hw_src"] & ~3))
+    W += [("radio_on/link(B20C)", mp(0x2300B20C)), ("T130.INTEN", 0x5F9A2300), ("grtc_us", 0x5F99C770)]
+    return W
+
+
+def live_snap(elf, rx):
+    """the mouse's words and the receiver's counters, twice ~0.5 s apart -> {name: [first, change]}"""
+    import ko1_dbg as kd
+    W = live_words(elf)
+    def one():
+        out = {}
+        with rx.dev:
+            for n, a in W:
+                try:
+                    w, err, refused = kd.peek3(rx.r.l, 2, a, 1, wait=2.0); out[n] = None if refused or err & 1 else w[0]
+                except SystemExit: out[n] = None
+            try: r = rx.snap()
+            except Exception: r = None
+        for k in ("good", "armed"): out["rx_" + k] = r[k] if r else None
+        out["t"] = time.time()
+        return out
+    a = one(); time.sleep(0.5); b = one(); dt = b["t"] - a["t"]
+    res = {}
+    for k in a:
+        if k == "t": continue
+        x, y = a[k], b[k]
+        res[k] = [x, None if x is None or y is None else ((y - x) & 0xFFFFFFFF) if k.startswith(("hw_", "fl_", "grtc")) else round((y - x) / dt)]
+    return res
+
+
 _SYMS = {}
 def mouse_counters(elf, rx):
     """the mouse's read-source counters, peeked through the receiver's handle (target 2) under its lock; a word that does not answer -> None"""
@@ -133,6 +168,7 @@ def main(argv=None):
     gap = a.gap_ms / 1000.0
     import collections
     recent, frame_rel, pending, stalls, n_reports, logged_t, mag = [], False, [], [], 0, 0.0, 0
+    live, live_for, live_busy = {}, [None], [False]              # (mid-gap snapshots, by the gap's start)
     hist = collections.deque(maxlen=200000)     # (report times, the last ~25 s at 8 kHz: the host's rate in a receiver window)
     m0 = mouse_counters(a.elf, rx) if a.elf else None
     print(f"watching {dev} (stall: >= {a.gap_ms:g} ms between motion reports, {a.dense} reports in 20 ms on both sides); receiver counters 1/s"
@@ -157,8 +193,17 @@ def main(argv=None):
                                 if t - p["t1"] <= 0.020 and t != p["after"][-1]: p["after"].append(t); p["c_after"] += mag
                             recent.append((t, mag)); del recent[:-64]; hist.append(t)
                         frame_rel = False; mag = 0
-            # judge pending gaps once the receiver has a snapshot past them
             now = time.time()
+            if a.elf and recent and not live_busy[0] and now - recent[-1][0] >= 0.3 and recent[-1][0] != live_for[0]:
+                before = [x for x in recent if x[0] >= recent[-1][0] - 0.020]
+                if len(before) >= a.dense and sum(x[1] for x in before) >= a.speed:   # (motion stopped out of steady motion: a freeze, or the hand)
+                    live_for[0] = recent[-1][0]; live_busy[0] = True
+                    def take(t0=recent[-1][0]):
+                        try: live[t0] = live_snap(a.elf, rx)
+                        except Exception as e: live[t0] = {"error": str(e)}
+                        live_busy[0] = False
+                    threading.Thread(target=take, daemon=True).start()
+            # judge pending gaps once the receiver has a snapshot past them
             for p in list(pending):
                 if now - p["t1"] < 0.03: continue
                 moving_before = p["n_before"] >= a.dense and p["c_before"] >= a.speed
@@ -200,6 +245,9 @@ def main(argv=None):
                           f"{d['crc']:.0f} vs {b['crc']:.0f}, empty slots {d['b_empty']:.0f} vs {b['b_empty']:.0f}; reports armed {d['armed']:.0f} vs "
                           f"{b['armed']:.0f}, collected {d['collected']:.0f} vs {b['collected']:.0f}, at the host {d['host']:.0f}; PLL re-locks +{st['relocks']}, error "
                           f"{'none' if st['err'][0] is None else format(st['err'][0], '+.0f') + '..' + format(st['err'][1], '+.0f') + ' us'}; longest run without a host poll {st['nopoll_run']}", flush=True)
+                if p["t0"] in live:
+                    st["live"] = live.pop(p["t0"])
+                    print("    mid-gap (0.3 s in, then +0.5 s): " + ", ".join(f"{k} {v[0] if v[0] is None or k.startswith('rx_') else hex(v[0])} {'' if v[1] is None else ('+' if v[1] >= 0 else '') + str(v[1])}" for k, v in st["live"].items() if isinstance(v, list)), flush=True)
                 if st.get("mouse_restarted"):
                     print("    MOUSE RESTARTED since the last read (its counters are since its boot): work/mouse_bootlog.py --via receiver", flush=True)
                 if "mouse" in st: print(f"    mouse counters since the last read: {st['mouse']}", flush=True)
