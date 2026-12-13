@@ -305,3 +305,7 @@ killing write's position with the edge at level 2; a lock that changes P rarely 
 * Open before using it: whether this unit's ERASEPROTECT is set (a typo'd 0x2 must not be survivable only by luck: the sketch will
   only accept the literal 0x4 for +0x20); whether the vendor's boot path tolerates a halted app core long enough (the radio core may
   wait on the app core over IPC at start-up).
+* **Ran it (2026-12-13):** BOOTMODE 0 -> 0x4 (read back), RESET 1/0; 112 ms later BOOTSTATUS 0x0C072000 (CMDOPCODE 2, CMDERROR 0,
+  BOOTERROR 0); BOOTMODE cleared (reads 0). Then through AP0, no WAITs: DHCSR 0x02100000, CPUWAIT (0x5201150C) 1, PERIPHCONF word 0
+  0x5F080518 (= the old dump), app vector 0x0E030000 = 0x2F002B40, app RAM readable. The mouse did not enumerate while the app core was
+  held (the radio core's start-up waits on it); `appgo yes` (CPUWAIT 0) -> the mouse enumerated within 4 s.
