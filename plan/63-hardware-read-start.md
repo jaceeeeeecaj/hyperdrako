@@ -86,3 +86,22 @@ Invariants (plan/53):
 
 Nothing here runs before the first sound read (arming is from the SPI end of a read); spi_init / spiw_xfer / spiw_off get a disarm call
 that is a no-op while never armed. Not start-up-path code in the brick rule's sense; the emulated boot still runs as part of step 2.
+
+## 7. Bench results (2026-12-13 ~13:40, V; radio core halted over SWD, all registers restored, CTRL-AP reset after each)
+
+* **The DPPI start works:** TIMER130 keeps counting with the core halted (CC1 captures 0x276 -> 0x68F); with SUBSCRIBE_START, the publish
+  and DPPIC133 CHEN bit 0 set, SPIM130's EVENTS_STARTED and EVENTS_END go to 1 within 100 ms and RXD.AMOUNT = 7 (the burst's length);
+  after CHENCLR / the publish / the subscription off and the events cleared, they stay 0. The chip select (GPIO) stayed high: the sensor
+  ignored the clocks.
+* **SPIM130 cannot drive P2.07:** PSEL.CSN = 0x47 reads back 0x1FF (refused; its other pins are on P0). Section 2's hardware chip select is
+  not possible on this board. Chip select stays a GPIO.
+
+## 8. Revised: hardware START, chip select by software around it
+
+The data's time is set by the START (the 0x16 address clocked at the compare + the SPIM's start latency, constant); the chip select only has
+to be down before it and up after. So: `hs_arm()` puts P2.07 down (GPIO OUTCLR) along with the subscription and the publish; the SPI end
+puts it up as today. Chip select down while armed: up to ~230 us before the burst with arming in the read's tail (PixArt: NCS low with no
+clock is idle; the burst's snapshot is taken at the address byte). Optionally later: arm from a second compare (CC4 = period - ~40 us) to
+keep that window short. Invariant 1 becomes: armed => P2.07 low, SUBSCRIBE_START and the publish enabled, the SPI taken; invariant 2:
+no other transaction runs while armed (all users disarm: section 3 unchanged); invariant 4 dropped. All-hardware chip select would need
+GPIOTE130 over a PPIB bridge (more PERIPHCONF entries): not now.
