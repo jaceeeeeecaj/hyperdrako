@@ -286,3 +286,22 @@ interrupt's latency unchanged (p50 2.75, p99 4.5..4.75, p99.9 8.0..8.25 us; > 5 
 
 Open: when a write to 0x42 takes effect (the next frame, or the one in progress), and what else of the frame state a change upsets; the
 killing write's position with the edge at level 2; a lock that changes P rarely or only where the sensor tolerates it.
+
+## 12. App-core debug: the CTRL-AP's DEBUGWAIT route (2026-12-13, research; nothing written to the device)
+
+* AP0 stays unreachable even with the app firmware's Zephyr PM locks set (0x2F0009D8 / DC = 1 via AP1, read back): the AP0 read
+  stalls, and the abort leaves the debug bus stuck (AP1 too) until a power cycle. No more AP0 tries until the app core is held awake.
+* **CTRL-AP (AP4, revision 2) debugger-side offsets**, from Nordic's nrfutil-device 2.24.0 (`plugin-probe-worker`): its register-name
+  jump table (indexed by offset/4+1) gives
+  0x00 RESET, 0x04 ERASEALL, 0x08 ERASEALLSTATUS, 0x0C APPROTECT.STATUS, 0x10 MAILBOX.TXDATA (V2), 0x14 MAILBOX.TXSTATUS (V2),
+  0x18 ERASEPROTECT.STATUS, 0x1C ERASEPROTECT.DISABLE, **0x20 MAILBOX.BOOTMODE (V2)**, 0x24..0x2C mailbox (V1 names), **0x38 BOOTSTATUS**,
+  0xFC IDR. Cross-check: our live read of +0x38 = 0x0C070000 decodes as BOOTSTATUS (BOOTSTAGE 0xC = IronSide SE >= v20, SEQNUM 14,
+  no command, no error). +0x20 read 0 (normal boot mode). +0x30 = 0x16 (22 = nRF54H20 in Nordic's device db), +0x34 = 2: unnamed.
+* **BOOTMODE format** (sdk-nrf `ug_nrf54h20_ironside_boot.rst`): bit 7 DEBUGWAIT, 5 SECONDARYMODE, 4 SAFEMODE (ROM), **3-1 OPCODE**,
+  0 MODE (ROM). Opcodes: ERASEALL = 1, DEBUGWAIT = 2. So DEBUGWAIT is the value **0x4**; **0x2 would be ERASEALL** (erases MRAM10 user
+  pages, global RAM and the UICR, unless UICR ERASEPROTECT blocks it). The register is retained across resets: clear it after use.
+* Flow: AP4+0x20 = 0x4 -> AP4+0x00 RESET = 1 (then 0) -> poll AP4+0x38 until CMDOPCODE (bits 14-12) = 2 and CMDERROR (11-9) = 0 ->
+  AP4+0x20 = 0 -> app core halted with CPUCONF.CPUWAIT = 1; release with a write of 0 to 0x5201150C (app CPUCONF_S + 0x50C) via AP0.
+* Open before using it: whether this unit's ERASEPROTECT is set (a typo'd 0x2 must not be survivable only by luck: the sketch will
+  only accept the literal 0x4 for +0x20); whether the vendor's boot path tolerates a halted app core long enough (the radio core may
+  wait on the app core over IPC at start-up).
