@@ -181,3 +181,10 @@ balanced at 68.09, both bursts unlocked) -- the old per-boot bimodality of the m
   through stock's path the frame follows P linearly (P 60..75: 72.9..91.2 us) with no hysteresis, and a lock-off without the long state
   also gave 81.4 us at P 67. So an intermittent sensor mode (the datasheet's "self-adjusting variable frame rate"?) lengthens the frame
   beyond P on some boots; open: what enters / leaves it (work/bad_boot.py, state_regs.py, p_sweep_state.py).
+* **Isolated (V, same day, 10 power-on boots each, work/iso_boots.py):** the lock never started (KO1_FL_NOAUTO): 10 / 10 normal (81.5..81.8 us
+  at P 67); the lock with the idle probe off from boot (KO1_FL_PPOFF): **10 / 10 locked, all 20 bursts data age mean 17.6..19.8, p90
+  20.7..26.3 us**, the first motion after 6 s still included (the motion calibration + the PI pull it in); the lock + probe (v7): ~3 / 10
+  long-frame. **The idle probe's bank-1 visits (0x01:53 reads, its 0x7F switches) put the sensor into the long-frame state** -- not the P
+  writes, not stock. (The lock-off switches that caused it ran with the probe live in the pause.) Builds to use: KO1_FL_PLL2=1 +
+  KO1_FL_PPOFF=1 (mouse_pll2_v8_ppoff). Open: whether a probe with stock-like SPI timing / shorter bank-1 stays is safe; the pause hold
+  without it (the PI re-locks in a few ms after a pause).

@@ -5439,6 +5439,9 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
                                                               the read (2026-12-10, 12k vs free 75 us: wait mean 22.4 vs 37.3, p90 29.2 vs 66.6, max 46 vs 75 us);
                                                               'Q' after this keeps the user's choice) */
         fl_init = 1;
+#ifdef FL_NOAUTO
+        if (1) return;                                     /* (isolation build, 2026-12-14: the lock never starts -- no P write, no probe) */
+#endif
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
         fl_rclamp = 0u;                                    /* (2026-12-14 plan/66: off -- the sensor needs 0.13..0.53 at 12k as its clock drifts; the
@@ -6076,6 +6079,9 @@ extern volatile u32 pp_good;
 static void pp_due(void)
 {
     u32 every = pp_every == 255u ? 0u : pp_every ? pp_every : 4u;   /* (on from boot in probe builds: 0 (zero-init) = every 4; 255 = off) */
+#ifdef PP_BOOTOFF
+    if (!pp_every) every = 0;                              /* (isolation build: off unless 'Z' 10 sets it) */
+#endif
     if (!every || !fl_on || fl_lab || fl_pn < FL_PSETTLE) { pp_k = 0; return; }
     if (R8(R32(0x230084C4) + 1u) & 0x80u) { pp_k = 0; return; }   /* (2026-12-14: this read's burst has motion: no probe -- its level-5 work would
                                                               hold the thread that sends the first motion; the user: not at the cost of initial motion) */
