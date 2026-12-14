@@ -122,3 +122,10 @@ The LED_P tap (sensor pin 15 -> 10 uF -> S8050 common emitter -> Teensy pin 14; 
 * Caveat: windows 0.33 s apart (the Teensy's transfer); steps near 40 us between windows border on the unwrap's limit beyond ~0.5 s.
 So: the flywheel holds ~0.2..0.3 s at best; longer pauses need a phase reference (the 0x01:53 probe above). First fix: freeze the rate
 and the target when MOTION edges thin out (the deceleration), so the pause starts in phase.
+* Correction (same day): the "15..28 us off at the stop" was the servo helper's ~0.8 s delay. Across the stop itself (one capture, the
+  servo stopped in it): the phase holds within ~+-10 us for the first ~45 ms. With the stop timed right (pause_curve_512 / _4096.json, 8 s
+  of motion first): +1..+7 us at the stop.
+* **The pause phase wanders, it doesn't ramp**: +-20..40 us between windows 0.33 s apart, back and forth (e.g. -50 -> -8 -> +17 within a
+  second). The flywheel's rate average over 512 or 4096 decisions makes no difference: not the rate estimate but the sensor's clock
+  wandering (the same oscillator that moved ~3 % over hours, here at sub-second scale). An open-loop flywheel holds ~0.2..0.3 s; beyond
+  that only a phase reference in the pause (the 0x01:53 probe) can hold it.

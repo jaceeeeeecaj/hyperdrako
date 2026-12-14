@@ -5214,6 +5214,10 @@ __attribute__((used)) volatile u32 fl_trn;                 /* (the read the last
 /* (the base's calibration, 2026-12-14: P held at the base, the edge's time after its read drifts by nf x frame - the read period every read
    (mod a frame: a frame without motion only skips one); FL_CALN reads of it give the sensor's frame at that P, the base P the read's share
    needs (its fraction seeds the rate); fl_cal 0 = to do (the first motion after boot, or the rate pinned FL_CPIN decisions in a row)) */
+#ifndef FL_RAVG_N
+#define FL_RAVG_N 512                                      /* (2026-12-14, V (plan/67, the LED_P tap): 4096 vs 512 -- the pause drift the same: not the average
+                                                              but the sensor's clock wandering (+-20..40 us between 0.33 s windows, back and forth)) */
+#endif
 #define FL_CALN 96                                         /* (32 scattered 67.5..68.5 within a minute: the edges' latency) */
 #define FL_CPIN 256                                        /* (the rate pinned) */
 #define FL_CUNL 2048                                       /* (no lock: the servo's turnarounds re-acquire; 256 cascaded into 16 calibrations) */
@@ -5497,7 +5501,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
             s32 nom = (((s32)p0 * 20 * (s32)nf - (s32)rd) * 65536) / (20 * (s32)nf), d = (s32)fl_rclamp * 1024;
             fl_r = fl_r > nom + d ? nom + d : fl_r < nom - d ? nom - d : fl_r;
         }
-        fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / 512 : fl_r;  /* (plan/66: the long average, ~512 decisions (~0.2 s of motion), updated at each decision near
+        fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / FL_RAVG_N : fl_r;  /* (plan/66: the long average, ~512 decisions (~0.2 s of motion), updated at each decision near
                                                               the lock: the phase held ~1 s in a pause needs the rate to a few 1/1000 step; 64 left ~1/100) */
         /* (2026-12-14, V: the base P was ceil(frame / 1.25 us); the sensor's step is 1.22..1.25 us with its clock (plan/66, ~3 % over hours),
            at 1.2189 the frame needs P ~68.4 against the base 67: the rate (one excursion a read at most) pinned at -FL_RMAX and the lock
