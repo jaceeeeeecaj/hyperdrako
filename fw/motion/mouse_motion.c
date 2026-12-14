@@ -5816,8 +5816,49 @@ __attribute__((used)) volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off, ps_
 __attribute__((used)) volatile u32 ps_n, ps_late, ps_skip, ps_t;  /* (writes made; late (the slot started after the offset: skipped); refused (the bus,
                                                               a command, a bank sequence open); the last write's time after the read, ticks) */
 static u8 ps_k;
+#ifdef MOD_SPILOG
+/* (plan/68 the idle trick's test, 'Z' 8: armed (ps_test 1), the next read's slot writes the register (0:40 = 0x83 by default: out of rest)
+   at ps_off us, then reads 0x01:53 back to back to ~200 us after the read: ps_tb[] = value << 24 | ticks after the read (the write's own
+   time in ps_t); ps_test 2 = done. A restart puts the first change at a fixed time after the write, trial after trial) */
+__attribute__((used)) volatile u8 ps_test;
+__attribute__((used)) volatile u32 ps_tb[64], ps_tn;   /* (value << 24 | ticks after the wake's read, the later reads' samples at + k x the read period) */
+static u8 ps_tk;
+#endif
 static void ps_slot(u32 spim)
 {
+#ifdef MOD_SPILOG
+    if (ps_test == 1 || ps_test == 3) {                    /* (1: the wake and its read's samples; 3: the next reads' samples, to ~2 ms after) */
+        if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8) || paw_bank) return;
+#ifdef MOD_HWSTART
+        hs_release();
+#endif
+        if (!SPI_TAKE()) return;
+        volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
+        volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+        u32 rx = R32(0x230084C4), reg = ps_reg & 0x7Fu, val = ps_val, bank = ps_bank, tgt = (u32)(ps_off ? ps_off : 40u) * 16u;
+        if (!reg) { bank = 0; reg = 0x40; val = 0x83; }
+        u32 n = ps_tn, base;
+        if (ps_test == 1) {
+            if (bank) fx_wr(sp, tx, rx, 0x7F, bank);
+            while (fl_now() < tgt) { }
+            ps_t = fl_now();
+            fx_wr(sp, tx, rx, reg, val);
+            n = 0; ps_tk = 0;
+        }
+        base = (u32)ps_tk * fl_rdc;
+        fx_wr(sp, tx, rx, 0x7F, 0x01);
+        while (n < 64u && fl_now() + 700u < fl_rdc) { u32 t = fl_now(); u32 v = fx_rd(sp, tx, rx, 0x53); ps_tb[n++] = v << 24 | ((t + base) & 0xFFFFFFu); }
+        ps_tn = n;
+        fx_wr(sp, tx, rx, 0x7F, 0x00);
+        ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;
+        sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+        sp[0x108 / 4] = 0;
+        R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+        a_set(0x230084CC, 1);
+        ps_test = ++ps_tk >= 8u || n >= 64u ? 2 : 3;
+        return;
+    }
+#endif
     u32 every = ps_every;
     if (!every || ++ps_k < every) return;
     ps_k = 0;

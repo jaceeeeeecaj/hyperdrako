@@ -38,3 +38,14 @@ sends with 0xFE; the PAW3955 may have a frame-restart write the PAW3950 lacks.
 * So rewriting a register with its own value doesn't move the PAW3950's frame. Left: writes that change a value (each a behaviour change:
   only with a reason), or the Beast's situation -- rest allowed (0x03) and 0x83 written to force the sensor out of rest, which restarts
   its frame only if it had entered rest (seconds without motion), i.e. a pause-end resync rather than a per-read lock.
+
+## The idle trick (V, 2026-12-14, builds/running/mouse_ps_v5.hex; work/ps_idle.py; no light probe, no SWD: results over 'Z' 9)
+Each trial: 0:40 = 0x03 (rest allowed), the mouse still 3 s, then the one-shot wake ('Z' 8): 0:40 = 0x83 written 61 us after a read, and
+0x01:53 read back to back in that read's slot and the next 7 (to ~1.8 ms after the write; out/rig/ps_idle_rest.json, control with rest off
+in ps_idle_control.json).
+* **In rest, 0x01:53 reads 0** (the frames stopped); with rest off it changes every frame as always.
+* **The first frame after the wake comes 341..867 us after the write** (8 trials: 341, 552, 573, 591, 3x ~636..726, 867): not fixed.
+* **The frames' phase after the wake, folded on the frame (81.6 us), differs trial to trial**: 22, 71, 48, 26, 66, 29, 9, 60 us -- as
+  random as the control's (22, 60). The PAW3950 resumes on its own timer; the write doesn't place the frame.
+So on this sensor neither a rewrite (the sweep) nor the wake from rest restarts the frame at the write: PureSync's mechanism (as read from
+the Beast's code) doesn't carry over to the PAW3950. The frame lock (steering P) stays our way to hold the phase.
