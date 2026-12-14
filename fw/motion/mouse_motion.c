@@ -5214,10 +5214,12 @@ __attribute__((used)) volatile u32 fl_trn;                 /* (the read the last
 /* (the base's calibration, 2026-12-14: P held at the base, the edge's time after its read drifts by nf x frame - the read period every read
    (mod a frame: a frame without motion only skips one); FL_CALN reads of it give the sensor's frame at that P, the base P the read's share
    needs (its fraction seeds the rate); fl_cal 0 = to do (the first motion after boot, or the rate pinned FL_CPIN decisions in a row)) */
-#define FL_CALN 32
-#define FL_CPIN 512
+#define FL_CALN 96                                         /* (32 scattered 67.5..68.5 within a minute: the edges' latency) */
+#define FL_CPIN 256                                        /* (the rate pinned) */
+#define FL_CUNL 2048                                       /* (no lock: the servo's turnarounds re-acquire; 256 cascaded into 16 calibrations) */
+#define FL_LLK 4
 __attribute__((used)) volatile u8 fl_cal;
-__attribute__((used)) volatile u32 fl_cals, fl_crn, fl_ct, fl_ck, fl_cpin, fl_cq6;
+__attribute__((used)) volatile u32 fl_cals, fl_crn, fl_ct, fl_ck, fl_cpin, fl_cq6, fl_cunl;
 __attribute__((used)) volatile s32 fl_csum;
 static u8 fl_cn0;
 __attribute__((used)) volatile s32 fl_ravg;                /* (2026-12-14 plan/66: the learned rate's long average (~512 decisions): the flywheel in a pause.
@@ -5376,6 +5378,9 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_prio();
     }
 #endif
+#ifdef MOD_PURESYNC
+    { extern volatile u8 ps_every; if (ps_every) { fl_want = 0; return; } }   /* (PureSync on: the lock hands off, P stays as it is) */
+#endif
     if (fl_lab) { fl_want = 0; fl_cur = 0xFF; return; }    /* (plan/66: the lab owns P; fl_cur 0xFF (no P of ours): the lock writes its own P again when the lab
                                                               ends -- 0 would mean "at the build's P" and leave the lab's) */
     /* (2026-12-10: after a pause the link sleeps, the reads stop, and the wake re-initialises the sensor: its P back to the build's (the sampler
@@ -5465,9 +5470,18 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     e = fl_min;
     fl_n = 0;
     fl_e = e;
-    if ((e < 0 ? -e : e) >= (s32)ft / 8) fl_plk = 0;       /* (any decision off the lock: the base's lock count starts over) */
+    fl_plk = (e < 0 ? -e : e) < (s32)ft / 8 ? (fl_plk < 0xFFFFu ? fl_plk + 1u : fl_plk) : 0u;   /* (decisions in lock in a row) */
+    {                                                      /* (the rate pinned, or no lock: decisions in a row; a held lock with the rate free resets it) */
+        u32 pin = fl_r >= FL_RMAX || fl_r <= -FL_RMAX;
+        fl_cpin = pin ? fl_cpin + 1u : 0u;
+        fl_cunl = !fl_plk ? fl_cunl + 1u : (fl_plk >= FL_LLK ? 0u : fl_cunl);
+    }
+    if (fl_cpin >= FL_CPIN || fl_cunl >= FL_CUNL) { fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; }   /* (pinned: the base is off again -- calibrate) */
     s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the data ready later than wanted: frames earlier) */
-    if (!(fl_moff & 1) && (e < 0 ? -e : e) < (s32)ft / 4) {   /* (2026-12-14 plan/66: the rate learns only near the lock (|e| < a quarter frame).
+    if (!(fl_moff & 1) && (e < 0 ? -e : e) < (s32)ft / 4 && fl_plk >= FL_LLK) {   /* (2026-12-14 tuning: and only from a held lock (FL_LLK decisions
+                                                              in a row within 1/8 frame): off it the phase sweeps and the earliest of four reads early --
+                                                              the rate ran to its cap and the lock never came back; off the lock the rate keeps its last
+                                                              good value (the calibration's or the lock's) and the proportional step pulls in) */   /* (2026-12-14 plan/66: the rate learns only near the lock (|e| < a quarter frame).
                                                               Far off, the earliest edge can wrap around the frame while the phase sweeps and
                                                               read as the wrong sign -- the old runaway; the proportional step alone pulls in there.
                                                               This replaces the clamp around a fixed nominal: the nominal moves with the sensor's
@@ -5493,13 +5507,12 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
            the rate went negative, the base up, the frames longer, the sweep on: P 75, 88.9 us frames, the offset at its limit after 224 moves.
            Now only from a proven lock (FL_PBLK decisions in a row within an eighth of a frame) and on the long average; the count starts over
            after a move; +-FL_PBMAX steps (~4.5 % of the sensor's clock, plan/66 saw ~3 %)) */
-        fl_plk = (e < 0 ? -e : e) < (s32)ft / 8 ? (fl_plk < 0xFFFFu ? fl_plk + 1u : fl_plk) : 0u;
-        fl_cpin = (fl_r >= FL_RMAX || fl_r <= -FL_RMAX) ? fl_cpin + 1u : 0u;
-        if (fl_cpin >= FL_CPIN) { fl_cal = 0; fl_cpin = 0; }   /* (pinned: the base is off again -- calibrate) */
+#ifdef FL_PBMOVE                                          /* (2026-12-14 tuning: off -- with the calibration the base flipped 68 <-> 69 on the learned rate's noise) */
         if (fl_plk >= FL_PBLK) {
             if (fl_ravg <= -3 * 16384 && fl_pbo < FL_PBMAX) { fl_pbo++; fl_r += 65536; fl_ravg += 65536; fl_pbm++; fl_plk = 0; }
             else if (fl_ravg >= 3 * 16384 && fl_pbo > -FL_PBMAX) { fl_pbo--; fl_r -= 65536; fl_ravg -= 65536; fl_pbm++; fl_plk = 0; }
         }
+#endif
     }
     if (!sg) {                                             /* (in lock: the learned rate still runs) */
         fl_ffw(p0);
@@ -5791,10 +5804,58 @@ static void sl_probe(u32 spim)
     sl_pv1 = v + 1u;
 }
 #endif
+#ifdef MOD_PURESYNC
+/* ---- PureSync (2026-12-14, KO1_MOUSE_PURESYNC=1; after the Beast X V2 firmware's "PureSync": out/analysis notes in plan/68). Instead of steering
+   the frame's length (the frame lock), one sensor register is written at a set time after the read, in the read chain's own slot (the SPI end:
+   the burst done, the bus taken, polled transfers, 421's END pend cleared before the bus goes back: sl_probe's pattern). If that write
+   restarts the sensor's frame, the frames then end at a fixed time before the next read. ps_every 0 = off (the boot's); while on, the lock
+   hands off (fl_decide). Set by the debug channel's 'Z' 5 (bank, register, value) and 6 (every N reads, the offset after the read in us). */
+__attribute__((used)) volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off;   /* (zero-init (plan/42: no .cdata): register 0 (the product ID, read only)
+                                                              = the default bank 0, 0x40 = 0x83; offset 0 = 40 us) */
+__attribute__((used)) volatile u32 ps_n, ps_late, ps_skip, ps_t;  /* (writes made; late (the slot started after the offset: skipped); refused (the bus,
+                                                              a command, a bank sequence open); the last write's time after the read, ticks) */
+static u8 ps_k;
+static void ps_slot(u32 spim)
+{
+    u32 every = ps_every;
+    if (!every || ++ps_k < every) return;
+    ps_k = 0;
+    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { ps_skip++; return; }
+#ifdef MOD_SPIOWN
+    if (paw_bank) { ps_skip++; return; }
+#endif
+    u32 bank = ps_bank, reg = ps_reg & 0x7Fu, val = ps_val, tgt = (u32)(ps_off ? ps_off : 40u) * 16u;
+    if (!reg) { bank = 0; reg = 0x40; val = 0x83; }
+    if (tgt + 640u > fl_rdc) { ps_late++; return; }        /* (the write and the bank's return must end ~40 us before the next read) */
+#ifdef MOD_HWSTART
+    hs_release();
+#endif
+    if (!SPI_TAKE()) { ps_skip++; return; }
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    if (bank) fl_wr(sp, tx, rx, 0x7F, bank);
+    u32 t = fl_now();
+    if (t > tgt) ps_late++;                                 /* (written at once: counted late) */
+    else while ((t = fl_now()) < tgt) { }
+    fl_wr(sp, tx, rx, reg, val);
+    ps_t = t;
+    if (bank) fl_wr(sp, tx, rx, 0x7F, 0x00);
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the burst's TX bytes and pointers as fl_apply leaves them) */
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+    a_set(0x230084CC, 1);
+    ps_n++;
+}
+#endif
 void fl_apply(u32 spim)
 {
 #ifdef MOD_SPILOG
     sl_probe(spim);
+#endif
+#ifdef MOD_PURESYNC
+    ps_slot(spim);
 #endif
     u32 w = fl_want;
     if ((fl_moff & 128u) && fl_cur) {                      /* (decoy, plan/61 s10, 2026-12-12: every write the lock would make goes out with P unchanged:
