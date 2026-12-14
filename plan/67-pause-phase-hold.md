@@ -141,3 +141,23 @@ Pause curves (LED tap, 8 s motion, stop, 4 s), phase vs the motion phase:
 Open: the cost (probe every 4th read in pauses: ~130 us in the level-3 slot -- the tail (click release, wheel) delayed on those reads;
 measure with latrec); the probe also runs in the servo's turnarounds (>= 8 reads without an edge); acquisition when a pause starts far
 off (the bang-bang walks there at ~3.7 us per probe); ref per sensor / boot (the change's place vs the lock target could depend on P).
+
+## Idle lock: calibration without motion from power-on (V, 2026-12-14, builds pp_v8..v15)
+Why: the motion calibration (MOTION-edge drift, 96 samples) starts only at the first motion -- the first ~0.1..0.4 s after power-on unlocked
+-- and its mean was ruled by tails (sd 40..170 ticks, wrap outliers): 66.5 then 68.2 on one boot, the lock never acquired. Now (KO1_FL_PPROBE,
+on from boot; 'Z' 10 [9] 255 = off):
+* ACQUIRE (P held still): each probe scans a frame for the 0x01:53 change (a throwaway read after the bank switch -- the first is stale;
+  a change confirmed by the next read; the start dithered 0..17 us), the change's move between consecutive probes (<= 4 reads: wider pairs
+  wrapped) / k = the drift a read; the trimmed mean of 32 -> the base and the rate's fraction; outside nominal +-2 units: rejected (a bad
+  measurement would let the tracking lock to a harmonic: a one-frame slip per probe looks in phase).
+* TRACK: the bang-bang probe (phase step into fl_acc + 1/1024 frequency nudges; the base at +-3/4); lost (re-acquire) when the rate pins,
+  the base leaves acquired +-1, or the early share leaves 35..65 % over 256 probes. Calibrated after 512 stable probes.
+* The probe in the SPI-end slot (v4's context). A level-5 interrupt of its own (v5..v10, to keep its busy-wait off the tail) broke stock's
+  driver on several boots (preempted mid-sequence: bad bursts, the restart never completing, A8F4 stuck). Instead, on a probe read the slot
+  runs the click core's step and the wheel first, so nothing in the tail waits behind it. Not on a read whose burst has motion, nor once a
+  MOTION edge came after it was due (the first motion's report path untouched).
+* The motion calibration (fallback, probe off): the median of the per-read drifts.
+Result, 8 power-on boots (6 s still, then the first servo burst; work/boot_lock.py): idle acquisition clean on 6 (P 68.09..68.30, ~40 scans,
+~0.15 s), struggling on 2 (116 / 395 rejected); the first motion locked on 5 (data age 19..22 / 23..31 us). Open: (1) the acquisition's
+precision on some boots (a fine pass); (2) the motion loop losing the lock at the takeover after a good idle lock (boot 7: idle tracking
+balanced at 68.09, both bursts unlocked) -- the old per-boot bimodality of the motion loop, now isolated.

@@ -5225,6 +5225,10 @@ __attribute__((used)) volatile u32 fl_trn;                 /* (the read the last
 __attribute__((used)) volatile u8 fl_cal;
 __attribute__((used)) volatile u32 fl_cals, fl_crn, fl_ct, fl_ck, fl_cpin, fl_cq6, fl_cunl;
 __attribute__((used)) volatile s32 fl_csum;
+__attribute__((used)) volatile s32 fl_cd[128];             /* (diagnostic: the calibration's samples, d << 8 | k (the drift over k reads, ticks)) */
+static s16 fl_cs[FL_CALN];                                 /* (the calibration's per-read drifts, x 2: the median) */
+static u8 fl_csn;
+__attribute__((used)) volatile u32 fl_cdn;
 static u8 fl_cn0;
 __attribute__((used)) volatile s32 fl_ravg;                /* (2026-12-14 plan/66: the learned rate's long average (~512 decisions): the flywheel in a pause.
                                                               fl_r hovers +-FL_KI (1/16 step) around the true rate as it learns; held at a bad moment it
@@ -5408,10 +5412,22 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (p0 > 250u) p0 = 250u;
     fl_rdc = rd; fl_nfc = (u8)nf; fl_p0c = (u8)p0; fl_tgc = fl_target ? fl_target : ft - FL_MARGIN;
     if (!fl_cal && !(fl_moff & 4) && !fl_lab) {           /* (the base's calibration: P held, no steering) */
-        if (cur != p0) { fl_want = (u8)p0; return; }
         u32 q = fl_seq;
+#ifdef MOD_PPROBE
+        extern volatile u8 pp_every;
+        if (q == fl_seen && pp_every != 255u) {                    /* (2026-12-14: no edge and the probe on: the idle lock -- the probe holds the phase and learns
+                                                              the rate and the base without motion (pp_body); here the holdover as in a pause) */
+            fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;
+            { extern volatile u8 pp_acq; if (!pp_acq) { if (cur != p0) fl_want = (u8)p0; return; } }   /* (acquiring: P held still -- the scans measure its frame) */
+            if (cur != p0) { fl_want = (u8)p0; fl_facc(); return; }
+            fl_ffw(p0);
+            return;
+        }
+#endif
+        if (cur != p0) { fl_want = (u8)p0; return; }
         if (q == fl_seen) return;
         fl_seen = q;
+        fl_pn = 0;                                         /* (motion: no probing meanwhile) */
         u32 t = fl_t, n = fl_trn, k = n - fl_crn;
         if (t < rd) {
             if (fl_cn0 && k >= 1u && k <= 2u) {
@@ -5419,12 +5435,17 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
                 while (d > (s32)ft / 2) d -= (s32)ft;
                 while (d <= -(s32)ft / 2) d += (s32)ft;
                 fl_csum += d; fl_ck += k;
+                fl_cd[fl_cdn++ & 127u] = d * 256 + (s32)k;
+                if (fl_csn < FL_CALN) fl_cs[fl_csn++] = (s16)(d * 2 / (s32)k);   /* (2 x the drift a read: the median below) */
             }
             fl_cn0 = 1; fl_crn = n; fl_ct = t;
         }
-        if (fl_ck >= FL_CALN) {
-            s32 nn = (s32)fl_ck;
-            u32 f16 = (u32)(((s32)rd * nn + fl_csum) * 16 / ((s32)nf * nn));   /* (the frame at P p0, ticks x 16) */
+        if (fl_csn >= FL_CALN) {
+            /* (2026-12-14, V: the mean of the samples was ruled by their tails -- sd 40..170 ticks a sample (MOTION's latency, frames without
+               motion), one wrap outlier ~600: 66.5 then 68.2 on one boot, the lock never acquired. The median of the per-read drift) */
+            for (u32 i = 1; i < FL_CALN; i++) { s16 x = fl_cs[i]; u32 j = i; while (j && fl_cs[j - 1] > x) { fl_cs[j] = fl_cs[j - 1]; j--; } fl_cs[j] = x; }
+            s32 med2 = ((s32)fl_cs[FL_CALN / 2 - 1] + (s32)fl_cs[FL_CALN / 2]) / 2;
+            u32 f16 = (u32)(((s32)rd * 2 + med2) * 8 / (s32)nf);   /* (the frame at P p0, ticks x 16) */
             u32 q6 = f16 ? p0 * 64u * (rd * 16u / nf) / f16 : p0 * 64u;          /* (the P the read's share needs, x 64) */
             u32 pb = (q6 + 32u) >> 6;
             s32 o = (s32)pb - (s32)(p0 - (u32)(s32)fl_pbo);
@@ -5433,7 +5454,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
             fl_r = -((s32)q6 - (s32)pb * 64) * 1024;      /* (the fraction: + = frames earlier, so a P above the base is a negative rate) */
             fl_ravg = fl_r; fl_acc = 0; fl_n = 0; fl_plk = 0; fl_cpin = 0;
             fl_cq6 = q6; fl_cal = 1; fl_cals++;
-            fl_cn0 = 0; fl_csum = 0; fl_ck = 0;
+            fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0;
         }
         return;
     }
@@ -5480,7 +5501,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_cpin = pin ? fl_cpin + 1u : 0u;
         fl_cunl = !fl_plk ? fl_cunl + 1u : (fl_plk >= FL_LLK ? 0u : fl_cunl);
     }
-    if (fl_cpin >= FL_CPIN || fl_cunl >= FL_CUNL) { fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; }   /* (pinned: the base is off again -- calibrate) */
+    if (fl_cpin >= FL_CPIN || fl_cunl >= FL_CUNL) { fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0; }   /* (pinned: the base is off again -- calibrate) */
     s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the data ready later than wanted: frames earlier) */
     if (!(fl_moff & 1) && (e < 0 ? -e : e) < (s32)ft / 4 && fl_plk >= FL_LLK) {   /* (2026-12-14 tuning: and only from a held lock (FL_LLK decisions
                                                               in a row within 1/8 frame): off it the phase sweeps and the earliest of four reads early --
@@ -5902,30 +5923,149 @@ static void ps_slot(u32 spim)
    chain's slot: 0x01:53 (a new value once a frame, ~47 us after the flash) read at ref - L and at ref (ref: where it changes while locked,
    ~115 us after the read, V); changed between = the frame early -> P + 1 for this read, else late -> P - 1 (one stable point: the change at
    ref), and the flywheel's rate average nudged the same way. Bank 1 and back, the burst's TX bytes / pointers / END pend restored */
-__attribute__((used)) volatile u8 pp_every, pp_ref, pp_l;   /* (0 = off; ref and L in us, 0 = 128 / 20) */
+__attribute__((used)) volatile u8 pp_every, pp_ref, pp_l;   /* (every N reads: 0 = 4 (on from boot), 255 = off; ref and L in us, 0 = 128 / 20) */
 __attribute__((used)) volatile u32 pp_n, pp_early, pp_late, pp_skip;
 __attribute__((used)) volatile u32 pp_log[16][2];          /* (the last probes: v0 << 24 | v1 << 16 | t1; the two reads' start times after the read, ticks) */
 static u8 pp_k;
-static void pp_slot(u32 spim)
+/* (v5..v10 ran the probe in its own level-5 interrupt (IRQ 41) to keep the busy-wait off the tail; it broke the driver on some boots: v11 is
+   back in the slot, see pp_due) */
+static u32 pp_seq, pp_n0;
+#define PP_KF 64                                           /* (the rate's step a probe: 1/1024 step; the phase's is one step: a type-2 bang-bang loop, the
+                                                              frequency ~1/256 of the phase gain, settling in ~256 probes) */
+#define PP_CALN 512                                        /* (probes without a base move before the idle lock counts as calibrated: ~2 s at every 4) */
+static void pp_body(void);
+static void pp_due(void)
 {
-    u32 every = pp_every;
-    if (!every || !fl_on || fl_lab || !fl_cal || fl_pn < FL_PSETTLE) { pp_k = 0; return; }
+    u32 every = pp_every == 255u ? 0u : pp_every ? pp_every : 4u;   /* (on from boot in probe builds: 0 (zero-init) = every 4; 255 = off) */
+    if (!every || !fl_on || fl_lab || fl_pn < FL_PSETTLE) { pp_k = 0; return; }
+    if (R8(R32(0x230084C4) + 1u) & 0x80u) { pp_k = 0; return; }   /* (2026-12-14: this read's burst has motion: no probe -- its level-5 work would
+                                                              hold the thread that sends the first motion; the user: not at the cost of initial motion) */
     if (++pp_k < every) return;
     pp_k = 0;
-    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8) || paw_bank) { pp_skip++; return; }
-    u32 rd = fl_rdc, ft = rd / (fl_nfc ? fl_nfc : 3u), L = (u32)(pp_l ? pp_l : 20u) * 16u;
-    u32 t1 = (u32)(pp_ref ? pp_ref : 128u) * 16u % ft, now = fl_now();   /* (128 us: the pause phase = the motion phase, V (LED tap); 115 held
-                                                              it ~11..18 us early) */
-    while (t1 < now + 240u + L) t1 += ft;                  /* (the first instance the bank write and the first read can still make) */
-    if (t1 + 560u + 700u > rd) { pp_skip++; return; }      /* (the second read, the bank's return: ~35 us; done ~44 us before the next read) */
-#ifdef MOD_HWSTART
-    hs_release();
+    pp_seq = fl_seq;
+    /* (v11, V 2026-12-14: the probe in its own level-5 interrupt (v5..v10) could be preempted mid-sequence (bank 1 held, the hardware start
+       re-armed under it): bad bursts, stock's driver restart never completing -- the mouse dead on several boots. Back in the SPI-end slot (v4:
+       never one failure), and the click delay solved here instead: on a probe read the slot runs the click core's step and the wheel first
+       (they ran in read_isr at this level before the tail existed), so the tail finds them done and nothing waits behind the probe) */
+#ifdef MOD_RTAIL
+#ifdef MOD_CLICK
+    if (rt_ck) { rt_ck = 0; ck_tail(); }
 #endif
-    if (!SPI_TAKE()) { pp_skip++; return; }
+    if (rt_wh) { rt_wh = 0; EXT(0x0E06A9C4, void (*)(u32))(0); }
+#endif
+    pp_body();
+}
+/* (v8, 2026-12-14, V: the bang-bang probe alone can't acquire: its pull-in is ~0.25 unit (one 3.66 us step per probe), while at boot the base
+   is ~1.4 units off -- the phase slipped, the early / late answers became a biased coin and the frequency integrator walked away (base +4,
+   P 72, three boots). So a frequency detector first: ACQUIRE (P held, no flywheel steps): each probe scans a whole frame (0x01:53 read back
+   to back, ~17 us apart, to ~190 us after the read) for its change; the change's move between scans k reads apart (mod a frame) / k = the
+   drift a read = nf x frame - read; the median of PP_ACQN gives the frame, the base and the rate's fraction (+-0.1..0.15 unit, inside the
+   tracking's pull-in). TRACK: the bang-bang probe (phase step + 1/1024 frequency nudges, the base at +-3/4); calibrated after PP_CALN
+   probes. Back to ACQUIRE when the rate pins at its cap PP_LOSS probes in a row) */
+#define PP_ACQN 32
+#define PP_LOSS 64
+__attribute__((used)) volatile u8 pp_acq;                 /* (0 acquire (boot), 1 track) */
+__attribute__((used)) volatile u32 pp_scans, pp_acqs, pp_acq_q6, pp_lost, pp_rej;
+static s16 pp_sd[PP_ACQN];
+static u8 pp_sn, pp_sc_ok, pp_pin;
+static s8 pp_pbo_acq;                                      /* (the base the acquisition set: tracking may move it +-1 only) */
+static u16 pp_wn, pp_we;                                   /* (the slip window: probes, early ones) */
+#define PP_WIN 256
+static u32 pp_sc_prev, pp_sc_prd;
+static inline __attribute__((always_inline)) void pp_bus_back(volatile u32 *sp, volatile u8 *tx, u32 rx)
+{
+    fx_wr(sp, tx, rx, 0x7F, 0x00);
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+    a_set(0x230084CC, 1);
+}
+static void pp_body(void)
+{
+    u32 spim = R32(0x23003B4C);
+    if (fl_seq != pp_seq) { pp_skip++; return; }          /* (a MOTION edge since it was pended: motion starting -- out of its way) */
+    if (fl_cal && !pp_acq) pp_acq = 1;                     /* (calibrated by the motion: track) */
+    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8) || paw_bank || !a_load(0x230084CC)) { pp_skip++; return; }
+    u32 rd = fl_rdc, nf = fl_nfc ? fl_nfc : 3u, ft = rd / nf, now = fl_now();
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
+    if (!pp_acq) {                                         /* ---- ACQUIRE: scan a frame for the change */
+        u32 bound = rd - 700u - 240u;                      /* (the last read's start: its ~17 us, the bank's return, done ~44 us before the next read) */
+        if (now + 240u + 300u + 640u > bound) { pp_skip++; return; }        /* (less than ~40 us left to scan: the next one (a scan that misses the change counts as none)) */
+        /* (v10, V 2026-12-14: hs_release before SPI_TAKE disabled the SPIM (to rewire PSEL.CSN) while a preempted thread's blocking transfer could
+           still be in flight -- at level 5 this interrupt can preempt one, unlike the SPI-end slot: its END lost, the sensor worker blocked for good
+           with 0x2300A8F4 set, no bursts, the mouse dead on 2 of 3 boots. The bus first (plan/59: nobody touches the SPIM without it), then the
+           release) */
+        if (!SPI_TAKE()) { pp_skip++; return; }
+#ifdef MOD_HWSTART
+        hs_release();
+#endif
+        fx_wr(sp, tx, rx, 0x7F, 0x01);
+        (void)fx_rd(sp, tx, rx, 0x53);                     /* (v9, V: the first read after the bank switch is stale -- every scan "found" its change at once,
+                                                              the drift 0, P exactly the base: thrown away) */
+        {   /* (v13, V 2026-12-14: the scans sample on a ~17 us grid from about the same point after each read: a small drift (a re-acquisition
+               from a base already near: ~5 us between scans) snapped to the same grid point -- drift 0, "P 68.00" 70..84 times a boot, tracking
+               slipping on it. Dithered: each scan starts 0..17 us later (pseudo-random), and the estimate is a trimmed mean below) */
+            u32 dz = (pp_scans * 2654435761u) >> 23;      /* (0..511 ticks: Knuth's multiplicative hash of the count) */
+            dz = dz * 272u >> 9;                           /* (0..271 ticks, one read's length) */
+            u32 t0 = fl_now();
+            while (fl_now() - t0 < dz) { }
+        }
+        u32 tp = fl_now(), vp = fx_rd(sp, tx, rx, 0x53), c = 0;
+        while (fl_now() < bound) {
+            u32 tc = fl_now(), v = fx_rd(sp, tx, rx, 0x53);
+            if (v != vp) {
+                if (fx_rd(sp, tx, rx, 0x53) == v) c = (tp + tc) / 2u + 1u;   /* (confirmed by the next read: the change between the two starts; + 1: 0 = none) */
+                break;
+            }
+            tp = tc; vp = v;
+        }
+        pp_bus_back(sp, tx, rx);
+        pp_scans++;
+        u32 n = rt_n;
+        if (!c) { pp_sc_ok = 0; return; }
+        u32 cm = (c - 1u) % ft;
+        if (pp_sc_ok && n - pp_sc_prd >= 1u && n - pp_sc_prd <= 4u) {   /* (v14, V: pairs up to 8 reads apart wrapped -- ~1.4 units off the drift is
+                                                              ~5 us a read, 41 us over 8 = half a frame: P 63.9 / 65.2 / 70.5 acquired. Consecutive probes only) */
+            s32 d = (s32)cm - (s32)pp_sc_prev;
+            while (d > (s32)ft / 2) d -= (s32)ft;
+            while (d <= -(s32)ft / 2) d += (s32)ft;
+            pp_sd[pp_sn++] = (s16)(d * 16 / (s32)(n - pp_sc_prd));   /* (the drift a read, ticks x 16) */
+        }
+        pp_sc_ok = 1; pp_sc_prev = cm; pp_sc_prd = n;
+        if (pp_sn >= PP_ACQN) {
+            for (u32 i = 1; i < PP_ACQN; i++) { s16 x = pp_sd[i]; u32 j = i; while (j && pp_sd[j - 1] > x) { pp_sd[j] = pp_sd[j - 1]; j--; } pp_sd[j] = x; }
+            s32 d16 = 0;                                   /* (the trimmed mean of the middle half: unbiased over the dither, outliers cut) */
+            for (u32 i = PP_ACQN / 4; i < PP_ACQN - PP_ACQN / 4; i++) d16 += pp_sd[i];
+            d16 /= (s32)(PP_ACQN / 2);
+            u32 p0 = fl_p0c ? fl_p0c : FL_PB;
+            u32 f16 = (u32)(((s32)rd * 16 + d16) / (s32)nf);            /* (the frame at P p0, ticks x 16) */
+            u32 q6 = f16 ? p0 * 64u * (rd * 16u / nf) / f16 : p0 * 64u;  /* (the P the read's share needs, x 64) */
+            u32 pb = (q6 + 32u) >> 6;
+            s32 o = (s32)pb - ((s32)p0 - (s32)fl_pbo);
+            pp_sn = 0; pp_sc_ok = 0;
+            if (o > 2 || o < -2) { pp_rej++; return; }     /* (v14: outside nominal +-2 units (65..69 at 12k, all the clocks seen): a bad measurement -- the
+                                                              tracking would lock to a harmonic of it (a slip of one frame per probe looks in phase): again) */
+            fl_pbo = (s8)o;
+            fl_ravg = fl_r = -((s32)q6 - (s32)pb * 64) * 1024;
+            fl_acc = 0; pp_acq_q6 = q6; pp_acqs++; pp_acq = 1; pp_n0 = pp_n; pp_pin = 0; pp_pbo_acq = fl_pbo; pp_wn = 0; pp_we = 0;
+            pp_sn = 0; pp_sc_ok = 0;
+        }
+        return;
+    }
+    /* ---- TRACK: the change bracketed at ref - L .. ref */
+    u32 L = (u32)(pp_l ? pp_l : 20u) * 16u;
+    u32 t1 = (u32)(pp_ref ? pp_ref : 128u) * 16u % ft;    /* (128 us: the pause phase = the motion phase, V (LED tap); 115 held it ~11..18 us early) */
+    while (t1 < now + 240u + 300u + L) t1 += ft;           /* (the first instance the bank write, the throwaway read and the first read can still make) */
+    if (t1 + 560u + 700u > rd) { pp_skip++; return; }      /* (the second read, the bank's return: ~35 us; done ~44 us before the next read) */
+    if (!SPI_TAKE()) { pp_skip++; return; }                /* (the bus first, then the hardware start's release: v10, see the scan) */
+#ifdef MOD_HWSTART
+    hs_release();
+#endif
     fx_wr(sp, tx, rx, 0x7F, 0x01);
+    (void)fx_rd(sp, tx, rx, 0x53);                         /* (the stale first read after the bank switch, thrown away) */
     while (fl_now() < t1 - L) { }
     u32 ta = fl_now();
     u32 v0 = fx_rd(sp, tx, rx, 0x53);
@@ -5933,25 +6073,30 @@ static void pp_slot(u32 spim)
     u32 tb = fl_now();
     u32 v1 = fx_rd(sp, tx, rx, 0x53);
     { u32 i = pp_n & 15u; pp_log[i][0] = v0 << 24 | (v1 & 0xFFu) << 16 | (t1 & 0xFFFFu); pp_log[i][1] = ta << 16 | (tb & 0xFFFFu); }
-    fx_wr(sp, tx, rx, 0x7F, 0x00);
-    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;
-    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
-    sp[0x108 / 4] = 0;
-    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
-    a_set(0x230084CC, 1);
+    pp_bus_back(sp, tx, rx);
     pp_n++;
-    u32 p0 = fl_p0c ? fl_p0c : FL_PB;
-    /* (v1 nudged the flywheel's rate (fl_ravg) 1/128 step a probe as well: ~1000 probes a second ran it to its cap in a fraction of a second
-       and the capped flywheel (~3.5 us a read) outran the probe's one step in four reads, V 2026-12-14. The steps alone: +-3.7 us a probe
-       against a wander of ~0.1 us per four reads) */
-    /* (v3, V 2026-12-14: writing fl_want here collided with the flywheel's own excursion in the same read (overwritten, or skipped when
-       equal to fl_cur): 22 % early over 4094 probes, a random phase's share. Now the correction goes into the flywheel's accumulator: one
-       step, executed by fl_ffw as an excursion, adding to the rate's pacing. fl_acc is also read-modify-written by fl_ffw / fl_facc in the
-       tail (level 4), which ends long before this read's SPI end (level 3): no overlap in practice) */
-    (void)p0;
-    s32 a = fl_acc + (v0 != v1 ? -65536 : 65536);           /* (early: a longer frame (P + 1) = negative; late: P - 1 = positive) */
+    /* (the phase: one step into the flywheel's accumulator (v3: writing fl_want collided with the flywheel's own excursion); early (the change
+       before ref): a longer frame (P + 1) = negative) */
+    s32 a = fl_acc + (v0 != v1 ? -65536 : 65536);
     fl_acc = a > 3 * 65536 ? 3 * 65536 : a < -3 * 65536 ? -3 * 65536 : a;
     if (v0 != v1) pp_early++; else pp_late++;
+    /* (the frequency: the rate's average 1/1024 step a probe (type-2: ~1/256 of the phase gain); the base at +-3/4 step) */
+    s32 r = fl_ravg + (v0 != v1 ? -PP_KF : PP_KF);
+    if (r <= -3 * 16384 && fl_pbo < FL_PBMAX) { fl_pbo++; r += 65536; pp_n0 = pp_n; }
+    else if (r >= 3 * 16384 && fl_pbo > -FL_PBMAX) { fl_pbo--; r -= 65536; pp_n0 = pp_n; }
+    pp_pin = (r >= FL_RMAX || r <= -FL_RMAX) ? (u8)(pp_pin < 255u ? pp_pin + 1u : 255u) : 0u;
+    fl_ravg = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r;
+    /* (v12, V 2026-12-14: one boot of five the tracking walked the base from +1 to -3 after the acquisition had it right (68.39): a phase slip,
+       the early / late answers a biased coin, the frequency integrator following it. Lost = the rate pinned, the base more than one unit off
+       the acquired one, or the early share outside 35..65 % over PP_WIN probes: acquire again (~0.1 s) instead of walking on) */
+    pp_wn++; if (v0 != v1) pp_we++;
+    u32 slip = 0;
+    if (pp_wn >= PP_WIN) { slip = pp_we < PP_WIN * 35u / 100u || pp_we > PP_WIN * 65u / 100u; pp_wn = 0; pp_we = 0; }
+    if (pp_pin >= PP_LOSS || slip || fl_pbo > pp_pbo_acq + 1 || fl_pbo < pp_pbo_acq - 1) {
+        if (fl_pbo > pp_pbo_acq + 1 || fl_pbo < pp_pbo_acq - 1) fl_pbo = pp_pbo_acq;   /* (back to the measured base) */
+        pp_acq = 0; pp_lost++; pp_pin = 0; pp_sn = 0; pp_sc_ok = 0; fl_cal = 0; return;
+    }
+    if (!fl_cal && pp_n - pp_n0 >= PP_CALN) { fl_cal = 1; fl_cals++; fl_r = fl_ravg; fl_cq6 = 0; fl_plk = 0; fl_cpin = 0; fl_cunl = 0; }
 }
 #endif
 void fl_apply(u32 spim)
@@ -5960,7 +6105,7 @@ void fl_apply(u32 spim)
     sl_probe(spim);
 #endif
 #ifdef MOD_PPROBE
-    pp_slot(spim);
+    pp_due();
 #endif
 #ifdef MOD_PURESYNC
     ps_slot(spim);
