@@ -56,7 +56,8 @@ class Light:
 
 def dips(R):
     """the flashes' times: each dip below half its depth, timed by its depth-weighted centroid (sub-sample: ~1 us from 5.6 us samples)"""
-    v = [x for _, x in R]; med, lo = st.median(v), min(v)
+    v = [x for _, x in R]; med, lo = st.median(v), sorted(v)[len(v) // 100] if v else 0   # (the 1st percentile: an isolated spike deeper
+                                                           #  than the flashes (SPI coupling) no longer sets a threshold they miss)
     if med - lo < 10: return []
     down, up = (med + lo) / 2, med - (med - lo) * 0.2
     out, cur = [], []

@@ -81,3 +81,54 @@ deep), half are not (the frames came back at another phase: a real stop or a cha
 * KO1_FL_TAILSPI stays a build switch (src/mouse_build.py), off, not to be used. A pause probe would have to run in the read chain's own
   slot (the SPI end, the bus free, no pend games) within a tight time budget.
 * Note for SWD reads: source builds move stock's RAM (relink .bss): a stock address A is at r_bss + (A - (0x2300AAC8 - 19544)) here.
+
+## 0x01:53 against the frames: a frame-phase marker on the SPI (V, 2026-12-14, builds/hs/mouse_flock_hs_v11zb)
+* Method: work/reg_vs_light.py. The lab's 'Z' 4 reads BANK:REG 128 times back to back (~21 us apart, GRTC-stamped); the Teensy captures the
+  light and every chip-select fall on one clock. The samples are placed on their own chip-select falls (95..100 %). The flashes inside the
+  sampling window are predicted from a fit of the clean ones outside it: coherence period, then least squares, skipping dips within 8 us of
+  any chip-select fall. Fit residual ~1.8 us a flash.
+* **0x01:53 takes a new value once per frame**: 37 changes over 36.6 frames, 2 values in 321 of 322 frames. The values look random
+  (0..255, any step).
+* **The change sits at a fixed time after the flash, not a fixed fraction of the frame:**
+
+  | P | frame (µs) | changes at one phase | change after the flash centroid (µs) |
+  |---|---|---|---|
+  | 60 | 73.03 | 233/242 | 44.92..45.11 |
+  | 67 | 81.53 | 302/332 | 47.60..47.76 |
+  | 75 | 91.26 | 131/132 | 46.68..46.98 |
+
+  The ranges are the latest old sample and the earliest new one across all runs. The ±1.4 µs between P values is likely the flash centroid
+  moving with the exposure (H).
+* SQUAL (bank 0 0x07, also in the burst) changes at 49.80..50.06 us after the flash at P 67 (183/196 changes; 33 changes over 36.6
+  frames: its values span only 114..126, so a frame can repeat one). So the frame's results land ~48..50 us after the flash: 0x01:53
+  first, SQUAL ~2.2 us later.
+* Use (H): this is the frame's phase readable over SPI alone, with no MOTION edge and no light. Reading it a few times around the expected
+  change brackets the phase; that's the missing observable for holding the phase through pauses. It has to run in the read chain's own
+  slot (see the deadlock below), not in a thread or the tail.
+* Earlier data (v11z) showed runs of 4..7 frames with no change and 29 % 0xFF reads. Both were artefacts of the sampler sharing the bus
+  with the 4 kHz bursts (below); on v11zb: 0 of 1152 reads were 0xFF, and every frame changed.
+
+## The lab sampler hung the settings thread: stock's spi_abort (V, 2026-12-14)
+* Seen twice on v11z: the settings link dead, zs_n stuck mid-run (14, then 50 of 128), the bus flag 0x230084CC free (1), paw_bank
+  left at 1, the core idle (PC samples: 79 % arch_cpu_idle). So the thread was blocked, not spinning, and held no bus.
+* Cause: paw_tick (ours, as stock) calls spi_abort ([0x2300A864] = 0x0E06BC70) after **two refused burst starts in a row**. The 'Z' op
+  held the bus for half of every 21 us; two refused bursts were likely within a few ms. The abort's STOP takes the END of the thread's
+  blocking transfer (0x0E06BD78), so its semaphore is never given and the thread blocks for good. It doesn't need the hardware start: the
+  second hang was with hs_on = 0. Also: while bank N was selected, the bursts in between read bank N (four bad bursts restart the driver).
+* Stock avoids this: paw_main holds the "command running" flag 0x2300A8F4 over its register sequences, so paw_tick returns before trying.
+  Fix (fw/mouse/settings_cmd.c, 'Z' 2/3/4): the flag taken 0 -> 1 atomically (bounded wait if paw_main has it), re-set if paw_main clears
+  it under us, 300 us for a burst already started, the bank checked against paw_bank each read, the flag cleared at the end only if ours.
+  v11zb: 52 sampling runs, no hang, the link answers after.
+* The same route (a refused-burst abort, or an END cleared under a waiting thread) is the likely mechanism of the tail-SPI deadlock above.
+  Rule: **any SPI user outside the read chain holds 0x2300A8F4 for its whole sequence**, or it can be aborted under its blocking transfer.
+  Audit of callers: in our code only the 'Z' op called paw_rd / paw_wr from a thread. Stock's sensor commands (855 register calls in 16
+  functions, mostly reached indirectly) run in sensor_worker_thread (0x0E07CEAC). It sets 0x2300A8F4 to 1 (0x0E07CECE), waits up to two
+  sleeps of 4 for the tick's burst flag 0x2300A8F8, then calls spi_abort itself, raises basepri to 0x60, dispatches, and clears it at 0x0E07CFCE
+  (the commands' common exit). Not traced call by call: that the big init scripts (0x0E08335C..) run only from the worker or before the ticks start.
+
+## The frame clock, this session (V)
+* P 60 -> 73.05 us, P 75 -> 91.33 us: 1.2189 us a P step, against 1.24888 in sweep 1 (−2.4 %). P 67: 81.47..81.53 us now, 83.52 then
+  83.75 earlier the same day. The sensor's frame clock moves by ~3 % over hours; the lock's learned rate has to follow it (it does: fl_r is
+  learned, not fixed). Cause not measured (temperature, H).
+* sensor_lab.dips(): the dip threshold now from the 1st percentile, not the minimum. One isolated spike deeper than the flashes (SPI
+  coupling, ~65 counts against ~30) had hidden ~95 % of the flashes in 7 of 34 captures.

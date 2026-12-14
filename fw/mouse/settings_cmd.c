@@ -582,13 +582,51 @@ __attribute__((used)) void settings_command(void)
             extern u32 paw_rd(u32, u8 *);
             u32 sub = PKT[8], ok = 0; u8 v = 0;
             #define ZTRY(x) ({ u32 r_ = 0; for (u32 k_ = 0; k_ < 2000u && !(r_ = (x)); k_++) { u32 g_ = R32(0x5F99C770u); while (R32(0x5F99C770u) - g_ < 2u) { } } r_; })
-            if (sub < 2) { fl_lab = (u8)sub; ok = 1; }
+            /* (plan/66, V 2026-12-14: the bank sequences below run with paw_main's "command running" flag 0x2300A8F4 held, as stock's own register
+               commands do. Without it paw_tick kept trying its burst while this thread held the bus: two refused starts in a row call spi_abort
+               (0x2300A864), whose STOP takes the END of this thread's blocking transfer -- its semaphore never given, the settings thread blocked for
+               good (caught twice: zs_n stuck at 14 and 50, the bus flag free, the core idle). And every burst in between read bank N, not bank 0
+               (four bad bursts restart the driver). Taken 0 -> 1 (paw_main's own command: waited for, bounded), re-set if paw_main clears it under
+               us, cleared only if ours) */
+            u32 zcmd = 0;
+            if (sub >= 2) {
+                u32 g0 = R32(0x5F99C770u);
+                for (;;) {
+                    u32 z0 = 0;
+                    if (__atomic_compare_exchange_n((u32 *)(uintptr_t)0x2300A8F4u, &z0, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { zcmd = 1; break; }
+                    if (R32(0x5F99C770u) - g0 > 20000u) break;
+                }
+                if (zcmd) { u32 g_ = R32(0x5F99C770u); while (R32(0x5F99C770u) - g_ < 300u) { } }   /* (a burst already started: its END done) */
+            }
+            #define ZHOLD() do { if (a_load(0x2300A8F4u) != 1u) a_set(0x2300A8F4u, 1u); } while (0)
+            if (sub >= 2 && !zcmd) ok = 0;
+            else if (sub < 2) { fl_lab = (u8)sub; ok = 1; }
+            else if (sub == 4) {                             /* (plan/66: [9] bank, [10] reg, [11] n / 4: that register read n times back to back (paw_rd: one chip
+                                                              select each, the bus claimed each time), each value with the GRTC's us in zs_buf (value << 24 | us),
+                                                              zs_n the count: read over SWD, lined up with the Teensy's chip-select falls) */
+                extern volatile u32 zs_buf[512], zs_n;
+                u32 n = (u32)PKT[11] * 4u, bank = PKT[9], reg = PKT[10] & 0x7Fu;
+                if (n > 512u) n = 512u;
+                zs_n = 0;
+                ok = ZTRY(paw_wr(0x7F, bank));
+                extern volatile u8 paw_bank;
+                for (u32 i = 0; ok && i < n; i++) {
+                    u8 x = 0;
+                    ZHOLD();
+                    if (paw_bank != (u8)bank || !ZTRY(paw_rd(reg, &x))) { ok = 0; break; }
+                    zs_buf[i] = (u32)x << 24 | (R32(0x5F99C770u) & 0xFFFFFFu);
+                    zs_n = i + 1;
+                }
+                if (!ZTRY(paw_wr(0x7F, 0))) ok = 0;
+            }
             else if (sub == 2 || sub == 3) {
                 u32 bank = PKT[9], reg = PKT[10] & 0x7Fu, val = PKT[11];
                 ok = ZTRY(paw_wr(0x7F, bank));
                 if (ok) ok = sub == 2 ? ZTRY(paw_wr(reg, val)) : ZTRY(paw_rd(reg, &v));
                 if (!ZTRY(paw_wr(0x7F, 0))) ok = 0;
             }
+            if (zcmd) a_set(0x2300A8F4u, 0u);
+            #undef ZHOLD
             #undef ZTRY
             PKT[6] = 0x5A; PKT[7] = (u8)ok; PKT[8] = fl_lab; PKT[9] = v;
             return reply(16);

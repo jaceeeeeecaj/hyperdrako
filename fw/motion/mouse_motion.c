@@ -5173,6 +5173,7 @@ extern void ck_tail(void);                                 /* (fw/features/click
                                                               ko1 --frame-lock-margin) */
 #endif
 #define FL_MARGIN (FL_MARGIN_US * 16u)
+__attribute__((used)) volatile u32 zs_buf[512], zs_n;    /* (plan/66 the lab's register sampler: settings_cmd.c 'Z' 4) */
 __attribute__((used)) volatile u8 fl_lab;                  /* (plan/66 the sensor lab ('Z' op): 1 = the lock hands off -- no decision, no P write; the
                                                               host sets the sensor's registers itself) */
 __attribute__((used)) volatile u8 fl_on, fl_cur, fl_want, fl_nf;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, FL_PB); fl_nf: frames a read, 0 = 4) */
