@@ -572,6 +572,28 @@ __attribute__((used)) void settings_command(void)
             return reply(16);
         }
 #endif                                                     /* (only in KO1_MOUSE_HWSTART builds: the others keep plan/55 T6, byte for byte) */
+#if defined(MOD_FLOCK) && defined(MOD_SPIOWN)
+        if (PKT[3] == 13 && PKT[7] == 0x5A) {                /* plan/66 the sensor lab (frame-lock builds with the one SPI claim): [8] 0 lab off / 1 lab on (the lock hands
+                                                              off P), 2 write: [9] bank, [10] reg, [11] value; 3 read: [9] bank, [10] reg. Reply [6] 'Z', [7] 1 ok / 0 failed
+                                                              (the bus stayed busy) / 0xEE not in this build, [8] the lab flag, [9] the value read. Each access: bank 0x7F
+                                                              set, the register, bank 0 again, each retried while a read's burst holds the bus */
+            extern volatile u8 fl_lab;
+            extern u32 paw_wr(u32, u32);
+            extern u32 paw_rd(u32, u8 *);
+            u32 sub = PKT[8], ok = 0; u8 v = 0;
+            #define ZTRY(x) ({ u32 r_ = 0; for (u32 k_ = 0; k_ < 2000u && !(r_ = (x)); k_++) { u32 g_ = R32(0x5F99C770u); while (R32(0x5F99C770u) - g_ < 2u) { } } r_; })
+            if (sub < 2) { fl_lab = (u8)sub; ok = 1; }
+            else if (sub == 2 || sub == 3) {
+                u32 bank = PKT[9], reg = PKT[10] & 0x7Fu, val = PKT[11];
+                ok = ZTRY(paw_wr(0x7F, bank));
+                if (ok) ok = sub == 2 ? ZTRY(paw_wr(reg, val)) : ZTRY(paw_rd(reg, &v));
+                if (!ZTRY(paw_wr(0x7F, 0))) ok = 0;
+            }
+            #undef ZTRY
+            PKT[6] = 0x5A; PKT[7] = (u8)ok; PKT[8] = fl_lab; PKT[9] = v;
+            return reply(16);
+        }
+#endif                                                     /* (only in frame-lock builds: the others keep plan/55 T6) */
         if (PKT[3] == 13 && PKT[7] == 0x47) {                /* plan/57: the phase lock's lead (MOD_PHASELOCK builds): [8] 0xFF ask, else the lead in us (0 = the build's); reply [6] 'G', [7] the override (0: the build's) */
 #ifdef MOD_PHASELOCK
             extern volatile u32 pl_lead_us;

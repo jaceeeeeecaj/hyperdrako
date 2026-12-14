@@ -5173,6 +5173,8 @@ extern void ck_tail(void);                                 /* (fw/features/click
                                                               ko1 --frame-lock-margin) */
 #endif
 #define FL_MARGIN (FL_MARGIN_US * 16u)
+__attribute__((used)) volatile u8 fl_lab;                  /* (plan/66 the sensor lab ('Z' op): 1 = the lock hands off -- no decision, no P write; the
+                                                              host sets the sensor's registers itself) */
 __attribute__((used)) volatile u8 fl_on, fl_cur, fl_want, fl_nf;   /* (fl_on: 'Q'; fl_cur the P written last (0: never, FL_PB); fl_nf: frames a read, 0 = 4) */
 __attribute__((used)) volatile u16 fl_target;              /* (ticks after the read, within the frame; 0: the frame - FL_MARGIN) */
 __attribute__((used)) volatile u32 fl_t, fl_seq, fl_seen, fl_steer, fl_writes, fl_skip;
@@ -5193,7 +5195,8 @@ __attribute__((used)) volatile u8 fl_rclamp;               /* (the learned rate'
 __attribute__((used)) volatile u8 fl_mfar;                 /* (plan/61 s11, 2026-12-13: the far step's cap (1..4) at run time; 0: FL_MFAR. The killing writes
                                                               were often the return from a 4-step excursion (71 -> 67)) */
 #define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
-#define FL_RMAX 32768                                      /* (Q16: at most a step every 2 reads) */
+#define FL_RMAX 62259                                      /* (Q16: 0.95 step a read. 2026-12-14 plan/66: the sensor's frame clock drifts a few 0.1 %
+                                                              (12k: P 67's frame 83.5..84.0 us -> 0.13..0.53 a read); 0.5 was too low) */
 __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
 __attribute__((used)) volatile u32 fl_ff;
@@ -5324,7 +5327,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_init = 1;
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
-        fl_rclamp = 8u;                                    /* (the learned rate within +-1/8 step of the nominal from the start, plan/61 s12: a wrong-signed
+        fl_rclamp = 0u;                                    /* (2026-12-14 plan/66: off -- the sensor needs 0.13..0.53 at 12k as its clock drifts; the
+                                                              runaway is prevented by learning only near the lock (fl_decide). Was 8:) */                                    /* (the learned rate within +-1/8 step of the nominal from the start, plan/61 s12: a wrong-signed
                                                               rate made the lock fight itself (more and larger P changes) and freeze; 'A' [12] = 3 changes it) */
         /* (MOTION's IRQ 105 at level 2 from the start (fl_moff bit 3 clear: fl_prio), 2026-12-13 plan/61 s12: on the servo rig, interleaved on
            one boot, the edge at stock's level froze the sensor 16 times in ~700 legs, at level 2 0 times; the read interrupt's latency the
@@ -5339,6 +5343,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         fl_prio();
     }
 #endif
+    if (fl_lab) { fl_want = 0; fl_cur = 0xFF; return; }    /* (plan/66: the lab owns P; fl_cur 0xFF (no P of ours): the lock writes its own P again when the lab
+                                                              ends -- 0 would mean "at the build's P" and leave the lab's) */
     /* (2026-12-10: after a pause the link sleeps, the reads stop, and the wake re-initialises the sensor: its P back to the build's (the sampler
        read 0x32 while fl_cur said 67). Reads more than 2 ms apart (the GRTC, 1 us, ~1 us to read): the sensor's state unknown, written again) */
     u32 now = R32(0x5F99C770u);
@@ -5396,7 +5402,11 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     fl_n = 0;
     fl_e = e;
     s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the data ready later than wanted: frames earlier) */
-    if (!(fl_moff & 1)) {
+    if (!(fl_moff & 1) && (e < 0 ? -e : e) < (s32)ft / 4) {   /* (2026-12-14 plan/66: the rate learns only near the lock (|e| < a quarter frame).
+                                                              Far off, the earliest edge can wrap around the frame while the phase sweeps and
+                                                              read as the wrong sign -- the old runaway; the proportional step alone pulls in there.
+                                                              This replaces the clamp around a fixed nominal: the nominal moves with the sensor's
+                                                              clock, the clamp off by default) */
         s32 r = fl_r + sg * FL_KI;
         fl_r = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r;
         if (fl_rclamp) {                                   /* (anti-windup, plan/61 s12, 2026-12-13: the rate the drift needs is known -- (P0 x 20 x nf - the

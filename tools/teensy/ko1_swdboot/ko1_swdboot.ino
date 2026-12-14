@@ -1004,6 +1004,39 @@ static void handle(String c) {
     Serial.print("\r\nF falls per read:"); for (int k = 1; k < 8; k++) if (rg_fpr[k]) Serial.printf(" %d:%lu", k, (unsigned long)rg_fpr[k]);
     Serial.print("\r\nRGAP done\r\n");
   }
+  else if (c == "live") {                                  // 'live' (2026-12-14): a wiring check you can watch. Every 100 ms until any input: the light probe (pin 14,
+                                                              // 12 bit) min / avg / max over that window, the NCS (pin 18) and MOTION (pin 16) falls counted, and
+                                                              // whether the debug port answers (once a second). Read only
+    pinMode(14, PULL14); pinMode(18, INPUT); pinMode(16, INPUT); analogReadResolution(12); analogReadAveraging(1);
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    fe_n = 0;
+    attachInterrupt(digitalPinToInterrupt(18), fe_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), fe_mot, FALLING);
+    while (Serial.available()) Serial.read();
+    Serial.print("live: light min/avg/max, NCS falls, MOTION falls per 100 ms; SWD once a second. Any key stops.\r\n");
+    for (uint32_t win = 0; !Serial.available(); win++) {
+      uint32_t t0 = millis(), lo = 4095, hi = 0, sum = 0, n = 0;
+      fe_n = 0;
+      while (millis() - t0 < 100) { uint32_t a = analogRead(14); if (a < lo) lo = a; if (a > hi) hi = a; sum += a; n++; }
+      int ne = fe_n > FE_MAX ? FE_MAX : fe_n, nn = 0, nm = 0;
+      for (int j = 0; j < ne; j++) { if (fe_t[j] & 1u) nm++; else nn++; }
+      if (fe_n > FE_MAX) nn = -1;
+      char sw[24] = "";
+      if (win % 10 == 0) {
+        detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+        uint32_t id = 0; pinMode(CLK, OUTPUT); digitalWrite(CLK, HIGH); dio_rel();
+        ones(56); wbits(0xE79E, 16); ones(56); wbits(0, 4);
+        int k = dp_read(0x0, &id);
+        snprintf(sw, sizeof sw, "  SWD %s", k == 1 ? "OK" : "no answer");
+        pinMode(CLK, INPUT); dio_rel();
+        attachInterrupt(digitalPinToInterrupt(18), fe_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), fe_mot, FALLING);
+      }
+      Serial.printf("light %4lu / %4lu / %4lu   NCS %5d   MOTION %4d%s\r\n", (unsigned long)lo, (unsigned long)(n ? sum / n : 0), (unsigned long)hi,
+                    nn, nm, sw);
+    }
+    detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+    while (Serial.available()) Serial.read();
+    Serial.print("live stopped\r\n");
+  }
   else if (c.startsWith("frxe")) {                         // 'frxe N': N light samples (pin 14, 12 bit) each with its cycle stamp, plus every falling edge of pin 18 (NCS: a read's
                                                               // start) and pin 16 (MOTION) by interrupt, cycle-stamped (600 MHz: ~0.1 us + the IRQ entry). One clock for both (work/fs_phase.py)
     int n = c.length() > 5 ? c.substring(5).toInt() : 8000; if (n < 100 || n > 8000) n = 8000;

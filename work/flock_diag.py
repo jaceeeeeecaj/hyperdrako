@@ -80,7 +80,8 @@ def main():
             ft = te.frame_period(caps); ages = te.analyse(caps, ft)[0] if ft else []
             age = dict(n=len(ages), mean=round(sum(ages) / len(ages), 1), p90=round(sorted(ages)[int(0.9 * len(ages))], 1)) if ages else None
             s1 = snap(t, Y); time.sleep(1.0); s2 = snap(t, Y)
-            locked = ft is not None and abs(ft - 83.333) < 0.3
+            nf = s2.get('fl_nfc') or 3; want = 250.0 / nf
+            locked = ft is not None and abs(ft - want) < 0.3
             r = dict(boot=b + 1, frame_us=ft, age=age, locked=locked, s1=s1, s2=s2, t=time.time())
             res.append(r); got.add(locked)
             print(f"  frame {ft} us, locked {locked}, age {age}; "
