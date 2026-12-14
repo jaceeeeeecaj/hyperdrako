@@ -5,6 +5,7 @@ the frame lock hands off (P stays as it is).
 
     python3 work/puresync.py reg BANK REG VAL        the register written (default bank 0, 0x40 = 0x83); also switches it off
     python3 work/puresync.py on EVERY OFFSET_US      every EVERY reads, OFFSET_US after the read (the write's start)
+    python3 work/puresync.py val2 V                  a second value written right after the first (0: none; 'reg' clears it)
     python3 work/puresync.py off
 Reply: writes made / late / refused (low bytes of the counters).
 """
@@ -26,11 +27,12 @@ def z(link, target, sub, a=0, b=0, c=0):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("reg", "on", "off")); ap.add_argument("args", nargs="*", type=lambda x: int(x, 0))
+    ap.add_argument("cmd", choices=("reg", "on", "off", "val2")); ap.add_argument("args", nargs="*", type=lambda x: int(x, 0))
     ap.add_argument("--via", default="wired"); a = ap.parse_args()
     import mouse_trace as mt
     link, target = mt.link_for(a.via)
     if a.cmd == "reg": print(z(link, target, 5, *a.args[:3]))
+    elif a.cmd == "val2": print(z(link, target, 7, a.args[0]))
     elif a.cmd == "on": print(z(link, target, 6, a.args[0], a.args[1]))
     else: print(z(link, target, 6, 0, 0))
 

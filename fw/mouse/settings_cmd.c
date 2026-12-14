@@ -600,12 +600,13 @@ __attribute__((used)) void settings_command(void)
             }
             #define ZHOLD() do { if (a_load(0x2300A8F4u) != 1u) a_set(0x2300A8F4u, 1u); } while (0)
 #ifdef MOD_PURESYNC
-            if (sub == 5 || sub == 6) {                      /* (PureSync, plan/68: 5 = the register: [9] bank, [10] register, [11] value; 6 = [9] every N
+            if (sub == 5 || sub == 6 || sub == 7) {                      /* (PureSync, plan/68: 5 = the register: [9] bank, [10] register, [11] value; 6 = [9] every N
                                                               reads (0 off), [10] the offset after the read in us. Reply [9] writes made (low byte),
                                                               [10] late, [11] refused (low bytes); no SPI here, the flag not taken) */
-                extern volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off;
+                extern volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off, ps_val2;
                 extern volatile u32 ps_n, ps_late, ps_skip;
-                if (sub == 5) { ps_every = 0; ps_bank = PKT[9]; ps_reg = PKT[10] & 0x7Fu; ps_val = PKT[11]; }
+                if (sub == 5) { ps_every = 0; ps_bank = PKT[9]; ps_reg = PKT[10] & 0x7Fu; ps_val = PKT[11]; ps_val2 = 0; }
+                else if (sub == 7) ps_val2 = PKT[9];               /* (7: [9] the second value, 0 none) */
                 else { ps_off = PKT[10]; ps_every = PKT[9]; }
                 PKT[6] = 0x5A; PKT[7] = 1; PKT[8] = fl_lab; PKT[9] = (u8)ps_n; PKT[10] = (u8)ps_late; PKT[11] = (u8)ps_skip;
                 return reply(16);

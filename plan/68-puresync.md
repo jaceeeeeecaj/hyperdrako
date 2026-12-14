@@ -25,3 +25,16 @@
 No register tried restarts the PAW3950's frame: data age stayed spread over the frame (mean ~39.5, p90 ~72..73 us, as free-running) for
 0:40=0x83, 7:42=67, 6:53=1, 6:62=1, 7:40=64, 7:41=15, 7:43=0 (each its current value). Open: the register (and value) the Beast's PC app
 sends with 0xFE; the PAW3955 may have a frame-restart write the PAW3950 lacks.
+
+## The Beast's sync register, and the sweep (V, 2026-12-14)
+* The Beast's mode routine ends with bank 0, **0x40 = 0x83** (or 0x03 when the host's flag bit 6 is set: rest allowed), and its timed
+  write accepts the value 0x83 whatever the bank: their sync write is almost certainly 0:40 = 0x83, the run / rest mode register. Stock
+  KO-ONE writes 0:40 with 0x03, 0x80 and 0x83.
+* On the PAW3950, none restarts the frame (servo, wireless, lock off, every 4th read at 60 us, Teensy data age; a restart would collapse
+  the age's spread):
+  * 0:40 0x03 -> 0x83 back to back (ps_val2, 'Z' 7): p90 72.9 us (off 73..75).
+  * **work/ps_sweep.py over every register stock writes (229, out/rig/ps_sweep_stock.json), each its current value: p90 median 73.6 +-
+    1.8 us, the lowest 66.4 (= the closing baseline 67.8); the frame 81.7..82.0 us throughout.**
+* So rewriting a register with its own value doesn't move the PAW3950's frame. Left: writes that change a value (each a behaviour change:
+  only with a reason), or the Beast's situation -- rest allowed (0x03) and 0x83 written to force the sensor out of rest, which restarts
+  its frame only if it had entered rest (seconds without motion), i.e. a pause-end resync rather than a per-read lock.

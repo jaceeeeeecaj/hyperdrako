@@ -5810,7 +5810,8 @@ static void sl_probe(u32 spim)
    the burst done, the bus taken, polled transfers, 421's END pend cleared before the bus goes back: sl_probe's pattern). If that write
    restarts the sensor's frame, the frames then end at a fixed time before the next read. ps_every 0 = off (the boot's); while on, the lock
    hands off (fl_decide). Set by the debug channel's 'Z' 5 (bank, register, value) and 6 (every N reads, the offset after the read in us). */
-__attribute__((used)) volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off;   /* (zero-init (plan/42: no .cdata): register 0 (the product ID, read only)
+__attribute__((used)) volatile u8 ps_bank, ps_reg, ps_val, ps_every, ps_off, ps_val2;   /* (ps_val2: a second value written right after (0: none):
+                                                              a mode change, e.g. 0:40 0x03 -> 0x83, rest allowed then off) */   /* (zero-init (plan/42: no .cdata): register 0 (the product ID, read only)
                                                               = the default bank 0, 0x40 = 0x83; offset 0 = 40 us) */
 __attribute__((used)) volatile u32 ps_n, ps_late, ps_skip, ps_t;  /* (writes made; late (the slot started after the offset: skipped); refused (the bus,
                                                               a command, a bank sequence open); the last write's time after the read, ticks) */
@@ -5839,6 +5840,7 @@ static void ps_slot(u32 spim)
     if (t > tgt) ps_late++;                                 /* (written at once: counted late) */
     else while ((t = fl_now()) < tgt) { }
     fl_wr(sp, tx, rx, reg, val);
+    if (ps_val2) fl_wr(sp, tx, rx, reg, ps_val2);
     ps_t = t;
     if (bank) fl_wr(sp, tx, rx, 0x7F, 0x00);
     ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the burst's TX bytes and pointers as fl_apply leaves them) */
