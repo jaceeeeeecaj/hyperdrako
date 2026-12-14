@@ -5741,7 +5741,8 @@ static void sl_probe(u32 spim)
 {
     if (!SL_ON || !(SLH->pad[4] & 4u) || SLH->frozen) return;
     u32 k = ++sl_pk;
-    if (!SLH->still && (k & 31u)) return;
+    if ((SLH->pad[4] & 16u) ? (k & 7u) != 0u : (!SLH->still && (k & 31u))) return;   /* (fast mode (plan/67): every 8th read, still or not: every read
+                                                              -- the still flag stuck on in link mode -- broke the lock (45..130 us each, before fl_apply's writes)) */
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) return;
 #ifdef MOD_SPIOWN
     if (paw_bank) return;

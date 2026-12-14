@@ -101,3 +101,13 @@ write 18.6, read 22.2 us), now 64 iterations a us.
 * The values are right: two reads back to back agree in 79 % of 1299 probes at 16.8 us apart (one change in 81.5 us predicts 79 %),
   73 % at 22.2 us (predicts 73 %); one 0xFF in 2598 reads.
 * For the pause probe the transfer length hardly matters: its length is the wait for t1. Kept as the probe's transfer code.
+
+## E while locked in motion (V, 2026-12-14, v11zm, wireless, servo; the frame 83.34 us during the run)
+sl_probe in fast mode (two reads of 0x01:53 16.8 us apart) on every 8th read, its start stepped 0..84 us; 271 pairs over 0.54 s of motion.
+The share of pairs whose two values differ, against the first read's start after the read: ~0..12 % for starts 36..92 us, **50..82 % for
+starts 96..120 us**, then 17..25 % to 128 us. So **the change comes ~113..117 us after the read** (and, a frame either side, ~31..34 and
+~197..200 us). The first instance is ~2 us before the probe's first possible read (the slot at ~21 us + the bank write 12.9 us); the usable
+one is ~115 us: mechanism A busy-waits to it and ends ~150 us after the read (~130 us in the interrupt on 1 read in N, pauses only); B (a
+compare just before it) ~45 us.
+* Every read in fast mode broke the lock (the logger's still flag stays set in link mode: 45..130 us per read before fl_apply's writes;
+  the probe's pairs came out flat ~18 % changed, i.e. unlocked). Every 8th read: locked, data age mean 27.6 us (vs ~20 without it).
