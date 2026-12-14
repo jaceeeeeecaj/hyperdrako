@@ -54,7 +54,29 @@ class Light:
         return (R, E) if edges else R
 
 
+def led_edges(R):
+    """the frames from the amplified LED_P tap (sensor pin 15 -> 10 uF -> S8050 common-emitter, collector -> Teensy pin 14; 2026-12-14): one
+    broad positive hump (~40 us) a frame; 3-sample smoothing, a hump is above 60 % of the 97th percentile; its time is the rising edge's
+    half-height crossing (interpolated), the sharp side (~5 us)"""
+    x = [v for _, v in R]; t = [a for a, _ in R]
+    if len(x) < 10: return []
+    sm = [sum(x[i - 1:i + 2]) / 3 for i in range(1, len(x) - 1)]; ts = t[1:-1]
+    base = st.median(sm); y = [v - base for v in sm]
+    top = sorted(y)[int(0.97 * len(y))]; thr = 0.6 * top; half = 0.5 * top
+    out, inside = [], False
+    for i in range(1, len(y)):
+        if y[i] > thr and not inside:
+            j = i
+            while j > 0 and y[j] > half: j -= 1              # (back to the half-height crossing on the rising side)
+            if y[j + 1] != y[j]: out.append(ts[j] + (half - y[j]) / (y[j + 1] - y[j]) * (ts[j + 1] - ts[j]))
+            else: out.append(ts[j])
+            inside = True
+        elif y[i] < 0.3 * thr: inside = False
+    return out
+
+
 def dips(R):
+    if os.environ.get("SL_SIG") == "led": return led_edges(R)   # (the LED_P tap instead of the light probe)
     """the flashes' times: each dip below half its depth, timed by its depth-weighted centroid (sub-sample: ~1 us from 5.6 us samples)"""
     v = [x for _, x in R]; med, lo = st.median(v), sorted(v)[len(v) // 100] if v else 0   # (the 1st percentile: an isolated spike deeper
                                                            #  than the flashes (SPI coupling) no longer sets a threshold they miss)

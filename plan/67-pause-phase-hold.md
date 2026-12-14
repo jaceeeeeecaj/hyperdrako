@@ -111,3 +111,14 @@ one is ~115 us: mechanism A busy-waits to it and ends ~150 us after the read (~1
 compare just before it) ~45 us.
 * Every read in fast mode broke the lock (the logger's still flag stays set in link mode: 45..130 us per read before fl_apply's writes;
   the probe's pairs came out flat ~18 % changed, i.e. unlocked). Every 8th read: locked, data age mean 27.6 us (vs ~20 without it).
+
+## What the phase does in a pause (V, 2026-12-14; the LED_P tap, work/pause_curve.py, out/rig/pause_curve_1.json)
+The LED_P tap (sensor pin 15 -> 10 uF -> S8050 common emitter -> Teensy pin 14; work/sensor_lab.py SL_SIG=led, work/led_lock.py): each
+~17 ms window's frame phase (mod read / 3, ~190 frames, the SPI humps masked: +-1..2 us for the window mean). 3 trials: servo 3 s, stop, 5 s.
+* **Already 15..28 us off at the stop** (the deceleration: the edges thin out and the lock steers on them).
+* **Then 60..80 us / s of drift, direction differing trial to trial** (+, -, both ways): a wander on a slow trend, not one rate error.
+  Past +-20 us within ~0.2..0.4 s; anywhere in the frame by ~1 s.
+* The flywheel steps P on ~every second read throughout (37..40 writes per 68 reads): the base ~1/2 step off the clock that boot.
+* Caveat: windows 0.33 s apart (the Teensy's transfer); steps near 40 us between windows border on the unwrap's limit beyond ~0.5 s.
+So: the flywheel holds ~0.2..0.3 s at best; longer pauses need a phase reference (the 0x01:53 probe above). First fix: freeze the rate
+and the target when MOTION edges thin out (the deceleration), so the pause starts in phase.
