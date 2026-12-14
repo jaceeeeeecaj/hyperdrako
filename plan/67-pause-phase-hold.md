@@ -1,0 +1,93 @@
+# plan/67 -- holding the frame phase through pauses with 0x01:53 (design, 2026-12-14)
+
+Status: design. No code yet. Hot-path tier (plan/55): it runs in the SPI-end interrupt, so it's one release's single hot-path change, behind
+its own gate, off by default.
+
+## Why
+The frame lock steers the sensor's frames from MOTION edges, and there are none while the mouse is still. The flywheel (v11: the learned
+rate's long average, fl_ravg) holds the phase about 1 s at best. The frame clock moves ~3 % over hours (plan/66: 1.2189 vs 1.24888 us a P
+step), and a few tenths of a percent within minutes. After a longer pause the first motion starts out of phase; the lock re-locks in ~6..8 ms.
+The goal: the first motion after any pause starts in phase.
+
+## The observable (V, plan/66)
+* Sensor register 0x01:53 takes a new value once per frame. The change comes 45..48 us after the flash centroid, fixed in time rather than a
+  fraction of the frame. Across runs, one P's change phase is pinned to within 0.2..0.3 us. SQUAL (0x00:07) changes ~2.2 us later.
+* So per frame there's one instant, frame-locked, readable over SPI alone: no MOTION edge, no light.
+* Read rules (V, plan/66): from the read chain's own slot only (the SPI-end interrupt, the burst done and decoded, the bus taken with
+  SPI_TAKE, polled transfers, 421's END pend cleared before the bus is given back: sl_probe's pattern). Never from a thread without
+  0x2300A8F4, never from the tail (a lost END deadlocks the sensor worker).
+* Not to repeat: option B's (2026-12-10) premise "~23..27 us after the flash start" came from a capture with read coupling; the change is
+  ~47 us after the flash centroid.
+
+## Measured for the design (V, 2026-12-14, v11zb)
+* **The only per-frame register found is 0x01:53.** On a still image, in bank 0: SQUAL (0x07) repeats in ~10 % of frames; 0x08 and 0x0A
+  change only now and then; 0x09, 0x0B and 0x0C not at all (3 runs each, ~110 frames, out/rig/reg_00*_vs_light.json). So every probe pays
+  two bank writes.
+* **The slot's transfers, timed by their chip-select falls** (sl_probe, SPILOG flags bit 2, 17 probes): the slot starts 20.6..21.2 us after
+  the read's fall. Bank write 12.8 us, the 0x53 read 18..19.7 us, each fall to the next. That's polled global-domain accesses (~1 us each,
+  START / END poll / clear / STOP) plus fl_wr's ~5 us tSWW wait, not the SPI clock. The sensor's own minimum is ~4 us a read.
+
+## The detector: one comparison, the sign over the whole frame
+Two reads of 0x01:53 at t1 - L and t1 (t1 is the reference phase, any of the read's three instances of it). The value changes exactly once
+per frame, so:
+* the two values differ: the change is in (t1 - L, t1], so it comes early (e in (-L, 0]);
+* the same: it comes late (e in (0, F - L)).
+
+For any L in roughly [one read, F - 8 us], the loop "late -> shorten, early -> lengthen" has one stable point, the change at t1. The other
+boundary (t1 - L) repels. So there's no window to search or widen and no "lost" state: from anywhere in the frame it walks to the lock.
+* **Acquire (E_ref):** the same primitive, t1 halving the interval each probe (83 -> 41 -> 21 -> 10 -> 5 -> 2.6 -> 1.3 us: 7 probes, one per
+  read, ~2 ms) at the start of a pause. The frames are still in phase from the motion before: the found t1 is E_ref.
+* **Track:** one probe every N reads (N = 4..8: the learned rate leaves a slow residual drift only); each probe's sign steps P by one (as a
+  MOTION edge's sign does) and nudges fl_r by FL_KI. The limit cycle is one P step's phase move (nf x 1.22 us a read while it's held).
+* The two reads' own latch point inside a transfer is the same for both and for the acquisition, so it cancels.
+
+## Mechanism
+**A. In the slot (fl_apply, before its early return; sl_probe's pattern; the first version).** Bus taken, bank 1, read at t1 - L, read at
+t1, bank 0, the burst's TX bytes, pointers and END pend restored, the bus given. t1 is the instance of E_ref that fits (the first read no
+earlier than the bank write's end).
+* Length: ~13 + L + 19 + 13 us, and it ends at t1 + ~32 us. With L = 20 and the instance after ~54 us: it ends 86..170 us after the read,
+  i.e. a level-3 interrupt of 65..150 us on 1 read in N, in pauses only. It finishes >= 44 us before the next read (bounded: rd - 700 ticks).
+  What it delays: the tail (level 4: fl_decide, ck_tail, the wheel) on probe reads. latrec measures it.
+* Cheaper transfers first (no STOP after END, the TX bytes and pointers written once, the tSWW wait only where a write is followed by
+  another transfer): H ~40 % off. Measured the same way (chip-select falls).
+
+**B. Scheduled (if A's tail delay matters).** TIMER130 CC4 compare at t1 - L - margin on the read timer's own vector (418), the bank held
+between two interrupts is not allowed (the worker thread could run in between and find bank 1), so B is one interrupt doing the same
+sequence, without the busy wait before it. CC4/CC5 aren't used by our code (CC0 the read, CC1/CC2 captures, CC3 RDLAT): H, check on the
+device. Cost: read_isr's entry has to tell CC4 from CC0 on every read (one global-domain load, ~1 us): a hot-path change of its own.
+
+## The loop
+* **Pause:** no MOTION edge for FL_PSETTLE reads (8, 2 ms), the lock on, not lab, 'Q' mode bit (new) set.
+* **Acquire**, then **track**, as above. A probe refused (bus, worker flag, bank) is skipped, not waited for.
+* **Leave:** the first MOTION edge. The edges take over; E_ref is dropped and taken anew at the next pause.
+
+## Gates and failure paths (plan/53)
+* One owner each: E_ref, the probe counters and the pause state belong to fl_apply's probe (level 3). fl_decide (the tail) only reads
+  them.
+* The bus: SPI_TAKE only. Not with R8(0x2300AAC7) (a burst), a_load(0x2300A8F4) == 1 (a worker command), paw_bank != 0 (a thread's bank
+  sequence), !R8(0x2300AAC8) (the SPI off). A refused probe is counted and retried at the next read; it isn't waited for.
+* Hardware start: hs_release() first if a burst armed in hardware could reach the probe's end (as fl_apply's writes do).
+* Lab (fl_lab): no probe.
+* The P writes: in the same slot. Write first, then probe. A write changes the frame it lands in by half the step (plan/66 sweep 2), so a
+  probe's t1 is moved by that half step on a write read, or the probe skipped there.
+* The sensor's own commands (DPI, performance mode) shift the frames: the worker flag drops the probe; on the next probe after a worker
+  command, re-acquire (counted).
+
+## Proof before the mouse
+1. Emulated (out/chain2.py): the probe's transfers never overlap a burst (spi_overlap 0), the END pend never leaks into a decode, its run time
+   bounded, the next read untouched; mutation checks (no pend clear, no flag check).
+2. tests/: gate off = byte-identical to v11 (plan/55 T6); the probe's state reset at every MOTION edge.
+3. Start-up path: none (fl_apply runs only with the lock on, after the link is up). State it with the flash.
+
+## Validation on the mouse
+1. **Bench, light probe under the sensor (mouse still, no servo).** A debug op sets E_ref directly: "hold this phase". Then the Teensy times
+   flash-to-read over 10 minutes. Flywheel only (v11) vs the probe. Perturbation: the lab writes one off-P step; time to recover.
+2. **Servo, probe out.** Pauses of 0.5 / 2 / 10 / 60 s between sweeps. The onset recorder (fl_olog) gives the phase error at the first
+   motion: v11 vs the probe, plus the multi-boot run and a freeze count.
+3. **latrec:** the tail's start and the SPI end's run time with the probe, against v11.
+
+## Still to measure
+* E while locked in motion: where the change falls after the read. With A it fixes the probe's length (its end at t1 + 32 us). It needs
+  motion: the servo with the probe out, or sl_probe's log during motion (SPILOG flags bit 2 logs 0x01:53 every 32nd read with its time
+  after the read; only the value changes, so a bracket needs many reads).
+* The cheaper transfers' timing (above).
