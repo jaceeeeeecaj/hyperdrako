@@ -4924,6 +4924,7 @@ static inline __attribute__((always_inline)) void es_try(void)
 #define HS_CH   0u
 #define HS_CSN  0x47u                                      /* P2.07 */
 __attribute__((used)) volatile u8 hs_on, hs_state, hs_go;
+__attribute__((used)) volatile u8 hs_host;                 /* (1: the debug channel's 'H' set hs_on this boot: the grant check leaves it alone) */
 __attribute__((used)) volatile u8 hs_init;                 /* (plan/65: 0 not run yet, 1 the grant live (the hardware start may arm), 2 written (resetting), 3 another
                                                               IronSide, 4 UICR's PERIPHCONF elsewhere, 5 the vendor table differs, 6 the slot not empty, 7 the write failed
                                                               (the line erased again), 8 the entry in the table but not live, 9 not live (a build without the write)) */
@@ -5113,12 +5114,16 @@ __attribute__((used, noinline)) u32 hs_init_run(void)   /* (its own function: te
     for (;;) { }
 #endif
 }
-static void hs_init_tick(void)                             /* (bn_tick, every 1.024 ms: one check ~3 s after boot, then nothing) */
+__attribute__((noinline, used)) static void hs_init_tick(void)   /* (bn_tick, every 1.024 ms: one check ~3 s after boot, then nothing) */
 {
     if (hs_init || ++hs_itick < 3000u)
         return;
-    if (hs_wired) { hs_init = 1; return; }                 /* (armed already: the grant was live) */
-    hs_init = (u8)hs_init_run();
+    if (hs_wired) hs_init = 1;                             /* (armed already: the grant was live) */
+    else hs_init = (u8)hs_init_run();
+#ifndef HS_NOAUTO
+    if (hs_init == 1u && !hs_host) hs_on = 1;              /* (plan/63 s14, 2026-12-14: on by itself once the grant is live -- measured better (s11..13), the
+                                                              start-up path allowed by the user; unless the debug channel's 'H' set it this boot) */
+#endif
 }
 extern u32 orig_0e06bc70(void);
 extern u32 orig_0e06beb0(u32, u32, u32);
@@ -5631,6 +5636,44 @@ static void sl_dump7(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 tag)   /* (f
     }
     fl_wr(sp, tx, rx, 0x7F, 0x00);
 }
+/* (plan/67, 2026-12-14: the probe's transfers made cheaper, flags bit 4. The slow ones (fl_wr / fl_x1) cost 12.8 us a bank write and ~19 us
+   a read, mostly reads of the global domain (~1 us each: the END polls, a read-back of the END clear, STOP, fl_wr's tSWW spun as 5 register
+   reads). Here: no STOP after END (the SPIM is idle after END), no read-back, the waits the sensor needs (tSWW 5 us after a write, tSRAD
+   2 us address -> data, tSRR/tSRW 2 us after a read) counted in core cycles (a subs/bne loop, calibrated on the rig: ~6 cycles an iteration
+   at 320 MHz, sized 20 % long). Measured by the chip-select falls; the values checked against the slow path's) */
+static inline __attribute__((always_inline)) void fx_wait(u32 us)
+{
+    u32 n = us * 64u;                                      /* (V 2026-12-14: 160 an us gave ~3x the wait: ~6 cycles an iteration;
+                                                              64 an us: ~1.2x, never short) */
+    __asm volatile ("1: subs %0, %0, #1\n\t" "bne 1b" : "+r"(n) :: "cc");
+}
+static inline __attribute__((always_inline)) void fx_xfer(volatile u32 *sp, volatile u8 *p, u32 n, u32 rx)
+{
+    sp[0x73C / 4] = (u32)(uintptr_t)p; sp[0x740 / 4] = n; sp[0x704 / 4] = rx; sp[0x708 / 4] = n;
+    sp[0] = 1;                                             /* START (END cleared by the last transfer) */
+    for (u32 i = 0; i < 200 && !sp[0x108 / 4]; i++) { }
+    sp[0x108 / 4] = 0;
+}
+static inline __attribute__((always_inline)) void fx_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
+{
+    tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
+    R32(0x5F938408) = 0x80;
+    fx_xfer(sp, tx, 2, rx);
+    R32(0x5F938404) = 0x80;
+    fx_wait(5);                                            /* (tSWW / tSWR) */
+}
+static inline __attribute__((always_inline)) u32 fx_rd(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg)
+{
+    tx[0] = (u8)(reg & 0x7F); tx[1] = 0;
+    R32(0x5F938408) = 0x80;
+    fx_xfer(sp, tx, 1, rx);
+    fx_wait(2);                                            /* (tSRAD) */
+    fx_xfer(sp, tx + 1, 1, rx);
+    u32 v = R8(rx);
+    R32(0x5F938404) = 0x80;
+    fx_wait(2);                                            /* (tSRR / tSRW) */
+    return v;
+}
 static void sl_probe(u32 spim)
 {
     if (!SL_ON || !(SLH->pad[4] & 4u) || SLH->frozen) return;
@@ -5647,10 +5690,19 @@ static void sl_probe(u32 spim)
     volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
-    fl_wr(sp, tx, rx, 0x7F, 0x01);
-    u32 t = fl_now();
-    R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, 0x53); fl_us(2); u32 v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
-    fl_wr(sp, tx, rx, 0x7F, 0x00);
+    u32 t, v, v2 = 0x100u, fast = SLH->pad[4] & 16u;
+    if (fast) {                                            /* (flags bit 4: the cheap transfers, two reads back to back: their falls time one read) */
+        fx_wr(sp, tx, rx, 0x7F, 0x01);
+        t = fl_now();
+        v = fx_rd(sp, tx, rx, 0x53);
+        v2 = fx_rd(sp, tx, rx, 0x53);
+        fx_wr(sp, tx, rx, 0x7F, 0x00);
+    } else {
+        fl_wr(sp, tx, rx, 0x7F, 0x01);
+        t = fl_now();
+        R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, 0x53); fl_us(2); v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
+        fl_wr(sp, tx, rx, 0x7F, 0x00);
+    }
     sl_same = (v + 1u == sl_pv1 && SLH->still) ? sl_same + 1u : 0u;
     if (SLH->pad[4] & 8u) {
         if (!(SLH->pad[5] & 1u) && !SLH->still && k > 4096u) { SLH->pad[5] |= 1u; sl_dump7(sp, tx, rx, 1u); }   /* (the baseline, once) */
@@ -5661,9 +5713,10 @@ static void sl_probe(u32 spim)
     sp[0x108 / 4] = 0;
     R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
     a_set(0x230084CC, 1);
-    if (v + 1u != sl_pv1 || !(k & 63u)) {
+    if (fast || v + 1u != sl_pv1 || !(k & 63u)) {
         u32 us = t / 16u;
         sl_put(7u << 28 | (us > 0xFFFu ? 0xFFFu : us) << 16 | (SLH->still ? 0x8000u : 0u) | 0x53u << 8 | v);
+        if (fast) sl_put(7u << 28 | (us > 0xFFFu ? 0xFFFu : us) << 16 | (SLH->still ? 0x8000u : 0u) | 0x54u << 8 | (v2 & 0xFFu));   /* (the second read) */
     }
     sl_pv1 = v + 1u;
 }

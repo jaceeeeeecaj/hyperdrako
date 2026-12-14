@@ -90,4 +90,14 @@ device. Cost: read_isr's entry has to tell CC4 from CC0 on every read (one globa
 * E while locked in motion: where the change falls after the read. With A it fixes the probe's length (its end at t1 + 32 us). It needs
   motion: the servo with the probe out, or sl_probe's log during motion (SPILOG flags bit 2 logs 0x01:53 every 32nd read with its time
   after the read; only the value changes, so a bracket needs many reads).
-* The cheaper transfers' timing (above).
+* ~~The cheaper transfers' timing~~ measured (below).
+
+## The cheaper transfers (V, 2026-12-14, v11zc / v11zd; sl_probe with SPILOG flags 4 + 16)
+fx_wr / fx_rd (fw/motion/mouse_motion.c): no STOP after END, no read-back of the END clear, the sensor's gaps (tSWW 5, tSRAD 2, tSRR 2 us)
+counted in core cycles instead of register reads. The cycle loop measured ~6 cycles an iteration (sized for 2 it waited 3x as long: bank
+write 18.6, read 22.2 us), now 64 iterations a us.
+* Bank write 12.9 us (slow path 12.8), read 16.8 us (~19): ~5.5 us a 1-byte transfer stays (pointer writes, START, END polls through the
+  global domain), not our code's waste.
+* The values are right: two reads back to back agree in 79 % of 1299 probes at 16.8 us apart (one change in 81.5 us predicts 79 %),
+  73 % at 22.2 us (predicts 73 %); one 0xFF in 2598 reads.
+* For the pause probe the transfer length hardly matters: its length is the wait for t1. Kept as the probe's transfer code.

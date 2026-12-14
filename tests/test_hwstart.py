@@ -130,8 +130,32 @@ def test_spi_end_after_a_pending_disarm_releases():
     assert struct.unpack("<I", ram(FLAG, 4))[0] == 1         # (not taken again)
 
 
+# ---- plan/63 s14: on by itself once the grant check finds the grant live (hs_init_tick ~3 s after boot), unless 'H' set it this boot
+def _tick(host):
+    import native_check as nc, relink_boot
+    N = build(True, moved=False) if not hasattr(_fn, "N") else _fn.N
+    _fn.N = N
+    ys = relink_boot.sym(N); m = nc.M(N, N.A); D = getattr(m, "D", 0) or 0
+    assert "hs_init_tick" in ys, "hs_init_tick inlined: no symbol"
+    y0 = {k: (v - D if D and m.MLO <= v - D < m.MHI else v) for k, v in ys.items()}   # (as _fn: our RAM back into stock's coordinates)
+    return _fn("hs_init_tick", 0, 0, extra=[(y0["hs_on"], b"\0"), (y0["hs_init"], b"\0"), (y0["hs_itick"], struct.pack("<H", 2999)),
+                                             (y0["hs_wired"], b"\1"), (y0["hs_host"], bytes([host]))])
+
+
+def test_grant_live_turns_the_hardware_start_on():
+    X, y, ram, w, rd = _tick(0)
+    assert X["fault"] is None, X["fault"]
+    assert ram(y["hs_init"])[0] == 1 and ram(y["hs_on"])[0] == 1
+
+
+def test_grant_check_leaves_the_hosts_choice():
+    X, y, ram, w, rd = _tick(1)
+    assert X["fault"] is None, X["fault"]
+    assert ram(y["hs_init"])[0] == 1 and ram(y["hs_on"])[0] == 0
+
+
 # ---- plan/65: the one-time grant write (hs_init_run), function level: the table / UICR / boot report preset from the factory dump
-def _init(version=0x1602000E, table_ok=True, slot="erased"):
+def _init(version=0x1602000E, table_ok=True, slot="erased", fn="hs_init_run", host=0):
     import native_check as nc, relink_boot
     N = build(True, moved=False) if not hasattr(_fn, "N") else _fn.N
     _fn.N = N
@@ -151,7 +175,13 @@ def _init(version=0x1602000E, table_ok=True, slot="erased"):
     aircr = []
     h = m.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a, n, v, _: aircr.append(v), begin=0xE000ED0C, end=0xE000ED0F)
     try:
-        X = m.run(y0["hs_init_run"] & ~1, 0, [], [(0x5F9A1500, b"\0" * 4)])   # (CHEN reads 0: not live)
+        D = getattr(m, "D", 0) or 0
+        y = {k: (v - D if D and m.MLO <= v - D < m.MHI else v) for k, v in y0.items()}
+        pre = [(0x5F9A1500, b"\0" * 4)]                     # (CHEN reads 0: not live)
+        if fn == "hs_init_tick":                             # (the boot's tick ~3 s in: not armed before, hs_on 0, the host's choice as given)
+            pre += [(y["hs_on"], b"\0"), (y["hs_init"], b"\0"), (y["hs_itick"], struct.pack("<H", 2999)), (y["hs_wired"], b"\0"), (y["hs_host"], bytes([host]))]
+        X = m.run(y0[fn] & ~1, 0, [], pre)
+        X["y"] = y
     finally:
         m.uc.hook_del(h)
     X["aircr"] = aircr
@@ -174,3 +204,24 @@ def test_init_changes_nothing_otherwise(kw, code):
     assert X["fault"] is None and X["r0"] == code, (X["fault"], X["r0"])
     assert not any(0x0E1FE000 <= a < 0x0E200000 for a, v in w)   # (no MRAM write)
     assert X["aircr"] == []                                   # (no reset)
+
+
+# ---- plan/63 s14 x plan/65: the firmware flashed before the table has entry 174. The tick runs the check; only a live grant turns the
+# hardware start on. Unmodified table on the proven IronSide: written once and reset (the next boot finds it live); anything else: off
+@pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin")), reason="no factory dump")
+def test_tick_on_an_unmodified_table_writes_and_resets_without_arming():
+    X, slotw, w = _init(fn="hs_init_tick")
+    assert slotw == struct.pack("<4I", 0x5F9A0680, 0x00030100, 0xFFFFFFFF, 0xFFFFFFFF)
+    assert X["aircr"] == [0x05FA0004], X["aircr"]
+    ram = lambda a: X["ram"][a - 0x23000000]
+    assert ram(X["y"]["hs_on"]) == 0 and ram(X["y"]["hs_init"]) == 2   # (no arming before the reset)
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin")), reason="no factory dump")
+@pytest.mark.parametrize("kw, code", [(dict(version=0x1702000F), 3), (dict(table_ok=False), 5), (dict(slot="other"), 6), (dict(slot="ours"), 8)])
+def test_tick_leaves_it_off_when_the_grant_is_not_live(kw, code):
+    X, slotw, w = _init(fn="hs_init_tick", **kw)
+    assert X["fault"] is None, X["fault"]
+    assert X["aircr"] == []
+    ram = lambda a: X["ram"][a - 0x23000000]
+    assert ram(X["y"]["hs_init"]) == code and ram(X["y"]["hs_on"]) == 0

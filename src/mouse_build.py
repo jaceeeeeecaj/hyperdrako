@@ -140,7 +140,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         for a_, n_ in ((0x0E06BC70, "hs_w_abort"), (0x0E06BEB0, "hs_w_readn")):   # (stock's SPI abort and n-byte register read: the two stock users of the bus flag outside our wrappers)
             if a_ in mods["wraps"]: raise SystemExit(f"KO1_MOUSE_HWSTART: {a_:#x} is wrapped already ({mods['wraps'][a_]})")
             mods["wraps"][a_] = n_
-        tdefs += ["MOD_HWSTART=1"] + (["HS_NOINIT=1"] if os.environ.get("KO1_MOUSE_HSINIT") == "0" else [])   # (plan/65: the one-time grant write; =0: the check only)
+        tdefs += ["MOD_HWSTART=1"] + (["HS_NOINIT=1"] if os.environ.get("KO1_MOUSE_HSINIT") == "0" else []) \
+            + (["HS_NOAUTO=1"] if os.environ.get("KO1_MOUSE_HSAUTO") == "0" else [])   # (plan/65: the one-time grant write; =0: the check only. plan/63 s14: on by itself once the grant is live; =0: only 'H')
     rtail = os.environ.get("KO1_MOUSE_RTAIL", "1")       # (plan/57: the read's tail (click-core, the wheel, the lock's step) in IRQ 39 one level below the read; on by
     if motion is True and rtail != "0" and phase_lock is not None and irq_level and 3 <= irq_level <= 6:   #  default after its A / B and the user's click / scroll test; ko1 --no-read-tail off; needs the phase lock and --irq-level 3..6)
         tdefs += ["MOD_RTAIL=1", f"RT_LEVEL={irq_level + 1}"]; mods["ptrs"][0x0E067000 + 4 * (16 + 39)] = "rt_isr"

@@ -565,7 +565,7 @@ __attribute__((used)) void settings_command(void)
                 PKT[8] = (u8)v; PKT[9] = (u8)(v >> 8); PKT[10] = (u8)(v >> 16); PKT[11] = (u8)(v >> 24);
                 return reply(16);
             }
-            if (PKT[8] < 2) hs_on = PKT[8];
+            if (PKT[8] < 2) { extern volatile u8 hs_host; hs_on = PKT[8]; hs_host = 1; }
             PKT[6] = 0x48; PKT[7] = hs_on; PKT[8] = hs_state;
             for (int i = 0; i < 3; i++) { PKT[9 + 2 * i] = (u8)hs_n[i]; PKT[10 + 2 * i] = (u8)(hs_n[i] >> 8); }
             PKT[15] = (u8)hs_n[3];

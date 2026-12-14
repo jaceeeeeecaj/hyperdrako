@@ -186,3 +186,16 @@ Same boot, interleaved (quick_cmp): off 46.1 / 45.4 / 46.0 us mean age, on 44.8 
 (the lock drifting, not locked: a uniform age, mean ~half a frame) until the last run (83.3 us, locked). **The per-boot "bimodality" is the
 frame lock converging or not**, with the switch off and on alike; the hardware start does not decide it. Multi-boot A/B (CTRL-AP reset per
 boot): s13.
+
+## 14. On by itself once the grant is live (2026-12-14, V; builds/hs/mouse_flock_hs_v11zd)
+The user lifted the start-up rule ("touch startup path if it means correct behaviour and better performance"). The hardware start was off at
+every boot only as a start-up precaution; s11..13 measured it better (data age p90 36..55 -> 17..40 us, late starts 0). Now hs_init_tick
+(~3 s after boot) sets hs_on = 1 when the grant check finds the DPPI channel live (hs_init == 1), unless the debug channel's 'H' set it this
+boot (hs_host). KO1_MOUSE_HSAUTO=0 keeps the old behaviour.
+* Firmware flashed before the table has entry 174 (tests/test_hwstart.py, from the factory table): on the proven IronSide with the slot
+  erased, the tick writes the entry once and resets, without arming before the reset; the next boot finds it live and turns it on. Any
+  other IronSide, a changed table, an occupied slot, or the entry present but not applied: no write, no reset, and it stays off (3 / 5 / 6 /
+  8). 'H' 1 can't arm it then either (hs_gates needs hs_init == 1). The other direction (older firmware on a mouse with the entry) is
+  plan/58's proven revert (pcdel).
+* On the mouse: hs_init 1, hs_on 1, state 1 ~10 s after the flash; ~78k bursts started by the compare in ~2 s, 0 late.
+* tests/test_hwstart.py: 19 passed (new: the auto-on, the host's choice kept, the tick from an unmodified table, the four refusals).
