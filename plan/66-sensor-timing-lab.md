@@ -71,3 +71,13 @@ deep), half are not (the frames came back at another phase: a real stop or a cha
 * The sensor warmed back: frame(P 67) 83.75 us at the time (83.52 three hours earlier): the rate needed back at 1/3.
 * To validate with motion (the servo, the probe out): v10 vs v11, the lock's onset recorder (fl_olog: the first edges after >= 50 ms
   without) for the phase error at the first motion, plus the multi-boot run and a freeze count.
+
+## The pause probe in the tail: deadlocks the sensor thread (V, 2026-12-14, v12 = v11 + KO1_FL_TAILSPI=1 + --frame-lock-pause probe)
+* After boot the probe ran 20 times (fl_pd[5]), then **0x2300A8F4 (paw_main's "command running") stayed 1**: every later probe refused
+  (fl_pd[3] = 554k of 554k), and with it paw_tick's burst, es_try, the hardware start and fl_apply's P writes -- the mouse would not have
+  tracked. paw_main sets it before a command and clears it after; stuck at 1 = the sensor thread blocked inside a command (H: a stock
+  blocking transfer's END lost -- fl_take masks IRQ 421 and fl_give clears its pend; an END of the thread's transfer landing in that
+  window never gives its semaphore). plan/59 rule 2 ("no SPI work in the tail") stands. v11 restored: the flag 0.
+* KO1_FL_TAILSPI stays a build switch (src/mouse_build.py), off, not to be used. A pause probe would have to run in the read chain's own
+  slot (the SPI end, the bus free, no pend games) within a tight time budget.
+* Note for SWD reads: source builds move stock's RAM (relink .bss): a stock address A is at r_bss + (A - (0x2300AAC8 - 19544)) here.

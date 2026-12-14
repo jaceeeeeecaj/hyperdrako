@@ -5244,7 +5244,8 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
 extern volatile u32 fl_pn;
 static inline __attribute__((always_inline)) s32 fl_rnow(void)   /* (the rate the flywheel uses: the learned one in motion, its long average in a pause) */
 {
-    return (fl_pn >= FL_PAVG && fl_ravg) ? fl_ravg : fl_r;
+    extern volatile u32 fl_pref;
+    return (fl_pn >= FL_PAVG && fl_ravg && !fl_pref) ? fl_ravg : fl_r;   /* (with the pause probe referenced (fl_pref, FL_TAILSPI): its corrected fl_r) */
 }
 static inline __attribute__((always_inline)) void fl_facc(void)   /* (2026-12-13 plan/61 s13: the rate's share of a read that does not use it
                                                               (the excursion's return, a proportional steer): accumulated all the same, so fl_r is a rate
