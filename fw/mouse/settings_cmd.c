@@ -600,7 +600,7 @@ __attribute__((used)) void settings_command(void)
             }
             #define ZHOLD() do { if (a_load(0x2300A8F4u) != 1u) a_set(0x2300A8F4u, 1u); } while (0)
 #ifdef MOD_PPROBE
-            if (sub == 10) {                                 /* (plan/67 the pause probe: [9] every N reads (0 off), [10] ref us (0 = 115), [11] L us (0 = 20);
+            if (sub == 10) {                                 /* (plan/67 the pause probe: [9] every N reads (0 off), [10] ref us (0 = 128), [11] L us (0 = 20);
                                                               reply [9] probes, [10] early, [11] late (low bytes)) */
                 extern volatile u8 pp_every, pp_ref, pp_l; extern volatile u32 pp_n, pp_early, pp_late;
                 pp_ref = PKT[10]; pp_l = PKT[11]; pp_every = PKT[9];

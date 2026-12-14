@@ -129,3 +129,15 @@ and the target when MOTION edges thin out (the deceleration), so the pause start
   second). The flywheel's rate average over 512 or 4096 decisions makes no difference: not the rate estimate but the sensor's clock
   wandering (the same oscillator that moved ~3 % over hours, here at sub-second scale). An open-loop flywheel holds ~0.2..0.3 s; beyond
   that only a phase reference in the pause (the 0x01:53 probe) can hold it.
+
+## The pause probe holds the phase (V, 2026-12-14; builds/hs/mouse_pp_v4.*, KO1_FL_PPROBE=1, 'Z' 10 every 4 reads, L 20 us)
+pp_slot: 0x01:53 read at ref - 20 us and at ref (fx_rd, bank 1, in the SPI-end slot, pauses only); the correction is one step into the
+flywheel's accumulator (fl_acc), executed by fl_ffw. (v1 nudged fl_ravg 1/128 step a probe -> the rate ran to its cap; v2/v3 wrote
+fl_want, colliding with the flywheel's own excursion: 22 % early = random.) v4: 55..61 % early with the mouse still (bang-bang at work).
+Pause curves (LED tap, 8 s motion, stop, 4 s), phase vs the motion phase:
+* probe off: wanders to -88..-137 us by ~2-4 s (out/rig/pause_curve_pp4_off.json).
+* probe on, ref 115 us: flat to +-2 us, but at a constant -11..-18 us (pause_curve_pp4_on.json).
+* **probe on, ref 128 us: within +-2..3 us of the motion phase for 4 s (one trial +-7)** (pause_curve_pp4_ref128.json). Default now 128.
+Open: the cost (probe every 4th read in pauses: ~130 us in the level-3 slot -- the tail (click release, wheel) delayed on those reads;
+measure with latrec); the probe also runs in the servo's turnarounds (>= 8 reads without an edge); acquisition when a pause starts far
+off (the bang-bang walks there at ~3.7 us per probe); ref per sensor / boot (the change's place vs the lock target could depend on P).

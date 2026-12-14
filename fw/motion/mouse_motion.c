@@ -5902,7 +5902,7 @@ static void ps_slot(u32 spim)
    chain's slot: 0x01:53 (a new value once a frame, ~47 us after the flash) read at ref - L and at ref (ref: where it changes while locked,
    ~115 us after the read, V); changed between = the frame early -> P + 1 for this read, else late -> P - 1 (one stable point: the change at
    ref), and the flywheel's rate average nudged the same way. Bank 1 and back, the burst's TX bytes / pointers / END pend restored */
-__attribute__((used)) volatile u8 pp_every, pp_ref, pp_l;   /* (0 = off; ref and L in us, 0 = 115 / 20) */
+__attribute__((used)) volatile u8 pp_every, pp_ref, pp_l;   /* (0 = off; ref and L in us, 0 = 128 / 20) */
 __attribute__((used)) volatile u32 pp_n, pp_early, pp_late, pp_skip;
 __attribute__((used)) volatile u32 pp_log[16][2];          /* (the last probes: v0 << 24 | v1 << 16 | t1; the two reads' start times after the read, ticks) */
 static u8 pp_k;
@@ -5914,7 +5914,8 @@ static void pp_slot(u32 spim)
     pp_k = 0;
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8) || paw_bank) { pp_skip++; return; }
     u32 rd = fl_rdc, ft = rd / (fl_nfc ? fl_nfc : 3u), L = (u32)(pp_l ? pp_l : 20u) * 16u;
-    u32 t1 = (u32)(pp_ref ? pp_ref : 115u) * 16u % ft, now = fl_now();
+    u32 t1 = (u32)(pp_ref ? pp_ref : 128u) * 16u % ft, now = fl_now();   /* (128 us: the pause phase = the motion phase, V (LED tap); 115 held
+                                                              it ~11..18 us early) */
     while (t1 < now + 240u + L) t1 += ft;                  /* (the first instance the bank write and the first read can still make) */
     if (t1 + 560u + 700u > rd) { pp_skip++; return; }      /* (the second read, the bank's return: ~35 us; done ~44 us before the next read) */
 #ifdef MOD_HWSTART
@@ -5943,8 +5944,14 @@ static void pp_slot(u32 spim)
     /* (v1 nudged the flywheel's rate (fl_ravg) 1/128 step a probe as well: ~1000 probes a second ran it to its cap in a fraction of a second
        and the capped flywheel (~3.5 us a read) outran the probe's one step in four reads, V 2026-12-14. The steps alone: +-3.7 us a probe
        against a wander of ~0.1 us per four reads) */
-    if (v0 != v1) { pp_early++; fl_want = (u8)(p0 + 1u); }   /* (the change before ref: frames early -> a longer frame) */
-    else { pp_late++; fl_want = (u8)(p0 - 1u); }
+    /* (v3, V 2026-12-14: writing fl_want here collided with the flywheel's own excursion in the same read (overwritten, or skipped when
+       equal to fl_cur): 22 % early over 4094 probes, a random phase's share. Now the correction goes into the flywheel's accumulator: one
+       step, executed by fl_ffw as an excursion, adding to the rate's pacing. fl_acc is also read-modify-written by fl_ffw / fl_facc in the
+       tail (level 4), which ends long before this read's SPI end (level 3): no overlap in practice) */
+    (void)p0;
+    s32 a = fl_acc + (v0 != v1 ? -65536 : 65536);           /* (early: a longer frame (P + 1) = negative; late: P - 1 = positive) */
+    fl_acc = a > 3 * 65536 ? 3 * 65536 : a < -3 * 65536 ? -3 * 65536 : a;
+    if (v0 != v1) pp_early++; else pp_late++;
 }
 #endif
 void fl_apply(u32 spim)
