@@ -189,18 +189,19 @@ MOTION-edge noise is **unresolved** (needs clean per-frame truth; section 6).
   moves the waiting from frame->read to read->report).
 * **Pause probe v1** (`pp_slot`, plan/67): reads 0x01:53 correctly (raw log V) but nudging `fl_ravg` 1/128 step per probe ran the rate to
   its cap. **v2/v3** (no nudge): early/late split = random (22 % early, as a random phase gives) -> the probe's +-1 excursion does not
-  reach the phase; H: it collides with the flywheel's own excursion in the same read (`fl_want` overwritten / `w == fl_cur` skip) so the
-  net correction averages out. Proposed fix: apply the probe's correction to `fl_acc` (+-1 step) instead of `fl_want`.
+  reach the phase: it collided with the flywheel's own excursion in the same read (`fl_want` overwritten / `w == fl_cur` skip).
+  **Fixed in v4** (correction = +-1 step into `fl_acc`): see section 9.1.
 * Bulk register reads from the 'Z' op once returned all failures (cause not found; single reads work).
 
 ---
 
 ## 9. Current open problems (ranked)
 
-1. **Pause hold** (user-visible: the first motion after a pause > ~0.3 s starts at a random phase; re-lock takes a few ms).
-   Needs a phase reference without MOTION edges. Only candidate found: the 0x01:53 change (~115 us after the read when locked). Probe
-   cost: ~45 us of SPI work plus a busy-wait to the change instance (mechanism A: up to ~130 us in a level-3 ISR, 1 read in N, pauses
-   only). Probe correction path broken (section 8).
+1. **Pause hold — now working (V, pp_v4)**: the probe (0x01:53 read at ref-20 us and ref, every 4th read in pauses, +-1 step into
+   `fl_acc`) holds the phase within +-2..3 us of the motion phase through 4 s pauses with ref = 128 us; without it the phase wanders
+   -88..-137 us. Open: its cost (~130 us in the level-3 slot on probe reads: delays the level-4 tail — clicks, wheel), it also runs in
+   servo turnarounds, the ref (128 us) is a measured constant that may depend on P / the sensor, and acquisition from far off walks at
+   ~3.7 us per probe. A reviewer could assess an optimal estimator fusing the binary probe with the rate (question 3).
 2. **Steering noise in motion**: ~200 proportional kicks/s with a dead band of 2.5 us and a quantum of 3.66 us; MOTION-edge latency
    jitter (GPIOTE IRQ at level 2, held behind higher-priority work) enters the phase estimate directly.
 3. **Robustness of acquisition**: needed up to 3 calibrations on one boot; the recalibration triggers (pinned rate / no-lock counts)
@@ -262,4 +263,4 @@ MOTION-edge noise is **unresolved** (needs clean per-frame truth; section 6).
   plan/66 (sensor timing lab: frame model, P-write timing, clock drift, 0x01:53), plan/67 (pause hold, probe, pause curves),
   plan/68 (PureSync analysis and negative results).
 * Data: out/rig/*.json (quick_cmp.jsonl, pause_curve_*.json, led_lock_*.json, reg_*_vs_light.json, ps_sweep_stock.json).
-* Builds: builds/hs/*.elf with matching builds/running/*.hex (latest: mouse_pp_v3 = lock + calibration + pause probe, probe off).
+* Builds: builds/hs/*.elf with matching builds/running/*.hex (latest: mouse_pp_v4 = lock + calibration + working pause probe, off until 'Z' 10).
