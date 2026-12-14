@@ -132,3 +132,18 @@ deep), half are not (the frames came back at another phase: a real stop or a cha
   learned, not fixed). Cause not measured (temperature, H).
 * sensor_lab.dips(): the dip threshold now from the 1st percentile, not the minimum. One isolated spike deeper than the flashes (SPI
   coupling, ~65 counts against ~30) had hidden ~95 % of the flashes in 7 of 34 captures.
+
+## The lock at the sensor's clock: the base calibrated (V, 2026-12-14 evening; builds/hs/mouse_flock_hs_v11zl)
+* Wireless (link mode), servo bursts (quick_cmp, Teensy data age): **v11zd's "lock" held 83.3 us frames with a standing phase error** (fl_e
+  ~ -37 us, the rate pinned at -FL_RMAX): data age mean 46 / p90 61 us. Cause: the base P is ceil(frame / 1.25 us) = 67, the sensor's step
+  was 1.2189 us that day (P ~69 needed); the rate (one P excursion a read at most) can't make up > 1 step, so a constant error kept the
+  proportional steps going.
+* Tried and reverted (V): the base moved on the rate (ran away: the earliest-of-4 phase reads early while the phase sweeps, P 75, 88.9 us
+  frames); a 1.9-step rate with two-step excursions (overshoot, frames 77..86 us); the median of 4 as the phase (rate pinned the other way,
+  80..92 us); the base set to 68 by hand with the old estimator (rate ran to -1.8). The earliest-of-4 works when the base is right.
+* **Now: the base calibrated at the first motion** (fl_decide, fl_cal): P held at the base, the edge's time after its read drifts by
+  nf x frame - read period each read (mod a frame); 32 reads of it give the frame at that P and the P the read's share needs (fl_cq6 4413 /
+  64 = 68.95 -> base 69, the fraction seeds the rate). Again when the rate stays pinned 512 decisions. The base also moves from a proven
+  lock (64 decisions within 1/8 frame, the long average past 3/4 step).
+* Result, 5 bursts: frame 83.3 us every one; data age mean 18.9..22.4 us (one 30.2), p90 24.4..35.1 us -- against alpha.8 (13.3k, no lock)
+  35 / 67 and v11zd 46 / 61. Open: the base flipped 68 <-> 69 six times in ~1 min and the rate touched its cap; the lock held through it.

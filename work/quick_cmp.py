@@ -22,7 +22,10 @@ def grab_node():
     the desktop's cursor (2026-12-13: the user's cursor moved with the first runs). Held from before the servo starts until it is off."""
     import fcntl, rig_watch
     from input_quiet import EVIOCGRAB
-    fd = os.open(rig_watch.find_dev(), os.O_RDONLY | os.O_NONBLOCK)
+    only = "CRDRAKO CRDRAKO KO-ONE 8K RECEIVER" if os.environ.get("QC_NODE") == "receiver" else None   # (link mode: the radio's reports, cable in)
+    dev = rig_watch.find_dev(only)
+    if not dev: raise SystemExit(f"quick_cmp: no input node{' for ' + only if only else ''}")
+    fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
     try: fcntl.ioctl(fd, EVIOCGRAB, 1)
     except OSError as e: print(f"quick_cmp: not grabbed ({e}): read shared", flush=True)
     return fd

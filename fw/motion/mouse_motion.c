@@ -5202,9 +5202,24 @@ __attribute__((used)) volatile u8 fl_mfar;                 /* (plan/61 s11, 2026
                                                               were often the return from a 4-step excursion (71 -> 67)) */
 #define FL_KI 4096                                         /* (Q16: a feedback steer moves the rate 1/16 step a read; 1/64 had learned 0.22 of ~0.35 after a 7 s wave) */
 #define FL_RMAX 62259                                      /* (Q16: 0.95 step a read. 2026-12-14 plan/66: the sensor's frame clock drifts a few 0.1 %
-                                                              (12k: P 67's frame 83.5..84.0 us -> 0.13..0.53 a read); 0.5 was too low) */
+                                                              (12k: P 67's frame 83.5..84.0 us -> 0.13..0.53 a read); 0.5 was too low. Over hours it
+                                                              moves ~3 %: the base follows it (fl_pbo, the calibration in fl_decide)) */
 __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
+__attribute__((used)) volatile s8 fl_pbo;                  /* (2026-12-14: the base P's offset from ceil(frame / 1.25 us), learned: fl_decide) */
+__attribute__((used)) volatile u32 fl_pbm, fl_plk;         /* (its moves; decisions in lock in a row) */
+#define FL_PBLK 64
+#define FL_PBMAX 4
+__attribute__((used)) volatile u32 fl_trn;                 /* (the read the last MOTION edge came after: rt_n) */
+/* (the base's calibration, 2026-12-14: P held at the base, the edge's time after its read drifts by nf x frame - the read period every read
+   (mod a frame: a frame without motion only skips one); FL_CALN reads of it give the sensor's frame at that P, the base P the read's share
+   needs (its fraction seeds the rate); fl_cal 0 = to do (the first motion after boot, or the rate pinned FL_CPIN decisions in a row)) */
+#define FL_CALN 32
+#define FL_CPIN 512
+__attribute__((used)) volatile u8 fl_cal;
+__attribute__((used)) volatile u32 fl_cals, fl_crn, fl_ct, fl_ck, fl_cpin, fl_cq6;
+__attribute__((used)) volatile s32 fl_csum;
+static u8 fl_cn0;
 __attribute__((used)) volatile s32 fl_ravg;                /* (2026-12-14 plan/66: the learned rate's long average (~512 decisions): the flywheel in a pause.
                                                               fl_r hovers +-FL_KI (1/16 step) around the true rate as it learns; held at a bad moment it
                                                               lost the phase within ~0.1 s of a pause; the sensor's clock moves ~0.003 us / min, so the
@@ -5233,6 +5248,7 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
         t = R32(0x5F9A2548);
     }
     fl_t = t;
+    fl_trn = rt_n;
     fl_seq++;
 #ifdef MOD_SPILOG
     if (SL_ON && (SLH->pad[4] & 1u)) sl_put(6u << 28 | (t & 0x0FFFFFFFu));   /* (flags bit 0: the MOTION edge, its time after the read in ticks) */
@@ -5379,8 +5395,39 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     u32 nf = fl_nf ? fl_nf : (rd + FL_PB * 10u) / (FL_PB * 20u);
     if (nf < 1) nf = 1;
     u32 ft = rd / nf, p0 = (ft + 19u) / 20u;
+    p0 = (u32)((s32)p0 + fl_pbo);                          /* (2026-12-14: the base follows the sensor's clock, below) */
     if (p0 > 250u) p0 = 250u;
     fl_rdc = rd; fl_nfc = (u8)nf; fl_p0c = (u8)p0; fl_tgc = fl_target ? fl_target : ft - FL_MARGIN;
+    if (!fl_cal && !(fl_moff & 4) && !fl_lab) {           /* (the base's calibration: P held, no steering) */
+        if (cur != p0) { fl_want = (u8)p0; return; }
+        u32 q = fl_seq;
+        if (q == fl_seen) return;
+        fl_seen = q;
+        u32 t = fl_t, n = fl_trn, k = n - fl_crn;
+        if (t < rd) {
+            if (fl_cn0 && k >= 1u && k <= 2u) {
+                s32 d = (s32)t - (s32)fl_ct;               /* (k reads' drift, mod a frame) */
+                while (d > (s32)ft / 2) d -= (s32)ft;
+                while (d <= -(s32)ft / 2) d += (s32)ft;
+                fl_csum += d; fl_ck += k;
+            }
+            fl_cn0 = 1; fl_crn = n; fl_ct = t;
+        }
+        if (fl_ck >= FL_CALN) {
+            s32 nn = (s32)fl_ck;
+            u32 f16 = (u32)(((s32)rd * nn + fl_csum) * 16 / ((s32)nf * nn));   /* (the frame at P p0, ticks x 16) */
+            u32 q6 = f16 ? p0 * 64u * (rd * 16u / nf) / f16 : p0 * 64u;          /* (the P the read's share needs, x 64) */
+            u32 pb = (q6 + 32u) >> 6;
+            s32 o = (s32)pb - (s32)(p0 - (u32)(s32)fl_pbo);
+            o = o > FL_PBMAX ? FL_PBMAX : o < -FL_PBMAX ? -FL_PBMAX : o;
+            fl_pbo = (s8)o;
+            fl_r = -((s32)q6 - (s32)pb * 64) * 1024;      /* (the fraction: + = frames earlier, so a P above the base is a negative rate) */
+            fl_ravg = fl_r; fl_acc = 0; fl_n = 0; fl_plk = 0; fl_cpin = 0;
+            fl_cq6 = q6; fl_cal = 1; fl_cals++;
+            fl_cn0 = 0; fl_csum = 0; fl_ck = 0;
+        }
+        return;
+    }
     if (cur != p0) {                                       /* (a steering read done, or the base just chosen: back to the base) */
         fl_want = (u8)p0;
         fl_facc();
@@ -5418,6 +5465,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     e = fl_min;
     fl_n = 0;
     fl_e = e;
+    if ((e < 0 ? -e : e) >= (s32)ft / 8) fl_plk = 0;       /* (any decision off the lock: the base's lock count starts over) */
     s32 sg = e > FL_DB ? 1 : e < -FL_DB ? -1 : 0;          /* (+1: the data ready later than wanted: frames earlier) */
     if (!(fl_moff & 1) && (e < 0 ? -e : e) < (s32)ft / 4) {   /* (2026-12-14 plan/66: the rate learns only near the lock (|e| < a quarter frame).
                                                               Far off, the earliest edge can wrap around the frame while the phase sweeps and
@@ -5437,6 +5485,21 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         }
         fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / 512 : fl_r;  /* (plan/66: the long average, ~512 decisions (~0.2 s of motion), updated at each decision near
                                                               the lock: the phase held ~1 s in a pause needs the rate to a few 1/1000 step; 64 left ~1/100) */
+        /* (2026-12-14, V: the base P was ceil(frame / 1.25 us); the sensor's step is 1.22..1.25 us with its clock (plan/66, ~3 % over hours),
+           at 1.2189 the frame needs P ~68.4 against the base 67: the rate (one excursion a read at most) pinned at -FL_RMAX and the lock
+           slipped (82.4 us frames). So when the rate passes 3/4 step one way, the base moves one step that way and the rate gives one step
+           back: the rate trims within +-3/4 step around a base that follows the clock) */
+        /* (v2, the same day: moved on fl_r it ran away -- the phase estimate (the earliest of FL_NE edges) reads early while the phase sweeps,
+           the rate went negative, the base up, the frames longer, the sweep on: P 75, 88.9 us frames, the offset at its limit after 224 moves.
+           Now only from a proven lock (FL_PBLK decisions in a row within an eighth of a frame) and on the long average; the count starts over
+           after a move; +-FL_PBMAX steps (~4.5 % of the sensor's clock, plan/66 saw ~3 %)) */
+        fl_plk = (e < 0 ? -e : e) < (s32)ft / 8 ? (fl_plk < 0xFFFFu ? fl_plk + 1u : fl_plk) : 0u;
+        fl_cpin = (fl_r >= FL_RMAX || fl_r <= -FL_RMAX) ? fl_cpin + 1u : 0u;
+        if (fl_cpin >= FL_CPIN) { fl_cal = 0; fl_cpin = 0; }   /* (pinned: the base is off again -- calibrate) */
+        if (fl_plk >= FL_PBLK) {
+            if (fl_ravg <= -3 * 16384 && fl_pbo < FL_PBMAX) { fl_pbo++; fl_r += 65536; fl_ravg += 65536; fl_pbm++; fl_plk = 0; }
+            else if (fl_ravg >= 3 * 16384 && fl_pbo > -FL_PBMAX) { fl_pbo--; fl_r -= 65536; fl_ravg -= 65536; fl_pbm++; fl_plk = 0; }
+        }
     }
     if (!sg) {                                             /* (in lock: the learned rate still runs) */
         fl_ffw(p0);
@@ -5693,6 +5756,12 @@ static void sl_probe(u32 spim)
     u32 t, v, v2 = 0x100u, fast = SLH->pad[4] & 16u;
     if (fast) {                                            /* (flags bit 4: the cheap transfers, two reads back to back: their falls time one read) */
         fx_wr(sp, tx, rx, 0x7F, 0x01);
+        {                                                  /* (plan/67, 2026-12-14: the start stepped through a frame, 7 us more each probe (0..84 us
+                                                              late), so with the phase locked the two reads' "changed between" against the start time
+                                                              places the change; bounded well before the next read) */
+            u32 t0 = fl_now(), off = (sl_pk % 13u) * 112u;
+            if (t0 + off + 1600u < fl_rdc) { while (fl_now() - t0 < off) { } }
+        }
         t = fl_now();
         v = fx_rd(sp, tx, rx, 0x53);
         v2 = fx_rd(sp, tx, rx, 0x53);
