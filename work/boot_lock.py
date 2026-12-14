@@ -11,7 +11,7 @@ import flock_diag as fd
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("elf"); ap.add_argument("--boots", type=int, default=3); ap.add_argument("--idle", type=float, default=6)
     a = ap.parse_args()
-    fd.VARS = ("fl_cal", "fl_cals", "fl_cq6", "fl_pbo", "fl_ravg", "pp_n", "pp_early", "pp_late", "pp_skip", "fl_pn", "pp_acq", "pp_scans", "pp_acqs", "pp_acq_q6", "pp_lost", "pp_rej")
+    fd.VARS = ("fl_cal", "fl_cals", "fl_cq6", "fl_pbo", "fl_ravg", "pp_n", "pp_early", "pp_late", "pp_skip", "fl_pn", "pp_acq", "pp_scans", "pp_acqs", "pp_acq_q6", "pp_lost", "pp_rej", "pp_rf", "pp_rfs", "pp_good", "pp_e", "fl_e")
     Y = fd.syms(a.elf); t = fd.Teensy()
     def snap():
         o = {}
@@ -35,7 +35,9 @@ def main():
         s = snap(); n = max(s["pp_n"], 1)
         print(f"  after {a.idle:.0f} s still: cal {s['fl_cal']} (x{s['fl_cals']}, q6 {s['fl_cq6']}: 0 = by the probe), base offset {s['fl_pbo']}, rate avg {s['fl_ravg'] / 65536:+.3f} step, "
               f"probes {s['pp_n']} (early {100 * s['pp_early'] / n:.0f} %, skipped {s['pp_skip']}); acquired x{s['pp_acqs']} at P {s['pp_acq_q6'] / 64:.2f} ({s['pp_scans']} scans), lost {s["pp_lost"]}, rejected {s["pp_rej"]}", flush=True)
+        if "pp_good" in s: print(f"  idle loop: in lock {s['pp_good']} scans, last e {s['pp_e'] / 16:+.1f} us; reference {s.get('pp_rf', 0) / 16:.1f} us (x{s.get('pp_rfs', 0)})", flush=True)
         print("  first motion:  " + burst(f"boot{b}_first"), flush=True)
+        if "pp_rf" in s: time.sleep(1); s = snap(); print(f"  after it: reference {s['pp_rf'] / 16:.1f} us (x{s['pp_rfs']}), motion e {s['fl_e'] / 16:+.1f} us", flush=True)
         print("  second burst:  " + burst(f"boot{b}_second"), flush=True)
 
 

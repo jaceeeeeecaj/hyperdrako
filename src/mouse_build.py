@@ -100,6 +100,10 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         fl_m = os.environ.get("KO1_FL_MARGIN"); fl_p = os.environ.get("KO1_FL_PAUSE")   # (ko1 --frame-lock-margin / --frame-lock-pause)
         if fl_m: tdefs += [f"FL_MARGIN_US={int(fl_m)}"]
         if fl_p: tdefs += [f"FL_PAUSE={ {'off': 0, 'rate': 1, 'probe': 2}[fl_p] }"]
+        if os.environ.get("KO1_FL_PLL2") == "1":
+            tdefs += ["MOD_FLPLL=1", "MOD_HWCAP=1"]   # (the PI loop + sigma-delta on the hardware-captured phase, plan/69 review)
+        elif os.environ.get("KO1_FL_HWCAP") == "1":
+            tdefs += ["MOD_HWCAP=1"]   # (the MOTION edge captured in hardware: GPIOTE130 -> DPPIC130 ch 3 -> PPIB -> DPPIC134 ch 3 -> TIMER132 CC[4])
         if os.environ.get("KO1_FL_PPROBE") == "1":
             tdefs += ["MOD_PPROBE=1"]   # (plan/67: the pause / idle probe in the read chain's SPI-end slot; on from boot (Z 10 [9] 255: off))
         if os.environ.get("KO1_MOUSE_PURESYNC") == "1": tdefs += ["MOD_PURESYNC=1"]   # (plan/68: a sensor register written at a set time after the read (the frame restarted there); off at run time until the debug channel's 'Z' 5 / 6)

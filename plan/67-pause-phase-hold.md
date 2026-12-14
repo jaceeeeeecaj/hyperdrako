@@ -161,3 +161,23 @@ Result, 8 power-on boots (6 s still, then the first servo burst; work/boot_lock.
 ~0.15 s), struggling on 2 (116 / 395 rejected); the first motion locked on 5 (data age 19..22 / 23..31 us). Open: (1) the acquisition's
 precision on some boots (a fine pass); (2) the motion loop losing the lock at the takeover after a good idle lock (boot 7: idle tracking
 balanced at 68.09, both bursts unlocked) -- the old per-boot bimodality of the motion loop, now isolated.
+
+## The plan/69 review acted on (V, 2026-12-14, builds hc_v1..2, pll2_v1..v7; KO1_FL_PLL2=1)
+* **MOTION captured in hardware** (KO1_FL_HWCAP; on in PLL2): GPIOTE130 IN -> DPPIC130 ch 3 -> the vendor's PPIB bridge -> DPPIC134 ch 3 ->
+  TIMER132 CC[4] (stock's 1 MHz timer, 100 us period; both channels the radio core's, unused). Works on every boot, no capture missed.
+  The software capture's lateness: p50 3, p90 4..5, p99 13..14 us, by phase: edges 64..88 us after the read 17..40 us late (something
+  masks level 2 there), the loop's edges (216..240) 3..5 us with rare 50..99 us spikes. The review's "20 us poisoning" is overstated at the
+  operating point, but the capture removes it for free.
+* **The motion loop as a PI + first-order sigma-delta** (MOD_FLPLL): rate form (each read the modulator takes rate + kp x e, P = base +-1 by
+  rounding), kp 0.25 / read, ki = kp^2/4 (~1/250 of the old kick), no deadband / earliest-of-4 / forced return read; the base follows the
+  rate at +-3/4. On boots where the sensor's frame follows P: **first motion locked on every such boot, data age mean 17.9..18.6 us,
+  p90 21.9..25 us** (old loop's good boots: 19..22 / 23..31).
+* Idle: the acquisition now accepts two consistent results anywhere in base +-4 (one boot read 70.2 sixteen times -- outside the old
+  nominal +-2 window); bang-bang tracking with a gear-shifted frequency step, slip window 25..75 %. A scan-meter tracking (the change's
+  time in a +-28 us window into the same PI) is in the code, off (pp_scanmode): its readings jumped ~30 us between scans unexplained.
+* **The remaining failures are the sensor, not the loop**: on ~3 of 10 power-on boots (and after 2 of 3 lock-off switches) the frame runs
+  ~90..95 us whatever P is (P 64..71 written, Teensy frame 90.7..95.0; MOTION edges scattered). The 246 registers stock's init writes are
+  identical on good and bad boots; shutter (0x0B/0x0C) not longer (slightly shorter); the image a little darker. With the lab writing P
+  through stock's path the frame follows P linearly (P 60..75: 72.9..91.2 us) with no hysteresis, and a lock-off without the long state
+  also gave 81.4 us at P 67. So an intermittent sensor mode (the datasheet's "self-adjusting variable frame rate"?) lengthens the frame
+  beyond P on some boots; open: what enters / leaves it (work/bad_boot.py, state_regs.py, p_sweep_state.py).
