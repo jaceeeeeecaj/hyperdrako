@@ -5700,22 +5700,6 @@ __attribute__((used)) volatile u32 fl_decoys;              /* (decoy writes made
 __attribute__((used)) volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff;
 __attribute__((used)) volatile u32 fl_gdef, fl_gchk;
 static u8 fl_dpend;
-#ifdef MOD_SPILOG
-/* (plan/61 s11, 2026-12-13, SPILOG flags bit 2: the frame register 0x01:53 -- it takes a new value once a frame (plan/57 option B) -- read in the
-   lock's own SPI slot after the burst: every read while the motion has stopped (SLH->still), every 32nd otherwise; logged (kind 7) when it
-   changes and every 64th sample. In a stall: still changing = the frames run, the motion engine is stuck; constant = the frame timer stopped) */
-static u32 sl_pk, sl_pv1, sl_same;
-static void sl_dump7(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 tag)   /* (flags bit 3: bank 7's 0x40..0x53 read back, kind 8: the frame
-                                                              timing block stock's init writes (0x42 = P); tag 1 normal motion, 2 in a stall) */
-{
-    fl_wr(sp, tx, rx, 0x7F, 0x07);
-    for (u32 r = 0x40u; r <= 0x53u; r++) {
-        R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, r); fl_us(2); u32 v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
-        fl_us(1);
-        sl_put(8u << 28 | tag << 20 | 7u << 16 | r << 8 | v);
-    }
-    fl_wr(sp, tx, rx, 0x7F, 0x00);
-}
 /* (plan/67, 2026-12-14: the probe's transfers made cheaper, flags bit 4. The slow ones (fl_wr / fl_x1) cost 12.8 us a bank write and ~19 us
    a read, mostly reads of the global domain (~1 us each: the END polls, a read-back of the END clear, STOP, fl_wr's tSWW spun as 5 register
    reads). Here: no STOP after END (the SPIM is idle after END), no read-back, the waits the sensor needs (tSWW 5 us after a write, tSRAD
@@ -5753,6 +5737,22 @@ static inline __attribute__((always_inline)) u32 fx_rd(volatile u32 *sp, volatil
     R32(0x5F938404) = 0x80;
     fx_wait(2);                                            /* (tSRR / tSRW) */
     return v;
+}
+#ifdef MOD_SPILOG
+/* (plan/61 s11, 2026-12-13, SPILOG flags bit 2: the frame register 0x01:53 -- it takes a new value once a frame (plan/57 option B) -- read in the
+   lock's own SPI slot after the burst: every read while the motion has stopped (SLH->still), every 32nd otherwise; logged (kind 7) when it
+   changes and every 64th sample. In a stall: still changing = the frames run, the motion engine is stuck; constant = the frame timer stopped) */
+static u32 sl_pk, sl_pv1, sl_same;
+static void sl_dump7(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 tag)   /* (flags bit 3: bank 7's 0x40..0x53 read back, kind 8: the frame
+                                                              timing block stock's init writes (0x42 = P); tag 1 normal motion, 2 in a stall) */
+{
+    fl_wr(sp, tx, rx, 0x7F, 0x07);
+    for (u32 r = 0x40u; r <= 0x53u; r++) {
+        R32(0x5F938408) = 0x80; (void)fl_x1(sp, tx, rx, r); fl_us(2); u32 v = fl_x1(sp, tx, rx, 0); R32(0x5F938404) = 0x80;
+        fl_us(1);
+        sl_put(8u << 28 | tag << 20 | 7u << 16 | r << 8 | v);
+    }
+    fl_wr(sp, tx, rx, 0x7F, 0x00);
 }
 static void sl_probe(u32 spim)
 {
@@ -5896,10 +5896,64 @@ static void ps_slot(u32 spim)
     ps_n++;
 }
 #endif
+#ifdef MOD_PPROBE
+/* ---- plan/67 the pause probe (2026-12-14, KO1_FL_PPROBE=1; off at run time until 'Z' 10). In a pause (no MOTION edge for FL_PSETTLE reads)
+   the sensor's clock wanders +-20..40 us per 0.33 s (the LED_P tap): the flywheel holds ~0.2 s. Here, every pp_every reads, in the read
+   chain's slot: 0x01:53 (a new value once a frame, ~47 us after the flash) read at ref - L and at ref (ref: where it changes while locked,
+   ~115 us after the read, V); changed between = the frame early -> P + 1 for this read, else late -> P - 1 (one stable point: the change at
+   ref), and the flywheel's rate average nudged the same way. Bank 1 and back, the burst's TX bytes / pointers / END pend restored */
+__attribute__((used)) volatile u8 pp_every, pp_ref, pp_l;   /* (0 = off; ref and L in us, 0 = 115 / 20) */
+__attribute__((used)) volatile u32 pp_n, pp_early, pp_late, pp_skip;
+__attribute__((used)) volatile u32 pp_log[16][2];          /* (the last probes: v0 << 24 | v1 << 16 | t1; the two reads' start times after the read, ticks) */
+static u8 pp_k;
+static void pp_slot(u32 spim)
+{
+    u32 every = pp_every;
+    if (!every || !fl_on || fl_lab || !fl_cal || fl_pn < FL_PSETTLE) { pp_k = 0; return; }
+    if (++pp_k < every) return;
+    pp_k = 0;
+    if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8) || paw_bank) { pp_skip++; return; }
+    u32 rd = fl_rdc, ft = rd / (fl_nfc ? fl_nfc : 3u), L = (u32)(pp_l ? pp_l : 20u) * 16u;
+    u32 t1 = (u32)(pp_ref ? pp_ref : 115u) * 16u % ft, now = fl_now();
+    while (t1 < now + 240u + L) t1 += ft;                  /* (the first instance the bank write and the first read can still make) */
+    if (t1 + 560u + 700u > rd) { pp_skip++; return; }      /* (the second read, the bank's return: ~35 us; done ~44 us before the next read) */
+#ifdef MOD_HWSTART
+    hs_release();
+#endif
+    if (!SPI_TAKE()) { pp_skip++; return; }
+    volatile u32 *sp = (volatile u32 *)(uintptr_t)spim;
+    volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
+    u32 rx = R32(0x230084C4);
+    fx_wr(sp, tx, rx, 0x7F, 0x01);
+    while (fl_now() < t1 - L) { }
+    u32 ta = fl_now();
+    u32 v0 = fx_rd(sp, tx, rx, 0x53);
+    while (fl_now() < t1) { }
+    u32 tb = fl_now();
+    u32 v1 = fx_rd(sp, tx, rx, 0x53);
+    { u32 i = pp_n & 15u; pp_log[i][0] = v0 << 24 | (v1 & 0xFFu) << 16 | (t1 & 0xFFFFu); pp_log[i][1] = ta << 16 | (tb & 0xFFFFu); }
+    fx_wr(sp, tx, rx, 0x7F, 0x00);
+    ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;
+    sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;
+    sp[0x108 / 4] = 0;
+    R32(0xE000E280u + 4 * (421 / 32)) = 1u << (421 % 32);
+    a_set(0x230084CC, 1);
+    pp_n++;
+    u32 p0 = fl_p0c ? fl_p0c : FL_PB;
+    /* (v1 nudged the flywheel's rate (fl_ravg) 1/128 step a probe as well: ~1000 probes a second ran it to its cap in a fraction of a second
+       and the capped flywheel (~3.5 us a read) outran the probe's one step in four reads, V 2026-12-14. The steps alone: +-3.7 us a probe
+       against a wander of ~0.1 us per four reads) */
+    if (v0 != v1) { pp_early++; fl_want = (u8)(p0 + 1u); }   /* (the change before ref: frames early -> a longer frame) */
+    else { pp_late++; fl_want = (u8)(p0 - 1u); }
+}
+#endif
 void fl_apply(u32 spim)
 {
 #ifdef MOD_SPILOG
     sl_probe(spim);
+#endif
+#ifdef MOD_PPROBE
+    pp_slot(spim);
 #endif
 #ifdef MOD_PURESYNC
     ps_slot(spim);

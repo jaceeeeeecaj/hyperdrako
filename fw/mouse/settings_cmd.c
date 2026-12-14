@@ -599,6 +599,15 @@ __attribute__((used)) void settings_command(void)
                 if (zcmd) { u32 g_ = R32(0x5F99C770u); while (R32(0x5F99C770u) - g_ < 300u) { } }   /* (a burst already started: its END done) */
             }
             #define ZHOLD() do { if (a_load(0x2300A8F4u) != 1u) a_set(0x2300A8F4u, 1u); } while (0)
+#ifdef MOD_PPROBE
+            if (sub == 10) {                                 /* (plan/67 the pause probe: [9] every N reads (0 off), [10] ref us (0 = 115), [11] L us (0 = 20);
+                                                              reply [9] probes, [10] early, [11] late (low bytes)) */
+                extern volatile u8 pp_every, pp_ref, pp_l; extern volatile u32 pp_n, pp_early, pp_late;
+                pp_ref = PKT[10]; pp_l = PKT[11]; pp_every = PKT[9];
+                PKT[6] = 0x5A; PKT[7] = 1; PKT[8] = fl_lab; PKT[9] = (u8)pp_n; PKT[10] = (u8)pp_early; PKT[11] = (u8)pp_late;
+                return reply(16);
+            }
+#endif
 #ifdef MOD_PURESYNC
             if (sub >= 5 && sub <= 9) {                      /* (PureSync, plan/68: 5 = the register: [9] bank, [10] register, [11] value; 6 = [9] every N
                                                               reads (0 off), [10] the offset after the read in us. Reply [9] writes made (low byte),

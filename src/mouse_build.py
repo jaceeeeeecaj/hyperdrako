@@ -100,6 +100,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         fl_m = os.environ.get("KO1_FL_MARGIN"); fl_p = os.environ.get("KO1_FL_PAUSE")   # (ko1 --frame-lock-margin / --frame-lock-pause)
         if fl_m: tdefs += [f"FL_MARGIN_US={int(fl_m)}"]
         if fl_p: tdefs += [f"FL_PAUSE={ {'off': 0, 'rate': 1, 'probe': 2}[fl_p] }"]
+        if os.environ.get("KO1_FL_PPROBE") == "1": tdefs += ["MOD_PPROBE=1"]   # (plan/67: the pause probe (0x01:53 in the slot, P stepped in pauses); off at run time until 'Z' 10)
         if os.environ.get("KO1_MOUSE_PURESYNC") == "1": tdefs += ["MOD_PURESYNC=1"]   # (plan/68: a sensor register written at a set time after the read (the frame restarted there); off at run time until the debug channel's 'Z' 5 / 6)
         if os.environ.get("KO1_FL_TAILSPI") == "1": tdefs += ["FL_TAILSPI=1"]   # (2026-12-14 plan/66: the lock's SPI work in the read's tail -- the pause probe (option B), P written in pauses, the SPI watchdog; plan/59 rule 2 kept it out)
     if (trace or onset or flock) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
