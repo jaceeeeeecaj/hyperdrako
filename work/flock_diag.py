@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE]
 import serial, spilog, teensy_edges as te
 
 FULL = os.environ.get('FLOCK_DIAG_ALL') == '1'   # (run every boot, not only until one of each)
-VARS = ("fl_log", "fl_li", "fl_r", "fl_acc", "fl_e", "fl_steer", "fl_ff", "fl_rdc", "fl_tgc", "fl_cur", "fl_want", "fl_t", "fl_seq", "fl_writes",
+VARS = ("fl_log", "fl_li", "fl_r", "fl_ravg", "fl_pn", "fl_acc", "fl_e", "fl_steer", "fl_ff", "fl_rdc", "fl_tgc", "fl_cur", "fl_want", "fl_t", "fl_seq", "fl_writes",
         "fl_nfc", "fl_p0c", "rt_n")
 NM = "/root/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin/arm-none-eabi-nm"
 

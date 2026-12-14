@@ -5199,6 +5199,11 @@ __attribute__((used)) volatile u8 fl_mfar;                 /* (plan/61 s11, 2026
                                                               (12k: P 67's frame 83.5..84.0 us -> 0.13..0.53 a read); 0.5 was too low) */
 __attribute__((used)) volatile u8 fl_moff;
 __attribute__((used)) volatile s32 fl_r, fl_acc;
+__attribute__((used)) volatile s32 fl_ravg;                /* (2026-12-14 plan/66: the learned rate's long average (~512 decisions): the flywheel in a pause.
+                                                              fl_r hovers +-FL_KI (1/16 step) around the true rate as it learns; held at a bad moment it
+                                                              lost the phase within ~0.1 s of a pause; the sensor's clock moves ~0.003 us / min, so the
+                                                              average is good for seconds) */
+#define FL_PAVG 8u                                         /* (reads without a MOTION edge before the pause uses fl_ravg: 2 ms at 4 kHz) */
 __attribute__((used)) volatile u32 fl_ff;
 __attribute__((used)) volatile u32 fl_olog[8 * 64], fl_ogap[8], fl_oi, fl_ocur, fl_ok, fl_ord, fl_elast;
 __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every edge, (rt_n & 0xFFFF) << 16 | its time after the read in ticks: the raw drift, work/flock.py) */
@@ -5236,6 +5241,11 @@ __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE 
     fl_elast = now;
     if (fl_ok < 64 && fl_oi) fl_olog[fl_ocur * 64 + fl_ok++] = (rd - fl_ord) << 16 | (t & 0xFFFF);
 }
+extern volatile u32 fl_pn;
+static inline __attribute__((always_inline)) s32 fl_rnow(void)   /* (the rate the flywheel uses: the learned one in motion, its long average in a pause) */
+{
+    return (fl_pn >= FL_PAVG && fl_ravg) ? fl_ravg : fl_r;
+}
 static inline __attribute__((always_inline)) void fl_facc(void)   /* (2026-12-13 plan/61 s13: the rate's share of a read that does not use it
                                                               (the excursion's return, a proportional steer): accumulated all the same, so fl_r is a rate
                                                               per read -- the nominal 1/3 at 12k is then right. Before, fl_ffw ran on ~2 reads in 3: the
@@ -5243,14 +5253,14 @@ static inline __attribute__((always_inline)) void fl_facc(void)   /* (2026-12-13
                                                               clamp on every boot, the proportional steer made up the rest with a standing 5..17 us error) */
 {
     if (fl_moff & 1) return;
-    s32 a = fl_acc + fl_r;
+    s32 a = fl_acc + fl_rnow();
     fl_acc = a > 3 * 65536 ? 3 * 65536 : a < -3 * 65536 ? -3 * 65536 : a;   /* (a surplus carried to the next read that can use it (fl_ffw takes one step
                                                               a read): capped at one step, it was lost and the rate still pinned at its clamp, 2026-12-13) */
 }
 static inline __attribute__((always_inline)) void fl_ffw(u32 p0)   /* (the learned rate: one read's share) */
 {
     if (fl_moff & 1) return;
-    s32 a = fl_acc + fl_r;
+    s32 a = fl_acc + fl_rnow();
     if (a >= 65536) { a -= 65536; fl_want = (u8)(p0 - 1); fl_ff++; }
     else if (a <= -65536) { a += 65536; fl_want = (u8)(p0 + 1); fl_ff++; }
     fl_acc = a;
@@ -5418,6 +5428,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
             s32 nom = (((s32)p0 * 20 * (s32)nf - (s32)rd) * 65536) / (20 * (s32)nf), d = (s32)fl_rclamp * 1024;
             fl_r = fl_r > nom + d ? nom + d : fl_r < nom - d ? nom - d : fl_r;
         }
+        fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / 512 : fl_r;  /* (plan/66: the long average, ~512 decisions (~0.2 s of motion), updated at each decision near
+                                                              the lock: the phase held ~1 s in a pause needs the rate to a few 1/1000 step; 64 left ~1/100) */
     }
     if (!sg) {                                             /* (in lock: the learned rate still runs) */
         fl_ffw(p0);

@@ -60,3 +60,14 @@ deep), half are not (the frames came back at another phase: a real stop or a cha
 * FL_RMAX 0.5 -> 0.95 step a read; the rate learns only while |e| < a quarter frame (the runaway's cause: the earliest edge wrapping when
   far off); the clamp around 1/3 off by default (fl_rclamp 0; 'A' [12] = 3 still sets one).
 * Validation needs motion (MOTION edges): the servo, with the probe out from under the lens.
+
+## Holding the phase through pauses (V / H, 2026-12-14)
+* The lock's flywheel in a pause is its learned rate. A rate off by d steps a read moves the phase d x 3 x 1.25 us a read: to hold it
+  for ~1 s the rate must be right to a few 1/1000 step, for seconds to ~1/10000. Seeding the rate from a light-measured frame (+-0.02 us ->
+  +-0.016 step) or 1/16 off: both lose the phase within ~1 s (light phase vs the reads every 1.8 s, 40 s each) (V).
+* v11 (builds/hs/mouse_flock_hs_v11.*, not flashed): fl_ravg, the learned rate averaged over ~512 decisions near the lock (~0.2 s of
+  motion), is the flywheel after FL_PAVG (8) reads without an edge (H: ~1 s hold). Beyond that only a phase measurement holds it: the
+  0x01:53 probe (option B) is compiled out (FL_TAILSPI, never defined in the build); else the first motion re-locks in ~6..8 ms.
+* The sensor warmed back: frame(P 67) 83.75 us at the time (83.52 three hours earlier): the rate needed back at 1/3.
+* To validate with motion (the servo, the probe out): v10 vs v11, the lock's onset recorder (fl_olog: the first edges after >= 50 ms
+  without) for the phase error at the first motion, plus the multi-boot run and a freeze count.
