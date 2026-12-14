@@ -188,3 +188,8 @@ balanced at 68.09, both bursts unlocked) -- the old per-boot bimodality of the m
   writes, not stock. (The lock-off switches that caused it ran with the probe live in the pause.) Builds to use: KO1_FL_PLL2=1 +
   KO1_FL_PPOFF=1 (mouse_pll2_v8_ppoff). Open: whether a probe with stock-like SPI timing / shorter bank-1 stays is safe; the pause hold
   without it (the PI re-locks in a few ms after a pause).
+* **Legacy removed (2026-12-14, the user: focus on the current loop):** the bang-bang / earliest-of-4 loop, the idle probe (acquisition,
+  tracking, scan meter, 'Z' 10), the tail-SPI pause probe (option B, KO1_FL_TAILSPI, --frame-lock-pause) and their knobs ('A' [12] 2 / 3).
+  --frame-lock now builds the PI + sigma-delta loop on the hardware-captured MOTION phase only (no KO1_FL_PLL2 / HWCAP / PPROBE / PPOFF
+  switches). Build pll2_v9, 10 power-on boots: all locked, 19 / 20 bursts data age mean 17.5..19.7 us (p90 24.7..28.8); one burst held
+  the frequency (83.3 us) ~27 us off phase (mean 45.8) -- open.

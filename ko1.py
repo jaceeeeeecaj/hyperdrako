@@ -1141,9 +1141,6 @@ def cmd_install(argv):
     ap.add_argument("--frame-lock-margin", metavar="US", type=int, default=None,
                     help="with --frame-lock: how long before each read the frame's data is ready, us (default 18; 6..40: smaller = fresher, "
                          "but the lock's wobble can then cross the read and a read takes the frame before)")
-    ap.add_argument("--frame-lock-pause", choices=("rate", "probe", "off"), default=None,
-                    help="with --frame-lock: what holds the phase while the mouse is still: rate (default: the learned rate), probe (option B: "
-                         "sensor register 0x01:53 read in the read tail as the frame's reference), off (drifts; MOTION re-locks it)")
     ap.add_argument("--fps", metavar="PRESET", default=None,
                     help="with --from-source, mouse: the sensor's frame rate, a fps-fixed preset (default selection a's 13.3k-b, the 75 us frame): "
                          "20k .. 4k, 13.3k, 13.3k-b, 12k-lock / 8k-lock / 4k-lock (the frame lock: --frame-lock 12k / 8k / 4k), 9.2k, 6.9k, 5.5k, 4.6k, or a range such as 8-20k (`ko1 features catalog` lists them)")
@@ -1255,12 +1252,11 @@ def cmd_install(argv):
     if a.from_source:
         if a.target is None:
             ap.error("--from-source: name the target (mouse, dongle or all)")
-        if (a.frame_lock_margin is not None or a.frame_lock_pause) and not a.frame_lock:
-            ap.error("--frame-lock-margin / --frame-lock-pause: with --frame-lock")
+        if a.frame_lock_margin is not None and not a.frame_lock:
+            ap.error("--frame-lock-margin: with --frame-lock")
         if a.frame_lock_margin is not None:
             if not 6 <= a.frame_lock_margin <= 40: ap.error("--frame-lock-margin: 6..40 us")
             os.environ["KO1_FL_MARGIN"] = str(a.frame_lock_margin)   # (src/mouse_build.py)
-        if a.frame_lock_pause: os.environ["KO1_FL_PAUSE"] = a.frame_lock_pause
         if a.radio_read:
             os.environ["KO1_MOUSE_HWREAD"] = "1"           # (src/mouse_build.py)
         if a.frame_lock:

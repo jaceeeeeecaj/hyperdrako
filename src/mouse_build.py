@@ -97,24 +97,14 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         if os.environ.get("KO1_FL_NOVEC") != "1":              # (KO1_FL_NOVEC=1: the vector left to _isr_wrapper -- the stale-capture check build)
             mods["ptrs"][0x0E067000 + 4 * (16 + 105)] = "on_vec"   # (plan/61 s12: MOTION's time captured at the vector's entry: fw/motion/onset.c)
         tdefs += ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else [])
-        fl_m = os.environ.get("KO1_FL_MARGIN"); fl_p = os.environ.get("KO1_FL_PAUSE")   # (ko1 --frame-lock-margin / --frame-lock-pause)
+        fl_m = os.environ.get("KO1_FL_MARGIN")              # (ko1 --frame-lock-margin)
         if fl_m: tdefs += [f"FL_MARGIN_US={int(fl_m)}"]
-        if fl_p: tdefs += [f"FL_PAUSE={ {'off': 0, 'rate': 1, 'probe': 2}[fl_p] }"]
         if os.environ.get("KO1_FL_NOAUTO") == "1":
-            tdefs += ["FL_NOAUTO=1"]   # (isolation: the lock never starts)
-        if os.environ.get("KO1_FL_PPOFF") == "1":
-            tdefs += ["PP_BOOTOFF=1"]   # (isolation: the idle probe off from boot)
-        if os.environ.get("KO1_FL_PLL2") == "1":
-            tdefs += ["MOD_FLPLL=1", "MOD_HWCAP=1"]   # (the PI loop + sigma-delta on the hardware-captured phase, plan/69 review)
-        elif os.environ.get("KO1_FL_HWCAP") == "1":
-            tdefs += ["MOD_HWCAP=1"]   # (the MOTION edge captured in hardware: GPIOTE130 -> DPPIC130 ch 3 -> PPIB -> DPPIC134 ch 3 -> TIMER132 CC[4])
-        if os.environ.get("KO1_FL_PPROBE") == "1":
-            tdefs += ["MOD_PPROBE=1"]   # (plan/67: the pause / idle probe in the read chain's SPI-end slot; on from boot (Z 10 [9] 255: off))
+            tdefs += ["FL_NOAUTO=1"]   # (isolation: the lock never starts -- the sensor's own baseline)
         if os.environ.get("KO1_MOUSE_PURESYNC") == "1": tdefs += ["MOD_PURESYNC=1"]   # (plan/68: a sensor register written at a set time after the read (the frame restarted there); off at run time until the debug channel's 'Z' 5 / 6)
-        if os.environ.get("KO1_FL_TAILSPI") == "1": tdefs += ["FL_TAILSPI=1"]   # (2026-12-14 plan/66: the lock's SPI work in the read's tail -- the pause probe (option B), P written in pauses, the SPI watchdog; plan/59 rule 2 kept it out)
     if (trace or onset or flock) and not {"buttons", "click-irq", "eager-wake"} & set(on):   # (the MOTION pin's channel: vector 105 ours, in front of stock's handler)
         tdefs += ["ON_WRAP=1"] + (["MOD_ONSET=1"] if onset else []); mods["wraps"][GPIOTE105] = "on_gpiote"
-        if flock: mods["defines"] = mods["defines"] + ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else []) + [d for d in tdefs if d.startswith(("FL_MARGIN_US=", "FL_PAUSE="))]
+        if flock: mods["defines"] = mods["defines"] + ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else []) + [d for d in tdefs if d.startswith("FL_MARGIN_US=")]
         more = more + [("fw/motion/onset.c", {})]
     elif onset:
         raise SystemExit("onset: vector 105 is a module's (buttons, click-irq or eager-wake): not with those")

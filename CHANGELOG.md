@@ -22,7 +22,7 @@ build's defaults below. Since the last entries:
 - Mouse: **the phase lock's step at the end of the SPI end** (after the decode) with **set-then-verify** on its period write: the read
   tail had run it at level 4, where a late step wrote the period behind the timer's count and the reads stopped for minutes (the freezes
   of 2026-12-10, plan/59). The tail keeps the click core and the wheel.
-- Mouse: `--frame-lock 12k|8k|4k` with `--frame-lock-margin` / `--frame-lock-pause` (EXPERIMENTAL, plan/57: the sensor's frames held to
+- Mouse: `--frame-lock 12k|8k|4k` with `--frame-lock-margin` (`--frame-lock-pause` removed 2026-12-14) (EXPERIMENTAL, plan/57: the sensor's frames held to
   the reads); with it, one atomic SPI claim for every user and stock's register read / write in C with the bank tracked (plan/59).
 - Measurement builds: the lateness / freeze recorder (`KO1_MOUSE_LATREC=1`, work/latrec.py), the glitch recorder (frame lock builds).
 - Tools: work/stockaddr.py and `ko1_dbg.py peek --elf` (stock RAM where a source build moved it), the Teensy's `frxe` / `wake`, fs_phase,

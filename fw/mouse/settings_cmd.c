@@ -491,8 +491,6 @@ __attribute__((used)) void settings_command(void)
                                                               [12] 1 set / 0 ask / 2 the far step's cap from [8]; reply [6] 'A', [7..10] as set, [11..14] writes deferred, [15..18] checked */
             extern volatile u8 fl_glo, fl_ghi, fl_gall, fl_goff; extern volatile u32 fl_gdef, fl_gchk;
             if (PKT[12] == 1) { fl_glo = PKT[8]; fl_ghi = PKT[9]; fl_gall = PKT[10]; fl_goff = PKT[11]; }
-            { extern volatile u8 fl_mfar; if (PKT[12] == 2 && PKT[8] <= 4) fl_mfar = PKT[8]; PKT[19] = fl_mfar; }
-            { extern volatile u8 fl_rclamp; if (PKT[12] == 3) { fl_rclamp = PKT[8]; } PKT[20] = fl_rclamp; }
             { extern volatile u8 fl_vcap; if (PKT[12] == 4) fl_vcap = PKT[8] <= 3u ? PKT[8] : 0u; PKT[21] = fl_vcap; }   /* ([12] 4: MOTION's time from the vector's entry capture, [8] 1 on; reply [21]) */   /* ([12] 3: the learned rate's margin around the nominal from [8], 1/64 step, 0 off; reply [20]) */   /* ([12] 2: the far step's cap from [8] (0 = the build's 4); reply [19]) */
             u32 g = fl_gdef, c = fl_gchk;
             PKT[6] = 0x41; PKT[7] = fl_glo; PKT[8] = fl_ghi; PKT[9] = fl_gall; PKT[10] = fl_goff;
@@ -599,15 +597,6 @@ __attribute__((used)) void settings_command(void)
                 if (zcmd) { u32 g_ = R32(0x5F99C770u); while (R32(0x5F99C770u) - g_ < 300u) { } }   /* (a burst already started: its END done) */
             }
             #define ZHOLD() do { if (a_load(0x2300A8F4u) != 1u) a_set(0x2300A8F4u, 1u); } while (0)
-#ifdef MOD_PPROBE
-            if (sub == 10) {                                 /* (plan/67 the pause probe: [9] every N reads (0 = 4, 255 = off), [10] ref us (0 = 128), [11] L us (0 = 20);
-                                                              reply [9] probes, [10] early, [11] late (low bytes)) */
-                extern volatile u8 pp_every, pp_ref, pp_l; extern volatile u32 pp_n, pp_early, pp_late;
-                pp_ref = PKT[10]; pp_l = PKT[11]; pp_every = PKT[9];
-                PKT[6] = 0x5A; PKT[7] = 1; PKT[8] = fl_lab; PKT[9] = (u8)pp_n; PKT[10] = (u8)pp_early; PKT[11] = (u8)pp_late;
-                return reply(16);
-            }
-#endif
 #ifdef MOD_PURESYNC
             if (sub >= 5 && sub <= 9) {                      /* (PureSync, plan/68: 5 = the register: [9] bank, [10] register, [11] value; 6 = [9] every N
                                                               reads (0 off), [10] the offset after the read in us. Reply [9] writes made (low byte),
