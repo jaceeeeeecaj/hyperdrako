@@ -298,7 +298,16 @@ static void pq_rate(void)
 {
     if (P->cap != 3 || Q->rk_n < (Q->rate_n ? PQ_RATE_N : PQ_RATE_N0) || Q->rh_n < PQ_RATE_H)
         return;
-    s32 dq = (Q->rh_sum << 12) / Q->rh_n - (Q->rk_sum << 12) / Q->rk_n;   /* (ticks a slot, Q12: the host's longer than the mouse's -> a longer slot) */
+    s32 hs, hn, ks, kn;                                    /* (2026-12-15 audit: pl_sof (the USB interrupt) adds to rh_* and may preempt this: the four read and
+                                                              zeroed as one, so a SOF's sample is neither lost nor paired with the wrong count) */
+    {
+        u32 pm;
+        __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
+        hs = Q->rh_sum; hn = Q->rh_n; ks = Q->rk_sum; kn = Q->rk_n;
+        Q->rk_sum = Q->rk_n = Q->rh_sum = Q->rh_n = 0;
+        __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
+    }
+    s32 dq = (hs << 12) / hn - (ks << 12) / kn;            /* (ticks a slot, Q12: the host's longer than the mouse's -> a longer slot) */
     s32 dv = (dq * 2000 + (dq >= 0 ? 2048 : -2048)) / 4096;   /* (1/4 ppm of a 2000-tick slot = 1/2000 tick a slot) */
     s32 lim = Q->rate_n ? PQ_RATE_LIM : PQ_RATE_LIM0;                          /* (a change of at most 10 ppm on the first update, 2 ppm after: a baseline spoiled by a link-up or a jump
                                                               cannot throw the trim far; the next updates walk the rest) */
@@ -307,7 +316,6 @@ static void pq_rate(void)
     s32 v = Q->rate_v + dv;
     if (v > 127) v = 127;
     if (v < -127) v = -127;
-    Q->rk_sum = Q->rk_n = Q->rh_sum = Q->rh_n = 0;
     if (Q->rate_n < 255) Q->rate_n++;
     if (v != Q->rate_v) { Q->rate_v = v; Q->rate_want = 1; }
 }

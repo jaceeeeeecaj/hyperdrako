@@ -115,8 +115,13 @@ static void arm(u32 e, u32 radio);
 #ifdef MOD_PLL
 static volatile u8 ud_probe;                               /* (plan/40: the arm in progress is the set point's probe: an empty report when nothing is pending) */
 #endif
-__attribute__((used)) void ud_put(const u8 *r)               /* the radio interrupt (the highest priority here: nothing preempts it) */
+static void arm_locked(u32 e, u32 radio);
+__attribute__((used)) void ud_put(const u8 *r)               /* (2026-12-15 audit: with MOD_ARMRX off (src/dongle.py) this runs in the EGU's dispatch, not the radio
+                                                              interrupt, and ud_arm_isr (IRQ 41) may preempt it -- its take() changes the same state: the whole
+                                                              update and the arm on arrival with interrupts off) */
 {
+    u32 pm;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm) : : "memory");
     u32 b = r[0];
     if (acc_dirty && b != acc_btn) {                       /* the buttons change: the pending state closed first */
         if (ud_qn < 4) {
@@ -139,7 +144,8 @@ __attribute__((used)) void ud_put(const u8 *r)               /* the radio interr
     if (ud_on && ud_ep && !U->noarr)                       /* arm on arrival: the endpoint free -> the report in it now, not at SOF + ud_off. The host's next poll (just after
                                                               the next SOF) is then the only edge a frame can miss, not the timed arm before it (2026-11-28, 4 kHz shift -50:
                                                               frames at SOF + 99..125, the arm at ~120: 1-2 % a microframe late). The timed arm stays: leftovers, queued buttons */
-        arm(ud_ep, 1);
+        arm_locked(ud_ep, 1);
+    __asm__ volatile("msr primask, %0" : : "r"(pm) : "memory");
 }
 
 static int take(u8 *r)                                     /* interrupts off around it: the radio interrupt writes the state */
