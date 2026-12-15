@@ -112,3 +112,7 @@ New / still open:
   lock-off switch no longer triggers it (0 / 3 without the probe). Trigger unknown; the guard rarely fires, so P writes near the edge are
   unlikely. The ~1 / 30 burst failures may be this state's onsets.
 * p90 - mean ~6-9 us remains with track gains: not the loop's own dither alone.
+* **The plain `--frame-lock` build** (no KO1_MOUSE_HWSTART: reads started in software), v13, 8 boots x 3 bursts: **24 / 24 locked**,
+  mean 18.3..21.1 us (~19.5), p90 22.3..26.6 (~24.4). Versus the hardware start: ~1.7 us later on average (the software start's latency)
+  but a tighter p90. Receiver tests (usbdirect, usb_phase, dongle_space) pass with the receiver fix, except chain_age_as_on_the_hardware,
+  which fails the same before it.
