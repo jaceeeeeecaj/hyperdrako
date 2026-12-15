@@ -5502,6 +5502,8 @@ __attribute__((used)) volatile u32 fl_wd, fl_wdt;         /* (the SPI watchdog's
 __attribute__((used)) volatile u32 fl_pmax, fl_to, fl_adur, fl_adur_t, fl_adur_sum, fl_adur_n;   /* (fl_apply's writes: the END wait's worst
                                                               polls and timeouts; the run time's worst (us, GRTC) with its time, sum and count) */
 #endif
+__attribute__((used)) volatile u8 fl_wdly;                 /* (us waited before the P write; 0: none) */
+__attribute__((used)) volatile u32 fl_wth[64];
 __attribute__((used)) volatile u32 fl_decoys;              /* (decoy writes made: fl_moff bit 7) */
 /* (the write guard, plan/61 s11, 2026-12-13: the sensor stalls for ~2.5 s on a P change; the captures (spilog --flags 3) put the last writes
    before each stall within ~10 us of a frame edge (MOTION). A write predicted to land within [-fl_glo, +fl_ghi] us of the edge's phase (the last
@@ -5752,7 +5754,9 @@ void fl_apply(u32 spim)
     volatile u8 *tx = (volatile u8 *)(uintptr_t)R32(0x230084C8);
     u32 rx = R32(0x230084C4);
                                                            /* (the SPI ours: the sensor thread's writes fail and retry) */
+    if (fl_wdly) { u32 t0 = fl_now(); while (fl_now() - t0 < (u32)fl_wdly * 16u) { } }   /* (2026-12-15: the write's instant, tunable) */
     fl_wr(sp, tx, rx, 0x7F, 0x07);
+    { u32 tw = fl_now(); fl_wth[(tw >> 6) < 63u ? tw >> 6 : 63u]++; }   /* (the 0x42 write's time after the read, 4 us bins) */
     fl_wr(sp, tx, rx, 0x42, w);
     fl_wr(sp, tx, rx, 0x7F, 0x00);
     ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the motion burst's TX bytes and pointers as spi_burst leaves them: spi_fast holds) */

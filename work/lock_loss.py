@@ -13,14 +13,14 @@ def s(v, b): return v - (1 << b) if v >> (b - 1) & 1 else v
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("elf"); ap.add_argument("--boots", type=int, default=6); ap.add_argument("--bursts", type=int, default=3)
     a = ap.parse_args()
-    fd.VARS = ("fl_cal", "fl_pbo", "fl_r", "fl_ravg", "fl_cur", "fl_nfc", "fl_p0c", "fl_tgc", "fl_rdc", "fl_cals", "hc_use", "fl_tr", "fl_ti", "fl_trend", "fl_trs", "fl_trl", "pp_acqs", "pp_rej", "pp_lost")
+    fd.VARS = ("fl_cal", "fl_pbo", "fl_r", "fl_ravg", "fl_cur", "fl_nfc", "fl_p0c", "fl_tgc", "fl_rdc", "fl_cals", "hc_use", "fl_tr", "fl_ti", "fl_trend", "fl_trs", "fl_trl")
     Y = fd.syms(a.elf); t = fd.Teensy()
     byte = lambda n: t.words(Y[n][0] & ~3, 1)[0] >> (8 * (Y[n][0] & 3)) & 0xFF
     for b in range(a.boots):
         t.cmd("ctrlreset yes", tmo=30); time.sleep(8)
         for _ in range(2): subprocess.run(["python3", os.path.join(HERE, "ko1_dbg.py"), "--via", "wired", "link", "wireless"], capture_output=True, timeout=30); time.sleep(3)
         time.sleep(4)
-        print(f"boot {b}: acquisitions {t.words(Y['pp_acqs'][0], 1)[0]}, rejected {t.words(Y['pp_rej'][0], 1)[0]}, lost {t.words(Y['pp_lost'][0], 1)[0]}", flush=True)
+        print(f"boot {b}", flush=True)
         for k in range(a.bursts):
             r = subprocess.run([sys.executable, "-u", os.path.join(HERE, "quick_cmp.py"), f"ll{b}_{k}", "--rounds", "1", "--seconds", "2", "--settle", "0.3"],
                                capture_output=True, text=True, env={**os.environ, "QC_NODE": "receiver"}, timeout=60)

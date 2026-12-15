@@ -193,3 +193,7 @@ balanced at 68.09, both bursts unlocked) -- the old per-boot bimodality of the m
   --frame-lock now builds the PI + sigma-delta loop on the hardware-captured MOTION phase only (no KO1_FL_PLL2 / HWCAP / PPROBE / PPOFF
   switches). Build pll2_v9, 10 power-on boots: all locked, 19 / 20 bursts data age mean 17.5..19.7 us (p90 24.7..28.8); one burst held
   the frequency (83.3 us) ~27 us off phase (mean 45.8) -- open.
+* pll2_v9 vs v8 (interleaved, 2 x 3 boots each): same mean (~18.5 us), p90 v8 21.5..25.8 vs v9 24.9..29.4 -- the only differences are
+  layout / register allocation (fl_apply lost the switched-off probe code). Not the P write's instant (fl_wdly 0..30 us: p90 25..27, writes
+  32..64 us after the read; work/wdly_sweep.py), not the read's start (every read started by the hardware compare in both; work/hs_count.py).
+  Open. A burst losing the lock: 2 in ~50 (v9, v10).
