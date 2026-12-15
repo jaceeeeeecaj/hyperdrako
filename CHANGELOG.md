@@ -10,6 +10,18 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.5.2-alpha.9-rc.2 (2026-12-15) - alpha, release candidate
+
+rc.1 plus the second review's fixes (plan/70 s5):
+- Mouse, `--frame-lock`: MOTION's interrupt (IRQ 105) at level 3 -- it was level 2, above Zephyr's irq_lock while sharing its vector with
+  stock's button handler (kernel queues); stock re-sets it after boot, the lock re-asserts it. The loop: acquire / track gains (gentler in
+  lock), conditional integration, the base moving only in lock and in the same read, the modulator's residue +-1/2 step, an outlier gate,
+  the edge's time and count read as one, the hardware capture's read checked, P rewritten after a sleep, the write guard on;
+  on_vec no longer installed. Rig: the plain `--frame-lock` build 24 / 24 bursts locked over 8 power-on boots, data age mean
+  18.3..21.1 us, p90 22.3..26.6 us. Known: a rare sensor state (90..95 us frames P does not control) seen once in ~60 bursts.
+- Receiver: the report accumulator (ud_put) and the clock trim's samples (pq_rate) updated with interrupts off (races with IRQ 41 /
+  the USB interrupt). Emulation tests only, not yet run on a receiver.
+
 ## 0.5.2-alpha.9-rc.1 (2026-12-15) - alpha, release candidate
 
 dev's line since alpha.8; experimental parts behind flags, the daily build's defaults unchanged. Since alpha.8:
