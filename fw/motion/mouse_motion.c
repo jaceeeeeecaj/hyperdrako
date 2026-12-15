@@ -5229,7 +5229,7 @@ __attribute__((used)) volatile u32 fl_log[256], fl_li;   /* (2026-12-10: every e
    (stock's 1 MHz timer, cleared at CC2 = 100: P2.03's 5 kHz toggle; CC4 / CC5 unused) captures it in CC[4]. The handler captures CC[5] right
    after TIMER130's CC2; their difference (modulo stock's 100 us period) is the interrupt's latency in us, taken off the software time.
    hc_use: 0 log only, 1 the corrected time feeds the lock. hc_lat: the latencies (us; 255: no capture). */
-__attribute__((used)) volatile u8 hc_use, hc_w, hc_lat[256];
+__attribute__((used)) volatile u8 hc_use, hc_w, hc_lat[256], hc_last;
 __attribute__((used)) volatile u32 hc_n, hc_miss, hc_bc[32], hc_bs[32];
 __attribute__((used)) volatile u8 hc_bm[32];
 static void hc_wire(void)
@@ -5248,20 +5248,23 @@ static void hc_wire(void)
 static inline __attribute__((always_inline)) void hc_fix(u32 *t)
 {
     if (!hc_w) { hc_wire(); return; }
+    R32(0x5F9B2554u) = 0xFFFFFFFFu;                         /* (v11: CC[5] preset, so the capture below is known to have landed) */
     R32(0x5F9B2054u) = 1;                                  /* TIMER132 TASKS_CAPTURE[5]: now, right after TIMER130's */
-    u32 now = R32(0x5F9B2554u), e = R32(0x5F9B2550u);
+    u32 now = R32(0x5F9B2554u);
+    for (u32 k = 0; k < 64u && now == 0xFFFFFFFFu; k++) now = R32(0x5F9B2554u);
+    u32 e = R32(0x5F9B2550u);
     R32(0x5F9B2550u) = 0xFFFFFFFFu;
     u32 i = hc_n++;
-    if (e >= 101u) { hc_lat[i & 255] = 255; hc_miss++; return; }
+    if (e >= 101u || now >= 101u) { hc_lat[i & 255] = 255; hc_last = 255; hc_miss++; return; }
     u32 l = now >= e ? now - e : now + 100u - e;
-    hc_lat[i & 255] = (u8)l;
-    u32 b = (*t >> 7) & 31u;                               /* (the latency by the edge's place after the read: 8 us bins, from the software time) */
-    hc_bc[b]++; hc_bs[b] += l; if (l > hc_bm[b]) hc_bm[b] = (u8)l;
+    hc_lat[i & 255] = (u8)l; hc_last = (u8)l;
     if (hc_use) {
         extern volatile u32 fl_rdc;
-        u32 d = l * 16u;
-        *t = *t >= d ? *t - d : *t + fl_rdc - d;           /* (an edge before the read: its time after the one before) */
+        u32 d = l * 16u, rd = fl_rdc ? fl_rdc : FL_RD;     /* (v11: before the lock's first read fl_rdc is 0) */
+        *t = *t >= d ? *t - d : *t + rd - d;               /* (an edge before the read: its time after the one before) */
     }
+    u32 b = (*t >> 7) & 31u;                               /* (the latency by the edge's own place after the read, 8 us bins) */
+    hc_bc[b]++; hc_bs[b] += l; if (l > hc_bm[b]) hc_bm[b] = (u8)l;
 }
 __attribute__((used)) void fl_edge(void)                   /* (onset.c's GPIOTE handler, MOTION falling) */
 {
@@ -5308,7 +5311,13 @@ static inline __attribute__((always_inline)) s32 fl_rnow(void)   /* (the rate th
    rate (fl_rnow: the learned one, or its average in a pause) and the proportional share fl_up (the motion loop's, this read only); it emits P = base - 1 / base / base + 1 by rounding, the residue kept. No forced read at the base
    between excursions (the old loop's return read halved its slew). The residue clamped at +-1.5 steps (no windup). */
 __attribute__((used)) volatile s32 fl_up;
-__attribute__((used)) volatile u32 fl_tr[256][3], fl_ti, fl_trend;   /* (rt_n << 16 | e; fl_r & ~0xFF | P now; base << 24 | p0 << 16 | acc >> 4) */
+__attribute__((used)) volatile u32 fl_tr[256][4], fl_ti, fl_trend;   /* (rt_n << 16 | e; fl_r & ~0xFF | P now; base << 24 | p0 << 16 | acc >> 4;
+                                                              capture latency | track << 8 | reads since the edge << 16) */
+__attribute__((used)) volatile u16 fl_kpa, fl_kia;         /* (the acquisition's kp / ki; 0: 273 / 6) */
+__attribute__((used)) volatile u32 fl_outl, fl_ntrk;       /* (edges held back by the outlier gate; decisions in track) */
+__attribute__((used)) volatile u8 fl_ojump;
+extern volatile u8 hc_last;
+#define FL_TLK 8
 __attribute__((used)) volatile u8 fl_trs, fl_trl;         /* (0 recording, 1 a loss seen (64 more), 2 frozen; a held lock seen) */                 /* (a locked motion since the last pause: the probe re-references when the pause starts) */
 static inline __attribute__((always_inline)) void fl_sd(u32 p0)
 {
@@ -5317,7 +5326,7 @@ static inline __attribute__((always_inline)) void fl_sd(u32 p0)
     if (!(fl_moff & 1)) a += fl_rnow();
     s32 dp = a >= 32768 ? 1 : a < -32768 ? -1 : 0;
     a -= dp * 65536;
-    fl_acc = a > 98304 ? 98304 : a < -98304 ? -98304 : a;
+    fl_acc = a > 32768 ? 32768 : a < -32768 ? -32768 : a;   /* (v11: +-1/2 step -- a saturated pull-in stores no debt to overshoot with) */
     fl_want = (u8)((s32)p0 - dp);
     if (dp) fl_ff++;
 }
@@ -5325,12 +5334,16 @@ __attribute__((used)) volatile u32 fl_last, fl_gaps, fl_rdc, fl_tgc;   /* (fl_rd
 __attribute__((used)) volatile u8 fl_nfc, fl_p0c;
 __attribute__((used)) volatile u32 fl_pn;                 /* (reads since the last MOTION edge) */
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
-void fl_prio(void)                                         /* (MOTION's IRQ 105 (shared with stock's button edges) at level 2 while the lock is on, unless 'Q' mode
-                                                              bit 3 is off: the highest level the kernel's lock masks (0, 1: the radio's zero-latency ones); A/B
-                                                              2026-12-10: within 10 us 79 -> 86 %, p90 +22.8 -> +10.9 us. Off: back to the level stock gave it) */
+extern volatile u8 fl_glo, fl_ghi, fl_gall;
+__attribute__((used)) volatile u32 fl_prs;                 /* (times IRQ 105's level was found changed and set again) */
+void fl_prio(void)                                         /* (MOTION's IRQ 105 (shared with stock's button edges, which call kernel queues) at level 3 while
+                                                              the lock is on: the highest level Zephyr's irq_lock masks (BASEPRI 0x60). It was level 2 from
+                                                              2026-12-10 -- *above* the lock (the old comment had it wrong; the 2026-12-15 review) -- for the
+                                                              software capture's latency; the hardware capture (hc_fix) makes that moot. The live mouse read
+                                                              0x80 (level 4): something re-sets it after boot -- fl_decide re-asserts it. Off: stock's level) */
 {
     if (!fl_ipr0) fl_ipr0 = R8(0xE000E400u + 105) | 1u;    /* (bit 0: saved; the priority is bits 7..5) */
-    R8(0xE000E400u + 105) = (fl_on && !(fl_moff & 8u)) ? (u8)(2u << 5) : (u8)(fl_ipr0 & 0xE0u);
+    R8(0xE000E400u + 105) = (fl_on && !(fl_moff & 8u)) ? (u8)(3u << 5) : (u8)(fl_ipr0 & 0xE0u);
 }
 static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read tail, once a read) */
 {
@@ -5344,6 +5357,9 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
 #endif
         extern void on_enable(u32 on);
         fl_nf = 0; fl_target = 0; fl_on = 1;               /* (frames a read and the target from the read period and the build's P) */
+        fl_glo = 10; fl_ghi = 4; fl_gall = 1;              /* (v13, 2026-12-15: the write guard on by default -- a P change within 10 us before .. 4 us after
+                                                              the edge predicted from the last (hardware-timed) MOTION edge waits a read (plan/61 s11: the
+                                                              2.5 s stalls). v12 saw the long-frame state once without the probe, writing P on ~every read) */
         /* (MOTION's IRQ 105 at level 2 from the start (fl_moff bit 3 clear: fl_prio), 2026-12-13 plan/61 s12: on the servo rig, interleaved on
            one boot, the edge at stock's level froze the sensor 16 times in ~700 legs, at level 2 0 times; the read interrupt's latency the
            same, the data's age at the read slightly better. Until then (plan/59 R5) it started at stock's level because stock's button edges
@@ -5360,13 +5376,15 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     /* (2026-12-10: after a pause the link sleeps, the reads stop, and the wake re-initialises the sensor: its P back to the build's (the sampler
        read 0x32 while fl_cur said 67). Reads more than 2 ms apart (the GRTC, 1 us, ~1 us to read): the sensor's state unknown, written again) */
     u32 now = R32(0x5F99C770u);
-    if (now - fl_last > 2000u) { fl_cur = 0; fl_acc = 0; fl_gaps++; }
+    if (now - fl_last > 2000u) { fl_cur = 0xFF; fl_acc = 0; fl_gaps++; }   /* (v11: 0xFF -- P unknown, written again whatever it is; 0 meant
+                                                              "the build's" and skipped writing it if the sensor had kept another) */
     fl_last = now;
     u32 cur = fl_cur ? fl_cur : FL_PB;
     if (!fl_on) {
         if (cur != FL_PB) fl_want = FL_PB;
         return;
     }
+    if (!(fl_moff & 8u) && R8(0xE000E400u + 105) != (u8)(3u << 5)) { fl_prio(); fl_prs++; }   /* (re-set after boot by stock: counted) */
     /* (2026-12-10: the read period from the phase lock's nominal (250 us at 4 kHz, 125 at 8 kHz), frames a read 'Q' [11] or the build's P's
        nearest whole number, the base P the read's share rounded up (the learned rate shortens it to the exact share)) */
     u32 rd = (pl_nom + 1000u) / 2000u * 2000u;
@@ -5378,12 +5396,13 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (p0 > 250u) p0 = 250u;
     fl_rdc = rd; fl_nfc = (u8)nf; fl_p0c = (u8)p0; fl_tgc = fl_target ? fl_target : ft - FL_MARGIN;
     if (!fl_cal && !(fl_moff & 4) && !fl_lab) {           /* (the base's calibration: P held, no steering) */
-        u32 q = fl_seq;
+        u32 q, t, n;
+        do { q = fl_seq; t = fl_t; n = fl_trn; } while (q != fl_seq);   /* (v11: one edge's time and read together) */
         if (cur != p0) { fl_want = (u8)p0; return; }
         if (q == fl_seen) return;
         fl_seen = q;
         fl_pn = 0;                                         /* (motion: no probing meanwhile) */
-        u32 t = fl_t, n = fl_trn, k = n - fl_crn;
+        u32 k = n - fl_crn;
         if (t < rd) {
             if (fl_cn0 && k >= 1u && k <= 2u) {
                 s32 d = (s32)t - (s32)fl_ct;               /* (k reads' drift, mod a frame) */
@@ -5418,48 +5437,67 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
        share fl_kp x e goes into this read's modulator input; a read without one runs the rate alone. Normalised to the plant (a step a read
        moves the phase nf x 20 ticks): kp 273 = 0.25 of the error a read, ki 17 = kp^2 / 4 (damping ~1). No deadband, no bang-bang, no
        earliest-of-N (the capture's time is the edge's). fl_kp / fl_ki: 0 = these defaults (SWD-pokeable). */
+    /* (v11, 2026-12-15, the second review: (1) acquire / track gains -- kp 273 (0.25 a read) pulls in, ki 0 there (no windup: a post-pause
+       pull-in clamped at ft/3 for ~10 reads had wound the rate up ~0.8 step, past the base move); in lock (|e| <= 8 us, FL_TLK decisions)
+       kp 80 (~0.07) and ki 2: the loop no longer fights the modulator's own +-1 step dither. (2) The rate learns and the base moves only in
+       lock. (3) A base move takes effect this read (p0 with it). (4) One edge jumping > 15 us from the last while locked is held back until
+       a second agrees (a capture wrapped past TIMER132's 100 us, a stall). (5) fl_seq / fl_t read as one (an edge may land mid-read).
+       fl_kp / fl_ki override the track gains, fl_kpa the acquisition's (0: defaults)) */
     if (fl_moff & 4)
         return;
-    {
-        u32 q = fl_seq;
-        if (q == fl_seen) {
-            fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;
-            fl_sd(p0);
-            return;
-        }
-        fl_seen = q;
+    u32 q, t;
+    do { q = fl_seq; t = fl_t; } while (q != fl_seq);
+    if (q == fl_seen) {
+        fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;
+        fl_sd(p0);
+        return;
     }
+    fl_seen = q;
     fl_pn = 0;
     {
-        s32 e = (s32)(((fl_t % rd) * nf % rd) / nf) - (s32)fl_tgc;
+        s32 e = (s32)(((t % rd) * nf % rd) / nf) - (s32)fl_tgc;
         if (e > (s32)ft / 2) e -= (s32)ft;
         if (e < -(s32)ft / 2) e += (s32)ft;
+        if (fl_plk >= FL_TLK) {                            /* (4) the outlier gate */
+            s32 j = e - fl_e;
+            if (j > (s32)ft / 2) j -= (s32)ft;
+            if (j < -(s32)ft / 2) j += (s32)ft;
+            if ((j > 240 || j < -240) && !fl_ojump) { fl_ojump = 1; fl_outl++; fl_sd(p0); return; }
+        }
+        fl_ojump = 0;
         fl_e = e;
-        fl_plk = (e < 0 ? -e : e) < (s32)ft / 8 ? (fl_plk < 0xFFFFu ? fl_plk + 1u : fl_plk) : 0u;
+        u32 ae = (u32)(e < 0 ? -e : e);
+        fl_plk = ae < ft / 8u ? (fl_plk < 0xFFFFu ? fl_plk + 1u : fl_plk) : 0u;
         u32 pin = fl_r >= FL_RMAX || fl_r <= -FL_RMAX;
         fl_cpin = pin ? fl_cpin + 1u : 0u;
-        fl_cunl = !fl_plk ? fl_cunl + 1u : (fl_plk >= FL_LLK ? 0u : fl_cunl);
+        fl_cunl = !fl_plk ? fl_cunl + 1u : (fl_plk >= 16u ? 0u : fl_cunl);
         if (fl_cpin >= FL_CPIN || fl_cunl >= FL_CUNL) { fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0; }
-        s32 kp = fl_kp ? (s32)fl_kp : 273, ki = fl_ki ? (s32)fl_ki : 17;
+        u32 trk = ae <= 128u && fl_plk >= FL_TLK;          /* (1) track: within 8 us, FL_TLK decisions in a row */
+        s32 kp = trk ? (fl_kp ? (s32)fl_kp : 80) : (fl_kpa ? (s32)fl_kpa : 273);
+        s32 ki = trk ? (fl_ki ? (s32)fl_ki : 2) : (ae < ft / 4u ? (fl_kia ? (s32)fl_kia : 6) : 0);   /* (v12, V: ki 0 outside track left the first
+                                                              motion's calibration error unlearned -- 8 / 10 first bursts unlocked. Acquiring: ki 6 within a quarter
+                                                              frame (a pull-in from there winds up <= ~0.1 step), none beyond) */
         s32 ec = e > (s32)ft / 3 ? (s32)ft / 3 : e < -(s32)ft / 3 ? -(s32)ft / 3 : e;   /* (a third of a frame: the far error saturates the step anyway) */
-        if (!(fl_moff & 1)) {
+        if (!(fl_moff & 1) && ki) {                        /* (2) */
             s32 r = fl_r + ki * ec;
-            if (r <= -3 * 16384 && fl_pbo < FL_PBMAX) { fl_pbo++; r += 65536; fl_ravg += 65536; fl_pbm++; }   /* (the base follows the rate: the
-                                                              modulator's range is +-1 step around it) */
-            else if (r >= 3 * 16384 && fl_pbo > -FL_PBMAX) { fl_pbo--; r -= 65536; fl_ravg -= 65536; fl_pbm++; }
+            if (!trk) r = r > 3 * 16384 - 1 ? 3 * 16384 - 1 : r < -3 * 16384 + 1 ? -3 * 16384 + 1 : r;   /* (no base move but in track) */
+            if (r <= -3 * 16384 && fl_pbo < FL_PBMAX) { fl_pbo++; r += 65536; fl_ravg += 65536; fl_pbm++; p0++; }   /* (the base follows the rate: the
+                                                              modulator's range is +-1 step around it; (3) p0 with it) */
+            else if (r >= 3 * 16384 && fl_pbo > -FL_PBMAX && p0 > 1u) { fl_pbo--; r -= 65536; fl_ravg -= 65536; fl_pbm++; p0--; }
+            fl_p0c = (u8)p0;
             fl_r = r > FL_RMAX ? FL_RMAX : r < -FL_RMAX ? -FL_RMAX : r;
-            if ((e < 0 ? -e : e) < (s32)ft / 4 && fl_plk >= FL_LLK)
-                fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / FL_RAVG_N : fl_r;
+            if (trk) fl_ravg = fl_ravg ? fl_ravg + (fl_r - fl_ravg) / FL_RAVG_N : fl_r;
         }
         fl_up = kp * ec;
         if (e > FL_DB || e < -FL_DB) fl_steer++;
-        if (fl_plk >= 64u) fl_trl = 1;
-        if (fl_trs < 2u) {                                 /* (the flight recorder: frozen 64 decisions after a held lock was lost for 32) */
+        if (trk) fl_ntrk++;
+        if (fl_trs < 2u) {                                 /* (the flight recorder: frozen 64 decisions after 32 without lock, calibrated) */
             u32 i = fl_ti++;
             fl_tr[i & 255u][0] = rt_n << 16 | ((u32)e & 0xFFFFu);
             fl_tr[i & 255u][1] = ((u32)fl_r & 0xFFFFFF00u) | (u32)(u8)fl_cur;
             fl_tr[i & 255u][2] = (u32)(u8)fl_pbo << 24 | (u32)(u8)p0 << 16 | ((u32)(fl_acc >> 4) & 0xFFFFu);
-            if (!fl_trs && fl_trl && fl_cunl >= 32u) { fl_trs = 1; fl_trend = i + 64u; }
+            fl_tr[i & 255u][3] = (u32)hc_last | (u32)trk << 8 | (u32)(rt_n - fl_trn) << 16;   /* (the capture's latency, us; track; reads since the edge) */
+            if (!fl_trs && fl_cal && fl_cunl >= 32u) { fl_trs = 1; fl_trend = i + 64u; }
             if (fl_trs == 1u && i == fl_trend) fl_trs = 2;
         }
     }
@@ -5528,7 +5566,7 @@ static inline __attribute__((always_inline)) void fx_xfer(volatile u32 *sp, vola
     sp[0x73C / 4] = (u32)(uintptr_t)p; sp[0x740 / 4] = n; sp[0x704 / 4] = rx; sp[0x708 / 4] = n;
     sp[0] = 1;                                             /* START (END cleared by the last transfer) */
     for (u32 i = 0; i < 200 && !sp[0x108 / 4]; i++) { }
-    sp[0x108 / 4] = 0;
+    sp[0x108 / 4] = 0; (void)sp[0x108 / 4];                /* (v11: the clear read back, as fl_wr: no stale END for the next transfer) */
 }
 static inline __attribute__((always_inline)) void fx_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
 {

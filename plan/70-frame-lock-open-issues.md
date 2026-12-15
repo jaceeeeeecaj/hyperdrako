@@ -87,3 +87,28 @@ anything else at level <= 2 in that window.
 FL_MARGIN 18 us (target = frame - margin, folded into one frame); kp 273, ki 17 (Q16 per tick, 16 ticks = 1 us); FL_RMAX 0.95 step;
 FL_PBMAX 4; acc clamp +-1.5 steps; calibration FL_CALN 96 edges (median of per-read drift, pairs 1-2 reads apart); recalibration after
 FL_CPIN 256 decisions with the rate pinned or FL_CUNL 2048 decisions without lock (|e| < ft/8); FL_RAVG_N 512 (the pause rate).
+
+## 5. After the second review (2026-12-15, builds pll2_v11..v13)
+
+Done (V on the rig unless noted):
+* **IRQ 105 at level 3** (was 2: *above* Zephyr's irq_lock, BASEPRI 0x60 -- the review was right, the old comment wrong; stock's button
+  handler shares the vector and uses kernel queues). The live mouse actually read 0x80 (level 4): stock re-sets it after boot; fl_decide
+  re-asserts level 3 (fl_prs counts: 1 a boot). IRQ 421 was level 3 already (the `spi_init` concern does not apply).
+* **Loop:** acquire / track gains (track: |e| <= 8 us for 8 decisions; kp 80, ki 2; acquiring kp 273, ki 6 only within a quarter frame
+  -- ki 0 there (v11) left the first motion's calibration error unlearned: 8 / 10 first bursts unlocked); base moves only in track and
+  take effect the same read; modulator residue +-1/2 step; one-edge outlier gate (> 15 us jump while locked); fl_seq / fl_t read as one;
+  hc_fix: CC[5] preset and polled, fl_rdc 0 guarded, histogram by the corrected time; after a > 2 ms gap P is rewritten (fl_cur 0xFF);
+  fx_xfer reads its END clear back; the flight recorder arms on 32 decisions without lock (calibrated) and logs the capture latency;
+  on_vec no longer installed.
+* **Write guard on by default** (10 us before .. 4 us after the predicted edge): defers ~0.04 % of writes (20 / 49 654).
+* **Receiver:** ud_put and pq_rate's sample read-and-zero under interrupts off (not flashed).
+
+Results: v12 10 boots x 2 bursts 20 / 20 locked; v13 8 boots x 4 bursts **31 / 32 locked**, mean 16.4..18.7 us, p90 22.4..30.1 us.
+Track gains lowered the mean ~1 us; p90 - mean still ~6-9 us.
+
+New / still open:
+* **The long-frame state without the probe** (v12, once, ~20 bursts into a boot, after a lab read of 7:42): frame 85..95 us, MOTION
+  edges random against the read (e jumping +-40 us read to read), the lock unable to hold; it came and went over several bursts. The
+  lock-off switch no longer triggers it (0 / 3 without the probe). Trigger unknown; the guard rarely fires, so P writes near the edge are
+  unlikely. The ~1 / 30 burst failures may be this state's onsets.
+* p90 - mean ~6-9 us remains with track gains: not the loop's own dither alone.

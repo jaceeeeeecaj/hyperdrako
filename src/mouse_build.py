@@ -94,8 +94,8 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
             raise SystemExit("the frame lock: needs --fps 12k-lock, 8k-lock or 4k-lock (--frame-lock 12k / 8k / 4k) or 16k-b, --slot16, --phase-lock and --irq-level 3..6 (the read tail)")
         if {"buttons", "click-irq", "eager-wake"} & set(on):
             raise SystemExit("the frame lock: MOTION's interrupt (vector 105) is a module's (buttons, click-irq or eager-wake): not with those")
-        if os.environ.get("KO1_FL_NOVEC") != "1":              # (KO1_FL_NOVEC=1: the vector left to _isr_wrapper -- the stale-capture check build)
-            mods["ptrs"][0x0E067000 + 4 * (16 + 105)] = "on_vec"   # (plan/61 s12: MOTION's time captured at the vector's entry: fw/motion/onset.c)
+        # (2026-12-15: on_vec (MOTION's TIMER130 capture at vector 105's entry, plan/61 s12) no longer installed -- the edge is captured in
+        #  hardware (hc_fix); every tested build ran without it (KO1_FL_NOVEC=1))
         tdefs += ["MOD_FLOCK=1"] + (["FL_AUTO=1", "FL_PB=" + {"12k-lock": "67", "8k-lock": "100", "4k-lock": "200"}[opts.get("fps-fixed")]] if flock_fps else [])
         fl_m = os.environ.get("KO1_FL_MARGIN")              # (ko1 --frame-lock-margin)
         if fl_m: tdefs += [f"FL_MARGIN_US={int(fl_m)}"]
