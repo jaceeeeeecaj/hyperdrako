@@ -10,6 +10,22 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.5.2-alpha.9-rc.1 (2026-12-15) - alpha, release candidate
+
+dev's line since alpha.8; experimental parts behind flags, the daily build's defaults unchanged. Since alpha.8:
+- Mouse: **`--frame-lock` rebuilt** (EXPERIMENTAL, plan/67, plan/69, plan/70): MOTION timed in hardware (GPIOTE130 -> the vendor's PPIB
+  bridge -> TIMER132), one PI loop into a first-order sigma-delta on P (the old bang-bang / earliest-of-4 loop removed), the base P
+  calibrated from the first motion's edges. Rig (12k-lock, wireless, hardware read start on): 30 / 30 power-on boots locked from the first
+  motion, data age mean 17.5..19.7 us, p90 21.5..29 us. Known: ~1 burst in 25 loses the lock (the next recovers); the build without the
+  hardware read start (`KO1_MOUSE_HWSTART`) not yet run on the rig.
+- Mouse: **`--frame-lock-pause` removed** (a break, allowed below 1.0): the idle / pause probes (sensor bank 1, 0x01:53) put the PAW3950
+  into a 90..95 us frame state P cannot control on ~3 boots in 10 (plan/67).
+- Mouse: the motion burst started by the read timer in hardware (`KO1_MOUSE_HWSTART=1` builds, plan/63 / 65: the firmware adds its own
+  DPPIC133 grant once on the proven IronSide -- the start-up path; off by default).
+- Measurement builds and tools: PureSync (`KO1_MOUSE_PURESYNC`, plan/68: a timed sensor write; no effect on the PAW3950), the sensor lab
+  (plan/66), the LED_P tap, isolation switch `KO1_FL_NOAUTO`, work/boot_lock.py, iso_boots.py, lock_loss.py, bad_boot.py, wdly_sweep.py,
+  hs_count.py. Plans 63..70.
+
 ## 0.5.2-alpha.8 (2026-12-11) - alpha
 
 dev's line (everything from alpha.6 on, beta.4's, plus beta.5's fix), released as an alpha: experimental parts behind flags, the daily
