@@ -47,6 +47,29 @@ Next (1): (a) dump the recorder at the next catch (lf_soak: SWD first); (b) find
 list (disassembly) replayed in halves by lab writes while in the state; (c) then a guard in the lock: detect (the captured MOTION period >
 ~1.08 x the P-predicted frame for N decisions, or bank-0 0x17 != 0) -> run that write / the wake re-init. Sleep restored to 300 s.
 
+#### 1b. Cause and fix (2026-12-16, later)
+* **Catches 3 and 4** (soak3, rc.2 plain): both again on the first motion after a pause (4.8 s, 18 s) -- 4 / 4 onsets across a pause.
+  Catch 3's recorder: locked to the end of the burst before; after the pause two decisions, two with P = 0xFF (the gap rewrite, capture
+  latency 24 / 29 us), then ~6 s with no MOTION edge (the frames stopped, plan/61 s11), then e +-40 us in the long state.
+* **Escape steps** (work/lf_escape.py, run by lf_soak on each catch, 2 / 2 the same): E1 bank 7's startup block inside its latch: no;
+  E2 the startup script by lab writes without bank 0x16 >= 0x6F / banks >= 0x17 (109 writes, 60 skipped): no; **E3 a soft reset (link
+  auto -> wireless, the sensor powered): yes**. Bank 7 0x40..0x5F in the state = the good reference (as plan/61 s11 found in a stall). So
+  the restoring write is in stock's boot init outside what E2 replays (the 60 skipped writes, or a boot step outside the startup script).
+* **Cause (H, strong):** the modulator dithered P (base / base +- 1) on every read through pauses -- ~1000 P changes a second (fl_gchk grew
+  ~115k in a 63 s idle) with no edge to place them; a change near a frame edge stops the frame engine (plan/61 s11) and the sensor comes
+  back with its clock ~17 % slow until stock's init runs again.
+* **Fix: the idle hold** (fw/motion/mouse_motion.c fl_decide, `fl_phold`: after 1200 reads without a MOTION edge -- 0.3 s at 4 kHz -- P is
+  held, the accumulator cleared; the rewrite after a > 2 ms gap still goes out once; fl_phold 0xFFFF = off by SWD). Build
+  builds/hs/mouse_phold_v1 (rc.2 plain + the hold; start-up path untouched). V: fl_gchk flat over 5 s still.
+* **Soak4, 15 power-on boots x 6 bursts, pauses 1..20 s (sleep 300 s): 0 / 90 long** vs 3 / 55 on rc.2 the same day (expected ~5 at that
+  rate: p(0) < 1 %). Data age mean 19.4 us, p90 23.9 (clean rc.2 bursts 18.8..20.7 / 23.2..27.6): no latency cost.
+* Side effects to look at (step 3): the recorder froze (32 decisions unlocked, frame normal) on 3 / 15 boots -- slow re-locks after a
+  pause; the guard's deferrals median 19 a boot, one boot 1153.
+
+Item 1: **closed as fixed** pending a daily-use check (the state also cleared by any wake from sleep). Open, lower priority: which boot-init
+write restores the clock (needs the bank rule lifted for a replay, or stock's init routine called); a detector + recovery (0:17 != 0 or the
+captured period ~1.15 x) as a second line of defence.
+
 ### 2. Margin (the next real latency gain)
 * Sweep FL_MARGIN_US 18 -> 15 -> 12 -> 10 (`ko1 install mouse --frame-lock-margin N`), 3 boots x 3 bursts each, interleaved with 18.
 * Judge on data age mean, p90, **p99 and max** (quick_cmp: add p99 / max to its line) and on frame slips (a burst's p90 jumping to

@@ -67,6 +67,8 @@ def main():
                 caught += 1
                 rec["recorder"] = recorder(a.elf); print(f"    recorder: {len(rec['recorder'])} decisions kept", flush=True)   # (first: SWD only)
                 rec["regs"] = regs(); print("   ", rec["regs"], flush=True)
+                q = subprocess.run([sys.executable, "-u", os.path.join(HERE, "lf_escape.py")], capture_output=True, text=True, timeout=600)   # (plan/71: what restores it)
+                rec["escape"] = q.stdout[-3000:]; print("    escape:", " | ".join(l for l in q.stdout.splitlines() if "frame" in l), flush=True)
             open(a.out, "a").write(json.dumps(rec) + "\n")
             if bad: break
     print(f"done: {caught} long-frame catches in {tot} bursts", flush=True)

@@ -5333,6 +5333,13 @@ static inline __attribute__((always_inline)) void fl_sd(u32 p0)
 __attribute__((used)) volatile u32 fl_last, fl_gaps, fl_rdc, fl_tgc;   /* (fl_rdc / fl_tgc: the read period and target in use, ticks: 'Q' reports them) */
 __attribute__((used)) volatile u8 fl_nfc, fl_p0c;
 __attribute__((used)) volatile u32 fl_pn;                 /* (reads since the last MOTION edge) */
+/* (plan/71 s1, 2026-12-16: the idle hold. The modulator dithered P (base / base +- 1) on every read through a pause -- ~1000 P changes a
+   second with no edge to place them -- and every long-frame catch (3 / 3) began across a pause, one after a ~6 s stop of the frames: a P
+   change near a frame edge stops the sensor's frame engine (plan/61 s11) and it comes back with its clock ~17 % slow until stock's init
+   runs again. After fl_phold reads without a MOTION edge (1200: 0.3 s at 4 kHz; the flywheel's phase is gone by then anyway, plan/67) P is
+   held: no write until the next edge. The rewrite after a > 2 ms gap (fl_cur 0xFF) still goes out once. fl_phold 0 = 1200 (zero-init, like
+   the module's other knobs), 0xFFFF = off (the A/B arm, by SWD)) */
+__attribute__((used)) volatile u16 fl_phold;
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
 extern volatile u8 fl_glo, fl_ghi, fl_gall;
 __attribute__((used)) volatile u32 fl_prs;                 /* (times IRQ 105's level was found changed and set again) */
@@ -5449,6 +5456,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     do { q = fl_seq; t = fl_t; } while (q != fl_seq);
     if (q == fl_seen) {
         fl_pn = fl_pn < 0xFFFFu ? fl_pn + 1 : 0x8000u;
+        if (fl_phold != 0xFFFFu && fl_pn >= (fl_phold ? fl_phold : 1200u) && fl_cur != 0xFFu) { fl_want = 0; fl_acc = 0; return; }   /* (the idle hold, above) */
         fl_sd(p0);
         return;
     }
