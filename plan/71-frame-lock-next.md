@@ -109,6 +109,16 @@ captured period ~1.15 x) as a second line of defence.
 * The mouse is back on phold_v1 (verified); fw/ reverted to it, the detector + RECAL kept as the patch. Options: (a) the detector + a core
   reboot (proven; the link drops ~1 s), (b) find the supply switch (stock's sleep path) and cycle only the sensor, (c) leave it to sleep.
 
+#### 1e. Power-switch search, software only (the user's choice, 2026-12-16 night)
+* The radio core drives no sensor power pin: every GPIO helper call in the image (cfg 0x0E06BA58, 0x0E07D83A / D852 / D86A) is on the SPI
+  pins only -- P0.02 SCK, P0.10 MOSI, P0.07 MISO, P2.07 chip select -- in spi_init and stock's SPI-off (0x0E06BCD4). The sensor's supply is
+  not switched by this image.
+* E7 (hunt8): the core halted by the debugger (DHCSR 0xA05F0003 / 0001, V: resumes cleanly, no reset) for 1 s, then 5 s: frame 94.6 /
+  95.1 us -- **not restored**; the soft reset after it: 83.34. A pause of the core, its reads and the SPI does nothing; something only a reset
+  does matters (the pins floating during reset, the SPIM re-initialised, stock's init before the read chain runs, or the supply).
+* Left: the rail probe (plan/51: the 1.9 V rail, sensor pin 4 / C8) during a soft reset would settle the supply question directly. Until then
+  the practical recovery is the detector + a core reboot (plan/71-lf-detector-recal.patch has the detector).
+
 #### 2a. Margin sweep results (2026-12-16, phold build, work/margin_sweep.py: the target set live by 'Q', arms interleaved on one boot)
 Sweep 2: 3 power-on boots x 4 rounds x 4 arms, ~3 s of Teensy captures an arm (out/rig/margin_sweep2.json, raw ages kept):
 

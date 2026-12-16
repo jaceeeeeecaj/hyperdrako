@@ -10,6 +10,7 @@ no writes of ours) while the servo runs (input grabbed):
   bNN[:a-b] the startup script's writes to bank NN (0x16 >= 0x6F, 0x18, 0x19: stock's values; user OK 2026-12-16), a slice a..b
   E5    the power-up reset 0:3A = 0x5A + the whole startup script (stock's recovery, plan/61 s10)
   E6    stock's init tail only: start (0:40 80, 0:55 2, 0:23 70, 0:22 1), poll 0:6C == 0x80, close (0:22 0, 0:55 0, 7:40 40, 0:68 1, 0:5B 40)
+  E7    the core halted by the debugger 1 s, then 5 s, resumed (no reset)
 Stops at the first step that restores the frame (< 88 us).   python3 work/lf_escape.py [--steps dump,E1,E2] [--p 67]"""
 import argparse, math, os, re, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "out")]
@@ -88,6 +89,12 @@ def main():
         print("lab off:", z(0), flush=True)
     import subprocess
     dbg = lambda m: subprocess.run([sys.executable, os.path.join(HERE, "ko1_dbg.py"), "--via", "wired", "link", m], capture_output=True, timeout=30)
+    if "E7" in steps:                                      # (the core halted by the debugger (DHCSR) for 1 s, then 5 s, and resumed: no reset -- the
+        import flock_diag as fd                            #  pins keep their state, the reads and the SPI stop. Separates "a pause of the core"
+        for hold in (1.0, 5.0):                            #  from "a reset" (E3); V 2026-12-16: a 0.2 s halt resumes cleanly)
+            t = fd.Teensy(); t.cmd("poke E000EDF0 A05F0003"); time.sleep(hold); t.cmd("poke E000EDF0 A05F0001"); t.cmd("poke E000EDF0 A05F0000"); t.s.close()
+            time.sleep(1); f = frame(); print(f"E7 (core halted {hold:.0f} s, resumed): frame {f:.2f} us, {LAST_EDGES} MOTION edges", flush=True)
+            if LAST_EDGES >= 60 and f < 88: return
     if "E6" in steps:                                      # (stock's init core 0x0E07CB1C after the startup script: the script's tail starts a procedure
         print("lab on:", z(1), flush=True)                 #  (0:40 0x80, 0:55 2, 0:23 0x70, 0:22 1), stock polls 0:6C until 0x80 (60 x 940 us), then closes it:
         try:                                               #  0:22 0, 0:55 0, 7:40 0x40, 0:68 1, 0:5B 0x40. H: the sensor's clock calibration. 0:40 back to 0x83)
