@@ -19,6 +19,22 @@ def run_burst(lbl):
     return None
 
 
+def recorder(elf):
+    """the flight recorder (fl_tr, 256 x 4 words, oldest first) read over SWD before anything touches the sensor"""
+    v = fd.VARS; fd.VARS = ("fl_tr", "fl_ti"); Y = fd.syms(elf); fd.VARS = v
+    t = fd.Teensy(); ti = t.words(Y["fl_ti"][0], 1)[0]; w = t.words(Y["fl_tr"][0], 1024); t.s.close()
+    return [w[4 * (i & 255):4 * (i & 255) + 4] for i in range(max(0, ti - 256), ti)]
+
+
+def regs():
+    """bank 0 status (0x02..0x0B, 0x17, 0x40), P and the frame multipliers by lab read (after the recorder: reads switch banks)"""
+    import sensor_lab as sl, mouse_trace as mt
+    link, tg = mt.link_for("wired"); o = []
+    for b, r in [(0, r) for r in list(range(0x02, 0x0C)) + [0x17, 0x40]] + [(7, 0x42), (6, 0x53), (6, 0x62)]:
+        v = sl.z(link, tg, 3, b, r); o.append(f"{b:02X}:{r:02X}={v.get('value') if v.get('ok') else '?'}")
+    return " ".join(o)
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("elf"); ap.add_argument("--boots", type=int, default=10); ap.add_argument("--bursts", type=int, default=6)
     ap.add_argument("--pmin", type=float, default=1); ap.add_argument("--pmax", type=float, default=10); ap.add_argument("--long", type=float, default=16)
@@ -49,8 +65,8 @@ def main():
             print(f"boot {b} burst {k} pause {rec['pause']:4} frame {ft:6.2f} age {rec['age']} p90 {rec['p90']} trs {s['fl_trs']} gdef {s['fl_gdef']}/{s['fl_gchk']} cunl {s['fl_cunl']}" + ("  << LONG" if bad else ""), flush=True)
             if bad:
                 caught += 1
-                q = subprocess.run([sys.executable, "/tmp/claude-0/-app/c31af97e-58b7-5db4-a96a-933f7b74d08a/scratchpad/sregs.py"], capture_output=True, text=True, timeout=120)
-                rec["regs"] = q.stdout.strip(); print("   ", rec["regs"], flush=True)
+                rec["recorder"] = recorder(a.elf); print(f"    recorder: {len(rec['recorder'])} decisions kept", flush=True)   # (first: SWD only)
+                rec["regs"] = regs(); print("   ", rec["regs"], flush=True)
             open(a.out, "a").write(json.dumps(rec) + "\n")
             if bad: break
     print(f"done: {caught} long-frame catches in {tot} bursts", flush=True)
