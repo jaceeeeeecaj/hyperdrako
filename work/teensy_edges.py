@@ -28,7 +28,7 @@ def capture(t, n=8000):
     return sorted(ev)
 
 
-def frame_period(caps, lo=55.0, hi=95.0):
+def frame_period(caps, lo=55.0, hi=110.0):
     """the sensor's frame period from the MOTION falls (they land on frame ends): the period whose phase grid they fit best (circular
     coherence, 0.01 us steps), per capture (a period over the whole set would need one clock across captures), the coherence-weighted median"""
     best = []

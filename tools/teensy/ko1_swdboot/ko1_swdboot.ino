@@ -30,6 +30,7 @@
 //   tog P S       pin P high / low once a second for S seconds (finding a pin with a meter or an LED), then an input; SWD pins refused
 //   pull d|u|n    pin 14's internal pull for adc / ledraw / led (d: a phototransistor 3.3 V -> pin 14 gets its load)
 //   wake K GAP    K motion starts after >= GAP ms quiet: the time from MOTION falling to the next reads (NCS), us
+//   ncsl MS       NCS / MOTION falls only for MS ms (a whole init sequence; no light samples)
 //   frxe N        as frx, but NCS / MOTION falls by interrupt with 600 MHz cycle stamps (light still ~5.6 us a sample)
 //   frx N         N samples of pin 14 (light), pin 16 (the sensor's MOTION) and pin 18 (its NCS) together: frame flashes vs reads (work/frx.py)
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
@@ -1036,6 +1037,20 @@ static void handle(String c) {
     detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
     while (Serial.available()) Serial.read();
     Serial.print("live stopped\r\n");
+  }
+  else if (c.startsWith("ncsl")) {                         // 'ncsl MS' (2026-12-16): NCS / MOTION falls only, for MS ms (up to FE_MAX edges): a whole sensor init
+                                                              // sequence (wake / boot), whose write count shows dropped writes (a write that loses the SPI claim never pulls NCS)
+    int ms = c.length() > 5 ? c.substring(5).toInt() : 200; if (ms < 1 || ms > 5000) ms = 200;
+    pinMode(18, INPUT); pinMode(16, INPUT);
+    ARM_DEMCR |= ARM_DEMCR_TRCENA; ARM_DWT_CTRL |= ARM_DWT_CTRL_CYCCNTENA;
+    fe_n = 0; uint32_t t0 = ARM_DWT_CYCCNT, u0 = millis();
+    attachInterrupt(digitalPinToInterrupt(18), fe_ncs, FALLING); attachInterrupt(digitalPinToInterrupt(16), fe_mot, FALLING);
+    while (millis() - u0 < (uint32_t)ms && fe_n < FE_MAX) { }
+    detachInterrupt(digitalPinToInterrupt(18)); detachInterrupt(digitalPinToInterrupt(16));
+    int ne = fe_n > FE_MAX ? FE_MAX : fe_n;
+    Serial.printf("NCSL %d ms, %d edges%s\r\n", (int)(millis() - u0), ne, fe_n >= FE_MAX ? " (full)" : "");
+    for (int k = 0; k < ne; k += 20) { Serial.print("E"); for (int j = k; j < k + 20 && j < ne; j++) Serial.printf(" %u %u", (fe_t[j] & ~1u) - t0, fe_t[j] & 1); Serial.print("\r\n"); }
+    Serial.print("NCSL done\r\n");
   }
   else if (c.startsWith("frxe")) {                         // 'frxe N': N light samples (pin 14, 12 bit) each with its cycle stamp, plus every falling edge of pin 18 (NCS: a read's
                                                               // start) and pin 16 (MOTION) by interrupt, cycle-stamped (600 MHz: ~0.1 us + the IRQ entry). One clock for both (work/fs_phase.py)
