@@ -28,7 +28,27 @@ def grab_node():
     fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
     try: fcntl.ioctl(fd, EVIOCGRAB, 1)
     except OSError as e: print(f"quick_cmp: not grabbed ({e}): read shared", flush=True)
+    grab_others(dev)
     return fd
+
+
+_HELD = {}
+
+
+def grab_others(skip=None):
+    """every other KO-ONE input node (the wired mouse's and the receiver's, all their handlers) grabbed too and held until the process
+    ends: with the cable in and the link on auto the motion comes in on the wired node, not the receiver's (2026-12-16: the user's cursor
+    moved during relock.py, which had grabbed the receiver only)"""
+    import fcntl, re
+    from input_quiet import EVIOCGRAB
+    for b in open("/proc/bus/input/devices").read().split("\n\n"):
+        if 'Name="CRDRAKO CRDRAKO KO-ONE' not in b: continue
+        for ev in re.findall(r"\b(event\d+)", b):
+            dev = "/dev/input/" + ev
+            if dev == skip or dev in _HELD: continue
+            try:
+                f = os.open(dev, os.O_RDONLY | os.O_NONBLOCK); fcntl.ioctl(f, EVIOCGRAB, 1); _HELD[dev] = f
+            except OSError: pass
 
 
 def drain(fd):
