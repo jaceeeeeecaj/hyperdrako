@@ -139,6 +139,25 @@ trades 1 read in ~800 a frame late for -4 us mean. Shrinking it further needs th
 * Expected: random phase after > ~0.3 s, pull-in in ~5..10 reads (1..3 ms). Only if the curve shows a real cost: a bank-0-only phase
   reference (never 0x7F != 0; the probe history is plan/67 / 70).
 
+#### 3a. Re-lock curve (2026-12-16, phold_v1, work/relock.py: 8 trials a pause, interleaved; ages from the Teensy's continuous ncsl log)
+Data age of the k-th read after motion resumes, median [p90], us:
+
+| pause | read 1 | 6 | 11 | 16 | 21 | 26 | 31 | 36 | 41 | 46 | 51 | 56 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.1 s | 37 [63] | 37 [63] | 32 [61] | 31 [62] | 30 [38] | 28 [35] | 25 [33] | 24 [29] | 22 [27] | 20 [24] | 18 [26] | 18 [24] |
+| 0.5 s | 39 [70] | 36 [70] | 24 [69] | 24 [70] | 23 [39] | 26 [37] | 23 [28] | 20 [30] | 23 [29] | 20 [29] | 24 [35] | 21 [36] |
+| 2 s | 39 [58] | 42 [57] | 39 [58] | 43 [58] | 32 [44] | 26 [43] | 24 [34] | 31 [33] | 24 [26] | 19 [23] | 15 [19] | 16 [20] |
+| 10 s | 59 [81] | 57 [81] | 50 [82] | 48 [67] | 31 [67] | 31 [76] | 15 [56] | 14 [64] | 14 [31] | 17 [26] | 17 [20] | 16 [25] |
+
+Reads until 5 in a row within 19 +- 6 us: 0.1 s 18..51 (median ~30), 0.5 s 0..37, 2 s 21..42, 10 s 0..46 (one > 60). **The phase is
+lost even after 0.1 s** (first-read ages spread 25..63 = random), and the pull-in takes ~5..12 ms, not plan's 1..3: the first ~10 ms of every
+motion after a pause runs at no-lock latency (mean ~40 us) -- the first-motion delay this project is about. Why slow: one decision per
+MOTION edge (every 2..3 reads at the servo's speed), its proportional share fl_up applied on that read only and the modulator capped at
++-1 step (~1.2 us of phase a read on average) -> ~33 reads for a 40 us error.
+Options: (A) a one-shot phase jump: the error measured on the first edge, P set for one frame to shift the phase by it, then back (2 writes,
+placed by the fresh edge); (B) the share spread over the reads until the next edge (~3.6 us a read: ~11 reads); (C) +-2 steps while
+acquiring (~2x); each changes P more / differently near onset -- the long-frame hazard (1b) to be soaked.
+
 ### 4. Residual jitter (p90 - mean ~6-9 us)
 * Is it the loop or the measurement? Log fl_e in track over a burst (recorder) next to the Teensy's per-edge age: if fl_e is +-2 us
   while the age spreads 8 us, the spread is downstream (read start, MOTION -> data, the Teensy's own edge timing), not the loop.
