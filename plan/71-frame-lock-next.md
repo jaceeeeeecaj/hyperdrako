@@ -83,6 +83,32 @@ captured period ~1.15 x) as a second line of defence.
   ~80 us = the newest frame missed). Keep the smallest margin with zero slips across all bursts; expected ~10..12 us (mean ~11..13).
 * The write guard stays on; check `fl_gdef` per burst (it should stay near 0 while locked).
 
+#### 1c. What restores it: the sensor's calibration (2026-12-16 evening; hunt on phold_v1 with fl_phold off by SWD, work/phold.py)
+* The user OK'd replaying stock's own values into the banned banks for this search. Per catch (work/lf_escape.py): the 60 banned startup
+  writes by group (b16, b19, b18 halves): **no**; E5 = the power-up reset 0:3A = 0x5A + the whole startup script (169 writes, delays): **no**.
+* Stock's init core 0x0E07CB1C (disassembly) does more than the script: 0:3A = 0x5A, k_sleep, sensor_startup (its tail: 0:40 0x80,
+  0:55 2, 0:23 0x70, 0:22 1 -- starts a procedure), then **polls 0:6C until 0x80 (60 x 940 us)**, then closes it: 0:22 0, 0:55 0,
+  7:40 0x40, 0:68 1, reads 0x02..0x06, 0:5B 0x40. (Failure: 0x7F 0x14, 0x6C 0, 0x7F 0.)
+* **E6 = only that tail (start, poll, close; 0:40 back to 0x83): frame 95.06 -> 83.33 us** (catch 1 of the hunt; 0:6C read 0 before,
+  0x60 after 60 polls -- never 0x80, the clock came back anyway). H: the procedure is the sensor's oscillator calibration; the frame stop
+  (plan/61 s11) ends in the sensor's own reset, which loses the trim, while the rest of its state (and stock's health check) look fine.
+* Recovery plan: a detector in the lock (the edge's wrapped e-delta ~+-37 us a read, several in a row; or 0:17 != 0) -> stock's own
+  restart (paw_main's RESTART message: 0x0E07CE1C = the full init incl. this calibration, the path stock's sensor check uses), or E6 alone.
+
+#### 1d. Correction: E6 was a false positive; no register-level recovery found (2026-12-16 night)
+* E6's "83.33 us" was teensy_edges.frame_period's fallback for too few MOTION edges: hunt7 counted **0 MOTION edges** after E6, with the
+  lab on and 2 s after it off. The procedure stops the sensor's frames; it does not restore the clock. (frame() in lf_escape now counts
+  edges; a capture under 60 edges is not a frame.)
+* The detector (scored e-moves, k = 1..4 reads apart; plan/71-lf-detector-recal.patch) works: it fired on every catch (2, 9, 6, 8 times),
+  never on clean boots (0 in ~25 bursts). But neither action ended the state: stock's RESTART (0x0E07CE1C: 0:3A + script + poll 0:6C,
+  which in the state never reads 0x80 -> its failure branch) 9 / 9 no; RECAL (the poll + close regardless; 0:6C did reach 0x80) 14 / 14 no.
+* Not restoring, in all: the bank-7 latch block, the startup script with and without the banned writes, the 60 banned writes by group,
+  the power-up reset + the whole script, stock's restart, the calibration procedure. **Restoring: a core reboot (E3, 6 / 6), a wake from
+  sleep (1 / 1), a power-on.** H: the sensor's clock trim is loaded at its power-on only, and a core reboot / sleep cycles its supply
+  (P0.02 / P0.10 are SCK / MOSI, not power: the supply path is not found yet).
+* The mouse is back on phold_v1 (verified); fw/ reverted to it, the detector + RECAL kept as the patch. Options: (a) the detector + a core
+  reboot (proven; the link drops ~1 s), (b) find the supply switch (stock's sleep path) and cycle only the sensor, (c) leave it to sleep.
+
 #### 2a. Margin sweep results (2026-12-16, phold build, work/margin_sweep.py: the target set live by 'Q', arms interleaved on one boot)
 Sweep 2: 3 power-on boots x 4 rounds x 4 arms, ~3 s of Teensy captures an arm (out/rig/margin_sweep2.json, raw ages kept):
 

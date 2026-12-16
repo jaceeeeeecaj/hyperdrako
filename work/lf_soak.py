@@ -38,9 +38,11 @@ def regs():
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("elf"); ap.add_argument("--boots", type=int, default=10); ap.add_argument("--bursts", type=int, default=6)
     ap.add_argument("--pmin", type=float, default=1); ap.add_argument("--pmax", type=float, default=10); ap.add_argument("--long", type=float, default=16)
+    ap.add_argument("--phold-off", action="store_true", help="the idle hold off after each boot (rc.2's dither: a higher catch rate for the hunt)")
+    ap.add_argument("--escape", default="dump,E1,E2,E3,E4", help="lf_escape's steps on a catch")
     ap.add_argument("--soft", action="store_true"); ap.add_argument("--out", default=os.path.join(os.path.dirname(HERE), "out", "rig", "lf_soak.jsonl"))
     a = ap.parse_args()
-    fd.VARS = ("fl_trs", "fl_trl", "fl_gaps", "fl_gdef", "fl_gchk", "fl_cunl", "fl_cals", "fl_cur", "rt_n")
+    fd.VARS = ("fl_trs", "fl_trl", "fl_gaps", "fl_gdef", "fl_gchk", "fl_cunl", "fl_cals", "fl_cur", "rt_n", "fl_lfr", "fl_lfq", "pm_recals", "pm_rc6c")
     Y = fd.syms(a.elf)
     def rd():
         t = fd.Teensy(); o = {}
@@ -54,6 +56,7 @@ def main():
             subprocess.run(["python3", os.path.join(HERE, "ko1_dbg.py"), "--via", "wired", "link", "auto" if a.soft else "wireless"], capture_output=True, timeout=30); time.sleep(3)
             if a.soft: subprocess.run(["python3", os.path.join(HERE, "ko1_dbg.py"), "--via", "wired", "link", "wireless"], capture_output=True, timeout=30); time.sleep(3)
         time.sleep(4)
+        if a.phold_off: print("   ", subprocess.run([sys.executable, os.path.join(HERE, "phold.py"), a.elf, "off"], capture_output=True, text=True, timeout=60).stdout.strip().splitlines()[-1], flush=True)
         longk = random.randrange(1, a.bursts) if a.long else -1
         for k in range(a.bursts):
             p = a.long if k == longk else round(random.uniform(a.pmin, a.pmax), 1)
@@ -62,12 +65,12 @@ def main():
             ft = r.get("frame_us") or 0; s = rd()
             rec = dict(boot=b, burst=k, pause=p if k else 0, frame=ft, age=r.get("age_mean"), p90=r.get("age_p90"), **s)
             bad = ft > 88
-            print(f"boot {b} burst {k} pause {rec['pause']:4} frame {ft:6.2f} age {rec['age']} p90 {rec['p90']} trs {s['fl_trs']} gdef {s['fl_gdef']}/{s['fl_gchk']} cunl {s['fl_cunl']}" + ("  << LONG" if bad else ""), flush=True)
+            print(f"boot {b} burst {k} pause {rec['pause']:4} frame {ft:6.2f} age {rec['age']} p90 {rec['p90']} trs {s['fl_trs']} gdef {s['fl_gdef']}/{s['fl_gchk']} cunl {s['fl_cunl']} lfr {s.get('fl_lfr')} recal {s.get('pm_recals')}/{s.get('pm_rc6c')}" + ("  << LONG" if bad else ""), flush=True)
             if bad:
                 caught += 1
                 rec["recorder"] = recorder(a.elf); print(f"    recorder: {len(rec['recorder'])} decisions kept", flush=True)   # (first: SWD only)
                 rec["regs"] = regs(); print("   ", rec["regs"], flush=True)
-                q = subprocess.run([sys.executable, "-u", os.path.join(HERE, "lf_escape.py")], capture_output=True, text=True, timeout=600)   # (plan/71: what restores it)
+                q = subprocess.run([sys.executable, "-u", os.path.join(HERE, "lf_escape.py"), "--steps", a.escape], capture_output=True, text=True, timeout=600)   # (plan/71: what restores it)
                 rec["escape"] = q.stdout[-3000:]; print("    escape:", " | ".join(l for l in q.stdout.splitlines() if "frame" in l), flush=True)
             open(a.out, "a").write(json.dumps(rec) + "\n")
             if bad: break

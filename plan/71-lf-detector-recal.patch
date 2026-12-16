@@ -1,0 +1,108 @@
+diff --git a/fw/motion/mouse_motion.c b/fw/motion/mouse_motion.c
+index 5d10a48..449e7b8 100644
+--- a/fw/motion/mouse_motion.c
++++ b/fw/motion/mouse_motion.c
+@@ -5340,6 +5340,18 @@ __attribute__((used)) volatile u32 fl_pn;                 /* (reads since the la
+    held: no write until the next edge. The rewrite after a > 2 ms gap (fl_cur 0xFF) still goes out once. fl_phold 0 = 1200 (zero-init, like
+    the module's other knobs), 0xFFFF = off (the A/B arm, by SWD)) */
+ __attribute__((used)) volatile u16 fl_phold;
++/* (plan/71 s1c, 2026-12-16: the long-frame state's detector and recovery. In it the sensor's clock runs ~17 % slow (its oscillator
++   calibration lost after a frame stop and its own reset; stock's health check sees nothing wrong): the edge's phase then moves
++   ~12.5 us a frame (mod 83.3), while the lock moves it at most one P step a read (~3.6 us). On decisions k = 1..4 reads apart a wrapped
++   move > 8 + 3.6 k us scores +8, else -1 (>= 0); at 160 stock's sensor thread gets RESTART (recorders of 4 catches: 0 / 410 tracked
++   decisions hit, 15..45 % in the state) (paw_main: 0x0E07CE1C, the full init with
++   the calibration -- the path stock's own sensor check takes; the calibration alone restored it 2 / 2, work/lf_escape.py E6). The lock's
++   writes wait 800 reads meanwhile (not inside the init), then P is written again. fl_lfr restarts asked, fl_lfq the queue full; fl_lfoff 1
++   = the detector off (SWD)) */
++__attribute__((used)) volatile u32 fl_lfr, fl_lfq;
++__attribute__((used)) volatile u8 fl_lfs, fl_lfoff;
++__attribute__((used)) volatile u16 fl_lfw;
++static u32 fl_lfn; static s32 fl_lfe;
+ __attribute__((used)) volatile u8 fl_init, fl_ipr0;
+ extern volatile u8 fl_glo, fl_ghi, fl_gall;
+ __attribute__((used)) volatile u32 fl_prs;                 /* (times IRQ 105's level was found changed and set again) */
+@@ -5386,6 +5398,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
+     if (now - fl_last > 2000u) { fl_cur = 0xFF; fl_acc = 0; fl_gaps++; }   /* (v11: 0xFF -- P unknown, written again whatever it is; 0 meant
+                                                               "the build's" and skipped writing it if the sensor had kept another) */
+     fl_last = now;
++    if (fl_lfw) { fl_want = 0; if (!--fl_lfw) fl_cur = 0xFF; return; }   /* (the recovery's hold, above: no write inside stock's init) */
+     u32 cur = fl_cur ? fl_cur : FL_PB;
+     if (!fl_on) {
+         if (cur != FL_PB) fl_want = FL_PB;
+@@ -5466,6 +5479,24 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
+         s32 e = (s32)(((t % rd) * nf % rd) / nf) - (s32)fl_tgc;
+         if (e > (s32)ft / 2) e -= (s32)ft;
+         if (e < -(s32)ft / 2) e += (s32)ft;
++        if (!fl_lfoff) {                                   /* (the long-frame detector, above) */
++            u32 k = rt_n - fl_lfn;
++            if (k >= 1u && k <= 4u) {
++                s32 j = e - fl_lfe, th = 128 + 58 * (s32)k;   /* (8 us + 3.6 us a read, ticks) */
++                if (j > (s32)ft / 2) j -= (s32)ft;
++                if (j < -(s32)ft / 2) j += (s32)ft;
++                if (j > th || j < -th) {
++                    fl_lfs = fl_lfs > 247u ? 255u : (u8)(fl_lfs + 8u);
++                    if (fl_lfs >= 160u) {
++                        u32 m[3] = { 12u, 0u, 0u };        /* (RECAL, fw/sensor/paw_main.c; 0x0E07C7D8: k_msgq_put on paw_main's queue, no wait) */
++                        fl_lfs = 0;
++                        if (EXT(0x0E07C7D8, int (*)(void *, long long))(m, 0) == 0) { fl_lfr++; fl_lfw = 800u; fl_lfn = rt_n; fl_want = 0; return; }
++                        fl_lfq++;
++                    }
++                } else if (fl_lfs) fl_lfs--;
++            }
++            fl_lfn = rt_n; fl_lfe = e;
++        }
+         if (fl_plk >= FL_TLK) {                            /* (4) the outlier gate */
+             s32 j = e - fl_e;
+             if (j > (s32)ft / 2) j -= (s32)ft;
+diff --git a/fw/sensor/paw_main.c b/fw/sensor/paw_main.c
+index 8ee53db..efe90c8 100644
+--- a/fw/sensor/paw_main.c
++++ b/fw/sensor/paw_main.c
+@@ -3,7 +3,7 @@
+ #include "../motion/m33.h"
+ typedef long long s64;
+ struct msg { u32 cmd, a, b; };
+-enum { CHECK = 1, DPI, MODE, REG48, LOD, REG56, REG4F, REG77, REG40, RESTART, READ7 };
++enum { CHECK = 1, DPI, MODE, REG48, LOD, REG56, REG4F, REG77, REG40, RESTART, READ7, RECAL };   /* (RECAL ours: plan/71 s1c) */
+ extern void S_0x0E06BDB8(u32 reg, u32 val);                /* register write */
+ extern void S_0x0E06BE28(u32 reg, volatile u8 *val);       /* register read */
+ extern void S_0x0E082800(u32 us);
+@@ -155,6 +155,30 @@ static void reg40(u32 on)
+     wr(0x40, v);
+ }
+ 
++/* plan/71 s1c (2026-12-16): the sensor's long-frame state -- its clock ~17 % slow after a frame stop and its own reset -- is ended by the
++   procedure stock's init core (0x0E07CB1C) runs after the startup script: start (0x40 0x80, 0x55 2, 0x23 0x70, 0x22 1), poll 0x6C for
++   0x80 (60 x 940 us), close (0x22 0, 0x55 0, 7:0x40 0x40, 0x68 1, 0x5B 0x40). In the state 0x6C never reads 0x80 and stock's restart takes
++   its failure branch, which skips the close (RESTART did not end it: 9 / 9, hunt5); the close written regardless did (2 / 2, lf_escape E6).
++   Posted by the frame lock's detector (fw/motion/mouse_motion.c fl_lfr). Under irq_lock like every command (the lock's writes wait anyway) */
++__attribute__((used)) volatile u8 pm_rc6c;
++__attribute__((used)) volatile u32 pm_recals;
++static void recal(void)
++{
++    volatile u8 v40 = 0x83, v = 0;
++    wr(0x7F, 0);
++    rd(0x40, &v40);
++    wr(0x40, 0x80); wr(0x55, 0x02); wr(0x23, 0x70); wr(0x22, 0x01);
++    for (u32 i = 0; i < 60u; i++) {
++        S_0x0E082800(940);
++        rd(0x6C, &v);
++        if (v == 0x80) break;
++    }
++    wr(0x22, 0); wr(0x55, 0);
++    wr(0x7F, 7); page0(0x40, 0x40);
++    wr(0x68, 1); wr(0x5B, 0x40); wr(0x40, v40);
++    pm_rc6c = v; pm_recals++;                              /* (0x6C's last value -- 0x80: the procedure finished -- and the count, read over SWD) */
++}
++
+ static void command(const struct msg *m)
+ {
+     u32 a = m->a;
+@@ -168,6 +192,7 @@ static void command(const struct msg *m)
+         S_0x0E07CE1C();
+         R16(0x2300A940) = 0;
+         break;
++    case RECAL: recal(); break;
+     case DPI: set_dpi(a, m->b); break;
+     case MODE: set_mode(a, m->b); break;
+     case REG48:
