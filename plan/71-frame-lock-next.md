@@ -66,7 +66,14 @@ list (disassembly) replayed in halves by lab writes while in the state; (c) then
 * Side effects to look at (step 3): the recorder froze (32 decisions unlocked, frame normal) on 3 / 15 boots -- slow re-locks after a
   pause; the guard's deferrals median 19 a boot, one boot 1153.
 
-Item 1: **closed as fixed** pending a daily-use check (the state also cleared by any wake from sleep). Open, lower priority: which boot-init
+**Reopened (same day):** the margin sweep (work/margin_sweep.py, targets switched live by 'Q' between arms, ~1 s pauses) put the phold
+build into the state once in 52 arms (boot 2, round 3: frames 94.9 / 96.1 us; afterwards the mouse rebooted itself -- link back to auto, no
+crash logged -- and read nothing on the sensor until a soft reset). So the idle hold cut the rate (0 / 90 soak bursts) but P changes in
+motion near a frame edge (here: right after a target jump) still trigger it. Next: a detector + recovery in the lock (the captured period
+~1.15 x the P-predicted, or 0:17 != 0 -> stock's sensor init, or the core reboot E3 does), and fewer P changes near the edge (the guard
+works on the predicted edge, which is wrong right after a target jump).
+
+Item 1 (old text): closed as fixed pending a daily-use check (the state also cleared by any wake from sleep). Open, lower priority: which boot-init
 write restores the clock (needs the bank rule lifted for a replay, or stock's init routine called); a detector + recovery (0:17 != 0 or the
 captured period ~1.15 x) as a second line of defence.
 
@@ -75,6 +82,20 @@ captured period ~1.15 x) as a second line of defence.
 * Judge on data age mean, p90, **p99 and max** (quick_cmp: add p99 / max to its line) and on frame slips (a burst's p90 jumping to
   ~80 us = the newest frame missed). Keep the smallest margin with zero slips across all bursts; expected ~10..12 us (mean ~11..13).
 * The write guard stays on; check `fl_gdef` per burst (it should stay near 0 while locked).
+
+#### 2a. Margin sweep results (2026-12-16, phold build, work/margin_sweep.py: the target set live by 'Q', arms interleaved on one boot)
+Sweep 2: 3 power-on boots x 4 rounds x 4 arms, ~3 s of Teensy captures an arm (out/rig/margin_sweep2.json, raw ages kept):
+
+| margin | reads | mean | p50 | p90 | p99 | max | > 75 us (a frame late) |
+|---|---|---|---|---|---|---|---|
+| 18 | 6422 | 19.67 | 20.2 | 24.8 | 28.6 | 34.4 | 0.00 % (0 / 12 runs) |
+| 14 | 6421 | 15.68 | 15.5 | 21.4 | 25.6 | 83.3 | 0.12 % (4 / 12 runs) |
+| 12 | 6431 | 13.52 | 12.9 | 19.9 | 23.6 | 83.1 | 0.36 % (8 / 12) |
+| 10 | 6410 | 12.02 | 11.6 | 16.7 | 22.8 | 83.3 | 0.67 % (11 / 12) |
+
+Sweep 1 (+ 8 and 6): 8 -> mean 11.8, 2.1 % late; 6 -> 7.7 % late: no gain below 10. Slips appear in most runs at 10..12: the jitter's
+tail (p90 - mean ~5..7 us), not single events. By this section's rule (the smallest margin with zero slips) the margin stays **18**; 14
+trades 1 read in ~800 a frame late for -4 us mean. Shrinking it further needs the residual jitter (step 4) down first. Decision to the user.
 
 ### 3. Pauses and re-lock
 * Re-lock curve after pauses of 0.1 / 0.5 / 2 / 10 s: data age of the first 20 reads after motion resumes (needs per-read ages from
