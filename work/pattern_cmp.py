@@ -61,7 +61,8 @@ def host_stats(rows):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__); ap.add_argument("label"); ap.add_argument("--seconds", type=float, default=6)
-    ap.add_argument("--settle", type=float, default=2); ap.add_argument("--only", default=""); a = ap.parse_args(argv)
+    ap.add_argument("--settle", type=float, default=2); ap.add_argument("--only", default="")
+    ap.add_argument("--ft", type=float, default=None, help="the frame period, us (default: fitted over 55..110 us; give it for 125 us frames)"); a = ap.parse_args(argv)
     import serial, termios, quick_cmp as qc, teensy_edges as te
     from spilog import find_port
     t = serial.Serial(find_port("16c0"), 115200, timeout=0.3); t.write(b"\r"); time.sleep(0.2); t.read(65536)
@@ -80,7 +81,7 @@ def main(argv=None):
             while time.time() - t0 < a.seconds - 0.5:
                 sv.reset_input_buffer(); caps.append(te.capture(t))
             th.join(); servo("off"); time.sleep(0.3); qc.drain(fd)
-            ft = te.frame_period(caps); ages, _, _ = te.analyse(caps, ft); ages.sort(); n = len(ages)
+            ft = a.ft or te.frame_period(caps); ages, _, _ = te.analyse(caps, ft, split=True); ages.sort(); n = len(ages)
             q = lambda f: round(ages[min(n - 1, int(f * n))], 1) if n else None
             row = dict(label=a.label, pattern=name, servo=cmd, t=time.time(), frame_us=ft, reads=n,
                        age_mean=round(st.mean(ages), 1) if n else None, age_p50=q(0.5), age_p90=q(0.9), age_p99=q(0.99),

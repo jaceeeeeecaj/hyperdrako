@@ -104,6 +104,23 @@ MHz, phase lock 26): E0 re-measures the whole chain on one config before anythin
 | reads 2-6, mean / p90 / p99 | 23.3 / 27.7 / 59.8 | 39.0 / 109.3 / 122.4 |
 | reads 7-40, mean / p90 / p99 | 18.3 / 23.2 / 30.3 | 21.7 / 28.0 / 111.4 |
 
+**Sanity on the 0.5.2-alpha.9 release build** (the panel's command: `--frame-lock 12k --frame-lock-margin 18 --onset-read`, 2026-12-17,
+work/fl_sanity.py, out/rig/fl_sanity_alpha9.json; 16 onsets + 2 servo patterns per rate, small samples):
+
+| | 4 kHz | 8 kHz |
+|---|---|---|
+| geometry (rd / nf / p0 / target ticks) | 4000 / 3 / 67 / 1045 | 2000 / 1 / 101 / 1712 |
+| MOTION fall -> first read p50 / p90 (onset read) | 15.9 / 24.7 | 15.4 / 28.2 |
+| read 1 age, mean | 17.4 | 16.7 |
+| reads 2-6, mean / p90 | 23.4 / 29.3 | 25.3 / 47.6 |
+| reads 7-40 after the onset, mean / p99 | 18.6 / 26.4 | **44.0 / 118.2** |
+| steady servo patterns (P2, P7), mean / p99 | 18.6 / 27.4 | 20.5 / 28.3 |
+| restarts, glitches, deferred writes, rt_miss | 0 | 0 |
+
+The onset read works at 8 kHz (the first read as early as at 4 kHz). Steady motion at 8 kHz is close to 4 kHz. The re-acquisition after a
+rest is the 8 kHz weakness: reads 7-40 (~1..5 ms after the onset) still miss frames (p99 a frame late). Whether the onset read's extra
+reads slow the 8 kHz acquisition (acq_v8 without it had reads 7-40 mean 21.7) is open: 16 onsets only, W-S0 item 1.
+
 Mechanism (V for the code, H for the attribution):
 * **nf (frames a read) is chosen at run time** (mouse_motion.c:5453, `(rd + FL_PB*10) / (FL_PB*20)`): with the 12k-lock build (FL_PB 67) at
   rd 2000 it is **1**: the sensor runs **8 kfps, 125 us frames** (V: fl_nfc 1, fl_p0c 104, fl_tgc 1712 over SWD at 8000 Hz).
