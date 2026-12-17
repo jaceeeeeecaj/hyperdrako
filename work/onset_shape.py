@@ -79,6 +79,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__); ap.add_argument("label"); ap.add_argument("--reps", type=int, default=6)
     ap.add_argument("--pauses", default="0,1,3"); ap.add_argument("--log-ms", type=int, default=1200); ap.add_argument("--ft", type=float, default=None, help="the build's frame period, us (default the lock's 83.33: give it for an unlocked build)")
     ap.add_argument("--arms", default="on,off"); ap.add_argument("--moves", default="")
+    ap.add_argument("--raw", action="store_true", help="plan/76: keep the Teensy's edges from 1 ms before to 4 ms after the first MOTION fall")
     ap.add_argument("--elf", default="", help="plan/76: an onset-read build's ELF -- every trial runs twice-shuffled arms, on_off 0 (onset read on) / 1 (off), poked over SWD in the rest")
     a = ap.parse_args(argv)
     import serial, termios, quick_cmp as qc, relock as rl
@@ -137,8 +138,11 @@ def main(argv=None):
             sh = shape(rows, leg)
             lg = None
             if "on_lg" in Y:                               # (plan/76 diagnosis: this trial's first-edge records, the firmware's view of the onset)
-                li = dump(Y["on_li"][0], 1)[0]; L = dump(Y["on_lg"][0], 32); lg = [L[2 * (j & 15):2 * (j & 15) + 2] for j in range(max(li_prev[0], li - 16), li)]; li_prev[0] = li
-            rec = dict(move=name, pause=p, arm=arm, onlg=lg, dir="+" if fwd else "-", ages=[x[1] for x in ages], age_t=[x[0] for x in ages], gap_raw=[x[2] for x in ages], ft=a.ft or 250 / 3, **(sh or {}))
+                li = dump(Y["on_li"][0], 1)[0]; L = dump(Y["on_lg"][0], 48); lg = [L[3 * (j & 15):3 * (j & 15) + 3] for j in range(max(li_prev[0], li - 16), li)]; li_prev[0] = li
+            if a.raw:
+                m0 = next((t for t, g in sorted(ev) if g == 1), None)
+                raw_ev = [(round(t - m0, 2), g) for t, g in sorted(ev) if m0 is not None and m0 - 1000 <= t <= m0 + 4000]
+            rec = dict(move=name, pause=p, arm=arm, onlg=lg, **({"raw": raw_ev} if a.raw else {}), dir="+" if fwd else "-", ages=[x[1] for x in ages], age_t=[x[0] for x in ages], gap_raw=[x[2] for x in ages], ft=a.ft or 250 / 3, **(sh or {}))
             out.append(rec)
             print(f"{i + 1}/{len(trials)} {name:12s} pause {p}{' ' + arm if arm else ''}: " + (f"first {sh['first_c']} ({sh['first_ratio']}x), t10/50/90 {sh['t10']}/{sh['t50']}/{sh['t90']} ms, "
                   f"lag20 {sh['lag20']} ms, gap10 {sh['gap10']} ms; ages " if sh else "no host motion; ages ") + " ".join(f"{x:.0f}" for x in rec["ages"][:8]), flush=True)

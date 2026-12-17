@@ -33,6 +33,10 @@ INL void on_count(u32 motion)                              /* per read, from mot
     on_busy = 0;
     if (on_defer) {                                        /* an edge came while this read was in flight (why 3): its burst is done now; without motion in it, */
         on_defer = 0;                                      /* the extra read from here instead of at the next tick */
+        {
+            extern volatile u32 on_lg[16][3], on_li;      /* (plan/76 diagnosis: the deferred edge's outcome on its record) */
+            on_lg[(on_li - 1u) & 15u][1] |= motion ? 1u << 30 : 1u << 31;
+        }
         if (!motion) {
             on_req = 1;
             R32(ON_ISPR) = ON_ISPR_BIT;

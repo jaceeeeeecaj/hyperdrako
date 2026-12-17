@@ -45,7 +45,7 @@ def frame_period(caps, lo=55.0, hi=110.0):
     best.sort(key=lambda x: x[1]); return best[len(best) // 2][1]
 
 
-def analyse(caps, ft=None):
+def analyse(caps, ft=None, split=False):
     """-> (ages, groups, writes_pos): the age of the newest frame at each read after a MOTION fall = (that read - the fall) mod the frame
     period (measured: frame_period; 2026-12-13, the 13.3k build's 75 us frames are not the lock's 83.3)"""
     ft = ft or frame_period(caps)
@@ -58,6 +58,9 @@ def analyse(caps, ft=None):
             else: reads[-1].append(t)
         for r in reads: groups[len(r)] = groups.get(len(r), 0) + 1
         starts = [r[0] for r in reads]
+        if split:                                          # (plan/76: an onset read just after the lock's writes is its own read)
+            import relock
+            starts = relock.read_starts(ncs)
         j = 0
         for m in mot:
             while j < len(starts) and starts[j] <= m: j += 1

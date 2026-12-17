@@ -15,8 +15,9 @@ u8 on_ch;                                                  /* (.bss: the trace R
 volatile u8 on_req, on_armed, on_idle, on_defer, on_busy;
 __attribute__((used)) volatile u8 on_xr, on_off;
 __attribute__((used)) volatile u32 on_xn, on_why[5];
-__attribute__((used)) volatile u32 on_lg[16][2], on_li, on_elast;   /* (plan/76 diagnosis: every first edge after >= 20 ms without one: why (0 = not armed)
-                                                              | on_busy << 3 | burst flag << 4 | on_idle << 8 | the read timer's count << 16; its period, CC0) */
+__attribute__((used)) volatile u32 on_lg[16][3], on_li, on_elast;   /* (plan/76 diagnosis: every first edge after >= 20 ms without one: why (0 = not armed)
+                                                              | on_busy << 3 | burst flag << 4 | on_idle << 8 | the read timer's count << 16; its period, CC0
+                                                              | 1 << 30 deferred and that read had motion | 1 << 31 deferred, none (an extra read pended); GRTC us) */
 
 static u32 chan(void)                                      /* -> channel + 1, or 0 */
 {
@@ -152,6 +153,7 @@ __attribute__((used)) void on_gpiote(void)
                 u32 i = on_li++ & 15;
                 on_lg[i][0] = why | w0 | (on_cnt & 0xFFFF) << 16;
                 on_lg[i][1] = on_per;
+                on_lg[i][2] = now;
             }
 #endif
             (void)arg;
