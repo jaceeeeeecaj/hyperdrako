@@ -24,7 +24,7 @@ def ncsl(ts, ms):
     return sorted(ev)
 
 
-def ages_after_onset(ev, n):
+def ages_after_onset(ev, n, ft=None):
     """the first n reads after the first MOTION fall that carry new motion -- a MOTION fall since the read before (2026-12-17, plan/73: MOTION
     falls once per read, at the first frame end with motion; a read with none since the last carries no new data, and its "age" from an older
     fall was an artefact: at the servo's start the falls come 7..20 reads apart, and the old rule (every read, the newest fall, mod a frame) gave
@@ -43,7 +43,7 @@ def ages_after_onset(ev, n):
         k = j
         while k + 1 < len(mot) and mot[k + 1] < s: k += 1
         if k > j and (prev is None or mot[k] > prev):
-            out.append((round(s - on, 1), round((s - mot[k]) % FT, 1)))
+            out.append((round(s - on, 1), round((s - mot[k]) % (ft or FT), 1), round(s - mot[k], 1)))   # (plan/75: ft -- an unlocked build's frame; the raw gap kept)
         j = k; prev = s
         if len(out) >= n: break
     return out
@@ -125,7 +125,7 @@ def main():
                 for line in out.decode(errors="replace").splitlines():
                     if line.startswith("E "):
                         q = line.split()[1:]; ev += [(int(q[k]) / 600.0, int(q[k + 1])) for k in range(0, len(q) - 1, 2)]
-                r = ages_after_onset(sorted(ev), a.n)
+                r = [x[:2] for x in ages_after_onset(sorted(ev), a.n) or []] or None
                 if r: break
             time.sleep(0.3); js = jumps(); jout.append(dict(pause=p, arm=m, jumps=js))
             if js: print("   jumps: " + "; ".join(f"d {j['d']} e {j['e_us']:.1f} -> {j['res_us']} us @{j['reads']}" for j in js), flush=True)
