@@ -155,17 +155,101 @@ static void reg40(u32 on)
     wr(0x40, v);
 }
 
+/* (plan/73 B1, 2026-12-17: the boot's sensor sequence again, at runtime (the lab's 'Z' 10, fw/mouse/settings_cmd.c). Stock's RESTART (0x0E07CE1C,
+   the init core 0x0E07CB1C) failed on the rig every time it ran outside the boot (0x6C never 0x80: the failure branch, the driver down until a
+   reboot) -- in the slow-clock state 9 / 9, after a P2.08 pulse from the debugger 1 / 1, once on a healthy sensor. The boot runs the same init
+   core, but right after sensor_init's P2.08 pulse (0x48: high, 1.5 ms low, high, 1.5 ms). [a] bit 0: that pulse first, bit 1: 50 ms after it,
+   bit 2: the driver's flag 0x2300BD2D cleared first (no reads of a half-set-up sensor while it runs), bit 3 / 4: 5 / 50 ms after it,
+   before the settings it queued (DPI, LOD, the mode script) run. pm_hr: [0] runs, [1] the driver's flag
+   after (1 = the init core succeeded), [2] the GRTC's us the run took, [3] [a]) */
+__attribute__((used)) volatile u32 pm_hr[6];                /* ([4] the 0x6C polls my_init made, [5] its poll period, us) */
+extern void sensor_startup(void);
+/* (bit 5: stock's init core 0x0E07CB1C in C (disassembly, plan/72 s2), the one change: the 0x6C poll every pp us, start to start. On the rig
+   (2026-12-17, the Teensy's chip selects) the boot polled every 1.000 ms (24 polls), stock's runtime RESTART every ~1.13 ms (29: each read under
+   this thread's lock ~190 us, not ~60) -- and only the boot's init leaves the sensor's frame clock right. H: the sensor times its oscillator's
+   calibration by the host's polls) */
+static u32 my_init(u32 pp)
+{
+    u8 v = 0;
+    wr(0x3A, 0x5A);
+    S_0x0E07BEE0(313);
+    sensor_startup();
+    u32 t = R32(0x5F99C770u), i;
+    for (i = 0; i < 60u; i++) {
+        t += pp;
+        while ((s32)(R32(0x5F99C770u) - t) < 0) { }
+        rd(0x6C, &v);
+        if (v == 0x80) break;
+    }
+    pm_hr[4] = i + 1u; pm_hr[5] = pp;
+    if (v != 0x80) { wr(0x7F, 0x14); wr(0x6C, 0); wr(0x7F, 0); return 0; }
+    wr(0x22, 0); wr(0x55, 0); wr(0x7F, 7); wr(0x40, 0x40); wr(0x7F, 0); wr(0x68, 1);
+    for (u32 r = 2; r <= 6u; r++) rd(r, &v);
+    wr(0x5B, 0x40);
+    rd(0x15, &R8(0x2300BD22));                             /* (into the observation byte paw_tick's check reads, as stock's does: a stale bad one
+                                                              restarted the driver again at once -- 86 restarts in 2 s on the rig) */
+    return 1;
+}
+static void restart_tail(void)                             /* (0x0E07CE1C after its init core succeeded: the driver on, the settings again) */
+{
+    R8(0x2300BD2D) = 1;
+    EXT(0x0E07C934, void (*)(u32, u32))(R16(0x2300A96E), R16(0x2300A96C));
+    EXT(0x0E07C904, void (*)(u32))(R8(0x2300BD29));
+    EXT(0x0E07C8D4, void (*)(u32))(R8(0x2300BD28));
+    EXT(0x0E07C874, void (*)(u32))(R8(0x2300BD26));
+    EXT(0x0E07C844, void (*)(u32))(R8(0x2300BD25));
+    EXT(0x0E07C8A4, void (*)(u32))(R8(0x2300BD27));
+    EXT(0x0E07C814, void (*)(u32))(R8(0x2300BD24));
+    EXT(0x0E07C970, void (*)(u32))(R8(0x2300BD2B));
+    R8(0x2300BD2C) = 0;
+    R8(0x2300BD23) = 0;
+}
+/* ---- plan/73 B1 (2026-12-17, V): the sensor's runtime restart with the boot's 0x6C timing. The PAW3950's start-up calibration (0x22 = 1 ..
+   0x6C == 0x80) times its frame clock by the host's polls of 0x6C: on the rig, the same C init core polling every 900 / 1000 / 1130 us left the
+   frame at 75.9 / 83.3 / 95.5 us (the lock running, P 65..69). The boot polls every 1.000 ms (stock's busy 940 us + a ~60 us read: 24 polls);
+   stock's runtime RESTART (0x0E07CE1C, from this thread under its lock: each read ~190 us) every ~1.13 ms (29 polls) -- the "long-frame state"
+   (plan/71 s1, plan/72 s3: frame ~17 % long at the same P) is that restart: a frame stop -> the sensor's own reset -> zeros -> stock's
+   four-bad-reads check (paw_tick) -> RESTART here -> the clock mis-trimmed until the next boot. RESTART and CHECK now run the init core with the
+   poll start-to-start at exactly pm_pp us (0 = 1000, the boot's), then RESTART's own tail. pm_stock 1 = stock's 0x0E07CE1C (SWD A/B)) */
+__attribute__((used)) volatile u16 pm_pp;
+__attribute__((used)) volatile u8 pm_stock;
+__attribute__((used)) volatile u32 pm_rs[3];               /* ([0] runtime restarts, [1] of them failed (no 0x80), [2] the last one's polls) */
+static void restart_fixed(void)
+{
+    pm_rs[0]++;
+    if (pm_stock) { S_0x0E07CE1C(); return; }
+    if (my_init(pm_pp ? pm_pp : 1000u)) restart_tail();
+    else pm_rs[1]++;
+    pm_rs[2] = pm_hr[4];
+}
+static void hard_restart(u32 a, u32 b)
+{
+    void (*on)(u32) = EXT(0x0E0705E4, void (*)(u32)), (*off)(u32) = EXT(0x0E0707F4, void (*)(u32)), (*wait)(u32) = EXT(0x0E07D92E, void (*)(u32));
+    u32 g = R32(0x5F99C770u);
+    pm_hr[0]++; pm_hr[3] = a;
+    if (a & 4u) R8(0x2300BD2D) = 0;
+    if (a & 1u) { on(0x48); wait(1500); off(0x48); wait(1500); on(0x48); wait(1500); }
+    if (a & 2u) S_0x0E07BEE0(1638);                        /* (50 ms at 32768 ticks a second) */
+    if (a & 32u) { if (my_init(b ? b * 10u : 1000u)) restart_tail(); }
+    else S_0x0E07CE1C();
+    R16(0x2300A940) = 0;
+    pm_hr[1] = R8(0x2300BD2D); pm_hr[2] = R32(0x5F99C770u) - g;
+    if (a & 8u) S_0x0E07BEE0(164);                         /* (bit 3: 5 ms before the settings RESTART queued run: the boot has ~1.2 ms there) */
+    if (a & 16u) S_0x0E07BEE0(1638);                       /* (bit 4: 50 ms) */
+}
+
 static void command(const struct msg *m)
 {
     u32 a = m->a;
     switch (m->cmd) {
+    case 12: hard_restart(a, m->b); break;
     case CHECK:
         if (R8(0x2300BD23) != 1 && (R8(0x2300BD22) & 0xF7) == 0xB7)
             break;
         R8(0x2300BD2D) = 0;
         /* fall through */
     case RESTART:
-        S_0x0E07CE1C();
+        restart_fixed();                                   /* (plan/73 B1: was S_0x0E07CE1C, above) */
         R16(0x2300A940) = 0;
         break;
     case DPI: set_dpi(a, m->b); break;
@@ -219,6 +303,8 @@ __attribute__((used)) void paw_main(void)
             a_set(0x2300A8F8, 0);
         }
         R8(0x2300BD20) = 0;
+        { extern void hs_quiesce(void) __attribute__((weak)); if (hs_quiesce) hs_quiesce(); }   /* (plan/73 B1: no hardware-started burst left
+                                                              running under the lock below: fw/motion/mouse_motion.c hs_quiesce; 0x2300A8F4 is 1, so nothing re-arms) */
         u32 k = irq_lock();
         command(&m);
         a_set(0x2300A8F4, 0);

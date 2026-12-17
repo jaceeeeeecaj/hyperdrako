@@ -36,6 +36,7 @@
 //   adc [S] [pin] pin 14 (A0) ten times a second for S s (0: until any input): mean / min / max volts (the light probe's check)
 //   led MS        the sensor's illumination at A0 (pin 14, a phototransistor): a level survey, then rising edges for MS ms (period stats, raw DT in 1/600 us)
 //   poke A V      WRITES: one 32-bit word V to the radio core's address A (both hex), read back (e.g. an NVIC priority; RAM only, not MRAM)
+//   gpulse US     WRITES: the radio core's P2.08 (the sensor supply / reset line) low for US us (hex), timed; then high again
 //   rxbl yes      the RECEIVER: magic word + its bootloader's reset routine (0x0E09FB10): its bootloader (USB 373E:B06B), plan/48
 //
 // The receiver (plan/48; the same chip, the same pads' roles): its selector 0x0E092800, bootloader 0x0E09D000, app 0x0E0B1000. On the
@@ -925,6 +926,16 @@ static void handle(String c) {
     if (!connect_q(true)) return;
     int k = mem_write(1, ad, v); mem_read(1, ad, &back);
     Serial.printf("poke 0x%08lX = 0x%08lX: %s, read back 0x%08lX done\r\n", (unsigned long)ad, (unsigned long)v, ackname(k), (unsigned long)back);
+  }
+  else if (c.startsWith("gpulse ")) {                     // 'gpulse US' (2026-12-17, plan/73 B1): the radio core's P2.08 (sensor_init's 0x48: OUTCLR / OUTSET) low for US us,
+    uint32_t us = parse_hex(c.substring(7)); want_secure = true; //  timed here (two back-to-back debugger writes): sensor_init pulses it low 1.5 ms (0x5DC) at every boot
+    if (us > 0x4E20) { Serial.print("gpulse: <= 0x4E20 us (hex)\r\n"); return; }
+    if (!connect_q(true)) return;
+    uint32_t c0 = ARM_DWT_CYCCNT; int k1 = mem_write_once(1, 0x5F938408u, 0x100u); uint32_t c1 = ARM_DWT_CYCCNT;
+    while ((ARM_DWT_CYCCNT - c1) / 600u < us) { }
+    uint32_t c2 = ARM_DWT_CYCCNT; int k2 = mem_write_once(1, 0x5F938404u, 0x100u); uint32_t c3 = ARM_DWT_CYCCNT;
+    Serial.printf("gpulse: clr %s (%lu us), low %lu..%lu us, set %s done\r\n", ackname(k1), (unsigned long)((c1 - c0) / 600u),
+                  (unsigned long)((c2 - c1) / 600u), (unsigned long)((c3 - c0) / 600u), ackname(k2));
   }
   else if (c.startsWith("pull ")) {                       // 'pull d|u|n': pin 14's internal pull for the light commands (d: the phototransistor's load)
     char m = c.length() > 5 ? c[5] : 'n';

@@ -1,5 +1,11 @@
 # plan/72 — Frame lock, third review brief: the sensor clock fault and first-motion re-lock (2026-12-16)
 
+> **Superseded in part by plan/73 (2026-12-17):**
+> * Problem A is solved: the PAW3950 calibrates its frame clock by the host's 0x6C poll period, and stock's runtime RESTART polled ~13 %
+>   slow.
+> * s3.3 was wrong: P2.08 (0x48) is a sensor reset / supply line driven by sensor_init.
+> * s4's first-read ages were partly a measurement artefact (reads without new motion).
+
 **Audience:** an expert reviewer, human or model. Bring what you know about PixArt optical mouse sensors (PAW3950 / PAW3395 / PAW3399 /
 PMW3389 / PMW3360 lineage: register banks via 0x7F, power-up reset 0x3A = 0x5A, rest modes in 0x40, motion burst 0x16, SROM / firmware
 download, internal oscillator trim and self-calibration, "self-adjusting variable frame rate"). Also Nordic nRF54H20 (Cortex-M33 radio

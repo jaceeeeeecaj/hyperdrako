@@ -624,6 +624,14 @@ __attribute__((used)) void settings_command(void)
 #endif
             if (sub >= 2 && sub <= 4 && !zcmd) ok = 0;
             else if (sub < 2) { fl_lab = (u8)sub; ok = 1; }
+            else if (sub == 10) {                            /* (plan/73 B1: the boot's sensor sequence again, in the sensor thread: [9] its flags (fw/sensor/paw_main.c
+                                                              hard_restart); the result in pm_hr (SWD), [9] its run count before this one) */
+                extern volatile u32 pm_hr[6];
+                extern int S_0x0E07C7D8(volatile u32 *m, long long ticks);
+                volatile u32 m[3] = { 12u, PKT[9], PKT[10] };   /* ([10]: bit 5's poll period, 10 us units; 0 = 1000 us) */
+                v = (u8)pm_hr[0];
+                ok = S_0x0E07C7D8(m, 0) == 0;
+            }
             else if (sub == 4) {                             /* (plan/66: [9] bank, [10] reg, [11] n / 4: that register read n times back to back (paw_rd: one chip
                                                               select each, the bus claimed each time), each value with the GRTC's us in zs_buf (value << 24 | us),
                                                               zs_n the count: read over SWD, lined up with the Teensy's chip-select falls) */

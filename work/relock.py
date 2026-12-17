@@ -4,7 +4,8 @@ then the Teensy logs NCS / MOTION falls (`ncsl`, continuous) and the servo start
 it: the data's age (the read's start - the newest MOTION fall, mod the frame: work/teensy_edges.py's rule). Pauses interleaved at random,
 the input grabbed throughout (quick_cmp.grab_node), the servo's port held open (its stop / start timed to the ms).
 
-    python3 work/relock.py [--pauses 0.1,0.5,2,10] [--reps 8] [--n 20] [--json out/rig/relock.json]"""
+    python3 work/relock.py [--pauses 0.1,0.5,2,10] [--reps 8] [--n 20] [--json out/rig/relock.json] [--arms on,off --elf ELF]
+--arms (plan/73): the acquisition's jump on / off (fl_joff, poked over SWD in the pause before each trial), interleaved with the pauses"""
 import argparse, json, os, random, statistics as st, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "out")]
 os.environ.setdefault("QC_NODE", "receiver")
@@ -24,7 +25,11 @@ def ncsl(ts, ms):
 
 
 def ages_after_onset(ev, n):
-    """the first n reads after the first MOTION fall: (read start - onset in us, age in us)"""
+    """the first n reads after the first MOTION fall that carry new motion -- a MOTION fall since the read before (2026-12-17, plan/73: MOTION
+    falls once per read, at the first frame end with motion; a read with none since the last carries no new data, and its "age" from an older
+    fall was an artefact: at the servo's start the falls come 7..20 reads apart, and the old rule (every read, the newest fall, mod a frame) gave
+    a constant age there -- plan/72 s4's slow first reads were partly that). (read start - onset in us, age in us: read start - that fall, mod
+    a frame; with several falls in one interval, the newest)"""
     ncs = [t for t, g in ev if g == 0]; mot = [t for t, g in ev if g == 1]
     if not mot: return None
     starts = []
@@ -32,11 +37,14 @@ def ages_after_onset(ev, n):
         if not starts or t - starts[-1][1] > 100: starts.append([t, t])
         else: starts[-1][1] = t
     starts = [s for s, _ in starts]
-    on = mot[0]; out = []; j = 0
+    on = mot[0]; out = []; j = -1; prev = None
     for s in starts:
-        if s <= on: continue
-        while j + 1 < len(mot) and mot[j + 1] < s: j += 1
-        out.append((round(s - on, 1), round((s - mot[j]) % FT, 1)))
+        if s <= on: prev = s; continue
+        k = j
+        while k + 1 < len(mot) and mot[k + 1] < s: k += 1
+        if k > j and (prev is None or mot[k] > prev):
+            out.append((round(s - on, 1), round((s - mot[k]) % FT, 1)))
+        j = k; prev = s
         if len(out) >= n: break
     return out
 
@@ -44,6 +52,7 @@ def ages_after_onset(ev, n):
 def main():
     ap = argparse.ArgumentParser(description=__doc__); ap.add_argument("--pauses", default="0.1,0.5,2,10"); ap.add_argument("--reps", type=int, default=8)
     ap.add_argument("--n", type=int, default=20); ap.add_argument("--json", default=os.path.join(ROOT, "out", "rig", "relock.json"))
+    ap.add_argument("--arms", default=""); ap.add_argument("--elf", default=""); ap.add_argument("--log-ms", type=int, default=500)
     a = ap.parse_args()
     import quick_cmp as qc, serial, termios
     from spilog import find_port
@@ -52,14 +61,27 @@ def main():
     time.sleep(0.2); sv.read(4096); sv.write(b"x\r"); time.sleep(0.3); sv.read(4096)
     servo = lambda c: (sv.write((c + "\r").encode()), sv.flush())
     ts = serial.Serial(find_port("16c0"), 115200, timeout=0.3); ts.write(b"\r"); time.sleep(0.2); ts.read(65536)
-    ps = [float(x) for x in a.pauses.split(",")]; trials = ps * a.reps; random.shuffle(trials)
-    res = {p: [] for p in ps}
+    ps = [float(x) for x in a.pauses.split(",")]; arms = a.arms.split(",") if a.arms else [""]
+    trials = [(p, m) for p in ps for m in arms] * a.reps; random.shuffle(trials)
+    res = {(p, m): [] for p in ps for m in arms}
+    joff = None
+    if a.arms:
+        import flock_diag as fdg
+        fdg.VARS = ("fl_joff",); joff = fdg.syms(a.elf)["fl_joff"][0]
+    def set_arm(m):                                        # (fl_joff: a byte, read-modify-write of its word through the Teensy's poke, in the pause)
+        if joff is None: return
+        import re
+        ts.reset_input_buffer(); ts.write(f"dump {joff & ~3:08X} 1\r".encode()); r = b""; end = time.time() + 10
+        while time.time() < end and b"DUMP END" not in r: r += ts.read(4096)
+        w = int(re.search(r"^[0-9A-F]{8}: ([0-9A-F]{8})", r.decode(errors="replace").replace("\r", ""), re.M).group(1), 16); sh = 8 * (joff & 3)
+        w = (w & ~(0xFF << sh)) | ((1 if m == "off" else 0) << sh)
+        ts.write(f"poke {joff & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
     fd = qc.grab_node()
     try:
-        for i, p in enumerate(trials):
+        for i, (p, m) in enumerate(trials):
             servo("loop 30 150 300 0"); time.sleep(1.5); qc.drain(fd)
-            servo("off"); time.sleep(p); qc.drain(fd)
-            ts.reset_input_buffer(); ts.write(b"ncsl 350\r"); time.sleep(0.005)   # (the log runs; the servo starts inside it)
+            servo("off"); t_off = time.time(); set_arm(m); time.sleep(max(0.0, p - (time.time() - t_off))); qc.drain(fd)
+            ts.reset_input_buffer(); ts.write(f"ncsl {a.log_ms}\r".encode()); time.sleep(0.005)   # (the log runs; the servo starts inside it)
             servo("loop 30 150 300 0")
             out = b""; end = time.time() + 12
             while time.time() < end:
@@ -70,20 +92,30 @@ def main():
                 if line.startswith("E "):
                     q = line.split()[1:]; ev += [(int(q[k]) / 600.0, int(q[k + 1])) for k in range(0, len(q) - 1, 2)]
             r = ages_after_onset(sorted(ev), a.n)
-            res[p].append(r)
-            print(f"trial {i + 1}/{len(trials)} pause {p:5} s: " + (" ".join(f"{x[1]:.0f}" for x in r) if r else "no onset"), flush=True)
+            res[(p, m)].append(r)
+            print(f"trial {i + 1}/{len(trials)} pause {p:5} s {m}: " + (" ".join(f"{x[1]:.0f}@{x[0] / 1000:.1f}" for x in r[:12]) if r else
+                  f"no onset ({sum(1 for _, g in ev if g == 0)} NCS / {sum(1 for _, g in ev if g == 1)} MOTION falls logged; {'NCSL done' in out.decode(errors='replace')})"), flush=True)
     finally:
         servo("off"); time.sleep(0.3); qc.drain(fd); os.close(fd); sv.close(); ts.close()
-    print(f"\nthe data's age (us) of the k-th read after motion resumes: median over trials [p90]")
-    print("pause  " + " ".join(f"{k:>7d}" for k in range(1, a.n + 1, 5)))
-    for p in ps:
-        rows = [r for r in res[p] if r]
+    print(f"\nthe data's age (us) of the k-th motion-carrying read after motion resumes: median over trials [p90]")
+    print("pause arm   " + " ".join(f"{k:>7d}" for k in range(1, a.n + 1, 5)) + "   ms to the 5th motion read within 19+-6 us")
+    for (p, m), rr in res.items():
+        rows = [r for r in rr if r]
         cols = []
         for k in range(0, a.n, 5):
             v = sorted(r[k][1] for r in rows if len(r) > k)
             cols.append(f"{st.median(v):4.0f}[{v[9 * len(v) // 10]:2.0f}]" if v else "      -")
-        print(f"{p:5}  " + " ".join(f"{c:>7s}" for c in cols))
-    json.dump({str(p): v for p, v in res.items()}, open(a.json, "w"))
+        lk = []
+        for r in rows:                                     # (the onset to the 5th motion-carrying read in a row within 19 +- 6 us, ms)
+            run = 0; hit = None
+            for tt, ag in r:
+                run = run + 1 if 13 <= ag <= 25 else 0
+                if run >= 5: hit = tt / 1000; break
+            lk.append(hit)
+        got = sorted(x for x in lk if x is not None)
+        lks = f"{st.median(got):.1f} ms median ({len(got)}/{len(lk)} locked in the log)" if got else f"none locked ({len(lk)})"
+        print(f"{p:5} {m:4}  " + " ".join(f"{c:>7s}" for c in cols) + "   " + lks)
+    json.dump({f"{p}|{m}": v for (p, m), v in res.items()}, open(a.json, "w"))
 
 
 if __name__ == "__main__":
