@@ -153,9 +153,41 @@ work/pm_trimreg_test.py: the init core at 1000 us, 08:62 written by lab 'Z' 2, t
   that a write can push across a level boundary.
 * State left: init core at 1000 us (boot level).
 
+**Test 5 repeated (V):** 0x1C vs control interleaved, 10 + 5 more each (pm_rs logged in the last batch: no natural restart in any run).
+* All batches: 0x1C 6 / 20 on the ~83.6 level, control 1 / 23 -- the init core at 1000 itself sometimes lands there (also seen in Next 2).
+  A skew (p ~0.04 after several looks), not a usable trim: the value never reads back, the effect is ~1 in 3. Dropped.
+
+## Next 2: the P-write rate per clock level -- the review's Vernier point (V)
+
+work/pm_wrate_test.py, acq_v8: the init core at pp, 2 s of motion, then writes / reads over 4 s of motion (~28 470 reads).
+
+| pp (us) | base P landed (runs) | writes a read |
+|---|---|---|
+| 1000 | 68 (x2), 67 (x1) | 0.72, 0.74; 0.44 |
+| 1010 | 67 (x2) | 0.56, 0.61 |
+| 1030 | 66, 64, 67 | 0.76, 0.10, 0.56 |
+| 1040 | **64 (x6)**, 68 (x1) | **0.09..0.12**; 0.76 |
+| 1050 | 68 (x2) | 0.70, 0.71 |
+| 1060 | 64 (x2) | 0.09, 0.10 |
+
+* **The review was right where it lands:** the level that needs P ~64.1 cuts the lock's writes ~7x (0.10 vs 0.72 a read) -- the
+  modulator's fraction is near 0 there today.
+* The level is not a function of pp: 1050 lands on the boot level, 1040 and 1060 on the P 64 one, 1000 sometimes on P 67. 1040: 6 / 7.
+* Tracking the same either way (relock 0.5 / 2 s x 6, reads 9+): P 64 level median 19.6 us, p99 24.7, 0 / 144 > 30 us; boot level
+  (that run landed P 67) 17.9, p99 32.1, 2 / 144. out/rig/relock_v8_lv104.json, _lv100.json.
+* The fraction drifts with temperature (~0.2 P per 0.3 %), so "near 0" holds only near today's conditions.
+* To use it: a calibration at pp 1040 once after boot, checked (base P 64 after the recalibration, else again) -- ~40 ms without tracking
+  each, while still; the start-up path untouched if it runs from the sensor thread after the link is up. Not built: fewer writes did not
+  show better latency here, and the gain shrinks as the clock drifts. Worth it only if the writes themselves cost something measurable
+  (frame-stop rate in the soak, or the radio).
+
 ## Next
 
-1. Test 5 with more trials (0x1C vs control x 10 each); if real, does the level hold over minutes and through motion.
-2. The Vernier check (review 5): the P-write rate (fl_writes per second while tracking) on each level, at pp 1000 / 1010 / 1030.
-3. Soak (lf_soak.py) on acq_v8: long-state catches, restarts (pm_rs), init failures.
+1. ~~Test 5 with more trials~~ (above: dropped).
+2. ~~The Vernier check~~ (above).
+3. ~~Soak~~ (V): work/lf_soak.py on acq_v8, 20 power-on boots x 6 bursts (pauses 1..10 s, one 16 s); out/rig/lf_soak_v8.jsonl.
+   **0 long-frame catches in 120 bursts**; frame 83.32..83.36 us in every burst; age mean median 18.8 us (17.2..20.5), p90 median 23.6
+   (max 26.7); **0 natural restarts** (pm_rs), 0 deferred writes (fl_gdef); one calibration per boot. The 4 natural restarts counted
+   earlier on acq_v8 came during the lab tests (08:62 writes, lab hand-offs, restarts back to back), not from normal use -- their exact
+   cause not caught (pm_rs carries no time).
 4. Why the phase is not held over 0.1 s (test 3): a pause_curve.py run with the flywheel on, to separate clock wander from the rate's error.

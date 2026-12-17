@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--escape", default="dump,E1,E2,E3,E4", help="lf_escape's steps on a catch")
     ap.add_argument("--soft", action="store_true"); ap.add_argument("--out", default=os.path.join(os.path.dirname(HERE), "out", "rig", "lf_soak.jsonl"))
     a = ap.parse_args()
-    fd.VARS = ("fl_trs", "fl_trl", "fl_gaps", "fl_gdef", "fl_gchk", "fl_cunl", "fl_cals", "fl_cur", "rt_n", "fl_lfr", "fl_lfq", "pm_recals", "pm_rc6c")
+    fd.VARS = ("fl_trs", "fl_trl", "fl_gaps", "fl_gdef", "fl_gchk", "fl_cunl", "fl_cals", "fl_cur", "rt_n", "fl_lfr", "fl_lfq", "pm_recals", "pm_rc6c", "pm_rs", "fl_jn", "fl_writes")   # (plan/75: pm_rs = natural restarts)
     Y = fd.syms(a.elf)
     def rd():
         t = fd.Teensy(); o = {}
@@ -65,7 +65,7 @@ def main():
             ft = r.get("frame_us") or 0; s = rd()
             rec = dict(boot=b, burst=k, pause=p if k else 0, frame=ft, age=r.get("age_mean"), p90=r.get("age_p90"), **s)
             bad = ft > 88
-            print(f"boot {b} burst {k} pause {rec['pause']:4} frame {ft:6.2f} age {rec['age']} p90 {rec['p90']} trs {s['fl_trs']} gdef {s['fl_gdef']}/{s['fl_gchk']} cunl {s['fl_cunl']} lfr {s.get('fl_lfr')} recal {s.get('pm_recals')}/{s.get('pm_rc6c')}" + ("  << LONG" if bad else ""), flush=True)
+            print(f"boot {b} burst {k} pause {rec['pause']:4} frame {ft:6.2f} age {rec['age']} p90 {rec['p90']} trs {s['fl_trs']} gdef {s['fl_gdef']}/{s['fl_gchk']} cunl {s['fl_cunl']} lfr {s.get('fl_lfr')} recal {s.get('pm_recals')}/{s.get('pm_rc6c')} restarts {s.get('pm_rs')} jumps {s.get('fl_jn')}" + ("  << LONG" if bad else ""), flush=True)
             if bad:
                 caught += 1
                 rec["recorder"] = recorder(a.elf); print(f"    recorder: {len(rec['recorder'])} decisions kept", flush=True)   # (first: SWD only)
