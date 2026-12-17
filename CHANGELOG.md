@@ -10,6 +10,24 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## Unreleased
+
+- Mouse, `--onset-read` without `--frame-lock`: **the extra read becomes the grid's read** (fw/motion/mouse_motion.c `on_regrid`, plan/78).
+  The extra read ran off the read grid and the grid's own read followed less than a slot later: two reports inside one polling interval
+  after every pause, which report-interval testers count as a late report ("stutters") with the pause before it as the "worst gap" (the
+  community tester: worst gap 3.13 ms on alpha.9 vs 0.76 ms on alpha.5). Now, while the phase lock runs, the read timer restarts at the
+  extra read with the next read one read period after the ideal read point of the slot its report catches. Servo A/B (6400 DPI, 4 kHz, fast
+  / medium sweeps, work/stall_hunt.py + work/tester_metrics.py), alpha.5 receiver: worst late gap 2.88 / 2.63 ms -> 1.25 / 0.88 ms (alpha.5
+  1.50 / 0.67, onset read off 0.63 / 0.50); beta.5 receiver, same binary (`on_nogrid` over SWD): 2.89 / 2.88 -> 1.26 / 2.63 ms, late gaps
+  14..15 -> 10..13 per 10k (what is left: radio slot slips and retransmissions, on every build). Onset latency unchanged (onset_shape.py
+  `--var on_nogrid`, 64 trials: first read 7..11 us both arms). `on_nogrid` = 1 restores the old behaviour; `on_rg` counts the restarts.
+- `--frame-lock` builds: unchanged (the image is byte-identical to 0.5.2-alpha.9's). With the lock the regrid raised the frame stops (the
+  sensor's ~2.5 s reset: the "1-2 s dropouts") from 0 to 2 in 10 min of servo flicks each, and moving the lock's edge time with it crashed
+  the mouse (plan/78). The dropouts themselves: 1 in an 8 min mixed soak and 2 in 10 min of flicks with the regrid, 0 in 20 min without (10 mixed, 10 flicks);
+  the restart recovers each (`pm_rs`).
+- Tools: work/stall_hunt.py (report gaps and lumps in servo motion), work/tester_metrics.py (the tester's metrics from a capture),
+  work/fl_soak.py (patterns in rotation with the health counters over SWD), onset_shape.py `--var`.
+
 ## 0.5.2-alpha.9 (2026-12-17) - alpha
 
 rc.2 plus the frame lock's fixes from reviews 3..5 and the onset read on the lock (plans 72..76). Experimental parts behind flags; the

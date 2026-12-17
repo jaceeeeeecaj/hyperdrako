@@ -6088,6 +6088,42 @@ static inline __attribute__((always_inline)) void read_tick(void)
     on_req = 0;                                        /* (an edge's request met a regular read: this read takes the motion) */
 #endif
 }
+#if defined(MOD_ONSET) && !defined(MOD_HWSTART) && !defined(ON_NOREGRID) && !defined(MOD_FLOCK)
+#define ON_REGRID 1
+/* (2026-12-17) the onset's extra read made the grid's: the next read put one read period after the ideal read point of the slot this
+   read's report catches (the slot timer as pl_step reads it: the frame build CC6, the slot CC3, now captured into CC7), so the reports
+   go out exactly a read period apart and the phase lock finds no error. A plain restart at the extra read left the phase anywhere and the
+   lock's pull-back crossed a slot (a 125 us pair again). Only while the phase lock runs (the radio on, its slot timer set up); else
+   nothing (0: the old behaviour). Not with the frame lock: it times the MOTION edges and its write guard on this timer, modulo the frame;
+   the restart moved that origin and the flick soak's frame stops (the sensor's ~2.5 s reset) went 0 -> 2 in 10 min each (on_nogrid A / B,
+   2026-12-17), and moving the lock's edge time (fl_t) with the restart crashed the mouse within a minute (a BusFault in the kernel's
+   unready_thread, twice in a row: the bootloader). Open: plan/78 */
+__attribute__((used)) volatile u8 on_nogrid;
+__attribute__((used)) volatile u32 on_rg;
+static inline __attribute__((always_inline)) u32 on_regrid(void)
+{
+#ifdef MOD_PHASELOCK
+    volatile u32 *rt = (volatile u32 *)0x5F9A2000, *st = (volatile u32 *)0x53028000;
+    if (!R8(0x2300B20E) || !pl_nom || !st[0x54C / 4]) return 0;
+    R32(0x5302805C) = 1;                                   /* TIMER020 TASKS_CAPTURE[7]: now, in the slot */
+    u32 ph = st[0x55C / 4], p = st[0x54C / 4], fb = st[0x558 / 4];
+    if (ph >= p || fb >= p) return 0;
+    u32 lead = pl_lead_us ? pl_lead_us : PL_LEAD;
+    int x = (int)fb - (int)SU(lead) - (int)ph;             /* (to this slot's ideal read point; behind it: the next slot's) */
+    while (x < 0) x += (int)p;
+    while (x >= (int)p) x -= (int)p;
+    u32 base = (pl_nom + p / 2) / p * p;
+    if (base < p) base = p;
+    rt[0x0C / 4] = 1;                                      /* TIMER130 TASKS_CLEAR: the count from this read */
+    u32 v = (u32)x + base;
+    rt[0x540 / 4] = v;
+    pl_set = v;                                            /* (ours: not a new nominal for pl_step) */
+    return 1;
+#else
+    return 0;
+#endif
+}
+#endif
 __attribute__((used)) void read_isr(void)
 {
 #ifdef MOD_LATREC
@@ -6123,9 +6159,24 @@ __attribute__((used)) void read_isr(void)
 #endif
     }
 #ifdef MOD_ONSET
-    else if (on_req) {                                     /* pended by the MOTION edge (fw/motion/onset.c): one extra read, the tick op only; the grid, the divider,
+    else if (on_req) {                                     /* pended by the MOTION edge (fw/motion/onset.c): one extra read, the tick op only; the divider,
                                                               the wheel and the phase lock untouched; click-core's poll skips it (the mark) */
         on_req = 0;
+#ifdef ON_REGRID
+        /* (2026-12-17, the testers' "late gaps": the extra read off the grid sent its report and the grid's read followed < 1 slot later --
+           two reports inside one polling interval, the pause before them read as a late report (worst gap 2.6..2.9 ms vs 0.5..0.7 without
+           the onset read, servo A/B, work/tester_metrics.py). The extra read becomes the grid's read: on_regrid above restarts the read
+           timer with the next read a read period after this read's slot. A compare that came just before the restart: the grid's own read,
+           now. on_nogrid (SWD): 1 = the old behaviour, for A / B) */
+        if (!on_nogrid && on_regrid()) {
+            if (R32(0x5F9A2140) == 1) {                    /* (the grid's compare came before the restart: its own read, now) */
+                R32(0x5F9A2140) = 0;
+                read_tick();
+                goto out;
+            }
+            on_rg++;
+        }
+#endif
         u32 ops = R32(0x23009D28), op = ops ? R32(ops + 0x40) : 0;
         if (op) {
             R8(ON_MARK) = 1;
@@ -6137,6 +6188,9 @@ __attribute__((used)) void read_isr(void)
             else on_xn++;
         }
     }
+#ifdef ON_REGRID
+out:
+#endif
 #endif
     EXT(0x0E073844, void (*)(void))();
     EXT(0x0E073384, void (*)(void))();

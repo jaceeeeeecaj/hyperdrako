@@ -5,7 +5,9 @@
      the read timer's count captured (CC3): a read in flight (its tick op called, its motion_cb not yet: why 3, deferred to that motion_cb: an extra read if it had no motion) or too close to the next (< ON_GUARD: why 2) -> nothing
      (that read takes the motion); a timer that does not count (the mouse asleep: stock stops it and powers the read path down, a read pended then
      stalls the bus: eager-wake's request mode, 2026-11-19) -> nothing (why 4); else on_req = 1 and vector 418 pended (why 1): read_isr
-     (fw/motion/mouse_motion.c) runs one extra read, the grid, the divider, the wheel and the phase lock untouched.
+     (fw/motion/mouse_motion.c) runs one extra read, the divider, the wheel and the phase lock untouched; while the phase lock runs (and no
+     frame lock) the read grid restarts at it (on_regrid, 2026-12-17: the next read one read period after this one's slot, so no two
+     reports share a poll).
    The channel stays on while the trace records (every edge recorded), else only while armed. */
 #include "onset.h"
 #include "timeunit.h"

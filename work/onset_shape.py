@@ -80,6 +80,7 @@ def main(argv=None):
     ap.add_argument("--pauses", default="0,1,3"); ap.add_argument("--log-ms", type=int, default=1200); ap.add_argument("--ft", type=float, default=None, help="the build's frame period, us (default the lock's 83.33: give it for an unlocked build)")
     ap.add_argument("--arms", default="on,off"); ap.add_argument("--moves", default="")
     ap.add_argument("--raw", action="store_true", help="plan/76: keep the Teensy's edges from 1 ms before to 4 ms after the first MOTION fall")
+    ap.add_argument("--var", default="on_off", help="the byte the arms poke: on_off (the onset read) or on_nogrid (2026-12-17: its regrid); arm on = 0, off = 1")
     ap.add_argument("--elf", default="", help="plan/76: an onset-read build's ELF -- every trial runs twice-shuffled arms, on_off 0 (onset read on) / 1 (off), poked over SWD in the rest")
     a = ap.parse_args(argv)
     import serial, termios, quick_cmp as qc, relock as rl
@@ -96,7 +97,7 @@ def main(argv=None):
     Y = {}
     if a.elf:
         import flock_diag as fdg
-        fdg.VARS = ("on_off", "on_xn", "on_why", "on_lg", "on_li"); Y = fdg.syms(a.elf)
+        fdg.VARS = (a.var, "on_xn", "on_why", "on_lg", "on_li"); Y = fdg.syms(a.elf)
     def dump(addr, n):
         import re
         ts.reset_input_buffer(); ts.write(f"dump {addr:08X} {n}\r".encode()); r = b""; end = time.time() + 10
@@ -105,9 +106,9 @@ def main(argv=None):
         for m_ in re.finditer(r"^[0-9A-F]{8}:((?: [0-9A-F]{8})+)", r.decode(errors="replace").replace("\r", ""), re.M): w += [int(x, 16) for x in m_.group(1).split()]
         return w[:n]
     def set_off(v):                                        # (on_off, a byte: read-modify-write of its word)
-        ad = Y["on_off"][0]; w = dump(ad & ~3, 1)[0]; sh = 8 * (ad & 3); w = (w & ~(0xFF << sh)) | ((v & 0xFF) << sh)
+        ad = Y[a.var][0]; w = dump(ad & ~3, 1)[0]; sh = 8 * (ad & 3); w = (w & ~(0xFF << sh)) | ((v & 0xFF) << sh)
         ts.write(f"poke {ad & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
-        if (dump(ad & ~3, 1)[0] >> sh) & 0xFF != v: raise SystemExit("on_off did not take")
+        if (dump(ad & ~3, 1)[0] >> sh) & 0xFF != v: raise SystemExit(f"{a.var} did not take")
     def counters(): return dict(xn=dump(Y["on_xn"][0], 1)[0], why=dump(Y["on_why"][0], 5)) if Y else {}
     c0 = counters(); print("counters before", c0, flush=True)
     li_prev = [dump(Y["on_li"][0], 1)[0] if "on_li" in Y else 0]
