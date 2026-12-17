@@ -67,6 +67,46 @@ static void dbg_peek(void)
     }
     PKT[6] = 0x44; PKT[7] = (u8)st; PKT[20] = (u8)a; PKT[21] = (u8)(a >> 8);
 }
+/* ---- 2026-12-17: the chip's boot configuration, read only (the panel's Device tab: has the UICR / its PERIPHCONF table been changed).
+   GET 0x96, length 13, [7] 'U'. Reply (16): [6] 'U', [7] the state: 0 as shipped (UICR's PERIPHCONF pointer the known one, the vendor's
+   174 entries as dumped from a factory mouse, nothing after them), 1 ours added (entry 174 = the DPPIC133 channel-0 grant of plan/58 / 65,
+   nothing else), 2 other entries after the vendor's, 3 UICR's PERIPHCONF pointer is not the known one, 4 the vendor's entries differ,
+   5 unreadable (a bus error); [8] entries in use after the vendor's (to 255), [9] flags: bit 0 entry 174 is ours, bit 1 IronSide is the
+   release the grant was proven on, bit 2 its boot report present; [10..13] IronSide's version word, [14..17] the FNV-1a of the vendor's
+   entries, [18..21] UICR's PERIPHCONF address word. Reads only: no DPPI test write (hs_grant_live's would disturb a running hardware read
+   start), every word through the peek's bus-fault-safe read. ~1000 reads in the protocol thread, on request only; nothing at start-up.
+   Older builds answer it as stock does (one byte, the surface quality): the host tells them apart by the length. */
+#define UI_PC     0x0E1FE000u                              /* (plan/65: UICR 0x0FFF8068 / 6C / 70 = {~0, this, 0x200}) */
+#define UI_PC_N   174u
+#define UI_PC_MAX 0x200u
+#define UI_PC_FNV 0x1745A771u                              /* (FNV-1a over the vendor's 348 words: out/analysis/factory, plan/64 s2) */
+static void uicr_stat(void)
+{
+    u32 e = 0, bad = 0, n = 0, ours = 0, h = 0x811C9DC5u, st;
+    u32 rep = peek_word(0x2F88F980u, &e); bad |= e;
+    u32 isv = peek_word(0x2F88F984u, &e); bad |= e;
+    u32 en = peek_word(0x0FFF8068u, &e); bad |= e;
+    u32 pa = peek_word(0x0FFF806Cu, &e); bad |= e;
+    u32 mx = peek_word(0x0FFF8070u, &e); bad |= e;
+    if (!bad && en == 0xFFFFFFFFu && pa == UI_PC && mx == UI_PC_MAX) {
+        for (u32 i = 0; i < 2u * UI_PC_N; i++) { h ^= peek_word(UI_PC + 4u * i, &e); bad |= e; h *= 0x01000193u; }
+        for (u32 k = UI_PC_N; k < UI_PC_MAX; k++) {
+            u32 a = peek_word(UI_PC + 8u * k, &e); bad |= e;
+            u32 b = peek_word(UI_PC + 8u * k + 4u, &e); bad |= e;
+            if (a == 0xFFFFFFFFu && b == 0xFFFFFFFFu) continue;
+            n++;
+            if (k == UI_PC_N && a == 0x5F9A0680u && b == 0x00030100u) ours = 1;
+        }
+        st = bad ? 5u : h != UI_PC_FNV ? 4u : !n ? 0u : (n == 1u && ours) ? 1u : 2u;
+    } else {
+        st = bad ? 5u : 3u;
+        h = 0;
+    }
+    u32 rp = rep == 0x4D69546Fu;
+    PKT[6] = 0x55; PKT[7] = (u8)st; PKT[8] = (u8)(n > 255u ? 255u : n);
+    PKT[9] = (u8)(ours | (rp && isv == 0x1602000Eu) << 1 | rp << 2);
+    for (u32 i = 0; i < 4; i++) { PKT[10 + i] = (u8)(isv >> 8 * i); PKT[14 + i] = (u8)(h >> 8 * i); PKT[18 + i] = (u8)(pa >> 8 * i); }
+}
 #ifdef MOD_OTAPROBE
 /* ---- plan/47 P1 / P3 (diagnostic builds only, KO1_MOUSE_OTAPROBE=1): can the running radio core write its own application region, and how
    fast. GET 0x96, length 13, [7] 'W', [8..11] the address: refused unless it is in OP_LO..OP_HI and 16-byte aligned (one MRAM word):
@@ -686,6 +726,10 @@ __attribute__((used)) void settings_command(void)
         }
         if (PKT[3] == 13 && PKT[7] == 0x44) {                /* the debug peek (plan/34) */
             dbg_peek();
+            return reply(16);
+        }
+        if (PKT[3] == 13 && PKT[7] == 0x55) {                /* the chip's boot configuration, read only (2026-12-17, below) */
+            uicr_stat();
             return reply(16);
         }
         S_0x0E07CD4C();

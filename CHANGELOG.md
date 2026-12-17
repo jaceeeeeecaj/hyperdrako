@@ -10,8 +10,16 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
-## Unreleased
+## 0.5.2-alpha.10 (2026-12-17) - alpha
 
+alpha.9 plus the onset read's double report fixed (the testers' worst gap / stutters) and a read-only boot configuration query for the
+panel. The receiver is unchanged since rc.2; the frame-lock build's image is alpha.9's. The maintainer's build: as alpha.9's.
+- Mouse: **the chip's boot configuration, read only** (fw/mouse/settings_cmd.c `uicr_stat`, GET 0x96 'U', every source build): whether
+  UICR's PERIPHCONF pointer and the vendor's 174 entries are as shipped, and what was added after them (hyperdrako's DPPIC133 grant,
+  entry 174, plan/58 / 65, or anything else), with IronSide's version, the vendor table's FNV-1a and the table's address. No test write
+  (the DPPI check hs_grant_live does would disturb a running hardware read start); bus-fault-safe reads; on request only. The panel's
+  Device tab shows it; older builds answer as stock (one byte). Rig mouse: "hyperdrako's grant added" over the cable and the receiver.
+  tests/test_dbg_peek.py: as shipped, ours, others, pointer / table changed, nothing written.
 - Mouse, `--onset-read` without `--frame-lock`: **the extra read becomes the grid's read** (fw/motion/mouse_motion.c `on_regrid`, plan/78).
   The extra read ran off the read grid and the grid's own read followed less than a slot later: two reports inside one polling interval
   after every pause, which report-interval testers count as a late report ("stutters") with the pause before it as the "worst gap" (the

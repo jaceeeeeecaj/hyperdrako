@@ -94,3 +94,55 @@ def test_link_mode_forces_usb_absent(img):
     assert not X["fault"] and r[6] == 0x4C and r[7] == 1 and r[8] == 1 and seen[-1] == 0
     assert struct.unpack("<2I", bytes(m.uc.mem_read(0x2302FF00, 8))) == (0x4C4D4F44, 1)   # (fixed RAM: read where it is, the harness's view moves RAM)
     m.uc.hook_del(h)
+
+
+# ---- the chip's boot configuration (2026-12-17, settings_cmd.c uicr_stat): GET 0x96 length 13 'U', read only
+FACTORY = os.path.join(ROOT, "out", "analysis", "factory", "mouse_upper_0e08c000.bin")   # (a factory mouse's MRAM from 0x0E08C000: the vendor's table)
+GRANT = struct.pack("<4I", 0x5F9A0680, 0x00030100, 0xFFFFFFFF, 0xFFFFFFFF)
+
+
+def uicr(N, m, table, ptr=0x0E1FE000):
+    for base in (0x2F88F000, 0x0FFF8000, 0x0E1FE000, 0x0E1FD000):                       # (IronSide's boot report, UICR, the table: not in the harness's map)
+        try: m.uc.mem_map(base, 0x1000)
+        except Exception: pass                             # (mapped already: an earlier test)
+    mem = [(0x2F88F980, struct.pack("<2I", 0x4D69546F, 0x1602000E)), (0x0FFF8068, struct.pack("<3I", 0xFFFFFFFF, ptr, 0x200)),
+           (0x0E1FE000, table.ljust(0x1000, b"\xff"))]
+    pk = bytes([0, 0, 0, 13, 1, 0x96, 1, 0x55]) + bytes(56)
+    X = m.run(N.cf[0x0E06EE3C], 0, [], [(0x23009CE4, pk), (0xE000ED28, bytes(4)), (0xE000ED14, bytes(4))] + mem)
+    return X, X["ram"][0x9CE4:0x9CE4 + 24]
+
+
+def vendor_table():
+    if not os.path.exists(FACTORY):
+        pytest.skip("no factory dump (out/analysis/factory, not in git)")
+    b = open(FACTORY, "rb").read()
+    return b[0x0E1FE000 - 0x0E08C000:][:174 * 8]
+
+
+def test_uicr_as_shipped(img):
+    N, m = img
+    X, r = uicr(N, m, vendor_table())
+    assert not X["fault"], X["fault"]
+    assert r[3] == 16 and r[6] == 0x55 and r[7] == 0 and r[8] == 0 and r[9] == 6          # (as shipped; IronSide the proven one, its boot report)
+    assert struct.unpack_from("<3I", r, 10) == (0x1602000E, 0x1745A771, 0x0E1FE000)
+    writes = [x for x in X["log"] if x[0] == "w" and not (0xE000E000 <= x[1] < 0xE000F000) and not (0x23000000 <= x[1] < 0x23040000)]
+    assert writes == []                                    # (read only: nothing but the reply and the fault-probe registers)
+
+
+def test_uicr_our_grant_and_others(img):
+    N, m = img
+    t = vendor_table()
+    X, r = uicr(N, m, t + GRANT)
+    assert not X["fault"] and r[7] == 1 and r[8] == 1 and r[9] & 1
+    X, r = uicr(N, m, t + GRANT + struct.pack("<2I", 0x5F000000, 1))
+    assert r[7] == 2 and r[8] == 2 and r[9] & 1                                            # (ours plus another: "other entries")
+    X, r = uicr(N, m, t + struct.pack("<2I", 0x5F000000, 1))
+    assert r[7] == 2 and r[8] == 1 and not r[9] & 1
+
+
+def test_uicr_pointer_or_table_changed(img):
+    N, m = img
+    X, r = uicr(N, m, bytes(174 * 8))
+    assert not X["fault"] and r[7] == 4                                                     # (the vendor's entries differ)
+    X, r = uicr(N, m, bytes(174 * 8), ptr=0x0E1FD000)
+    assert not X["fault"] and r[7] == 3 and struct.unpack_from("<I", r, 18)[0] == 0x0E1FD000
