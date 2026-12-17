@@ -190,4 +190,20 @@ work/pm_wrate_test.py, acq_v8: the init core at pp, 2 s of motion, then writes /
    (max 26.7); **0 natural restarts** (pm_rs), 0 deferred writes (fl_gdef); one calibration per boot. The 4 natural restarts counted
    earlier on acq_v8 came during the lab tests (08:62 writes, lab hand-offs, restarts back to back), not from normal use -- their exact
    cause not caught (pm_rs carries no time).
-4. Why the phase is not held over 0.1 s (test 3): a pause_curve.py run with the flywheel on, to separate clock wander from the rate's error.
+4. ~~Why the phase is not held over 0.1 s~~ (V): relock on acq_v8, fl_phold 80 vs off (0xFFFF: the flywheel through the whole pause), 8 reps
+   x 0.1 / 0.5 / 1 s; out/rig/relock_v8_t3b.json. The first motion read's age within 19 +- 10 us:
+
+   | pause | phold 80 | phold off |
+   |---|---|---|
+   | 0.1 s | 2 / 8 (ages 2..55) | **6 / 8 (13..32)** |
+   | 0.5 s | 0 / 8 | 3 / 8 |
+   | 1 s | 3 / 8 | 1 / 8 |
+
+   * The flywheel holds the phase over ~0.1 s; by 0.5..1 s the clock's own wander (plan/69 s2.2: +-20..40 us per 0.33 s) has spread it.
+     Test 3's 400 reads (100 ms) most likely ran out just before the onset (the servo's start adds tens of ms to the nominal pause).
+   * **1 natural restart (pm_rs) during this run** -- the first since the clean soak; the only change was dithering through the pauses
+     (plan/71: pause dithering preceded the long-frame catches). Not tied to a trial (pm_rs carries no time); one phold-off 0.1 s trial
+     took 90 ms to lock.
+   * Trade: one read per pause (the jump fixes the next within ~1 ms) against a ~2.5 s dropout risk. **fl_phold stays 80.** A restart
+     timestamp (pm_rs with the GRTC time) would let the soak attribute restarts.
+   * pause_curve.py was not used: its reference capture runs the LED probe during motion (the probe sits at the lens).
