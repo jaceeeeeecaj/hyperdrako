@@ -10,6 +10,28 @@ things; the entry says so when it does.
 A release: update `VERSION` and this file in one commit, tag it `v<VERSION>` (`git tag v0.2.0`). Between releases `ko1 version` shows the
 commit after the release number (`0.1.0+g5c798c0`, `.dirty` with uncommitted changes).
 
+## 0.5.2-alpha.9 (2026-12-17) - alpha
+
+rc.2 plus the frame lock's fixes from reviews 3..5 and the onset read on the lock (plans 72..76). Experimental parts behind flags; the
+receiver is rc.2's (no receiver change since). The maintainer's build: `--frame-lock --onset-read --phase-lock 26 --grid125 --pll --slot16
+--status-yield --ota`, fast clicks 400 / 400, `--irq-level 3 --clock 320`.
+- Mouse, **the sensor clock fault solved** (plan/73, 74): the PAW3950 trims its frame clock from the interval between the host's 0x6C polls at
+  start-up; stock's init core is now ours in C (`my_init`) with the poll period set exactly, the runtime RESTART fixed, three init attempts
+  (`init_retry`) and a recalibration request to the lock after each. Start-up path: changed (ran on 20 power-on boots x 6 bursts, the
+  soak: 0 long-frame states, 0 restarts, plan/75).
+- Mouse, `--frame-lock`: the P write's guard timed on the 0x42 byte's instant; a one-shot phase jump on the first edge after a pause (aimed
+  4 us early, clamps 8 / 11 steps, an outcome log); the flywheel while waiting after a jump; the mode scripts' own 0x07:42 writes re-learnt
+  (they reset P after the lock's write); P held through pauses after 80 reads (no idle dither: the long-frame trigger). Rig (12k, 4 kHz):
+  data age mean 18.3 us, p99 30 us in motion; reads 2..6 after a rest 23 us mean (plan/75, 76).
+- Mouse, `--onset-read` **with the frame lock** (plan/76): the onset read now builds with the early SPI start (only for the tick's read or
+  the onset's) and keeps the lock's writes off the extra read. 4 kHz, 72 servo onsets: MOTION edge -> first read median 15.8 us (16.6 in a
+  second run of 120), against 108 without it and 119 on beta.5; read 1's data 16 us old instead of 44. Run-time switch `on_off` and
+  counters (`on_xn`, `on_why`, `on_lg`) over SWD. In slow, sparse motion it adds at most ~2.5 % reads.
+- Known: 2 of 72 onsets waited a full read in one run (0 of 120 in the next; not explained). At 8 kHz polling the 12k lock runs one 125 us
+  frame a read and is worse than at 4 kHz (plan/77, the 8 kHz plan).
+- Tools: work/onset_shape.py, onset_report.py, onset_ab.py, onset_raw.py, onset_cost.py, pattern_cmp.py, relock.py (reads split from the
+  lock's writes), lf_soak.py, pm_*_test.py. Plans 72..77.
+
 ## 0.5.2-alpha.9-rc.2 (2026-12-15) - alpha, release candidate
 
 rc.1 plus the second review's fixes (plan/70 s5):
