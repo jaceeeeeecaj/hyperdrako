@@ -46,6 +46,16 @@ static void set_dpi(u32 x, u32 y)
         S_0x0E07C7CC();
 }
 
+/* (plan/75, review 5, 2026-12-17: every script set_mode runs writes 0x07:42 (fw/sensor/scripts.h: mode_b/c/d P = the build's FL_PB, copy1..3
+   0x28) behind the frame lock's back. At its end: fl_preq tells the motion side P is unknown (fl_cur 0xFF: the next fresh edge writes it), and a
+   restart's pending recalibration (pm_recal_pend, init_retry) goes out now, with the mode's registers live. Weak: builds without the lock) */
+static u8 pm_recal_pend;
+static void set_mode_end(void)
+{
+    extern volatile u32 fl_preq __attribute__((weak)), fl_rreq __attribute__((weak));
+    if (&fl_preq) fl_preq++;
+    if (pm_recal_pend) { pm_recal_pend = 0; if (&fl_rreq) fl_rreq++; }
+}
 static void set_mode(u32 mode, u32 b)
 {
     switch (mode) {
@@ -71,6 +81,7 @@ static void set_mode(u32 mode, u32 b)
         break;
     }
     }
+    set_mode_end();
 }
 
 #ifdef MOD_SREG                                            /* (the sensor's registers: every source build, plan/38) */
@@ -231,7 +242,8 @@ static u32 init_retry(u32 pp)
     }
     pm_rs[4] = k + 1u;
     if (k == 3u) return 0;
-    { extern volatile u32 fl_rreq __attribute__((weak)); if (&fl_rreq) fl_rreq++; }
+    pm_recal_pend = 1;                                     /* (plan/75 review 5: the request goes out from set_mode, after the MODE message
+                                                              restart_tail queues last -- until then the sensor runs script_startup's P 0x28 and 06:53 = 3) */
     return 1;
 }
 static void restart_fixed(void)

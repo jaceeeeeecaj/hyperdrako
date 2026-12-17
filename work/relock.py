@@ -60,23 +60,33 @@ def main():
     at = termios.tcgetattr(sv.fd); at[2] &= ~termios.HUPCL; termios.tcsetattr(sv.fd, termios.TCSANOW, at)
     time.sleep(0.2); sv.read(4096); sv.write(b"x\r"); time.sleep(0.3); sv.read(4096)
     def servo(c):                                          # (plan/75: x first, as pause_curve.py: a bare loop after off did not always start)
+        sv.reset_input_buffer()                            # (plan/75: its per-move lines read away -- unread, the host's buffer filled, the
+                                                           # Arduino blocked on its serial writes and the servo stopped: the "no onset" trials)
         sv.write(b"x\r"); sv.flush(); time.sleep(0.05); sv.write((c + "\r").encode()); sv.flush()
     ts = serial.Serial(find_port("16c0"), 115200, timeout=0.3); ts.write(b"\r"); time.sleep(0.2); ts.read(65536)
-    ps = [float(x) for x in a.pauses.split(",")]; arms = a.arms.split(",") if a.arms else [""]
+    ps = [float(x) for x in a.pauses.split(",")]
+    # (plan/75: an arm is "name:var=val,var=val" (fl_ prefix implied), arms ';'-separated; "on,off" still means fl_joff 0 / 1. Every knob any arm
+    # names is set each trial: the arm's value, else 0 (zero-init = the build's default))
+    if a.arms and ":" not in a.arms: spec = {m: ({"joff": 1} if m == "off" else {"joff": 0}) for m in a.arms.split(",")}
+    else: spec = {x.split(":")[0]: {k: int(v, 0) for k, v in (kv.split("=") for kv in x.split(":")[1].split(",") if kv)} for x in a.arms.split(";")} if a.arms else {"": {}}
+    arms = list(spec); knobs = sorted({k for d in spec.values() for k in d} | ({"joff", "jold", "jbias", "jsh", "jln", "phold"} if a.elf else set()))
+    # (plan/75: every lab knob reset unless the arm sets it -- a knob one run's arm left set (fl_jold 3) silently ran a whole later run)
     trials = [(p, m) for p in ps for m in arms] * a.reps; random.shuffle(trials)
     res = {(p, m): [] for p in ps for m in arms}
     joff = None
-    if a.arms:
+    if a.elf:
         import flock_diag as fdg
-        fdg.VARS = ("fl_joff", "fl_jl", "fl_jx", "fl_jli"); Y = fdg.syms(a.elf); joff = Y["fl_joff"][0]
-    def set_arm(m):                                        # (fl_joff: a byte, read-modify-write of its word through the Teensy's poke, in the pause)
+        fdg.VARS = tuple(["fl_jl", "fl_jx", "fl_jli"] + ["fl_" + k for k in knobs]); Y = fdg.syms(a.elf); joff = 1
+    def set_arm(m):                                        # (each knob: read-modify-write of its word through the Teensy's poke, in the pause)
         if joff is None: return
         import re
-        ts.reset_input_buffer(); ts.write(f"dump {joff & ~3:08X} 1\r".encode()); r = b""; end = time.time() + 10
-        while time.time() < end and b"DUMP END" not in r: r += ts.read(4096)
-        w = int(re.search(r"^[0-9A-F]{8}: ([0-9A-F]{8})", r.decode(errors="replace").replace("\r", ""), re.M).group(1), 16); sh = 8 * (joff & 3)
-        w = (w & ~(0xFF << sh)) | ((1 if m == "off" else 0) << sh)
-        ts.write(f"poke {joff & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
+        for k in knobs:
+            ad, sz = Y["fl_" + k]; v = spec[m].get(k, 0)
+            ts.reset_input_buffer(); ts.write(f"dump {ad & ~3:08X} 1\r".encode()); r = b""; end = time.time() + 10
+            while time.time() < end and b"DUMP END" not in r: r += ts.read(4096)
+            w = int(re.search(r"^[0-9A-F]{8}: ([0-9A-F]{8})", r.decode(errors="replace").replace("\r", ""), re.M).group(1), 16); sh = 8 * (ad & 3)
+            mk = (1 << (8 * sz)) - 1; w = (w & ~(mk << sh)) | ((v & mk) << sh)
+            ts.write(f"poke {ad & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
     def dump(addr, n):
         import re
         ts.reset_input_buffer(); ts.write(f"dump {addr:08X} {n}\r".encode()); r = b""; end = time.time() + 10
@@ -98,8 +108,9 @@ def main():
     fd = qc.grab_node()
     try:
         for i, (p, m) in enumerate(trials):
-            servo("loop 30 150 300 0"); time.sleep(1.5); qc.drain(fd)
-            servo("off"); t_off = time.time(); set_arm(m); time.sleep(max(0.0, p - (time.time() - t_off))); qc.drain(fd)
+            set_arm(m); jumps()                            # (plan/75: the arm before the warm-up move too; its jumps not this trial's)
+            servo("loop 30 150 300 0"); time.sleep(1.5); qc.drain(fd); jumps()   # (the warm-up's jumps read while it still moves: the pause stays short)
+            servo("off"); t_off = time.time(); time.sleep(max(0.0, p - (time.time() - t_off))); qc.drain(fd)
             ts.reset_input_buffer(); ts.write(f"ncsl {a.log_ms}\r".encode()); time.sleep(0.005)   # (the log runs; the servo starts inside it)
             for tr in range(2):                            # (plan/75: one retry when the servo did not start inside the log)
                 if tr:
@@ -122,6 +133,7 @@ def main():
             print(f"trial {i + 1}/{len(trials)} pause {p:5} s {m}: " + (" ".join(f"{x[1]:.0f}@{x[0] / 1000:.1f}" for x in r[:12]) if r else
                   f"no onset ({sum(1 for _, g in ev if g == 0)} NCS / {sum(1 for _, g in ev if g == 1)} MOTION falls logged; {'NCSL done' in out.decode(errors='replace')})"), flush=True)
     finally:
+        if a.elf: spec["_defaults"] = {}; set_arm("_defaults")
         servo("off"); time.sleep(0.3); qc.drain(fd); os.close(fd); sv.close(); ts.close()
     print(f"\nthe data's age (us) of the k-th motion-carrying read after motion resumes: median over trials [p90]")
     print("pause arm   " + " ".join(f"{k:>7d}" for k in range(1, a.n + 1, 5)) + "   ms to the 5th motion read within 19+-6 us")

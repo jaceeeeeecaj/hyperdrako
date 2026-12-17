@@ -12,7 +12,7 @@ C = checked in the code, H = hypothesis.
 | 3 | Jump math: M in {2,3,4} cliff, fl_r ignored, return write unguarded | **H, plausible; now measured, not assumed.** Frames at T1 = (p0 - d) steps within one 250 us read: 250 / T1 is not an integer for any d != 0, so how many frames run at the jump's P depends on the phase, error up to ~|d| x step (d = 11: ~14 us). The fraction ignored is <= 1 step x 3 frames (~3.7 us). The return write's guard: its prediction is the target (the jump aims there), so a predicted-phase guard would never fire -- the risk is the unknown M error, bounded by the clamp. Smaller clamps bound both. |
 | 4 | fl_jr off by one | **C, real.** fl_apply runs in the SPI end before rt_work; rt_n counts up after rt_work. An edge later in the return write's own read slot gets fl_trn = rt_n + 1 and passed `(n - fl_jr) <= 0` -- the very half-changed edge the test was written to skip. |
 | 5a | restart_fixed leaves fl_cal | **C, real (minor).** The gap rule already sets fl_cur 0xFF after the restart's > 2 ms gap; the rate calibration stayed. A restart can land on another trim level (plan/73: the levels). |
-| 5a' | the MODE script resets 0x07:42 after the lock's write | **C, not real.** No script in fw/sensor/scripts.c writes 0x42; set_mode does not either. |
+| 5a' | the MODE script resets 0x07:42 after the lock's write | ~~not real~~ **Wrong verdict, corrected (review 5): real.** The scripts are in fw/sensor/scripts.h (scripts.c is the interpreter, the only file searched): startup writes 07:42 = 0x28, mode_b/c/d = the build's FL_PB, copy1..3 = 0x28. Fixed in acq_v8 (below). |
 | 5b | no retry when 0x6C never reads 0x80 | **C, real** (plan/73 Next 4). |
 | 5c | rd(0x6C) context switches add jitter to the trim | **Moot.** The trim is coarse (plan/73: levels ~2.6 % apart); polls are start-to-start anyway. |
 
@@ -71,3 +71,91 @@ at 1030 us; bank 1, 0x16 and 0x17+ not read). 120 registers live (differ between
 session. Its uptime word counts stock's 1 ms tick, which stops while the mouse idles (read "1.2 min" six times over a minute), so a
 session's length there is not wall time. The same reset is in the log before acq_v7 (a 46.9 min session). Likely stock's own idle
 sleep / wake path during the long still dumps; the caller not yet identified.
+
+## Test 1: the jump fixes on / off (V)
+
+work/relock.py on acq_v7, 6 reps x pauses 0.1 / 0.5 / 2 / 10 s x arms new (v7) / old (fl_jold 3: P held after the return, fl_jr = rt_n) /
+off (fl_joff 1); out/rig/relock_v7_t1.json; 72 / 72 trials with an onset.
+
+**Rig fix first.** The "no onset" trials (half of plan/73's A/B; 16 of the first 25 here) were the servo stopping: relock.py never read the
+Arduino's per-move lines, the host's buffer filled, the Arduino blocked on its serial writes. Now drained at every servo command.
+
+Each jump's outcome (fl_jx: the first clean edge's error after it; work/jump_outcome.py):
+
+| arm | jumps | abs residual median | > 10 us | > 18 us |
+|---|---|---|---|---|
+| old (v6 behaviour) | 166 | 12.8 us | 108 | 56 |
+| new (v7) | 89 | **4.4 us** | 7 | **0** |
+
+* Bugs 2 and 4 were real and their fixes work: the old arm's residuals spread +-40 us (wraps); the new arm's sit at +1..+7 us.
+* **Claim 3 (the M in {2,3,4} cliff) is not supported:** in the new arm d = -11 / -10 land at +0.8..+7 us, no wider than d = 3..6.
+* What remains is a systematic **late** landing, median ~+4 us: shortening jumps undershoot (shift ~0.8..1.2 us / step / frame vs ~1.22),
+  lengthening ones overshoot (~1.4). fl_jbias 4 targets it (test 2).
+* Ages / lock time per pause: 6 trials per cell, too few to rank the arms by these; the jump outcome is the sharper measure.
+
+## Review 5 (the same day): the scripts write 0x07:42 -- acq_v8
+
+* `set_mode_end()` (fw/sensor/paw_main.c), at the end of every set_mode: `fl_preq++` (the motion side sets fl_cur 0xFF -- P unknown, written
+  at the next fresh edge, never blind -- while the lock is on; with it off left pending), and a restart's recalibration request
+  (`pm_recal_pend`, set by init_retry) goes out here, after the MODE message restart_tail queues last. Before, fl_rreq went out with
+  script_startup's 07:42 = 0x28 / 06:53 = 3 still live.
+* Both requests are now handled before the calibration branch (they were after it: ignored while calibrating).
+* The review's Vernier point (pick the (level, integer P) pair nearest 83.33 us: fewer P writes, less held-P drift) goes on Next. Today's
+  numbers: boot level P 68.35, ~83.8 level 66.64, ~85.3 level 65.49 -- and +-0.3 % session drift moves the fraction by ~0.2. Measure the
+  write rate per level rather than assume.
+* fl_wdly in fl_gdta: correct as it is (the delay really moves the write; the guard must predict it).
+* acq_v8 also makes the 4 us early bias the default: `FL_JBIAS 4` (test 2); `fl_jbias` now adds to it (-4 = on target).
+* `builds/hs/mouse_acq_v8.{elf,hex}` on the mouse. Start-up path: `set_mode_end` (two RAM counter increments through weak symbols) runs
+  in set_mode, which the boot's queued MODE reaches; nothing else. Booted fine (fl_preq 1 = fl_pack 1 after boot).
+
+## Test 2: the jump's bias and clamps (V)
+
+acq_v7, 6 reps x 0.5 / 2 / 10 s x arms new / bias4 (fl_jbias 4) / cap6b4 (bias 4 + fl_jsh = fl_jln = 6); out/rig/relock_v7_t2.json; 54 / 54.
+(A first run is invalid and kept as relock_v7_t2_INVALID_jold3.json: test 1's last arm had left fl_jold = 3 set, so every arm ran the old
+behaviour. relock.py now resets every lab knob each trial unless the arm sets it, and at the end.)
+
+| arm | jumps | residual median | p10 .. p90 | > 10 us late |
+|---|---|---|---|---|
+| new | 71 | +4.9 us | -1.8 .. +9.3 | 7 |
+| **bias4** | 67 | **+0.8 us** | **-5.4 .. +5.8** | **0** |
+| cap6b4 | 86 | +1.2 us | -6.2 .. +11.5 | 11 |
+
+* Bias 4 adopted (acq_v8 default). The clamps stay 8 / 11: capping at 6 needs more second jumps and widens the late tail.
+* |d| >= 7 vs <= 6 (new arm): +6.1 vs +4.8 us median -- no cliff (claim 3 again not supported).
+
+## Test 3: fl_phold 80 vs 400 on short pauses (V)
+
+acq_v8, 8 reps x 0.1 / 0.2 / 0.5 s; out/rig/relock_v8_t3.json; 48 / 48.
+* No measurable difference. The first motion read's age is spread over the whole frame in both arms even after 0.1 s (p80: 16..73 us,
+  p400: 0..69 us); reads 1..3 > 30 us: 6 / 24 vs 7 / 24 (0.1 s), 6 vs 5 (0.2 s), 6 vs 6 (0.5 s).
+* So the phase is not held over 0.1 s by the rate flywheel (H: the sensor clock's own wander; the review's estimate of 10..17 us at
+  0.1 s assumed a trimmed P and no wander). fl_phold stays 80 (fewer idle writes for no loss).
+* 0 sensor restarts over the run (pm_rs), fl_gaps 3: the longer flywheel caused no frame stops (24 trials; weak evidence).
+
+## Test 4: recalibration after a restart (V)
+
+work/pm_recal_test.py, acq_v8, 2 reps: 'Z' 10 flags 36 -> init_retry + restart_tail. 1 s later (no motion): fl_preq / fl_rreq both +1 and
+acknowledged, fl_cur 0xFF, fl_cal 0. Within 0.3 s of motion: fl_cals +1, fl_cal 1, P back at 68..69 (base 69). Both reps the same.
+
+## Test 5: writing 08:62 (V, inconclusive)
+
+work/pm_trimreg_test.py: the init core at 1000 us, 08:62 written by lab 'Z' 2, the frame at P 67 with the servo.
+
+| written | runs | frame at P 67 |
+|---|---|---|
+| nothing (control) | 3 | 81.38 .. 81.44 |
+| 0x18, 0x1D, 0x14 | 1 each | 81.44 / 81.46 / 81.46 |
+| **0x1C** | 4 | **83.58, 81.46, 83.50, 81.42** |
+
+* **08:62 is not a static trim code** (correcting the hunt above): after the same init it reads 0x12..0x1C, and 0x06..0x08 after motion;
+  a written value does not read back (0x1C -> 0x15, 0x13, 0x17). The earlier "one value per level" readings were all taken still.
+* Yet 0x1C gave the ~83.5 level in 2 / 4, the others never (0 / 8). Suggestive (p ~0.1), not shown. H: a live register (a loop's state)
+  that a write can push across a level boundary.
+* State left: init core at 1000 us (boot level).
+
+## Next
+
+1. Test 5 with more trials (0x1C vs control x 10 each); if real, does the level hold over minutes and through motion.
+2. The Vernier check (review 5): the P-write rate (fl_writes per second while tracking) on each level, at pp 1000 / 1010 / 1030.
+3. Soak (lf_soak.py) on acq_v8: long-state catches, restarts (pm_rs), init failures.
+4. Why the phase is not held over 0.1 s (test 3): a pause_curve.py run with the flywheel on, to separate clock wander from the rate's error.

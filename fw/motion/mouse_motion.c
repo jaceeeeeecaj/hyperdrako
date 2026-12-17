@@ -5363,11 +5363,13 @@ __attribute__((used)) volatile u16 fl_phold;
 #define FL_JSH 8                                           /* (steps a jump may shorten P by) */
 #define FL_JLN 11                                          /* (steps a jump may lengthen P by) */
 #define FL_JMAXN 3u
+#define FL_JBIAS 4                                         /* (plan/75 test 2, V: the jumps landed ~+4 us late (median); aimed 4 us early: median +0.8 us,
+                                                              p10..p90 -5.4..+5.8, none > 10 us late (67 jumps); fl_jbias adds to it, -4 = none) */
 __attribute__((used)) volatile u8 fl_joff, fl_jst, fl_jarm, fl_jp, fl_jk, fl_jrev;   /* (fl_jst: 0 none, 1 the jump's P to write, 2 the return to write,
                                                               3 waiting for an edge from after the return) */
 __attribute__((used)) volatile u32 fl_jn, fl_jto, fl_jr, fl_jt0, fl_jl[16], fl_jli;
 /* (plan/75, 2026-12-17, the review of acq_v6 -- SWD knobs, zero-init = the new behaviour:
-   fl_jsh / fl_jln: the clamps (0 = FL_JSH / FL_JLN); fl_jbias: the jump aims this many us early (s8; 0 = on target);
+   fl_jsh / fl_jln: the clamps (0 = FL_JSH / FL_JLN); fl_jbias: added to FL_JBIAS, us early (s8; -4 = on target);
    fl_jold bit 0: P held at p0 while waiting for the first clean edge (the old fl_jst 3; new: the flywheel runs, fl_sd), bit 1: fl_jr = rt_n
    (old: an edge from the return write's own read slot passed as clean; new: rt_n + 1). fl_jx[i]: the jump fl_jl[i]'s outcome -- the first
    clean edge's error (ticks, s16) | reads from the jump to it << 16 (0xFFFF0000: none came)) */
@@ -5377,6 +5379,7 @@ __attribute__((used)) volatile u32 fl_jx[16], fl_jrd;
 /* (plan/75: a restart request from the sensor thread (fw/sensor/paw_main.c, after its init core ran: the clock may be on another trim
    level): fl_rreq its counter, fl_rack this side's -- rt_work recalibrates the rate when they differ. One writer each) */
 __attribute__((used)) volatile u32 fl_rreq, fl_rack;
+__attribute__((used)) volatile u32 fl_preq, fl_pack;      /* (plan/75 review 5: a mode script wrote 0x07:42 (paw_main.c set_mode_end): P unknown) */
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
 extern volatile u8 fl_glo, fl_ghi, fl_gall;
 __attribute__((used)) volatile u32 fl_prs;                 /* (times IRQ 105's level was found changed and set again) */
@@ -5423,6 +5426,12 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (now - fl_last > 2000u) { fl_cur = 0xFF; fl_acc = 0; fl_gaps++; fl_jarm = 1; fl_jk = 0; fl_jst = 0; fl_jrev = 0; }   /* (v11: 0xFF -- P unknown, written again whatever it is; 0 meant
                                                               "the build's" and skipped writing it if the sensor had kept another) */
     fl_last = now;
+    if (fl_rreq != fl_rack) {                              /* (plan/75: the sensor restarted: the rate calibrated again, as when pinned) */
+        fl_rack = fl_rreq;
+        fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0; fl_jst = 0; fl_jrev = 0;
+    }
+    if (fl_on && fl_preq != fl_pack) { fl_pack = fl_preq; fl_cur = 0xFF; fl_acc = 0; fl_jst = 0; fl_jrev = 0; }   /* (as after a gap: never a blind write;
+                                                              lock off: left pending -- the lock-off path would put FL_PB over a copy mode's 0x28) */
     u32 cur = fl_cur ? fl_cur : FL_PB;
     if (!fl_on) {
         if (cur != FL_PB) fl_want = FL_PB;
@@ -5491,10 +5500,6 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (fl_moff & 4)
         return;
     u32 q, t, n, js = 0;
-    if (fl_rreq != fl_rack) {                              /* (plan/75: the sensor restarted: the rate calibrated again, as when pinned) */
-        fl_rack = fl_rreq;
-        fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0; fl_jst = 0; fl_jrev = 0;
-    }
     do { q = fl_seq; t = fl_t; n = fl_trn; } while (q != fl_seq);
     if (fl_jst == 1u || fl_jst == 2u) {                    /* (plan/73 B2: the jump in flight; its edges are mid-change: consumed, not used) */
         if (q != fl_seen) { fl_seen = q; fl_pn = 0; }
@@ -5541,7 +5546,7 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
                                                               and the write ran at it) */
             s32 q6 = (s32)fl_cq6, u = (s32)rd * 64;
             s32 jsh = fl_jsh ? (s32)fl_jsh : FL_JSH, jln = fl_jln ? (s32)fl_jln : FL_JLN;
-            s32 ea = e + (s32)fl_jbias * 16;                                /* (plan/75: aimed early by fl_jbias us) */
+            s32 ea = e + (FL_JBIAS + (s32)fl_jbias) * 16;                   /* (plan/75: aimed FL_JBIAS + fl_jbias us early) */
             s32 d = (ea * q6 + (ea >= 0 ? u / 2 : -u / 2)) / u;             /* (e / (nf x step), rounded) */
             s32 full = (q6 + (s32)nf * 32) / ((s32)nf * 64);                /* (a frame, in the same steps: ~22.6) */
             if (d > jsh && d - full >= -jln) d -= full;                     /* (the next frame instead, lengthening) */
