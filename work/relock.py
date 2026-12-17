@@ -52,14 +52,15 @@ def ages_after_onset(ev, n):
 def main():
     ap = argparse.ArgumentParser(description=__doc__); ap.add_argument("--pauses", default="0.1,0.5,2,10"); ap.add_argument("--reps", type=int, default=8)
     ap.add_argument("--n", type=int, default=20); ap.add_argument("--json", default=os.path.join(ROOT, "out", "rig", "relock.json"))
-    ap.add_argument("--arms", default=""); ap.add_argument("--elf", default=""); ap.add_argument("--log-ms", type=int, default=500)
+    ap.add_argument("--arms", default=""); ap.add_argument("--elf", default=""); ap.add_argument("--log-ms", type=int, default=800)
     a = ap.parse_args()
     import quick_cmp as qc, serial, termios
     from spilog import find_port
     sv = serial.Serial(find_port("2341"), 115200, timeout=0.3)
     at = termios.tcgetattr(sv.fd); at[2] &= ~termios.HUPCL; termios.tcsetattr(sv.fd, termios.TCSANOW, at)
     time.sleep(0.2); sv.read(4096); sv.write(b"x\r"); time.sleep(0.3); sv.read(4096)
-    servo = lambda c: (sv.write((c + "\r").encode()), sv.flush())
+    def servo(c):                                          # (plan/75: x first, as pause_curve.py: a bare loop after off did not always start)
+        sv.write(b"x\r"); sv.flush(); time.sleep(0.05); sv.write((c + "\r").encode()); sv.flush()
     ts = serial.Serial(find_port("16c0"), 115200, timeout=0.3); ts.write(b"\r"); time.sleep(0.2); ts.read(65536)
     ps = [float(x) for x in a.pauses.split(",")]; arms = a.arms.split(",") if a.arms else [""]
     trials = [(p, m) for p in ps for m in arms] * a.reps; random.shuffle(trials)
@@ -67,7 +68,7 @@ def main():
     joff = None
     if a.arms:
         import flock_diag as fdg
-        fdg.VARS = ("fl_joff",); joff = fdg.syms(a.elf)["fl_joff"][0]
+        fdg.VARS = ("fl_joff", "fl_jl", "fl_jx", "fl_jli"); Y = fdg.syms(a.elf); joff = Y["fl_joff"][0]
     def set_arm(m):                                        # (fl_joff: a byte, read-modify-write of its word through the Teensy's poke, in the pause)
         if joff is None: return
         import re
@@ -76,22 +77,47 @@ def main():
         w = int(re.search(r"^[0-9A-F]{8}: ([0-9A-F]{8})", r.decode(errors="replace").replace("\r", ""), re.M).group(1), 16); sh = 8 * (joff & 3)
         w = (w & ~(0xFF << sh)) | ((1 if m == "off" else 0) << sh)
         ts.write(f"poke {joff & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
+    def dump(addr, n):
+        import re
+        ts.reset_input_buffer(); ts.write(f"dump {addr:08X} {n}\r".encode()); r = b""; end = time.time() + 10
+        while time.time() < end and b"DUMP END" not in r: r += ts.read(4096)
+        w = []
+        for m in re.finditer(r"^[0-9A-F]{8}:((?: [0-9A-F]{8})+)", r.decode(errors="replace").replace("\r", ""), re.M): w += [int(x, 16) for x in m.group(1).split()]
+        return w[:n]
+    jseen = [None]; jout = []
+    def jumps():                                           # (plan/75: each new jump: its d, e and the first clean edge's error after it (fl_jx))
+        if joff is None: return []
+        li = dump(Y["fl_jli"][0], 1)[0]; jl = dump(Y["fl_jl"][0], 16); jx = dump(Y["fl_jx"][0], 16); out = []
+        lo = li if jseen[0] is None else max(jseen[0], li - 16); jseen[0] = li
+        for i in range(lo, li):
+            v = jl[i & 15]; x = jx[i & 15]; d = (v >> 12) & 0xFF; d -= 256 if d > 127 else 0; e = v & 0xFFF; e -= 4096 if e > 2047 else 0
+            r = x & 0xFFFF; r -= 65536 if r > 32767 else 0
+            out.append(dict(d=d, e_us=e / 16, res_us=None if x == 0xFFFF0000 or x == 0 else r / 16, reads=x >> 16))
+        return out
+    jumps()
     fd = qc.grab_node()
     try:
         for i, (p, m) in enumerate(trials):
             servo("loop 30 150 300 0"); time.sleep(1.5); qc.drain(fd)
             servo("off"); t_off = time.time(); set_arm(m); time.sleep(max(0.0, p - (time.time() - t_off))); qc.drain(fd)
             ts.reset_input_buffer(); ts.write(f"ncsl {a.log_ms}\r".encode()); time.sleep(0.005)   # (the log runs; the servo starts inside it)
-            servo("loop 30 150 300 0")
-            out = b""; end = time.time() + 12
-            while time.time() < end:
-                out += ts.read(65536)
-                if b"NCSL done" in out: break
-            ev = []
-            for line in out.decode(errors="replace").splitlines():
-                if line.startswith("E "):
-                    q = line.split()[1:]; ev += [(int(q[k]) / 600.0, int(q[k + 1])) for k in range(0, len(q) - 1, 2)]
-            r = ages_after_onset(sorted(ev), a.n)
+            for tr in range(2):                            # (plan/75: one retry when the servo did not start inside the log)
+                if tr:
+                    servo("off"); time.sleep(max(0.3, p)); qc.drain(fd)
+                    ts.reset_input_buffer(); ts.write(f"ncsl {a.log_ms}\r".encode()); time.sleep(0.005)
+                servo("loop 30 150 300 0")
+                out = b""; end = time.time() + 12
+                while time.time() < end:
+                    out += ts.read(65536)
+                    if b"NCSL done" in out: break
+                ev = []
+                for line in out.decode(errors="replace").splitlines():
+                    if line.startswith("E "):
+                        q = line.split()[1:]; ev += [(int(q[k]) / 600.0, int(q[k + 1])) for k in range(0, len(q) - 1, 2)]
+                r = ages_after_onset(sorted(ev), a.n)
+                if r: break
+            time.sleep(0.3); js = jumps(); jout.append(dict(pause=p, arm=m, jumps=js))
+            if js: print("   jumps: " + "; ".join(f"d {j['d']} e {j['e_us']:.1f} -> {j['res_us']} us @{j['reads']}" for j in js), flush=True)
             res[(p, m)].append(r)
             print(f"trial {i + 1}/{len(trials)} pause {p:5} s {m}: " + (" ".join(f"{x[1]:.0f}@{x[0] / 1000:.1f}" for x in r[:12]) if r else
                   f"no onset ({sum(1 for _, g in ev if g == 0)} NCS / {sum(1 for _, g in ev if g == 1)} MOTION falls logged; {'NCSL done' in out.decode(errors='replace')})"), flush=True)
@@ -115,7 +141,7 @@ def main():
         got = sorted(x for x in lk if x is not None)
         lks = f"{st.median(got):.1f} ms median ({len(got)}/{len(lk)} locked in the log)" if got else f"none locked ({len(lk)})"
         print(f"{p:5} {m:4}  " + " ".join(f"{c:>7s}" for c in cols) + "   " + lks)
-    json.dump({f"{p}|{m}": v for (p, m), v in res.items()}, open(a.json, "w"))
+    json.dump({**{f"{p}|{m}": v for (p, m), v in res.items()}, "_jumps": jout}, open(a.json, "w"))
 
 
 if __name__ == "__main__":

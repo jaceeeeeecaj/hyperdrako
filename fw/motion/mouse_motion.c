@@ -5366,6 +5366,17 @@ __attribute__((used)) volatile u16 fl_phold;
 __attribute__((used)) volatile u8 fl_joff, fl_jst, fl_jarm, fl_jp, fl_jk, fl_jrev;   /* (fl_jst: 0 none, 1 the jump's P to write, 2 the return to write,
                                                               3 waiting for an edge from after the return) */
 __attribute__((used)) volatile u32 fl_jn, fl_jto, fl_jr, fl_jt0, fl_jl[16], fl_jli;
+/* (plan/75, 2026-12-17, the review of acq_v6 -- SWD knobs, zero-init = the new behaviour:
+   fl_jsh / fl_jln: the clamps (0 = FL_JSH / FL_JLN); fl_jbias: the jump aims this many us early (s8; 0 = on target);
+   fl_jold bit 0: P held at p0 while waiting for the first clean edge (the old fl_jst 3; new: the flywheel runs, fl_sd), bit 1: fl_jr = rt_n
+   (old: an edge from the return write's own read slot passed as clean; new: rt_n + 1). fl_jx[i]: the jump fl_jl[i]'s outcome -- the first
+   clean edge's error (ticks, s16) | reads from the jump to it << 16 (0xFFFF0000: none came)) */
+__attribute__((used)) volatile u8 fl_jsh, fl_jln, fl_jold;
+__attribute__((used)) volatile s8 fl_jbias;
+__attribute__((used)) volatile u32 fl_jx[16], fl_jrd;
+/* (plan/75: a restart request from the sensor thread (fw/sensor/paw_main.c, after its init core ran: the clock may be on another trim
+   level): fl_rreq its counter, fl_rack this side's -- rt_work recalibrates the rate when they differ. One writer each) */
+__attribute__((used)) volatile u32 fl_rreq, fl_rack;
 __attribute__((used)) volatile u8 fl_init, fl_ipr0;
 extern volatile u8 fl_glo, fl_ghi, fl_gall;
 __attribute__((used)) volatile u32 fl_prs;                 /* (times IRQ 105's level was found changed and set again) */
@@ -5480,6 +5491,10 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     if (fl_moff & 4)
         return;
     u32 q, t, n, js = 0;
+    if (fl_rreq != fl_rack) {                              /* (plan/75: the sensor restarted: the rate calibrated again, as when pinned) */
+        fl_rack = fl_rreq;
+        fl_cunl = 0; fl_cal = 0; fl_cpin = 0; fl_cn0 = 0; fl_csum = 0; fl_ck = 0; fl_csn = 0; fl_jst = 0; fl_jrev = 0;
+    }
     do { q = fl_seq; t = fl_t; n = fl_trn; } while (q != fl_seq);
     if (fl_jst == 1u || fl_jst == 2u) {                    /* (plan/73 B2: the jump in flight; its edges are mid-change: consumed, not used) */
         if (q != fl_seen) { fl_seen = q; fl_pn = 0; }
@@ -5487,14 +5502,21 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
             if (fl_cur == fl_jp) { fl_jst = 2; fl_want = (u8)p0; fl_jrev = 1; fl_jt0 = rt_n; }   /* (written at the last SPI end: back next) */
             else if (rt_n - fl_jt0 > 4u) { fl_jst = 0; fl_jto++; fl_want = 0; fl_acc = 0; }      /* (never went out: dropped) */
             else fl_want = fl_jp;
-        } else if (fl_cur == (u8)p0) { fl_jst = 3; fl_jr = rt_n; fl_jrev = 0; fl_want = 0; }
+        } else if (fl_cur == (u8)p0) { fl_jst = 3; fl_jr = (fl_jold & 2u) ? rt_n : rt_n + 1u; fl_jrev = 0; fl_want = 0; }   /* (plan/75: + 1 --
+                                                              rt_n counts up after this step, so an edge later in this read slot gets rt_n + 1) */
         else if (rt_n - fl_jt0 > 6u) { fl_jst = 0; fl_jrev = 0; fl_jto++; fl_want = (u8)p0; }   /* (the return late: the guard again) */
         else fl_want = (u8)p0;
         return;
     }
     if (fl_jst == 3u) {
-        if (q == fl_seen) { fl_want = 0; if (rt_n - fl_jr > 64u) fl_jst = 0; return; }   /* (P at the base until an edge) */
-        if ((s32)(n - fl_jr) <= 0) { fl_seen = q; fl_pn = 0; fl_want = 0; return; }       /* (an edge from the return's own read: half-changed) */
+        if (q == fl_seen) {                                /* (plan/75: the flywheel runs until the edge -- P held at the integer p0 drifted
+                                                              (p0 - true P) x step x nf per read, up to ~3.7 us, over the 7..20 reads between onset edges) */
+            if (rt_n - fl_jr > 64u) { fl_jst = 0; fl_jx[(fl_jli - 1u) & 15u] = 0xFFFF0000u; }
+            if (fl_jold & 1u) fl_want = 0; else fl_sd(p0);
+            return;
+        }
+        if ((s32)(n - fl_jr) <= 0) { fl_seen = q; fl_pn = 0; if (fl_jold & 1u) fl_want = 0; else fl_sd(p0); return; }   /* (an edge from the
+                                                              return's own read: half-changed) */
         fl_jst = 0; js = 1;
     }
     if (q == fl_seen) {
@@ -5513,18 +5535,22 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
         s32 e = (s32)(((t % rd) * nf % rd) / nf) - (s32)fl_tgc;
         if (e > (s32)ft / 2) e -= (s32)ft;
         if (e < -(s32)ft / 2) e += (s32)ft;
+        if (js) fl_jx[(fl_jli - 1u) & 15u] = (u32)(u16)(s16)e | (rt_n - fl_jrd) << 16;   /* (the jump's outcome, above) */
         if (fl_jarm && !fl_joff && fl_jk < FL_JMAXN && fl_cal && fl_cq6 && fl_cur != 0xFFu && fl_cur + 1u >= p0 && fl_cur <= p0 + 1u
             && (e > FL_JMIN || e < -FL_JMIN)) {          /* (plan/73 B2: the jump, above. Only from a known P near the base: the frames between the edge
                                                               and the write ran at it) */
             s32 q6 = (s32)fl_cq6, u = (s32)rd * 64;
-            s32 d = (e * q6 + (e >= 0 ? u / 2 : -u / 2)) / u;               /* (e / (nf x step), rounded) */
+            s32 jsh = fl_jsh ? (s32)fl_jsh : FL_JSH, jln = fl_jln ? (s32)fl_jln : FL_JLN;
+            s32 ea = e + (s32)fl_jbias * 16;                                /* (plan/75: aimed early by fl_jbias us) */
+            s32 d = (ea * q6 + (ea >= 0 ? u / 2 : -u / 2)) / u;             /* (e / (nf x step), rounded) */
             s32 full = (q6 + (s32)nf * 32) / ((s32)nf * 64);                /* (a frame, in the same steps: ~22.6) */
-            if (d > FL_JSH && d - full >= -FL_JLN) d -= full;               /* (the next frame instead, lengthening) */
-            else if (d < -FL_JLN && d + full <= FL_JSH) d += full;
-            d = d > FL_JSH ? FL_JSH : d < -FL_JLN ? -FL_JLN : d;
+            if (d > jsh && d - full >= -jln) d -= full;                     /* (the next frame instead, lengthening) */
+            else if (d < -jln && d + full <= jsh) d += full;
+            d = d > jsh ? jsh : d < -jln ? -jln : d;
             if (d >= 2 || d <= -2) {
                 fl_jp = (u8)((s32)p0 - d); fl_want = fl_jp; fl_acc = 0; fl_up = 0; fl_plk = 0; fl_e = e;
-                fl_jst = 1; fl_jt0 = rt_n; fl_jk++; fl_jn++;
+                fl_jst = 1; fl_jt0 = rt_n; fl_jrd = rt_n; fl_jk++; fl_jn++;
+                fl_jx[fl_jli & 15u] = 0;
                 fl_jl[fl_jli++ & 15u] = (rt_n & 0xFFFu) << 20 | ((u32)d & 0xFFu) << 12 | ((u32)e & 0xFFFu);
                 return;
             }
@@ -5576,7 +5602,8 @@ static inline __attribute__((always_inline)) void fl_decide(void)   /* (the read
     }
     fl_sd(p0);
 }
-static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
+static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u) = 1; return R32(0x5F9A2544u); }   /* (the read timer, CC1) */
+static inline __attribute__((always_inline)) void fl_wrt(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val, u32 *te)
 {
     R32(0x5F938408) = 0x80;                                /* chip select down */
     tx[0] = (u8)(reg | 0x80); tx[1] = (u8)val;
@@ -5585,6 +5612,7 @@ static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volati
     sp[0] = 1;                                             /* START */
     u32 i = 0;
     for (; i < 200 && !sp[0x108 / 4]; i++) { }             /* (END: 2 bytes at 8 MHz, ~2 us; each poll ~1 us, the global domain) */
+    if (te) *te = fl_now();                                /* (plan/75: the value byte's last bit is in: the instant the guard protects) */
 #ifdef MOD_LATREC
     { extern volatile u32 fl_pmax, fl_to; if (i > fl_pmax) fl_pmax = i; if (i >= 200) fl_to++; }   /* (the END wait: worst polls, timeouts) */
 #endif
@@ -5592,6 +5620,10 @@ static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volati
     sp[1] = 1;                                             /* STOP */
     R32(0x5F938404) = 0x80;                                /* chip select up */
     for (u32 i = 0; i < 5; i++) (void)sp[0x108 / 4];       /* (~5 us between writes: tSWW) */
+}
+static inline __attribute__((always_inline)) void fl_wr(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 reg, u32 val)
+{
+    fl_wrt(sp, tx, rx, reg, val, 0);
 }
 static inline __attribute__((always_inline)) u32 fl_x1(volatile u32 *sp, volatile u8 *tx, u32 rx, u32 b)   /* (one polled byte; -> the byte read) */
 {
@@ -5604,7 +5636,6 @@ static inline __attribute__((always_inline)) u32 fl_x1(volatile u32 *sp, volatil
     sp[1] = 1;                                             /* STOP */
     return R8(rx);
 }
-static inline __attribute__((always_inline)) u32 fl_now(void) { R32(0x5F9A2044u) = 1; return R32(0x5F9A2544u); }   /* (the read timer, CC1) */
 static inline __attribute__((always_inline)) void fl_us(u32 n) { u32 g = R32(0x5F99C770u); while (R32(0x5F99C770u) - g < n) { } }   /* (GRTC, 1 us) */
 __attribute__((used)) volatile u32 fl_gl[8][4], fl_gln;   /* (the glitch recorder: spi_end_isr) */
 __attribute__((used)) volatile u32 fl_late, fl_tbus;      /* (unused since the tail-SPI pause probe was removed; the glitch recorder still logs them) */
@@ -5858,7 +5889,7 @@ void fl_apply(u32 spim)
             u32 wt = (u32)((s32)fl_ghi * 16 + 16 - d);    /* (until it lands 1 us past the band) */
             if (fl_gnowait || now + wt + 960u > fl_rdc) { fl_gdef++; return; }   /* (fl_want kept: the next read) */
             while (fl_now() - now < wt) { }
-            tg = now + wt; fl_gwt++;
+            tg = 0; fl_gwt++;                              /* (plan/75: a waited write not in fl_gdta's average: preemption in the wait is not the path's) */
         }
     }
     if (R8(0x2300AAC7) || a_load(0x2300A8F4) == 1 || !R8(0x2300AAC8)) { fl_skip++; return; }   /* (kept for the next SPI end) */
@@ -5882,9 +5913,10 @@ void fl_apply(u32 spim)
                                                            /* (the SPI ours: the sensor thread's writes fail and retry) */
     if (fl_wdly) { u32 t0 = fl_now(); while (fl_now() - t0 < (u32)fl_wdly * 16u) { } }   /* (2026-12-15: the write's instant, tunable) */
     fl_wr(sp, tx, rx, 0x7F, 0x07);
-    { u32 tw = fl_now(); fl_wth[(tw >> 6) < 63u ? tw >> 6 : 63u]++;   /* (the 0x42 write's time after the read, 4 us bins) */
-      if (tg && tw - tg < 800u) { s32 g = (s32)fl_gdta; fl_gdta = (u32)(g ? g + ((s32)(tw - tg) - g) / 8 : (s32)(tw - tg)); } }
-    fl_wr(sp, tx, rx, 0x42, w);
+    { u32 tw = fl_now(); fl_wth[(tw >> 6) < 63u ? tw >> 6 : 63u]++; }   /* (the 0x42 write's start after the read, 4 us bins) */
+    { u32 te = 0;
+      fl_wrt(sp, tx, rx, 0x42, w, &te);                    /* (plan/75, the review: fl_gdta was to the 0x42 transfer's start, ~3 us before its value is in) */
+      if (tg && te - tg < 800u) { s32 g = (s32)fl_gdta; fl_gdta = (u32)(g ? g + ((s32)(te - tg) - g) / 8 : (s32)(te - tg)); } }
     fl_wr(sp, tx, rx, 0x7F, 0x00);
     ((volatile u32 *)tx)[0] = 0x16; ((volatile u16 *)tx)[2] = 0; tx[6] = 0;   /* (the motion burst's TX bytes and pointers as spi_burst leaves them: spi_fast holds) */
     sp[0x73C / 4] = (u32)(uintptr_t)tx; sp[0x740 / 4] = 7; sp[0x704 / 4] = rx; sp[0x708 / 4] = 7;

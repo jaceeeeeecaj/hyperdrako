@@ -213,12 +213,32 @@ static void restart_tail(void)                             /* (0x0E07CE1C after 
    poll start-to-start at exactly pm_pp us (0 = 1000, the boot's), then RESTART's own tail. pm_stock 1 = stock's 0x0E07CE1C (SWD A/B)) */
 __attribute__((used)) volatile u16 pm_pp;
 __attribute__((used)) volatile u8 pm_stock;
-__attribute__((used)) volatile u32 pm_rs[3];               /* ([0] runtime restarts, [1] of them failed (no 0x80), [2] the last one's polls) */
+__attribute__((used)) volatile u32 pm_rs[5];               /* ([0] runtime restarts, [1] of them failed (no 0x80 after all attempts), [2] the last
+                                                              one's polls, [3] attempts that failed (retried or not), [4] the last one's attempts) */
+/* (plan/75, 2026-12-17: a bounded retry. The init core can fail (0x6C never 0x80: seen right after a P2.08 pulse and after an SPI glitch), and
+   the driver then stayed down until a reboot. Attempt 1: the core again after 20 ms; attempt 2: the boot's own P2.08 pulse (sensor_init:
+   high, 1.5 ms low, high -- never longer: held low over SWD for tens of ms it reset the SoC), 50 ms for the sensor's power-up, the core again.
+   Then it stops (pm_rs[1]). On success the motion side recalibrates its rate (fl_rreq, weak: the clock may be on another trim level, plan/73)) */
+static u32 init_retry(u32 pp)
+{
+    void (*on)(u32) = EXT(0x0E0705E4, void (*)(u32)), (*off)(u32) = EXT(0x0E0707F4, void (*)(u32)), (*wait)(u32) = EXT(0x0E07D92E, void (*)(u32));
+    u32 k;
+    for (k = 0; k < 3u; k++) {
+        if (k == 1u) S_0x0E07BEE0(655);                    /* (20 ms at 32768 ticks a second) */
+        if (k == 2u) { on(0x48); wait(1500); off(0x48); wait(1500); on(0x48); wait(1500); S_0x0E07BEE0(1638); }   /* (as hard_restart bit 0; 50 ms) */
+        if (my_init(pp)) break;
+        pm_rs[3]++;
+    }
+    pm_rs[4] = k + 1u;
+    if (k == 3u) return 0;
+    { extern volatile u32 fl_rreq __attribute__((weak)); if (&fl_rreq) fl_rreq++; }
+    return 1;
+}
 static void restart_fixed(void)
 {
     pm_rs[0]++;
     if (pm_stock) { S_0x0E07CE1C(); return; }
-    if (my_init(pm_pp ? pm_pp : 1000u)) restart_tail();
+    if (init_retry(pm_pp ? pm_pp : 1000u)) restart_tail();
     else pm_rs[1]++;
     pm_rs[2] = pm_hr[4];
 }
@@ -230,7 +250,7 @@ static void hard_restart(u32 a, u32 b)
     if (a & 4u) R8(0x2300BD2D) = 0;
     if (a & 1u) { on(0x48); wait(1500); off(0x48); wait(1500); on(0x48); wait(1500); }
     if (a & 2u) S_0x0E07BEE0(1638);                        /* (50 ms at 32768 ticks a second) */
-    if (a & 32u) { if (my_init(b ? b * 10u : 1000u)) restart_tail(); }
+    if (a & 32u) { if (init_retry(b ? b * 10u : 1000u)) restart_tail(); }   /* (plan/75: with the retry) */
     else S_0x0E07CE1C();
     R16(0x2300A940) = 0;
     pm_hr[1] = R8(0x2300BD2D); pm_hr[2] = R32(0x5F99C770u) - g;
