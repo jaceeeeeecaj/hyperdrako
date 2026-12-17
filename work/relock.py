@@ -24,7 +24,22 @@ def ncsl(ts, ms):
     return sorted(ev)
 
 
-def ages_after_onset(ev, n, ft=None):
+def read_starts(ncs):
+    """plan/76: NCS falls -> read starts. A read is one fall; the frame lock's write (0x7F, 0x42, 0x7F) is three falls 10..25 us apart within
+    ~70 us after a read. The old rule (falls within 100 us of the last one = one read) also swallowed an onset read landing just after the
+    lock's writes; here exactly a following triple is taken as writes, anything else is a read."""
+    out, i = [], 0
+    while i < len(ncs):
+        out.append(ncs[i])
+        w = ncs[i + 1:i + 4]
+        if len(w) == 3 and w[2] - ncs[i] < 75 and all(5 < b - a < 26 for a, b in zip(w, w[1:])):
+            i += 4
+        else:
+            i += 1
+    return out
+
+
+def ages_after_onset(ev, n, ft=None, split=False):
     """the first n reads after the first MOTION fall that carry new motion -- a MOTION fall since the read before (2026-12-17, plan/73: MOTION
     falls once per read, at the first frame end with motion; a read with none since the last carries no new data, and its "age" from an older
     fall was an artefact: at the servo's start the falls come 7..20 reads apart, and the old rule (every read, the newest fall, mod a frame) gave
@@ -37,6 +52,7 @@ def ages_after_onset(ev, n, ft=None):
         if not starts or t - starts[-1][1] > 100: starts.append([t, t])
         else: starts[-1][1] = t
     starts = [s for s, _ in starts]
+    if split: starts = read_starts(ncs)
     on = mot[0]; out = []; j = -1; prev = None
     for s in starts:
         if s <= on: prev = s; continue

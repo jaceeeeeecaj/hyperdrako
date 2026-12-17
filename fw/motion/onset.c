@@ -13,6 +13,10 @@
 
 u8 on_ch;                                                  /* (.bss: the trace RAM survives a reset, the allocator's state does not) */
 volatile u8 on_req, on_armed, on_idle, on_defer, on_busy;
+__attribute__((used)) volatile u8 on_xr, on_off;
+__attribute__((used)) volatile u32 on_xn, on_why[5];
+__attribute__((used)) volatile u32 on_lg[16][2], on_li, on_elast;   /* (plan/76 diagnosis: every first edge after >= 20 ms without one: why (0 = not armed)
+                                                              | on_busy << 3 | burst flag << 4 | on_idle << 8 | the read timer's count << 16; its period, CC0) */
 
 static u32 chan(void)                                      /* -> channel + 1, or 0 */
 {
@@ -54,11 +58,13 @@ void on_arm(void)
     on_enable(1);
 }
 
+static u32 on_cnt, on_per;
 static u32 edge(void)
 {
     u32 k = irq_lock(), why;
     R32(ON_RT + 0x4C) = 1;
     u32 cnt = R32(ON_RT + 0x54C), per = R32(ON_RT + 0x540);
+    on_cnt = cnt; on_per = per;
     if (on_busy && cnt < SU(ON_BUSY_MAX)) {
         why = 3;
     } else if (cnt + SU(ON_GUARD) >= per) {
@@ -129,12 +135,23 @@ __attribute__((used)) void on_gpiote(void)
             TR(TR_ONSET, arg);
 #endif
 #ifdef MOD_ONSET
+            u32 now = R32(0x5F99C770u), quiet = now - on_elast > 20000u, w0 = (u32)on_busy << 3 | (u32)R8(0x2300AAC7) << 4 | (u32)on_idle << 8;
+            on_elast = now;
+            u32 why = 0;
             if (on_armed) {
                 on_armed = 0;
                 on_idle = 0;
-                u32 why = edge();
+                why = edge();
+                on_why[why]++;
                 TR(TR_ONWHY, why);
-                (void)why;
+            } else if (quiet) {
+                R32(ON_RT + 0x4C) = 1;
+                on_cnt = R32(ON_RT + 0x54C); on_per = R32(ON_RT + 0x540);
+            }
+            if (quiet) {
+                u32 i = on_li++ & 15;
+                on_lg[i][0] = why | w0 | (on_cnt & 0xFFFF) << 16;
+                on_lg[i][1] = on_per;
             }
 #endif
             (void)arg;

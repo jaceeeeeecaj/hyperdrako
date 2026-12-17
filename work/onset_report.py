@@ -47,6 +47,12 @@ def main():
                 for x in t["ages"][1:6]: d["age26_hist"][min(42, int(x / 2))] += 1
         n1 = sum(d["age1_hist"]) or 1; n2 = sum(d["age26_hist"]) or 1
         d["age1_hist"] = [round(x / n1, 4) for x in d["age1_hist"]]; d["age26_hist"] = [round(x / n2, 4) for x in d["age26_hist"]]
+        w = [t["age_t"][0] for t in T if t.get("age_t")]         # (plan/76: the first MOTION edge -> the read that takes it)
+        d["wait_all"] = summ(w, 1); d["wait_hist"] = [0] * 52
+        for x in w: d["wait_hist"][min(51, int(x / 5))] += 1
+        d["wait_hist"] = [round(x / (len(w) or 1), 4) for x in d["wait_hist"]]
+        d["wait_cdf"] = [round(sum(1 for x in w if x <= c) / (len(w) or 1), 4) for c in range(0, 261, 5)]
+        for m in MOVES: d["moves"][m]["wait"] = summ([t["age_t"][0] for t in T if t["move"] == m and t.get("age_t")], 1)
         d["trials"] = len(T); d["with_ages"] = sum(1 for t in T if t["ages"])
         d["age1_all"] = summ([t["ages"][0] for t in T if t["ages"]], 1)
         d["age2_6_all"] = summ([x for t in T for x in t["ages"][1:6]], 1)

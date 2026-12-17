@@ -133,7 +133,7 @@ def moved(on, opts, c=True, pad=0, order=None, ramdelta=0, clock=None, irq_level
         tdefs += ["MOD_LATREC=1"]
     if motion is True and os.environ.get("KO1_MOUSE_IDLEWFI", "1") != "0":   # (plan/56: idle straight to WFI while the radio is on or the cable is in; the keep-awake spin kept, a runtime switch; on by default after its A / B, ko1 --no-idle-wfi off)
         tdefs += ["MOD_IDLEWFI=1"]; mods["calls"][0x0E07AFEC] = "idle_pm"; mods["ptrs"][0x0E071D40] = "ka_on"   # (ka_on: the radio's keep-alive request, a runtime switch)
-    if motion is True and os.environ.get("KO1_MOUSE_EARLYSPI", "1") != "0" and not onset:   # (plan/57: the sensor's burst started at the read interrupt's first instructions; on by default after its A / B, ko1 --no-early-spi off)
+    if motion is True and os.environ.get("KO1_MOUSE_EARLYSPI", "1") != "0":   # (plan/57: the sensor's burst started at the read interrupt's first instructions; on by default after its A / B, ko1 --no-early-spi off)
         tdefs += ["MOD_EARLYSPI=1"]
     if motion is True and os.environ.get("KO1_MOUSE_HWSTART") == "1":   # (plan/63: the motion burst started by the read timer in hardware: TIMER130 COMPARE0 -> DPPIC133 ch 0
         if "MOD_EARLYSPI=1" not in tdefs or "MOD_SPIFAST=1" not in tdefs or "MOD_SPIOWN=1" not in tdefs or onset or "MOD_HWREAD=1" in tdefs:   #  (PERIPHCONF entry 174) -> SPIM130 START, its own chip select;

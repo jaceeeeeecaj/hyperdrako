@@ -77,7 +77,10 @@ def shape(rows, leg_ms):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__); ap.add_argument("label"); ap.add_argument("--reps", type=int, default=6)
-    ap.add_argument("--pauses", default="0,1,3"); ap.add_argument("--log-ms", type=int, default=1200); ap.add_argument("--ft", type=float, default=None, help="the build's frame period, us (default the lock's 83.33: give it for an unlocked build)"); a = ap.parse_args(argv)
+    ap.add_argument("--pauses", default="0,1,3"); ap.add_argument("--log-ms", type=int, default=1200); ap.add_argument("--ft", type=float, default=None, help="the build's frame period, us (default the lock's 83.33: give it for an unlocked build)")
+    ap.add_argument("--arms", default="on,off"); ap.add_argument("--moves", default="")
+    ap.add_argument("--elf", default="", help="plan/76: an onset-read build's ELF -- every trial runs twice-shuffled arms, on_off 0 (onset read on) / 1 (off), poked over SWD in the rest")
+    a = ap.parse_args(argv)
     import serial, termios, quick_cmp as qc, relock as rl
     from spilog import find_port
     ts = serial.Serial(find_port("16c0"), 115200, timeout=0.3); ts.write(b"\r"); time.sleep(0.2); ts.read(65536)
@@ -86,14 +89,36 @@ def main(argv=None):
     def servo(c):
         sv.reset_input_buffer(); sv.write(b"x\r"); sv.flush(); time.sleep(0.05); sv.write((c + "\r").encode()); sv.flush()
     pauses = [float(x) for x in a.pauses.split(",")]
-    trials = [(m, p) for m in range(len(MOVES)) for p in pauses] * a.reps; random.shuffle(trials)
+    arms = a.arms.split(",") if a.elf else [None]
+    mv = [i for i, m in enumerate(MOVES) if not a.moves or m[0].split()[0] in a.moves.split(",")]
+    trials = [(m, p, k) for m in mv for p in pauses for k in arms] * a.reps; random.shuffle(trials)
+    Y = {}
+    if a.elf:
+        import flock_diag as fdg
+        fdg.VARS = ("on_off", "on_xn", "on_why", "on_lg", "on_li"); Y = fdg.syms(a.elf)
+    def dump(addr, n):
+        import re
+        ts.reset_input_buffer(); ts.write(f"dump {addr:08X} {n}\r".encode()); r = b""; end = time.time() + 10
+        while time.time() < end and b"DUMP END" not in r: r += ts.read(4096)
+        w = []
+        for m_ in re.finditer(r"^[0-9A-F]{8}:((?: [0-9A-F]{8})+)", r.decode(errors="replace").replace("\r", ""), re.M): w += [int(x, 16) for x in m_.group(1).split()]
+        return w[:n]
+    def set_off(v):                                        # (on_off, a byte: read-modify-write of its word)
+        ad = Y["on_off"][0]; w = dump(ad & ~3, 1)[0]; sh = 8 * (ad & 3); w = (w & ~(0xFF << sh)) | ((v & 0xFF) << sh)
+        ts.write(f"poke {ad & ~3:08X} {w:08X}\r".encode()); time.sleep(0.15); ts.read(65536)
+        if (dump(ad & ~3, 1)[0] >> sh) & 0xFF != v: raise SystemExit("on_off did not take")
+    def counters(): return dict(xn=dump(Y["on_xn"][0], 1)[0], why=dump(Y["on_why"][0], 5)) if Y else {}
+    c0 = counters(); print("counters before", c0, flush=True)
+    li_prev = [dump(Y["on_li"][0], 1)[0] if "on_li" in Y else 0]
     fd = qc.grab_node(); out = []; pos = {}
     try:
-        for i, (mi, p) in enumerate(trials):
+        for i, (mi, p, arm) in enumerate(trials):
             name, A, B, tmpl, leg = MOVES[mi]
             fwd = pos.get(mi, 0) % 2 == 0; pos[mi] = pos.get(mi, 0) + 1
             fr, to = (A, B) if fwd else (B, A)
-            servo(f"a {fr}"); time.sleep(0.6 + p); qc.drain(fd)      # (at the start, at rest: 0.6 s + the pause)
+            servo(f"a {fr}")
+            if arm: set_off(0 if arm == "on" else 1)       # (in the move to the start: armed or not from the next idle reads)
+            time.sleep(0.6 + p); qc.drain(fd)              # (at the start, at rest: 0.6 s + the pause)
             stop = threading.Event(); host = {}; th = threading.Thread(target=capture_host, args=(fd, stop, host)); th.start()
             ts.reset_input_buffer(); ts.write(f"ncsl {a.log_ms}\r".encode()); time.sleep(0.005)
             servo(tmpl.format(a=fr, b=to)); t_cmd = time.time()
@@ -107,19 +132,27 @@ def main(argv=None):
             for line in raw.decode(errors="replace").splitlines():
                 if line.startswith("E "):
                     q = line.split()[1:]; ev += [(int(q[k]) / 600.0, int(q[k + 1])) for k in range(0, len(q) - 1, 2)]
-            ages = rl.ages_after_onset(sorted(ev), 40, a.ft) or []
+            ages = rl.ages_after_onset(sorted(ev), 40, a.ft, split=True) or []   # (plan/76: an onset read just after the lock's writes is its own read)
             rows = [r for r in host.get("rows", []) if r[0] >= t_cmd]
             sh = shape(rows, leg)
-            rec = dict(move=name, pause=p, dir="+" if fwd else "-", ages=[x[1] for x in ages], age_t=[x[0] for x in ages], gap_raw=[x[2] for x in ages], ft=a.ft or 250 / 3, **(sh or {}))
+            lg = None
+            if "on_lg" in Y:                               # (plan/76 diagnosis: this trial's first-edge records, the firmware's view of the onset)
+                li = dump(Y["on_li"][0], 1)[0]; L = dump(Y["on_lg"][0], 32); lg = [L[2 * (j & 15):2 * (j & 15) + 2] for j in range(max(li_prev[0], li - 16), li)]; li_prev[0] = li
+            rec = dict(move=name, pause=p, arm=arm, onlg=lg, dir="+" if fwd else "-", ages=[x[1] for x in ages], age_t=[x[0] for x in ages], gap_raw=[x[2] for x in ages], ft=a.ft or 250 / 3, **(sh or {}))
             out.append(rec)
-            print(f"{i + 1}/{len(trials)} {name:12s} pause {p}: " + (f"first {sh['first_c']} ({sh['first_ratio']}x), t10/50/90 {sh['t10']}/{sh['t50']}/{sh['t90']} ms, "
+            print(f"{i + 1}/{len(trials)} {name:12s} pause {p}{' ' + arm if arm else ''}: " + (f"first {sh['first_c']} ({sh['first_ratio']}x), t10/50/90 {sh['t10']}/{sh['t50']}/{sh['t90']} ms, "
                   f"lag20 {sh['lag20']} ms, gap10 {sh['gap10']} ms; ages " if sh else "no host motion; ages ") + " ".join(f"{x:.0f}" for x in rec["ages"][:8]), flush=True)
     finally:
-        servo("off"); time.sleep(0.3); qc.drain(fd); os.close(fd); sv.close(); ts.close()
+        servo("off"); time.sleep(0.3); qc.drain(fd); os.close(fd)
+        if Y:
+            try: c1 = counters(); print("counters after", c1, flush=True); set_off(0)
+            except Exception as ex: print("counters:", ex)
+        sv.close(); ts.close()
     json.dump(out, open(os.path.join(os.path.dirname(HERE), "out", "rig", f"onset_{a.label}.json"), "w"))
     print(f"\n{a.label}: per move (median over trials)")
-    for name, *_ in MOVES:
-        g = [r for r in out if r["move"] == name and r.get("t10") is not None]
+    for name, arm in [(n_[0], k) for n_ in MOVES for k in arms]:
+        g = [r for r in out if r["move"] == name and r.get("arm") == arm and r.get("t10") is not None]
+        name = name + (f" [{arm}]" if arm else "")
         if not g: continue
         md = lambda k: (lambda v: round(st.median(v), 3) if v else None)([r[k] for r in g if r.get(k) is not None])
         a1 = [r["ages"][0] for r in g if r["ages"]]; a5 = [x for r in g for x in r["ages"][1:6]]

@@ -337,6 +337,10 @@ __attribute__((used)) void spi_end_isr(void)
             if (pl_due) { pl_due = 0; pl_step(); }         /* (plan/59 R4: this read's step, the next period set now) */
 #endif
 #ifdef MOD_FLOCK
+#ifdef MOD_ONSET
+            if (on_xr) on_xr = 0;                          /* (plan/76: the onset's extra read: the lock's write waits for the grid's next read) */
+            else
+#endif
             fl_apply(spim);                                /* (the burst done, the SPI free, the next read ~230 us away) */
 #endif
 #ifdef MOD_HWSTART
@@ -362,6 +366,10 @@ __attribute__((used)) void spi_end_isr(void)
             if (pl_due) { pl_due = 0; pl_step(); }         /* (plan/59 R4: this read's step, the next period set now) */
 #endif
 #ifdef MOD_FLOCK
+#ifdef MOD_ONSET
+            if (on_xr) on_xr = 0;                          /* (plan/76, as above) */
+            else
+#endif
             fl_apply(spim);                                /* (plan/59 rule 2: the lock's writes in the read chain's own slot, every read, not the tail) */
 #endif
 #ifdef MOD_HWSTART
@@ -6018,7 +6026,11 @@ static inline __attribute__((always_inline)) void read_pro(void)
 #ifdef MOD_HWSTART
     hs_check();                                            /* (plan/63: the compare's burst, or its late start) */
 #endif
-#if defined(MOD_EARLYSPI) && !defined(MOD_ONSET)
+#ifdef MOD_EARLYSPI
+#ifdef MOD_ONSET
+    if (R32(0x5F9A2140) == 1 || on_req)                    /* (plan/76: the tick's read or the onset's extra read, which starts early too; nothing else
+                                                              pends 418 -- an unexplained entry must never leave a burst nobody's tick op takes) */
+#endif
     es_try();
 #endif
 #ifdef MOD_RDLAT
@@ -6118,8 +6130,11 @@ __attribute__((used)) void read_isr(void)
         if (op) {
             R8(ON_MARK) = 1;
             on_busy = 1;
+            on_xr = 1;                                     /* (plan/76: its SPI end is not a read of the grid: no lock write there) */
             ((void (*)(void))(uintptr_t)op)();
             R8(ON_MARK) = 0;
+            if (!R8(0x2300AAC7)) on_xr = 0;                /* (no burst started (the driver's gates): no SPI end of its own to mark) */
+            else on_xn++;
         }
     }
 #endif

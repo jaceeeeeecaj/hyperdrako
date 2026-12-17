@@ -22,6 +22,9 @@
 #define ON_MARK 0x2300B803u                                /* STATS + 91: 1 around an extra read's tick op, click-core's poll skips it (click-core.mark) */
 extern u8 on_ch;                                           /* the channel + 1; 0 none yet, 0xFF none free */
 extern volatile u8 on_req, on_armed, on_idle, on_defer, on_busy;   /* on_busy: a read's tick op called, its motion_cb not yet */
+extern volatile u8 on_xr, on_off;                          /* (plan/76) on_xr: the extra read's burst in flight (its SPI end skips the frame lock's write; one writer
+                                                              each side, all at one level); on_off: the run-time switch (debug channel; 1 = never armed) */
+extern volatile u32 on_xn, on_why[5];                      /* extra reads started; the edge actions by why (0 unused) */
 void on_enable(u32 on);                                    /* the channel's interrupt on (allocated at the first use, its event cleared) or off */
 #ifdef MOD_ONSET
 void on_arm(void);
@@ -43,7 +46,7 @@ INL void on_count(u32 motion)                              /* per read, from mot
     if (n == 0xFF)
         return;
     on_idle = (u8)++n;
-    if (n == ON_IDLE)
+    if (n == ON_IDLE && !on_off)
         on_arm();
 }
 #endif
