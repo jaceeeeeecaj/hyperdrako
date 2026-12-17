@@ -141,9 +141,25 @@ A/B jump on / off (same build, interleaved): see Results.
 * Open questions: drift over hours / temperature at a fixed trim (plan/66: +0.26 % in the first hour), and the ~50 ms tracking gap of a
   calibration (do it while still).
 
+**Trim at 1 us resolution (work/pm_trim1_test.py, V, 2026-12-17 later):**
+* Method: pm_pp poked over SWD, then the natural chain (0:3A = 0x5A -> bad reads -> RESTART = my_init(pm_pp)), then P 67 under the lab.
+  No reflash. 17 restarts, 0 failures.
+
+| pp (us) | 1000 | 1005 | 1006..1012 | 1015, 1020 | 1030 |
+|---|---|---|---|---|---|
+| frame at P 67 | 81.68 | 81.64 **or** 83.82 | 83.72..83.80 (7 runs) | 83.74, 83.76 | 85.26 |
+
+* **The trim is coarse, not continuous.** It has levels ~2.6 % apart (~81.7 / ~83.8 / ~85.3 / ~87 us at P 67). Near a boundary the
+  same pp lands on either level (1005: once each). The poll count (21..32) does not predict the level.
+* The earlier table's 83.54 at 1010 vs 83.78 now, and 81.44 vs 81.68 at 1000, are a common +0.3 % drift between sessions, not extra levels.
+* **Consequence: P 67 = 83.33 us exactly is not reachable.** Best levels: ~83.8 (P 66.64 -> dither 66/67 at ~1:2) or ~81.7 (boot,
+  P 68.35). A 0.3 % drift moves the fraction by ~0.2 anyway, so the lock's dither stays necessary. The trim's value is limited to picking
+  a level; not worth a ~50 ms calibration at run time. Dropped from Next.
+* State left: pm_pp = 0 (restarts at 1000 again); the sensor is on the ~83.8 level until the next restart / boot.
+
 ## Next
 
-1. The trim: 1 us resolution, find pp for P 67 = 83.33 us, measure the jitter (margin sweep) with dither ~off.
+1. ~~The trim~~: coarse levels only (above); no further work.
 2. relock A/B with more trials (servo-start retry); then decide fl_joff's default (on now).
 3. Soak (lf_soak.py) on acq_v6: long-state catches should be 0. A frame stop now costs only ~2.5 s.
 4. A retry when `my_init` fails (0x6C never 0x80: the driver stays down until a reboot).
