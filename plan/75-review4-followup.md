@@ -45,3 +45,29 @@ jumps (d, e, residual) printed and saved under "_jumps".
 * Retry (work/pm_retry_test.py, no motion): normal restart 1 attempt, 24 polls, 40.6 ms. P2.08 pulse then the core at once: 1 attempt
   (the core's own 0x3A reset + 9.5 ms is enough). Forced failure (pp 100 us: 0x80 never within 60 polls): 3 failed attempts counted,
   gave up after 144 ms with the pulse attempt included, no SoC reset; a normal restart then recovered (23 polls).
+
+**Trim register hunt** (the review's Test 2; work/sensor_dump.py, banks 0, 2..0x15, 0x40..0x7E, 2 passes, after the init core at 1000 and
+at 1030 us; bank 1, 0x16 and 0x17+ not read). 120 registers live (differ between passes). Stable and different: 00:6E/6F, 08:57, 08:62,
+0B:55, 0D:63..65. Then only those, after the init core at each pp (no motion):
+
+| pp (us) | polls | 08:57 | 08:62 | level (plan/73, frame at P 67) |
+|---|---|---|---|---|
+| 1000 (x3) | 24 | 0x0B / 0x0C | **0x18** | ~81.7 |
+| 1010 | 28 | 0x09 | **0x1C** | ~83.8 |
+| 1020 | 32 | 0x08 | **0x1C** | ~83.8 |
+| 1030 | 29 | 0x08 | **0x1D** | ~85.3 |
+| 1050 | 17 | 0x06 | 0x1E | (not measured) |
+| 900 | 41 | 0x01 | 0x1F | ~75.9 (plan/73 B1) |
+
+* 00:6E / 6F and 0D:63..65 move between reads at the same pp: live, not the trim.
+* **08:62 (H): the trim code.** Same value for the two pp that gave the same level (1010 / 1020: 0x1C), different for each other level,
+  monotonic from 1000 to 1050. 900 (0x1F, the fast clock) breaks the order: a wrap or a different field, unknown.
+* 08:57 drifts with pp within a level (1010: 9, 1020: 8) and ticks between reads (0x0B / 0x0C): a measurement, not a setting.
+* Not tried: writing 08:62 directly. If the clock follows it, a trim without the ~40 ms calibration and its tracking gap (and maybe codes
+  between the levels). A frame measurement needs the servo.
+* State left: init core at 1000 (08:62 = 0x18, the boot's level).
+
+**A reset seen during the dumps (not the restart, H):** the boot log showed a stock software reset (0x0E06B664, from 0x0E069F67) ending a
+session. Its uptime word counts stock's 1 ms tick, which stops while the mouse idles (read "1.2 min" six times over a minute), so a
+session's length there is not wall time. The same reset is in the log before acq_v7 (a 46.9 min session). Likely stock's own idle
+sleep / wake path during the long still dumps; the caller not yet identified.
